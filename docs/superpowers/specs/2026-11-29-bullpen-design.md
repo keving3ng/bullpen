@@ -4,7 +4,7 @@ Date: 2026-11-29 · Status: draft for Kevin's approval · Repo: `~/code/bullpen`
 
 ## 1. Intent
 
-Bullpen is a **chief-of-staff (CoS) agent that orchestrates project-level coordinator agents** across Kevin's homelab code and services. Kevin talks only to the CoS (Telegram, plus a small web UI). The CoS turns his directives into work, dispatches project coordinators, runs scheduled automations, and reports back in plain language.
+Bullpen is a **chief-of-staff (CoS) agent, presented to Kevin as the persona "Leon", that orchestrates project-level coordinator agents** across Kevin's homelab code and services. Kevin talks only to the CoS (Telegram, plus a small web UI). The CoS turns his directives into work, dispatches project coordinators, runs scheduled automations, and reports back in plain language.
 
 The deeper goal is a **software factory**: agents pick up approved work asynchronously (especially overnight) and use Kevin's Claude 5-hour usage windows that would otherwise go unused. Kevin is the human in the loop **only at the directive level, forever**. He never reads PRs or code.
 

@@ -2,6 +2,8 @@
 
 A chief-of-staff agent that orchestrates Kevin's project-level orchestrators.
 
+Persona: **Leon**, the chief of staff Kevin talks to. Bullpen is the project; Leon is its outward face.
+
 Status: **design in progress** — no code yet. Design decisions will land in `docs/`.
 
 ## Vision (from kickoff, 2026-11-29)
