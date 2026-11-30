@@ -214,6 +214,29 @@ The approved look is `docs/superpowers/specs/assets/office-v2-mockup.html` (an S
 2. Whether remaining usage in the 5-hour window can be read in advance (§5.5).
 3. Exactly how the Workbench and Keg APIs are used. Read the Keg–Workbench contract at `~/code/jonas-config/docs/KEG-WORKBENCH-CONTRACT.md`.
 
+## 7a. Settled after the builder check
+
+The first group of answers comes from the existing systems:
+- **Keg and Workbench are HTTP APIs.** Keg has a bearer-token HTTP API on Jonas (`https://keg-config.keglab.dev`) with service-scoped credentials. Restricted workers can deploy, read logs, jobs and releases, and request changes for their own service, but cannot read secrets or change infra config. Workbench has a JSON REST API. Bullpen is a thin HTTP client to both and never shells out to Docker.
+- **Rollback is Keg's.** Keg restores the old app when a replacement fails its health check, and it has an explicit `rollback RELEASE_ID`. "A rollback that didn't self-heal" means Keg's automatic restore failed or the restored version is also unhealthy. The coordinator then escalates; it does not invent its own rollback.
+
+The rest are Claude's calls. Kevin can override any of them:
+- **Deploy method per project.** Coordinators deploy through the project's documented owner, as `~/code/CLAUDE.md` already requires: Keg for Jonas services, Cloudflare for Cloudflare projects (e.g. matchamap, kgeng.dev, jem), CI where that is the route. Bullpen keeps a small per-project table of `(repo, deploy_method, health_check)`. A project without a documented deploy route is code-only until one exists.
+- **The vault comes first.** There is no interim secret store. Bullpen reads every secret through one `getSecret()` module backed by OpenBao.
+- **Credentials on Jonas.**
+  - Claude Code login: a long-lived token from `claude setup-token`, stored in OpenBao and injected as an env var. There is no interactive login on the server.
+  - Git: a GitHub token, scoped to the in-scope repos, from OpenBao.
+  - Repos are cloned into a persistent `/data/repos` volume, with per-ticket worktrees beside them.
+- **CoS conversation model.**
+  - One persistent CoS conversation shared by Telegram and web chat, with server-side compaction when it grows long.
+  - Heartbeat and cron runs are separate short CoS turns, which get a compact state summary built from SQLite (directives, open tickets, recent events).
+  - Durable facts go to Workbench memory, not a new store.
+- **Directives.**
+  - Bullpen keeps a `directives` table and a `ticket_directive` mapping, and tags Workbench tickets with a `directive:<id>` label for visibility. This needs no Workbench schema change.
+  - Standing rules are matched by the CoS's judgement and recorded as an event, so every match is auditable.
+  - **Tickets already Ready at launch count as authorised.** Kevin moving a ticket to Ready is itself a directive; it's seeded as directive #0, "work the Ready queue".
+- **Web UI auth.** Same pattern as `keg-config`: authenticated private Caddy HTTPS on `keglab.dev`, LAN or Tailscale only. The chat tab carries the same authority as Telegram, so it sits behind the same auth.
+
 ## 8. Left to the builder
 - Internal module layout, SQLite schema details, the WebSocket protocol, three.js scene structure and asset approach (procedural low-poly meshes preferred over imported models).
 - Retry counts and backoff.
