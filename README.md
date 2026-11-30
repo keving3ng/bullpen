@@ -11,7 +11,7 @@ Status: **design in progress** — no code yet. Design decisions will land in `d
   runs automations.
 - **Project orchestrators:** one coordinator per project; each runs its own subagents
   and tasks.
-- **Always reachable:** chat with the CoS from a phone (iMessage / WhatsApp / other — TBD).
+- **Always reachable:** chat with the CoS from a phone (Telegram bot).
 - **Automations:** recurring and triggered jobs the CoS owns.
 - **Web UI:** simple view of what is going on — conversations, coordinators, tasks,
   schedule, automations.
@@ -22,5 +22,4 @@ Status: **design in progress** — no code yet. Design decisions will land in `d
 
 - **Workbench** (`~/code/workbench`) — tasks, project memory, claims/leases.
 - **Keg** (`~/code/jonas-config`) — deployment on Jonas.
-- **stuj** — prior Discord-triggered coding agent; reference for patterns.
 - **Hermes** — evaluated and rejected as the CoS.
