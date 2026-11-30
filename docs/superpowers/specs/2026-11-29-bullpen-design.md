@@ -1,6 +1,6 @@
 # Bullpen — Design
 
-Date: 2026-11-29 · Status: draft for Kevin's approval · Repo: `~/code/bullpen`
+Date: 2026-11-29 · Status: approved by Kevin 2026-11-29 · Repo: `~/code/bullpen`
 
 ## 1. Intent
 
