@@ -1,0 +1,114 @@
+<style>
+  .bp-wrap{display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+  .bp-scene{flex:1 1 560px;background:#0f1420;border-radius:8px}
+  .bp-feed{flex:0 0 240px;font-size:12px;line-height:1.5}
+  .bp-feed li{margin:0 0 8px;list-style:none;padding-left:0}
+  .bp-feed .t{color:#8892a6;font-variant-numeric:tabular-nums;margin-right:6px}
+  .bp-feed .now{color:#e8c15a}
+  .p{transform-box:fill-box}
+  .bob{animation:bob 2.6s ease-in-out infinite}
+  .bob2{animation:bob 3.1s ease-in-out .7s infinite}
+  @keyframes bob{50%{transform:translateY(-1.6px)}}
+  .typing .arm-r,.typing .arm-l{transform-box:fill-box;transform-origin:50% 0;animation:type .35s ease-in-out infinite alternate}
+  .typing .arm-l{animation-delay:.17s}
+  @keyframes type{to{transform:rotate(-14deg)}}
+  .walk{animation:walkbob .4s ease-in-out infinite}
+  @keyframes walkbob{50%{transform:translateY(-1.5px)}}
+  .jump{animation:jump 5s ease-out infinite}
+  @keyframes jump{0%,80%,100%{transform:translateY(0)}86%{transform:translateY(-9px)}92%{transform:translateY(0)}95%{transform:translateY(-4px)}}
+  .stretch .arm-r,.stretch .arm-l{transform-box:fill-box;transform-origin:50% 0;animation:stretch 7s ease-in-out infinite}
+  @keyframes stretch{0%,70%,100%{transform:rotate(0)}78%,90%{transform:rotate(160deg)}}
+  .zz{animation:zz 3s linear infinite;opacity:0}
+  @keyframes zz{0%{opacity:0;transform:translate(0,0)}20%{opacity:1}100%{opacity:0;transform:translate(6px,-14px)}}
+  .bubble{animation:bubble 6s ease-in-out infinite;opacity:0}
+  @keyframes bubble{0%,10%{opacity:0}18%,60%{opacity:1}70%,100%{opacity:0}}
+</style>
+
+<h2>Low-poly office with people in it (v2)</h2>
+<p class="subtitle">These are faceted, low-detail human figures, coloured by project. The chief of staff wears gold. Coordinators are full size and subagents are smaller. Every movement is played in your browser from the event list on the right; nothing is animated live from the agents themselves. The real version would be 3D (three.js) with walking paths. This is a flat SVG sketch for checking the feel.</p>
+
+<div class="bp-wrap">
+<svg class="bp-scene" viewBox="0 0 600 340" width="100%">
+  <defs>
+    <!-- one low-poly person, feet at 0,0; body colour = currentColor -->
+    <g id="person">
+      <polygon points="-5,0 -1,0 -1,-14 -5,-14" fill="#2a3140"/>
+      <polygon points="1,0 5,0 5,-14 1,-14" fill="#222836"/>
+      <polygon points="-7,-14 7,-14 8,-28 -8,-28" fill="currentColor"/>
+      <polygon points="0,-14 7,-14 8,-28 0,-28" fill="#000" opacity=".22"/>
+      <polygon class="arm-l" points="-8,-28 -11,-27 -10,-16 -7,-17" fill="currentColor"/>
+      <polygon class="arm-r" points="8,-28 11,-27 10,-16 7,-17" fill="currentColor" style="filter:brightness(.8)"/>
+      <polygon points="0,-40 4.3,-37.5 4.3,-32 0,-29.5 -4.3,-32 -4.3,-37.5" fill="#e9c9a8"/>
+      <polygon points="0,-40 4.3,-37.5 4.3,-32 0,-29.5" fill="#000" opacity=".15"/>
+      <polygon points="-4.3,-37.5 0,-40 4.3,-37.5 3,-39.5 -3,-39.5" fill="#3a2e28"/>
+    </g>
+    <g id="desk">
+      <polygon points="0,0 26,13 14,19 -12,6" fill="#3b4558"/>
+      <polygon points="-12,6 14,19 14,24 -12,11" fill="#2a3242"/>
+      <polygon points="14,19 26,13 26,18 14,24" fill="#222936"/>
+      <polygon points="2,3 9,6.5 9,-3 2,-6.5" fill="#1a1f2b" stroke="#5a6a88" stroke-width=".6"/>
+    </g>
+  </defs>
+
+  <!-- floor -->
+  <polygon points="300,40 580,180 300,320 20,180" fill="#1d2433" stroke="#2c3650"/>
+  <polygon points="20,180 300,320 300,334 20,194" fill="#141a26"/>
+  <polygon points="580,180 300,320 300,334 580,194" fill="#10151f"/>
+  <!-- back walls -->
+  <polygon points="20,180 300,40 300,0 20,140" fill="#161c29"/>
+  <polygon points="300,40 580,180 580,140 300,0" fill="#131824"/>
+  <!-- whiteboard on wall -->
+  <polygon points="350,50 440,95 440,70 350,25" fill="#2a3142"/>
+  <polygon points="358,40 372,47 372,41 358,34" fill="#5aa9e8"/><polygon points="378,50 392,57 392,51 378,44" fill="#a98ae8"/><polygon points="398,60 412,67 412,61 398,54" fill="#5ae8a4"/>
+
+  <!-- CoS office rug -->
+  <polygon points="300,70 370,105 300,140 230,105" fill="#2a2718" stroke="#e8c15a" stroke-opacity=".45"/>
+  <use href="#desk" x="292" y="92"/>
+  <g transform="translate(286,112)" style="color:#e8c15a"><g class="p bob"><use href="#person"/></g></g>
+  <text x="300" y="152" fill="#e8c15a" font-size="10" text-anchor="middle">Chief of Staff</text>
+
+  <!-- overpour pod: coordinator typing + 2 subagents -->
+  <polygon points="140,150 210,185 160,210 90,175" fill="#22324a"/>
+  <use href="#desk" x="132" y="168"/>
+  <g transform="translate(126,188)" style="color:#5aa9e8"><g class="p typing"><use href="#person"/></g></g>
+  <g transform="translate(108,198) scale(.72)" style="color:#5aa9e8"><g class="p bob2 typing"><use href="#person"/></g></g>
+  <g transform="translate(176,200) scale(.72)" style="color:#5aa9e8"><g class="p bob"><use href="#person"/></g></g>
+  <g class="bubble"><rect x="120" y="134" width="44" height="14" rx="4" fill="#cfd8e6"/><text x="142" y="144" font-size="8" text-anchor="middle" fill="#0f1420">on it!</text></g>
+  <text x="150" y="228" fill="#5aa9e8" font-size="10" text-anchor="middle">overpour</text>
+
+  <!-- kwant pod: subagent celebrating a deploy -->
+  <polygon points="300,200 370,235 320,260 250,225" fill="#2a2340"/>
+  <use href="#desk" x="292" y="218"/>
+  <g transform="translate(286,238)" style="color:#a98ae8"><g class="p stretch bob2"><use href="#person"/></g></g>
+  <g transform="translate(336,246) scale(.72)" style="color:#a98ae8"><g class="p jump"><use href="#person"/></g></g>
+  <text x="300" y="282" fill="#a98ae8" font-size="10" text-anchor="middle">kwant</text>
+
+  <!-- vball pod: idle / asleep -->
+  <polygon points="460,150 530,185 480,210 410,175" fill="#1f3a30"/>
+  <use href="#desk" x="452" y="168"/>
+  <g transform="translate(446,190) rotate(-8)" style="color:#5ae8a4;opacity:.75"><use href="#person"/></g>
+  <text class="zz" x="452" y="146" fill="#8892a6" font-size="10">z</text>
+  <text class="zz" x="458" y="150" fill="#8892a6" font-size="8" style="animation-delay:1.4s">z</text>
+  <text x="470" y="228" fill="#5ae8a4" font-size="10" text-anchor="middle">vball-tracker · idle</text>
+
+  <!-- messenger: CoS walks a ticket to overpour and back -->
+  <g style="color:#e8c15a">
+    <g>
+      <animateMotion dur="8s" repeatCount="indefinite" keyPoints="0;1;1;0;0" keyTimes="0;.4;.5;.9;1" calcMode="linear" path="M268,128 L178,172"/>
+      <g class="p walk" transform="scale(.9)"><use href="#person"/><rect x="8" y="-22" width="7" height="5" fill="#cfd8e6"/></g>
+    </g>
+  </g>
+</svg>
+
+<div class="bp-feed">
+  <div class="label">What's animating, and why</div>
+  <ul>
+    <li><span class="t now">now</span>Chief of staff walks ticket OVP-41 to overpour <span class="t">(walking)</span></li>
+    <li><span class="t now">now</span>overpour coordinator and 1 subagent working <span class="t">(typing)</span></li>
+    <li><span class="t">02:14</span>kwant KW-12 deployed, health OK <span class="t">(jump)</span></li>
+    <li><span class="t">02:10</span>kwant coordinator finished, waiting <span class="t">(stretch)</span></li>
+    <li><span class="t">01:30</span>vball-tracker queue empty <span class="t">(asleep)</span></li>
+  </ul>
+  <p class="subtitle">Other events I'd map to motions: a stuck ticket (head scratch, red "?"), a rollback (facepalm), a question for you (walks to a phone), and a usage-limit pause (whole office dims, everyone at the coffee machine).</p>
+</div>
+</div>
