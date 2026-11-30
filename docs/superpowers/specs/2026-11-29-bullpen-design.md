@@ -203,6 +203,29 @@ The approved look is `docs/superpowers/specs/assets/office-v2-mockup.html` (an S
 | usage_pause | office dims; everyone at the coffee machine |
 | idle filler | bob, look around, wander |
 
+### 5.10 Claude auth and cost (decided 2026-11-29)
+- **Kevin decided: everything runs on his Claude subscription.** Leon uses the Agent SDK, which runs the real Claude Code binary, and coordinators use `claude -p`. Both are signed in with Kevin's plan via `claude setup-token`.
+  - Per Anthropic's Help Center (Oct 30, 2026), Agent SDK and `claude -p` usage under plan sign-in "draw from your subscription limits".
+  - This is the same mechanism as Hermes's official `claude-subscription-directsdk` plugin: it calls the real Claude Code and never spoofs Claude Code's identity against the raw API. That spoofing is what got OpenClaw-style OAuth reuse blocked in 2026. **Bullpen never calls the Messages API with subscription OAuth tokens.**
+- **Overflow pool.** The Max plan's $100/month API credit lives in a linked Console org and is used via an API key from that org. Bullpen can switch a run to that key when the subscription window is exhausted and a directive is marked urgent. Auto-reload stays off, so requests simply stop when the credits are gone and no surprise bill is possible.
+- **No OpenRouter by default.** It charges the same Claude token prices plus a 5.5% fee on credit purchases, so it only saves money by swapping in non-Claude models, which Claude Code isn't tuned for. It stays an emergency option.
+- **Cost projection**, if the same load were paid at API rates (Opus 5.5: $4 in / $20 out, $0.20 cache read). These are rough estimates by Claude, not measurements:
+
+| Load | Assumption | Opus 5.5 / month | Sonnet 5.5 / month |
+|---|---|---|---|
+| Leon chat | ~20 exchanges/day at ~$0.10 | ~$60 | ~$30 |
+| Leon heartbeat | checklist runs in code; model only wakes when something changed (~10/day at ~$0.05) | ~$15 | ~$8 |
+| Briefs and digests | 1/day plus 1/week | ~$5 | ~$3 |
+| Coordinators | ~6 tickets/night × 30 nights at ~$3/ticket (range $1–10) | ~$540 (range $180–1,800) | ~$270 |
+| **Total** | | **~$620/mo** | **~$310/mo** |
+
+  So the $100 credit can carry Leon alone, but not the factory. The subscription caps the factory by usage windows, not dollars, which is the point of the design. Leon's heartbeat checks run in plain code first and only wake the model when something changed (Builder's call).
+
+### 5.11 Day-one projects (Claude's pick, delegated by Kevin)
+- **overpour** and **vivisualizer**: both already deploy through Keg (`keg.json`) on Jonas, and both are low-risk personal services.
+- **Workbench is excluded**, so the factory never deploys its own queue.
+- More projects get added once morning briefs look healthy for a week or two.
+
 ## 6. Security
 - The Docker socket is never mounted into Bullpen or the coordinators. Deploys go through Keg's narrow API with a service-scoped credential.
 - Secrets come from OpenBao at runtime under narrow per-component policies. Agents never see or log raw secret values, and the event log redacts them.
@@ -210,7 +233,7 @@ The approved look is `docs/superpowers/specs/assets/office-v2-mockup.html` (an S
 - The web UI is private (LAN or Tailscale route via Caddy), behind auth consistent with the other keglab services.
 
 ## 7. Open questions for the builder to verify
-1. **Auth and billing.** The Agent SDK docs say third-party products may not offer claude.ai login or rate limits without approval, and should use API keys. Bullpen is Kevin's personal tool, but the CoS (Agent SDK) and coordinators (`claude -p`) running on his subscription needs to be confirmed against current terms before the plan commits. The alternative is to run the CoS on an API key (small, chat-sized usage) and coordinators via Claude Code under Kevin's login. The answer changes the pacing model.
+1. ~~Auth and billing~~: decided, see §5.10.
 2. Whether remaining usage in the 5-hour window can be read in advance (§5.5).
 3. Exactly how the Workbench and Keg APIs are used. Read the Keg–Workbench contract at `~/code/jonas-config/docs/KEG-WORKBENCH-CONTRACT.md`.
 
