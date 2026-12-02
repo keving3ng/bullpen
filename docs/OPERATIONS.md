@@ -227,9 +227,9 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
   `usage_paused`:
   - the pacer's verdict is `usage_paused` (any other refusal, such as `daytime_reserve`, stands);
   - the ticket's directive is urgent and active (checked again just before the run starts);
-  - Kevin's own turn asked for the dispatch, or the ticket was already linked to that directive
-    before this dispatch. Leon's autonomous turns cannot newly attach work to an urgent directive
-    and spend the key on it;
+  - the dispatch comes from Kevin's own Telegram turn (`autonomous: false`). Autonomous
+    dispatches (heartbeat, jobs, any system turn) never overflow, whatever tickets Leon linked to
+    the directive. Directive #0 is never treated as urgent;
   - the key exists in the vault (a vault error other than "not found" is logged as an `error`
     event with `stage: 'overflow_key'`);
   - the monthly cap is not reached.

@@ -1304,23 +1304,22 @@ test('autonomous dispatch of a newly linked ticket under an urgent directive is 
   assert.equal(overflowPayloads(h).length, 0);
 });
 
-test('autonomous dispatch of a ticket already linked to the urgent directive overflows', async () => {
+test('autonomous dispatch never overflows, even for a ticket already linked to the urgent directive', async () => {
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
   const directiveId = urgentDirective(h);
   linkTicket(h.db, TICKET_ID, directiveId);
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId, priority: 2, autonomous: true });
-  assert.equal(guard.ok, true);
-  await h.sup.whenIdle(guard.runId ?? '');
-  assert.equal(h.spawns[0]?.env['ANTHROPIC_API_KEY'], OVERFLOW_KEY);
+  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 0);
+  assert.equal(overflowPayloads(h).length, 0);
 });
 
-test('a ticket linked to another directive does not overflow autonomously', async () => {
+test('directive #0 never overflows, even if its row were marked urgent', async () => {
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const directiveId = urgentDirective(h);
-  linkTicket(h.db, TICKET_ID, createDirective(h.db, new Redactor(), 'direct', 'Other work').id);
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId, priority: 2, autonomous: true });
+  h.db.prepare('UPDATE directives SET urgent = 1 WHERE id = 0').run();
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: false });
   assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
   assert.equal(h.spawns.length, 0);
 });

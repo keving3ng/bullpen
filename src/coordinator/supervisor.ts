@@ -6,7 +6,7 @@ import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import { checkDispatch, getDirective, getTicketDirective } from '../directives.js';
+import { checkDispatch, getDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
@@ -119,6 +119,7 @@ const FINALIZE_FAILED_STATUS = 'finalize_failed';
 const NO_SUCH_PROCESS = 'No such process';
 /** cwd for coord commands: always traversable by coord. */
 const ROOT_DIR = '/';
+const DIRECTIVE_ZERO_ID = 0;
 
 interface ActiveRun {
   runId: string;
@@ -261,21 +262,20 @@ export class Supervisor {
 
   // ---- overflow (Task B5) ----------------------------------------------------------------------
 
+  /** #0 (the Ready-queue authority) is never urgent, whatever its row says. */
   private isUrgentAndActive(directiveId: number | undefined): boolean {
-    if (directiveId === undefined) return false;
+    if (directiveId === undefined || directiveId === DIRECTIVE_ZERO_ID) return false;
     const directive = getDirective(this.deps.db, directiveId);
     return directive !== undefined && directive.active && directive.urgent;
   }
 
   /**
-   * Kevin, not Leon, decides which work spends the key: the directive is urgent and active, and
-   * either Kevin's own turn asked for this dispatch or the ticket was already linked to that
-   * directive before it (checked before checkDispatch writes the link).
+   * Kevin, not Leon, decides which work spends the key: only a dispatch from Kevin's own Telegram
+   * turn (not autonomous) under an urgent, active directive. Autonomous dispatches never overflow,
+   * whatever links Leon created earlier.
    */
   private isOverflowEligible(input: DispatchRequest): boolean {
-    if (!this.isUrgentAndActive(input.directiveId)) return false;
-    if (!input.autonomous) return true;
-    return getTicketDirective(this.deps.db, input.ticket) === input.directiveId;
+    return !input.autonomous && this.isUrgentAndActive(input.directiveId);
   }
 
   /**
@@ -601,6 +601,8 @@ export class Supervisor {
       user: this.deps.config.coordUser,
     });
     run.child = child;
+    // A child with a pid was started: it may have spent, whatever happens after.
+    const started = child.pid !== undefined;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
@@ -608,7 +610,7 @@ export class Supervisor {
     run.child = undefined;
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
-    this.chargeAttempt(run, grantedUsd, exit.spawnError === undefined);
+    this.chargeAttempt(run, grantedUsd, started);
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
