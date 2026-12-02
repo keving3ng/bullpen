@@ -20,6 +20,9 @@ const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /ap
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const URGENT_COMMAND_WORD = 'urgent';
 const KEVIN_ACTOR = 'kevin';
+/** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
+const DIRECTIVE_ZERO_ID = 0;
+const DIRECTIVE_ZERO_URGENT_REPLY = 'Directive #0 cannot be urgent: it covers the whole Ready queue. Mark the specific directive instead.';
 
 type Command = 'approve' | 'revoke' | 'urgent' | 'urgent_off';
 
@@ -68,8 +71,9 @@ function revoke(db: DatabaseSync, redactor: Redactor, id: number): string {
   return `Directive #${id} is revoked. Reply /approve ${id} to restore it.`;
 }
 
-/** Only an active directive can be marked urgent. */
+/** Only an active directive other than #0 can be marked urgent. */
 function markUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
+  if (id === DIRECTIVE_ZERO_ID) return DIRECTIVE_ZERO_URGENT_REPLY;
   const directive = getDirective(db, id);
   if (directive === undefined) return `No directive #${id}.`;
   if (!directive.active) return `Directive #${id} is not active, so it cannot be urgent. Reply /approve ${id} first.`;
@@ -80,6 +84,7 @@ function markUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
 
 /** Clearing works on an inactive directive too (/revoke leaves the flag; a later /approve would restore it). */
 function clearUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
+  if (id === DIRECTIVE_ZERO_ID) return DIRECTIVE_ZERO_URGENT_REPLY;
   const directive = getDirective(db, id);
   if (directive === undefined) return `No directive #${id}.`;
   setDirectiveUrgent(db, id, false);

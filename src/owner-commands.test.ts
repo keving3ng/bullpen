@@ -170,3 +170,12 @@ test('/urgent near-miss gets syntax reply', () => {
   assert.equal(getDirective(db, directive.id)?.urgent, false);
   assert.equal(handleOwnerCommand(db, redactor, 'make #1 /urgent 1'), undefined);
 });
+
+test('/urgent 0 and /urgent 0 off are refused: #0 can never be urgent', () => {
+  const { db, redactor } = setup();
+  const reply = 'Directive #0 cannot be urgent: it covers the whole Ready queue. Mark the specific directive instead.';
+  assert.equal(handleOwnerCommand(db, redactor, '/urgent 0'), reply);
+  assert.equal(handleOwnerCommand(db, redactor, '/urgent 0 off'), reply);
+  assert.equal(getDirective(db, 0)?.urgent, false);
+  assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 0);
+});

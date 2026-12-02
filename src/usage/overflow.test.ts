@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { overflowCapLoggedThisMonth, overflowSpentThisMonth, remainingRunBudgetUsd } from './overflow.js';
@@ -39,4 +42,21 @@ test('remaining run budget is what is left of $10, rounded down to cents', () =>
   assert.equal(remainingRunBudgetUsd(0), 10);
   assert.equal(remainingRunBudgetUsd(3.2), 6.8);
   assert.equal(remainingRunBudgetUsd(10.5), -0.5);
+});
+
+test('a reservation without a final cost counts $10 after reopening the DB; a final cost replaces it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-overflow-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const before = openDatabase(path);
+    insertEvent(before, TORONTO_DECEMBER, 'overflow_run', { runId: 'crashed', costUsd: 10, reserved: true });
+    insertEvent(before, TORONTO_DECEMBER, 'overflow_run', { runId: 'finished', costUsd: 10, reserved: true });
+    insertEvent(before, TORONTO_DECEMBER, 'overflow_run', { runId: 'finished', costUsd: 3 });
+    before.close();
+    const after = openDatabase(path);
+    assert.equal(overflowSpentThisMonth(after, NOW, TORONTO), 13);
+    after.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

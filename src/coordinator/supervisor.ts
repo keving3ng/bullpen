@@ -6,7 +6,7 @@ import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import { checkDispatch, getDirective } from '../directives.js';
+import { checkDispatch, getDirective, getTicketDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
@@ -16,7 +16,7 @@ import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import {
   isUnderOverflowCap, OVERFLOW_CAP_STAGE, OVERFLOW_MONTHLY_CAP_USD, OVERFLOW_RUN_BUDGET_USD, overflowCapLoggedThisMonth,
-  overflowCommittedUsd, overflowSpentThisMonth, remainingRunBudgetUsd,
+  overflowSpentThisMonth, remainingRunBudgetUsd,
 } from '../usage/overflow.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
@@ -146,8 +146,14 @@ interface ActiveRun {
   lastFiveHour: number | undefined;
   /** Set only for an overflow run (urgent directive, usage paused): the API key it runs on instead of the OAuth token. */
   overflowKey: string | undefined;
-  /** What claude reported spending (`total_cost_usd`), summed over the run's attempts. */
+  /**
+   * Overflow runs only: spend charged so far over the run's attempts. An attempt is charged its
+   * result line's `total_cost_usd`, or its whole granted budget when it reported none.
+   */
   costUsd: number;
+  /** The current attempt's first result line was seen; later result lines in the attempt are ignored for cost. */
+  attemptResultSeen: boolean;
+  attemptCostUsd: number | undefined;
 }
 
 type PacerRefusal = Extract<PacerDecision, { allow: false }>;
@@ -262,11 +268,22 @@ export class Supervisor {
   }
 
   /**
+   * Kevin, not Leon, decides which work spends the key: the directive is urgent and active, and
+   * either Kevin's own turn asked for this dispatch or the ticket was already linked to that
+   * directive before it (checked before checkDispatch writes the link).
+   */
+  private isOverflowEligible(input: DispatchRequest): boolean {
+    if (!this.isUrgentAndActive(input.directiveId)) return false;
+    if (!input.autonomous) return true;
+    return getTicketDirective(this.deps.db, input.ticket) === input.directiveId;
+  }
+
+  /**
    * The overflow API key, read only for an urgent active directive. A missing key means overflow is
    * off; any other vault failure is logged. Either way the dispatch is refused, never crashed.
    */
   private async fetchOverflowKey(input: DispatchRequest): Promise<string | undefined> {
-    if (!this.isUrgentAndActive(input.directiveId)) return undefined;
+    if (!this.isOverflowEligible(input)) return undefined;
     try {
       return await this.secret('anthropic-overflow-key');
     } catch (error) {
@@ -277,15 +294,16 @@ export class Supervisor {
     }
   }
 
-  /** Synchronous: the directive is still urgent and active, and this month's spend plus runs in flight is under the cap. */
+  /**
+   * Synchronous: the dispatch is still eligible, and this month's overflow spend is under the cap.
+   * Runs in flight count through the reservation each one logged at its start.
+   */
   private mayOverflow(input: DispatchRequest): boolean {
-    if (!this.isUrgentAndActive(input.directiveId)) return false;
+    if (!this.isOverflowEligible(input)) return false;
     const now = this.deps.now();
     const spentUsd = overflowSpentThisMonth(this.deps.db, now, this.deps.config.tz);
-    const inFlight = [...this.active.values()].filter((run) => run.overflowKey !== undefined).length;
-    const committedUsd = overflowCommittedUsd(spentUsd, inFlight);
-    if (isUnderOverflowCap(committedUsd)) return true;
-    this.logOverflowCapOnce(input, now, { spentUsd, inFlight, committedUsd, capUsd: OVERFLOW_MONTHLY_CAP_USD });
+    if (isUnderOverflowCap(spentUsd)) return true;
+    this.logOverflowCapOnce(input, now, { spentUsd, capUsd: OVERFLOW_MONTHLY_CAP_USD });
     return false;
   }
 
@@ -376,11 +394,15 @@ export class Supervisor {
       lastFiveHour: undefined,
       overflowKey,
       costUsd: 0,
+      attemptResultSeen: false,
+      attemptCostUsd: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
     this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, overflow: overflowKey !== undefined });
     this.runEvent(run, 'run_start', { runId });
+    // Durable before any spend: if Bullpen dies mid-run, the monthly sum still counts the full run budget.
+    if (overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId, costUsd: OVERFLOW_RUN_BUDGET_USD, reserved: true });
     run.finished = this.execute(run);
     return run;
   }
@@ -396,7 +418,7 @@ export class Supervisor {
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
-      // Logged once whatever the exit (shutdown included): the monthly cap sums these.
+      // The final cost replaces the start reservation in the monthly sum; logged whatever the exit (shutdown included).
       if (run.overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, costUsd: run.costUsd });
       this.active.delete(run.runId);
       this.notifyRunEnd(run);
@@ -522,10 +544,15 @@ export class Supervisor {
     return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
   }
 
-  /** An overflow run's attempts share one budget: a retry gets only what the earlier attempts left. */
-  private claudeArgsFor(run: ActiveRun, prompt: string): string[] {
-    if (run.overflowKey === undefined) return buildClaudeArgs(prompt);
-    return buildClaudeArgs(prompt, { maxBudgetUsd: remainingRunBudgetUsd(run.costUsd) });
+  /** An overflow run's attempts share one budget: a retry is granted only what the earlier attempts left. */
+  private attemptBudgetUsd(run: ActiveRun): number | undefined {
+    return run.overflowKey === undefined ? undefined : remainingRunBudgetUsd(run.costUsd);
+  }
+
+  /** Fail closed: an attempt that reported no valid cost is charged everything it was allowed to spend. */
+  private chargeAttempt(run: ActiveRun, grantedUsd: number | undefined, started: boolean): void {
+    if (grantedUsd === undefined || !started) return;
+    run.costUsd += run.attemptCostUsd ?? grantedUsd;
   }
 
   private isOverflowBudgetSpent(run: ActiveRun): boolean {
@@ -563,7 +590,12 @@ export class Supervisor {
 
   private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
-    const child = this.deps.spawnClaude(this.claudeArgsFor(run, this.promptFor(run, ticket)), {
+    const grantedUsd = this.attemptBudgetUsd(run);
+    run.attemptResultSeen = false;
+    run.attemptCostUsd = undefined;
+    const prompt = this.promptFor(run, ticket);
+    const args = grantedUsd === undefined ? buildClaudeArgs(prompt) : buildClaudeArgs(prompt, { maxBudgetUsd: grantedUsd });
+    const child = this.deps.spawnClaude(args, {
       cwd: run.paths.worktreeDir,
       env,
       user: this.deps.config.coordUser,
@@ -576,6 +608,7 @@ export class Supervisor {
     run.child = undefined;
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
+    this.chargeAttempt(run, grantedUsd, exit.spawnError === undefined);
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
@@ -598,7 +631,10 @@ export class Supervisor {
     const safeLine = this.deps.redactor.redact(line);
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
-    if (parsed.result?.costUsd !== undefined) run.costUsd += parsed.result.costUsd;
+    if (parsed.result !== undefined && !run.attemptResultSeen) {
+      run.attemptResultSeen = true;
+      run.attemptCostUsd = parsed.result.costUsd;
+    }
     for (const event of [...parsed.events, ...inferred]) {
       if (event.kind === 'usage') this.observeUsage(run, event.payload);
       this.event(event.kind, {

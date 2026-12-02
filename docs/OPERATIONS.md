@@ -216,7 +216,8 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
 
 - **Marking:** Kevin's exact `/urgent <id>` marks an active directive urgent and replies
   `Directive #<id> is urgent: it may use the overflow API key when the subscription window is exhausted.`
-  `/urgent <id> off` clears it, and also works on an inactive directive. `/revoke` leaves the
+  `/urgent 0` and `/urgent 0 off` are refused: #0 covers the whole Ready queue and can never be
+  urgent. `/urgent <id> off` clears the flag, and also works on an inactive directive. `/revoke` leaves the
   flag set, so a later `/approve` restores urgent unless Kevin sends `/urgent <id> off` first. Both append an `answer` event (`command`
   `urgent` / `urgent_off`). A message that starts with `/urgent` but is not an exact match (for
   example `/urgent3`) gets `Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.`
@@ -226,6 +227,9 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
   `usage_paused`:
   - the pacer's verdict is `usage_paused` (any other refusal, such as `daytime_reserve`, stands);
   - the ticket's directive is urgent and active (checked again just before the run starts);
+  - Kevin's own turn asked for the dispatch, or the ticket was already linked to that directive
+    before this dispatch. Leon's autonomous turns cannot newly attach work to an urgent directive
+    and spend the key on it;
   - the key exists in the vault (a vault error other than "not found" is logged as an `error`
     event with `stage: 'overflow_key'`);
   - the monthly cap is not reached.
@@ -233,11 +237,13 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
   `CLAUDE_CODE_OAUTH_TOKEN`; every other run holds only `CLAUDE_CODE_OAUTH_TOKEN`. Never both.
 - **Per-run cap:** `claude -p --max-budget-usd 10`. A retry gets only what the first attempt left
   of the $10 (no retry when nothing is left).
-- **Monthly soft cap: $90** per local month (`BULLPEN_TZ`). Spend is the sum of `costUsd` in this
-  month's `overflow_run` events. Each overflow run logs one `overflow_run` event
-  `{ runId, costUsd }` when it ends (`costUsd` is the result line's `total_cost_usd`, summed over
-  attempts, 0 when missing). A run still in flight counts as $10. A dispatch is allowed only
-  while spend plus in-flight reservations is below $90. The first refusal by the cap in a local
+- **Monthly soft cap: $90** per local month (`BULLPEN_TZ`). Each overflow run logs an
+  `overflow_run` reservation `{ runId, costUsd: 10, reserved: true }` when it starts and its final
+  `{ runId, costUsd }` when it ends. Spend counts, per run, the final cost if logged, else the
+  reservation, so a run in flight or one lost to a crash or restart counts the full $10. An
+  attempt is charged its first result line's `total_cost_usd`. When that is missing, negative
+  or not finite, it is charged its whole granted `--max-budget-usd` (fail closed). A dispatch is
+  allowed only while spend is below $90. The first refusal by the cap in a local
   month logs one `error` event with `stage: 'overflow_cap'`. The cap is soft: a run can overshoot
   its `--max-budget-usd` slightly.
 - The `dispatch` event's `payload.overflow` is `true` for an overflow run.

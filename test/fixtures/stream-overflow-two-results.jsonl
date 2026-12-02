@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-two-results"}
+{"type":"result","subtype":"success","is_error":false,"result":"All done.","total_cost_usd":1,"session_id":"sess-fixture-two-results"}
+{"type":"result","subtype":"success","is_error":false,"result":"All done again.","total_cost_usd":5,"session_id":"sess-fixture-two-results"}

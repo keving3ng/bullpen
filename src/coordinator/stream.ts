@@ -19,7 +19,7 @@ export interface RateLimitSignal {
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
-  /** `costUsd` is the line's `total_cost_usd` (what this claude process spent), when present. */
+  /** `costUsd` is the line's `total_cost_usd` (what this claude process spent) when it is a finite amount >= 0. */
   result?: { isError: boolean; message: string; costUsd: number | undefined };
   /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
   rateLimitError?: boolean;
@@ -53,6 +53,12 @@ function asString(value: unknown): string | undefined {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** A dollar amount: finite and not negative, else undefined (treated as unknown, never as free). */
+function asCost(value: unknown): number | undefined {
+  const cost = asNumber(value);
+  return cost !== undefined && cost >= 0 ? cost : undefined;
 }
 
 function contentBlocks(line: JsonObject): JsonObject[] {
@@ -142,7 +148,7 @@ function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
 function parseResult(line: JsonObject, parsed: ParsedLine): void {
   const isError = line['is_error'] === true;
   const text = asString(line['result']) ?? asString(line['subtype']) ?? 'unknown error';
-  parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS), costUsd: asNumber(line['total_cost_usd']) };
+  parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS), costUsd: asCost(line['total_cost_usd']) };
   if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
 }
 

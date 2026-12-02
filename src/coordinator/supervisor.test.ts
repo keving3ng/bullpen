@@ -10,7 +10,7 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { createDirective, seedDirectiveZero } from '../directives.js';
+import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -1163,11 +1163,16 @@ function urgentDirective(h: Harness): number {
   return directive.id;
 }
 
-/** An overflow_run event at an explicit time (appendEvent always stamps the real clock). */
+let earlierRuns = 0;
+
+/** A finished run's overflow_run event at an explicit time (appendEvent always stamps the real clock). */
 function insertOverflowCost(db: DatabaseSync, at: Date, costUsd: number): void {
+  earlierRuns += 1;
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)")
-    .run(at.toISOString(), JSON.stringify({ runId: 'earlier-run', costUsd }));
+    .run(at.toISOString(), JSON.stringify({ runId: `earlier-run-${earlierRuns}`, costUsd }));
 }
+
+const overflowPayloads = (h: Harness): Record<string, unknown>[] => h.events().filter((e) => e.kind === 'overflow_run').map((e) => e.payload);
 
 function budgetArg(spawn: SpawnRecord | undefined): string | undefined {
   if (spawn === undefined) return undefined;
@@ -1199,7 +1204,7 @@ test('overflow requires /urgent and pause', async () => {
   assert.equal(budgetArg(h.spawns[0]), '10');
   assert.equal(h.runRow(runId)?.['status'], 'done');
   assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['overflow'], true);
-  assert.deepEqual(h.events().filter((e) => e.kind === 'overflow_run').map((e) => e.payload), [{ runId, costUsd: 2.5 }]);
+  assert.deepEqual(overflowPayloads(h), [{ runId, costUsd: 10, reserved: true }, { runId, costUsd: 2.5 }]);
   const raw = JSON.stringify(h.events());
   assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
   assert.ok(!raw.includes(OVERFLOW_KEY), 'overflow key leaked');
@@ -1285,5 +1290,70 @@ test('an overflow retry gets only what is left of the $10 run budget', async () 
   const runId = guard.runId ?? '';
   await h.sup.whenIdle(runId);
   assert.deepEqual(h.spawns.map(budgetArg), ['10', '6']);
-  assert.deepEqual(h.events().filter((e) => e.kind === 'overflow_run').map((e) => e.payload), [{ runId, costUsd: 8 }]);
+  assert.deepEqual(overflowPayloads(h), [{ runId, costUsd: 10, reserved: true }, { runId, costUsd: 8 }]);
+});
+
+// ---- overflow fix round 1 ------------------------------------------------------------------------
+
+test('autonomous dispatch of a newly linked ticket under an urgent directive is refused', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 0, autonomous: true });
+  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 0);
+  assert.equal(overflowPayloads(h).length, 0);
+});
+
+test('autonomous dispatch of a ticket already linked to the urgent directive overflows', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const directiveId = urgentDirective(h);
+  linkTicket(h.db, TICKET_ID, directiveId);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId, priority: 2, autonomous: true });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.spawns[0]?.env['ANTHROPIC_API_KEY'], OVERFLOW_KEY);
+});
+
+test('a ticket linked to another directive does not overflow autonomously', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const directiveId = urgentDirective(h);
+  linkTicket(h.db, TICKET_ID, createDirective(h.db, new Redactor(), 'direct', 'Other work').id);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId, priority: 2, autonomous: true });
+  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 0);
+});
+
+test("Kevin's own turn overflows a newly linked ticket under an urgent directive", async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 2, autonomous: false });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.spawns[0]?.env['ANTHROPIC_API_KEY'], OVERFLOW_KEY);
+});
+
+test('an overflow attempt with no reported cost is charged its whole granted budget (no retry)', async () => {
+  const paused = recordingPacer(PAUSED);
+  const ok = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const okGuard = await ok.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(ok), priority: 0, autonomous: false });
+  await ok.sup.whenIdle(okGuard.runId ?? '');
+  assert.deepEqual(overflowPayloads(ok).at(-1), { runId: okGuard.runId, costUsd: 10 });
+
+  const failing = makeHarness({ fixture: 'stream-error.jsonl', exit: 1, pacer: () => paused.pacer });
+  const guard = await failing.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(failing), priority: 0, autonomous: false });
+  const runId = guard.runId ?? '';
+  await failing.sup.whenIdle(runId);
+  assert.equal(failing.spawns.length, 1, 'nothing left of the budget: no second attempt');
+  assert.deepEqual(overflowPayloads(failing).at(-1), { runId, costUsd: 10 });
+  assert.equal(failing.runRow(runId)?.['status'], 'blocked');
+});
+
+test('only the first result line of an attempt is charged', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-two-results.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 0, autonomous: false });
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.deepEqual(overflowPayloads(h).at(-1), { runId: guard.runId, costUsd: 1 });
 });

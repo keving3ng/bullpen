@@ -108,3 +108,15 @@ test('a result line carries its total_cost_usd as costUsd (undefined when absent
   const bogus = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: '9' }));
   assert.equal(bogus.result?.costUsd, undefined);
 });
+
+test('a negative or non-finite total_cost_usd is treated as missing', () => {
+  for (const cost of [-1, -0.01]) {
+    const parsed = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: cost }));
+    assert.equal(parsed.result?.costUsd, undefined, String(cost));
+  }
+  // JSON has no Infinity/NaN literal: an overflowing number parses to Infinity.
+  const huge = parseStreamLine('{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":1e999}');
+  assert.equal(huge.result?.costUsd, undefined);
+  const zero = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0 }));
+  assert.equal(zero.result?.costUsd, 0);
+});
