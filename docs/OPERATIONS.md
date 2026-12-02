@@ -14,7 +14,8 @@
 | `BULLPEN_GIT_NAME` | yes | Name coordinator commits are authored and committed under (commits are made on Kevin's behalf) |
 | `BULLPEN_GIT_EMAIL` | yes | Email coordinator commits are authored and committed under |
 | `BULLPEN_DATA_DIR` | no | Data directory, default `/data` |
-| `BULLPEN_COORD_UID` / `BULLPEN_COORD_GID` | no (image sets both to `1001`) | Unprivileged uid/gid coordinators and supervisor git run as. Both or neither; integers > 0. Unset = no isolation (local dev), logged once at startup as `isolation_disabled` |
+| `BULLPEN_COORD_UID` / `BULLPEN_COORD_GID` | no (image sets both to `1001`) | Unprivileged uid/gid coordinators and supervisor git run as. Both or neither; integers > 0. Unset = no isolation (local dev): warned on stderr and logged once as `isolation_disabled` |
+| `BULLPEN_ALLOW_UNISOLATED` | no | `1` lets Bullpen start as root without a coord user. Without it, root + no `BULLPEN_COORD_UID/GID` refuses to start (exit 1). Never set in production |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -43,8 +44,9 @@ unprivileged user `coord` (uid/gid 1001, created in the image). A prompt-injecte
 therefore cannot read Bullpen's environment (`/proc/1/environ`), the database, Leon's sessions or
 the AppRole secret-id, and cannot write directives.
 
-What a coordinator gets: its worktree, `HOME=/data/coord-home` with
-`CLAUDE_CONFIG_DIR=/data/coord-home/.claude`, its own run dir (result file and Keg token file),
+What a coordinator gets: its worktree, its own run dir `/data/run/<run-id>/` (result file, Keg
+token file, and a fresh `HOME=/data/run/<run-id>/home` with `CLAUDE_CONFIG_DIR` at `home/.claude`,
+so no Claude settings or hooks carry over between runs),
 and an env allowlist (Claude OAuth token, GitHub token via credential helper, git identity,
 `KEG_URL`/`KEG_TOKEN_FILE`/`KEG_AGENT`, `WORKBENCH_TASK_ID`, `BULLPEN_RESULT_FILE`, `PATH`).
 Nothing `BAO_*`, `TELEGRAM_*`, `WORKBENCH_URL` or a raw `KEG_TOKEN`.
@@ -52,10 +54,24 @@ Nothing `BAO_*`, `TELEGRAM_*`, `WORKBENCH_URL` or a raw `KEG_TOKEN`.
 The AppRole **secret-id file must be owned by root, mode 0400** on the host mount
 (`BAO_SECRET_ID_FILE`). Bullpen does not chmod it (it is usually a read-only bind mount).
 
-**Residual risk:** concurrent coordinators share uid 1001. One coordinator could read another
-running coordinator's worktree, run dir and Keg token (the run dir names are random UUIDs and
-`/data/run` is not listable, but that is obscurity, not isolation). Day one runs one project, so
-at most one coordinator runs at a time. Per-run uids would close this.
+Lifetime: nothing a coordinator starts outlives its run. Bullpen SIGKILLs every uid-1001 process
+(a shell `kill -KILL -1` run as coord) at boot / reconcile and at each run end when no other run
+is active. Root never deletes recursively inside coord-writable trees: the Keg token is removed
+with a plain unlink, and worktrees and run dirs are removed by `rm -rf` run as coord (root then
+`rmdir`s the empty run dir). Supervisor git runs with `-c core.hooksPath=/dev/null`, no HOME and
+no global/system git config. Bullpen itself runs with umask 077 and refuses to start as root
+without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-leon/tmp` (0700).
+
+**Residual risks (accepted):**
+- Concurrent coordinators share uid 1001. One coordinator could read another running
+  coordinator's worktree, run dir and Keg token (run dir names are random UUIDs and `/data/run`
+  is not listable, but that is obscurity, not isolation). Day one runs one project, so at most
+  one coordinator runs at a time. Per-run uids would close this.
+- The shared clones `repos/<project>/.git` persist across runs and are coord-writable. A
+  coordinator can leave repo-local config or refs that a later run (or supervisor git, which
+  ignores hooks but honours other repo config) sees. Re-cloning per run would close this.
+- Bullpen relies on the host's `fs.protected_hardlinks=1` and `fs.protected_symlinks=1`
+  (checked at deploy).
 
 ## Data layout (`/data`, persistent volume)
 
@@ -66,15 +82,16 @@ at most one coordinator runs at a time. Per-run uids would close this.
 | `claude-leon/` | root 0700 | Leon's `CLAUDE_CONFIG_DIR` (resumable sessions) |
 | `repos/` | coord 0700 | one clone per project plus worktrees `repos/<project>--<ticket-id>` |
 | `repos/jonas-config` | coord | required sibling clone, so a project's `../jonas-config/scripts/keg` resolves |
-| `coord-home/` | coord 0700 | coordinator HOME; Claude Code creates its config dir `.claude/` inside it (npm cache etc. too) |
+| `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
-| `run/<run-id>/` | coord 0700 | per-run result file; `keg-token` (coord 0600) is deleted at run end |
+| `run/<run-id>/` | coord 0700 | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
 
 Bullpen creates and fixes this layout at every start. Root only touches these top-level entries:
 it never creates, chmods or chowns anything inside a coord-owned tree, never chowns recursively,
 and never follows a symlink (lstat check, then fchmod/fchown through `O_NOFOLLOW` descriptors).
 A layout path that is a symlink or of the wrong type is left untouched and logged as an `error`
-event with `stage: data_layout`. Per-run dirs are created exclusively (`mkdir` without `-p`) and
+event with `stage: data_layout`; if it is `/data`, `/data/run` or a DB file, startup fails (exit 1).
+A leftover `coord-home/` from earlier builds is unused and can be deleted. Per-run dirs are created exclusively (`mkdir` without `-p`) and
 the Keg token with `O_EXCL`, so a pre-planted link makes the run's setup fail instead of
 redirecting the write.
 
@@ -108,7 +125,9 @@ Everything else is fixed at startup (DB files and `claude-leon` are reclaimed fo
 
 ## Deploy-time isolation checks
 
-Run inside the container after deploying the isolated image (`docker exec -u 1001 bullpen ...`
+On the host first: `sysctl fs.protected_hardlinks fs.protected_symlinks` must print `1` for both.
+
+Then run inside the container after deploying the isolated image (`docker exec -u 1001 bullpen ...`
 via Keg's exec/log tooling or the runbook route). Each of these must **fail** as coord:
 
 - `cat /proc/1/environ`, and `cat /proc/<node pid>/environ` (find it with `ps -o pid,uid,cmd -e`)
@@ -122,8 +141,9 @@ And these must **work** during a real run:
 - `id` from the coordinator shows uid/gid 1001 with no root supplementary groups
 - the coordinator commits and pushes to `main`, runs the test command, deploys through Keg, and writes its result file
 - `ls -l /data/run/<run-id>/` shows `keg-token` owned 1001 mode 0600 during the run, gone afterwards
-- `stat -c '%U %a' /data /data/bullpen.db /data/claude-leon /data/run /data/repos /data/coord-home` matches the table above
-- `/data/coord-home/.claude` exists after the first run, owned by coord (Claude Code created it)
+- `stat -c '%U %a' /data /data/bullpen.db /data/claude-leon /data/claude-leon/tmp /data/run /data/repos` matches the table above
+- during a run, `/data/run/<run-id>/home/.claude` exists, owned by coord (Claude Code created it)
+- after the run ends: `ps -o pid,uid,cmd -e | awk '$2 == 1001'` prints nothing (no uid-1001 process survives), and `/data/run/<run-id>` is gone
 - as coord, `ls -la /tmp`: no world-readable root-owned files from Leon's Claude Code process
 - the event log has no `error` event with `stage: data_layout`
 - the event log has no `isolation_disabled` event since the deploy
