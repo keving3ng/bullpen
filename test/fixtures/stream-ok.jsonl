@@ -1,0 +1,10 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-1"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796183400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.21,"resetsAt":1796183400,"status":"allowed"}}}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Starting the ticket."},{"type":"tool_use","id":"tu_1","name":"Read","input":{"file_path":"src/a.ts"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_2","name":"Task","input":{"description":"explore"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_2","content":"done"}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_3","name":"Bash","input":{"command":"npm run build"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_4","name":"Bash","input":{"command":"git commit -m \"feat: thing\""}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_5","name":"Bash","input":{"command":"git push origin HEAD:main"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_6","name":"Bash","input":{"command":"npm run homelab:deploy"}}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"All done.","session_id":"sess-fixture-1"}

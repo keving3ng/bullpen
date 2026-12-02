@@ -1,0 +1,194 @@
+import type { NewEvent } from '../store/events.js';
+
+export type RunOutcome =
+  | { kind: 'ok' }
+  | { kind: 'limit_hit'; resetsAt: number | undefined }
+  | { kind: 'error'; message: string };
+
+export type ParsedEvent = Pick<NewEvent, 'kind' | 'payload'>;
+export type RateLimitStatus = 'allowed' | 'allowed_warning' | 'rejected';
+
+export interface RateLimitSignal {
+  status: RateLimitStatus;
+  resetsAt?: number;
+  rateLimitType?: string;
+  utilization?: number;
+  raw: unknown;
+}
+
+export interface ParsedLine {
+  events: ParsedEvent[];
+  rateLimit?: RateLimitSignal;
+  result?: { isError: boolean; message: string };
+  /** tool_use ids of subagent (Task/Agent) starts on this line. */
+  subagentIds: string[];
+  /** tool_use ids that received a tool_result on this line. */
+  toolResultIds: string[];
+}
+
+export interface RunCommands {
+  testCommand: string[];
+  deployCommand: string[];
+}
+
+const MAX_COMMAND_CHARS = 200;
+const MAX_MESSAGE_CHARS = 500;
+const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
+const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
+
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function contentBlocks(line: JsonObject): JsonObject[] {
+  const message = line['message'];
+  if (!isObject(message)) return [];
+  const content = message['content'];
+  if (!Array.isArray(content)) return [];
+  return content.filter(isObject);
+}
+
+function bashEvents(command: string, commands: RunCommands | undefined): ParsedEvent[] {
+  const events: ParsedEvent[] = [];
+  const truncated = command.slice(0, MAX_COMMAND_CHARS);
+  if (command.includes('git commit')) events.push({ kind: 'commit', payload: { command: truncated } });
+  if (command.includes('git push')) events.push({ kind: 'push', payload: { command: truncated } });
+  if (commands !== undefined) {
+    if (command.includes(commands.testCommand.join(' '))) {
+      events.push({ kind: 'test', payload: { command: truncated } });
+    }
+    if (command.includes(commands.deployCommand.join(' '))) {
+      events.push({ kind: 'deploy', payload: { command: truncated } });
+    }
+  }
+  return events;
+}
+
+function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
+  const name = asString(block['name']) ?? 'unknown';
+  if (SUBAGENT_TOOL_NAMES.includes(name)) {
+    parsed.events.push({ kind: 'subagent_start', payload: { name } });
+    const id = asString(block['id']);
+    if (id !== undefined) parsed.subagentIds.push(id);
+    return;
+  }
+  const input = block['input'];
+  const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
+  if (command === undefined) {
+    parsed.events.push({ kind: 'tool_use', payload: { name } });
+    return;
+  }
+  parsed.events.push({ kind: 'tool_use', payload: { name, command: command.slice(0, MAX_COMMAND_CHARS) } });
+  parsed.events.push(...bashEvents(command, commands));
+}
+
+function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
+  for (const block of contentBlocks(line)) {
+    if (block['type'] === 'tool_use') toolUseEvents(block, commands, parsed);
+  }
+}
+
+function parseUser(line: JsonObject, parsed: ParsedLine): void {
+  for (const block of contentBlocks(line)) {
+    const id = asString(block['tool_use_id']);
+    if (block['type'] === 'tool_result' && id !== undefined) parsed.toolResultIds.push(id);
+  }
+}
+
+function findUtilization(info: JsonObject, rateLimitType: string | undefined): number | undefined {
+  const direct = asNumber(info['utilization']);
+  if (direct !== undefined) return direct;
+  const windows = info['unifiedWindows'];
+  if (!isObject(windows) || rateLimitType === undefined) return undefined;
+  const window = windows[rateLimitType];
+  return isObject(window) ? asNumber(window['utilization']) : undefined;
+}
+
+function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
+  const info = line['rate_limit_info'];
+  if (!isObject(info)) return;
+  const payload: JsonObject = { ...info };
+  if (line['unifiedWindows'] !== undefined) payload['unifiedWindows'] = line['unifiedWindows'];
+  parsed.events.push({ kind: 'usage', payload });
+
+  const status = asString(info['status']);
+  if (status === undefined || !RATE_LIMIT_STATUSES.includes(status)) return;
+  const signal: RateLimitSignal = { status: status as RateLimitStatus, raw: payload };
+  const resetsAt = asNumber(info['resetsAt']);
+  const rateLimitType = asString(info['rateLimitType']);
+  if (resetsAt !== undefined) signal.resetsAt = resetsAt;
+  if (rateLimitType !== undefined) signal.rateLimitType = rateLimitType;
+  const utilization = findUtilization(info, rateLimitType);
+  if (utilization !== undefined) signal.utilization = utilization;
+  parsed.rateLimit = signal;
+}
+
+function parseResult(line: JsonObject, parsed: ParsedLine): void {
+  const isError = line['is_error'] === true;
+  const text = asString(line['result']) ?? asString(line['subtype']) ?? 'unknown error';
+  parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS) };
+}
+
+export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [] };
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    parsed.events.push({ kind: 'error', payload: { message: 'unparseable stream line', length: line.length } });
+    return parsed;
+  }
+  if (!isObject(value)) {
+    parsed.events.push({ kind: 'error', payload: { message: 'stream line is not an object' } });
+    return parsed;
+  }
+  const type = value['type'];
+  if (type === 'assistant') parseAssistant(value, commands, parsed);
+  else if (type === 'user') parseUser(value, parsed);
+  else if (type === 'rate_limit_event') parseRateLimit(value, parsed);
+  else if (type === 'result') parseResult(value, parsed);
+  return parsed;
+}
+
+export class OutcomeTracker {
+  private limitHit = false;
+  private lastRejectedResetsAt: number | undefined;
+  private resultError: string | undefined;
+  private readonly openSubagents = new Set<string>();
+
+  /**
+   * Records state from one parsed line. Returns extra events the stateless
+   * parser cannot know about: a `subagent_stop` for each tool_result that
+   * answers a previously seen subagent tool_use.
+   */
+  observe(p: ParsedLine, _rawLine: string): ParsedEvent[] {
+    if (p.rateLimit?.status === 'rejected') {
+      this.limitHit = true;
+      this.lastRejectedResetsAt = p.rateLimit.resetsAt;
+    }
+    if (p.result?.isError === true) this.resultError = p.result.message;
+    for (const id of p.subagentIds) this.openSubagents.add(id);
+    const stops: ParsedEvent[] = [];
+    for (const id of p.toolResultIds) {
+      if (this.openSubagents.delete(id)) stops.push({ kind: 'subagent_stop', payload: {} });
+    }
+    return stops;
+  }
+
+  outcome(exitCode: number): RunOutcome {
+    if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastRejectedResetsAt };
+    if (this.resultError !== undefined) return { kind: 'error', message: this.resultError };
+    if (exitCode !== 0) return { kind: 'error', message: `claude exited with code ${exitCode}` };
+    return { kind: 'ok' };
+  }
+}

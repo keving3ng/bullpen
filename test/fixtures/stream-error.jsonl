@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-3"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796183400,"rateLimitType":"five_hour"}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Trying."}]}}
+{"type":"result","subtype":"error_max_turns","is_error":true,"result":"Reached max turns","session_id":"sess-fixture-3"}

@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-2"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Edit","input":{"file_path":"src/a.ts"}}]}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796200000,"rateLimitType":"five_hour"}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Usage limit reached","session_id":"sess-fixture-2"}
