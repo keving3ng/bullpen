@@ -1,4 +1,4 @@
-import { chmodSync, lchownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lchownSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 
 /**
  * The filesystem operations behind coordinator isolation, injected so tests can assert them
@@ -14,6 +14,7 @@ export interface FsOps {
   writeNewFile(path: string, data: string, mode: number): void;
   /** rm -f (recursive). */
   remove(path: string): void;
+  exists(path: string): boolean;
 }
 
 const CREATE_EXCLUSIVE = 'wx';
@@ -26,4 +27,5 @@ export const realFsOps: FsOps = {
   chown: (path, uid, gid) => lchownSync(path, uid, gid),
   writeNewFile: (path, data, mode) => writeFileSync(path, data, { mode, flag: CREATE_EXCLUSIVE }),
   remove: (path) => rmSync(path, { recursive: true, force: true }),
+  exists: (path) => existsSync(path),
 };

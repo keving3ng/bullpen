@@ -1,4 +1,3 @@
-import { mkdirSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,7 +11,9 @@ import type { GitRunnerOptions } from './coordinator/git.js';
 import { coordHomeFor } from './coordinator/paths.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { seedDirectiveZero } from './directives.js';
+import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
+import { prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
 import { createLeon } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
@@ -74,10 +75,12 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
 
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
-  mkdirSync(config.dataDir, { recursive: true });
+  // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
+  prepareDataDirs(config.dataDir, config.coordUser, realFsOps);
   const db = openDatabase(join(config.dataDir, DB_FILE));
   seedDirectiveZero(db);
   const redactor = new Redactor();
+  warnIfIsolationDisabled(db, redactor, config.coordUser);
   const { getSecret } = createSecretReader({
     baoAddr: config.baoAddr,
     roleId: config.baoRoleId,

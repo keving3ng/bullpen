@@ -219,6 +219,7 @@ function recordingFsOps(calls: FsCall[]): FsOps {
       calls.push({ op: 'remove', path });
       realFsOps.remove(path);
     },
+    exists: (path) => realFsOps.exists(path),
   };
 }
 

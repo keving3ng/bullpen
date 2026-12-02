@@ -5,7 +5,7 @@ export type EventKind =
   | 'message' | 'dispatch' | 'refused' | 'tool_use' | 'subagent_start' | 'subagent_stop'
   | 'test' | 'commit' | 'push' | 'deploy' | 'health' | 'stuck' | 'blocked' | 'done'
   | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end'
-  | 'telegram_rejected' | 'error';
+  | 'telegram_rejected' | 'isolation_disabled' | 'error';
 
 export interface NewEvent {
   actor: string;

@@ -1,4 +1,10 @@
+import { chmodSync, existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+
+const MEMORY_DB = ':memory:';
+/** Root-only: coordinators (uid coord) must not read or write Bullpen's database. */
+const DB_FILE_MODE = 0o600;
+const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS events (
@@ -50,9 +56,19 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 `;
 
+/** chmod 0600 the db file and any WAL/SHM file (SQLite gives side files the main file's mode when it creates them). */
+function restrictDbFiles(path: string): void {
+  for (const suffix of DB_SIDE_FILE_SUFFIXES) {
+    const file = `${path}${suffix}`;
+    if (existsSync(file)) chmodSync(file, DB_FILE_MODE);
+  }
+}
+
 export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
+  if (path !== MEMORY_DB) restrictDbFiles(path);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec(SCHEMA);
+  if (path !== MEMORY_DB) restrictDbFiles(path);
   return db;
 }
