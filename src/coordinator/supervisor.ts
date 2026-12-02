@@ -9,7 +9,7 @@ import type { KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { checkDispatch, getDirective } from '../directives.js';
+import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
 import type { KegTokenResolver } from '../keg-token-presence.js';
@@ -132,8 +132,17 @@ const HOUR_MS = 60 * MINUTE_MS;
 export const MAX_RUN_MS = 2 * HOUR_MS;
 /** Margin past the longest run before a minted Keg credential expires (revocation normally ends it sooner). */
 const KEG_CREDENTIAL_GRACE_MS = 15 * MINUTE_MS;
-/** TTL of a minted Keg credential: 8100 s, inside Keg's 60..10800 s range. */
-export const KEG_CREDENTIAL_TTL_SECONDS = (MAX_RUN_MS + KEG_CREDENTIAL_GRACE_MS) / 1000;
+/** Keg refuses a minted credential TTL above this (MAX_MINTED_TTL_SECONDS). */
+export const MAX_KEG_CREDENTIAL_TTL_SECONDS = 10_800;
+const MS_PER_SECOND = 1000;
+
+/** TTL of a credential minted for a run of at most `maxRunMs`: the run plus the margin, clamped to Keg's maximum. */
+export function kegCredentialTtlSeconds(maxRunMs: number): number {
+  return Math.min(Math.ceil((maxRunMs + KEG_CREDENTIAL_GRACE_MS) / MS_PER_SECOND), MAX_KEG_CREDENTIAL_TTL_SECONDS);
+}
+
+/** TTL at the default run limit: 8100 s, inside Keg's 60..10800 s range. */
+export const KEG_CREDENTIAL_TTL_SECONDS = kegCredentialTtlSeconds(MAX_RUN_MS);
 export const KILL_GRACE_MS = 10_000;
 const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
@@ -254,6 +263,8 @@ export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly nextRunId: () => string;
   private readonly maxRunMs: number;
+  /** TTL of each credential minted for a run: covers the whole run plus the margin. */
+  private readonly kegCredentialTtl: number;
   private readonly killGraceMs: number;
   private readonly finalizeBackoffMs: number;
   private readonly fs: FsOps;
@@ -266,6 +277,11 @@ export class Supervisor {
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
     this.maxRunMs = deps.maxRunMs ?? MAX_RUN_MS;
+    // A minted credential must outlive the run: a limit Keg's TTL cannot cover is a configuration error.
+    if (this.maxRunMs + KEG_CREDENTIAL_GRACE_MS > MAX_KEG_CREDENTIAL_TTL_SECONDS * MS_PER_SECOND) {
+      throw new Error(`maxRunMs ${this.maxRunMs} plus the 15 min credential margin exceeds Keg's maximum TTL of ${MAX_KEG_CREDENTIAL_TTL_SECONDS} s`);
+    }
+    this.kegCredentialTtl = kegCredentialTtlSeconds(this.maxRunMs);
     this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
@@ -296,6 +312,13 @@ export class Supervisor {
       // After the last await: /urgent off, /revoke and the cap are checked as of the run start.
       if (overflowKey === undefined || !this.mayOverflow(input)) return this.refusePacer(input, refusal, request);
     }
+    const knownProjects = this.deps.config.projects.map((project) => project.name);
+    // Synchronous pre-check without side effects: a dispatch the guard refuses now never mints.
+    const preview = previewDispatch(this.deps.db, { ...input, knownProjects });
+    if (!preview.ok) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
+      return preview;
+    }
     // Awaited here, not after checkDispatch (R9): the Keg credential (read or minted) before any claim.
     const runId = this.nextRunId();
     const step = await this.kegCredentialFor(input, runId);
@@ -303,7 +326,7 @@ export class Supervisor {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: step.refusal, ...request } });
       return { ok: false, reason: step.refusal };
     }
-    const knownProjects = this.deps.config.projects.map((project) => project.name);
+    // Binding: state may have changed during the await (e.g. a directive revoked, another run started).
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects });
     if (!guard.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
@@ -346,7 +369,7 @@ export class Supervisor {
     try {
       const minterToken = await this.kegTokens.readMinterToken();
       if (minterToken === undefined) return { refusal: 'keg_token_missing' };
-      const minted = await minter.mintCredential({ service, subject: runId, ttlSeconds: KEG_CREDENTIAL_TTL_SECONDS }, minterToken);
+      const minted = await minter.mintCredential({ service, subject: runId, ttlSeconds: this.kegCredentialTtl }, minterToken);
       // The coordinator can echo its token: redact it like every other secret.
       this.deps.redactor.register(minted.token);
       return { credential: { token: minted.token, mintedId: minted.id } };
@@ -382,7 +405,16 @@ export class Supervisor {
         return;
       }
     }
-    this.deps.db.prepare('UPDATE runs SET keg_credential_id = NULL WHERE id = ?').run(context.runId);
+    this.clearCredentialId(context);
+  }
+
+  /** Never throws: the run's teardown (transcript, active set, run-end hook) must still complete. */
+  private clearCredentialId(context: RunContext): void {
+    try {
+      this.deps.db.prepare('UPDATE runs SET keg_credential_id = NULL WHERE id = ?').run(context.runId);
+    } catch (error) {
+      this.contextStageEvent(context, 'keg_revoke', `revoked, but clearing the credential id failed: ${errorMessage(error)}`);
+    }
   }
 
   /** Reads the minter token afresh for each revoke: it is never kept beyond the call that needs it. */

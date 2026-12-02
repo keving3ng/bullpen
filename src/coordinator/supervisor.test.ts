@@ -28,7 +28,7 @@ import { createNotifier } from '../messaging/notifier.js';
 import type { Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
-import { KEG_CREDENTIAL_TTL_SECONDS, MAX_RUN_MS, Supervisor } from './supervisor.js';
+import { KEG_CREDENTIAL_TTL_SECONDS, kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, MAX_RUN_MS, Supervisor } from './supervisor.js';
 import type { ChildProcessLike, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
@@ -131,6 +131,8 @@ interface FakeOptions {
   revokeError?: Error;
   /** No Keg minter client at all (minting not configured). */
   noMinter?: boolean;
+  /** Runs inside the fake mint, before it resolves: changes state during the dispatch's await. */
+  duringMint?: (db: DatabaseSync) => void;
 }
 
 interface MintCall {
@@ -417,6 +419,7 @@ function makeHarness(options: FakeOptions): Harness {
   const kegMinter: NonNullable<SupervisorDeps['kegMinter']> = {
     mintCredential: async (request, minterToken) => {
       mints.push({ request, minterToken });
+      options.duringMint?.(db);
       if (options.mintError !== undefined) throw options.mintError;
       return { token: MINTED_TOKEN, id: MINTED_ID, expires: MINTED_EXPIRES };
     },
@@ -1588,6 +1591,51 @@ test('the minted credential TTL covers the longest run plus 15 minutes and Keg a
   assert.ok(KEG_CREDENTIAL_TTL_SECONDS >= 60 && KEG_CREDENTIAL_TTL_SECONDS <= 10_800);
 });
 
+test('the minted credential TTL follows the configured run limit, clamped to Keg\'s 10800 s maximum', () => {
+  assert.equal(MAX_KEG_CREDENTIAL_TTL_SECONDS, 10_800);
+  assert.equal(kegCredentialTtlSeconds(60_000), 960);
+  assert.equal(kegCredentialTtlSeconds(300), 901);
+  assert.equal(kegCredentialTtlSeconds(10_800_000 - 15 * 60_000), 10_800);
+  assert.equal(kegCredentialTtlSeconds(24 * 60 * 60_000), 10_800);
+});
+
+test('a run limit whose credential TTL would exceed Keg\'s maximum is refused at construction', () => {
+  const atLimit = 10_800_000 - 15 * 60_000;
+  assert.doesNotThrow(() => makeHarness({ maxRunMs: atLimit }));
+  assert.throws(() => makeHarness({ maxRunMs: atLimit + 1 }), /exceeds Keg's maximum/);
+});
+
+test('a guard refusal is decided before minting: nothing is minted or revoked and the ticket is not linked', async () => {
+  const h = makeHarness({ ...MINT_PATH });
+  const directive = createDirective(h.db, new Redactor(), 'direct', 'paused work');
+  h.db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(directive.id);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'inactive_directive' });
+  assert.equal(h.mints.length, 0);
+  assert.equal(h.revokes.length, 0);
+  assert.equal(h.wbCalls.length, 0);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM ticket_directive').get()?.['n'], 0);
+  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'inactive_directive');
+});
+
+test('a failing credential-id update after revoke is logged as keg_revoke and teardown still completes', async () => {
+  const ended: RunSummary[] = [];
+  const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 300, onRunEnd: (run) => ended.push(run) });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  // The column disappears mid-run, so the post-revoke UPDATE throws.
+  h.db.exec('ALTER TABLE runs DROP COLUMN keg_credential_id');
+  await h.sup.whenIdle(runId);
+  assert.deepEqual(h.revokes.map((call) => call.id), [MINTED_ID]);
+  const failure = h.events().find((e) => e.kind === 'error' && e.payload['stage'] === 'keg_revoke');
+  assert.ok(failure);
+  assert.match(String(failure.payload['message']), /keg_credential_id/);
+  assert.deepEqual(h.sup.activeRuns(), []);
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0]?.status, 'done');
+});
+
 test('a per-service Keg token wins: nothing is minted or revoked and the minter token is never read', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);
@@ -1600,7 +1648,8 @@ test('a per-service Keg token wins: nothing is minted or revoked and the minter 
 test('the minter path mints for the run: the token file holds the minted token, the minter value appears nowhere', async () => {
   const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${MINTED_TOKEN} ${MINTER_VALUE}`, transcripts: true });
   const runId = await dispatchAndWait(h);
-  assert.deepEqual(h.mints, [{ request: { service: 'overpour', subject: runId, ttlSeconds: KEG_CREDENTIAL_TTL_SECONDS }, minterToken: MINTER_VALUE }]);
+  // The harness runs with maxRunMs 60 s: TTL 60 + 900 s.
+  assert.deepEqual(h.mints, [{ request: { service: 'overpour', subject: runId, ttlSeconds: kegCredentialTtlSeconds(60_000) }, minterToken: MINTER_VALUE }]);
   const spawned = h.spawns[0];
   assert.ok(spawned);
   assert.equal(spawned.kegTokenValue, MINTED_TOKEN);
@@ -1690,10 +1739,20 @@ test('a per-service read failure never falls through to minting', async () => {
   assert.equal(h.mints.length, 0);
 });
 
-test('a guard refusal after minting revokes the minted credential and returns the refusal', async () => {
-  const h = makeHarness({ ...MINT_PATH });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 999, ...QUEUE_DISPATCH });
-  assert.deepEqual(guard, { ok: false, reason: 'no_directive' });
+/** Deactivates every non-#0 directive while the mint is in flight, so the binding guard refuses after minting. */
+const DEACTIVATE_DURING_MINT = (db: DatabaseSync): void => {
+  db.prepare('UPDATE directives SET active = 0 WHERE id <> 0').run();
+};
+
+async function dispatchUnderFreshDirective(h: Harness): Promise<Awaited<ReturnType<Supervisor['dispatch']>>> {
+  const directive = createDirective(h.db, new Redactor(), 'direct', 'ship it');
+  return h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, ...QUEUE_DISPATCH });
+}
+
+test('a guard refusal after minting (state changed during the await) revokes the minted credential and returns the refusal', async () => {
+  const h = makeHarness({ ...MINT_PATH, duringMint: DEACTIVATE_DURING_MINT });
+  const guard = await dispatchUnderFreshDirective(h);
+  assert.deepEqual(guard, { ok: false, reason: 'inactive_directive' });
   assert.equal(h.mints.length, 1);
   assert.deepEqual(h.revokes, [{ id: MINTED_ID, minterToken: MINTER_VALUE }]);
   assert.equal(h.wbCalls.length, 0);
@@ -1701,9 +1760,9 @@ test('a guard refusal after minting revokes the minted credential and returns th
 });
 
 test('a failed revoke after a guard refusal is logged as keg_revoke and the refusal stands', async () => {
-  const h = makeHarness({ ...MINT_PATH, revokeError: new KegError('keg unreachable', 0) });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 999, ...QUEUE_DISPATCH });
-  assert.deepEqual(guard, { ok: false, reason: 'no_directive' });
+  const h = makeHarness({ ...MINT_PATH, revokeError: new KegError('keg unreachable', 0), duringMint: DEACTIVATE_DURING_MINT });
+  const guard = await dispatchUnderFreshDirective(h);
+  assert.deepEqual(guard, { ok: false, reason: 'inactive_directive' });
   const failure = h.events().find((e) => e.kind === 'error');
   assert.equal(failure?.payload['stage'], 'keg_revoke');
 });

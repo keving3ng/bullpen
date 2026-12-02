@@ -145,7 +145,8 @@ function isRepoBusy(db: DatabaseSync, project: string): boolean {
   return row !== undefined;
 }
 
-export function checkDispatch(db: DatabaseSync, input: DispatchInput): GuardResult {
+/** checkDispatch without its side effect: the same verdict, but the ticket is never linked. */
+export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardResult {
   if (!input.knownProjects.includes(input.project)) {
     return { ok: false, reason: 'unknown_project' };
   }
@@ -162,6 +163,12 @@ export function checkDispatch(db: DatabaseSync, input: DispatchInput): GuardResu
   if (isRepoBusy(db, input.project)) {
     return { ok: false, reason: 'repo_busy' };
   }
-  linkTicket(db, input.ticket, directive.id);
   return { ok: true, directiveId: directive.id };
+}
+
+/** The binding dispatch guard: previewDispatch's verdict, and on success the ticket is linked to the directive. */
+export function checkDispatch(db: DatabaseSync, input: DispatchInput): GuardResult {
+  const result = previewDispatch(db, input);
+  if (result.ok) linkTicket(db, input.ticket, result.directiveId);
+  return result;
 }
