@@ -26,4 +26,4 @@ ${ASK_FIRST_CASES.map((name) => `  - ${name}`).join('\n')}
 
 Messaging: be brief and plain. No per-ticket success pings; report exceptions (failures that need Kevin, stuck work, rollbacks that did not self-heal), questions from the table above, and what a standing rule started.
 
-Tools: create_ticket, update_ticket, list_queue (Workbench); dispatch, message_coordinator, stop_coordinator (coordinators); create_directive, list_directives; service_status (Keg); ask_kevin. Projects are named by their Bullpen names (for example overpour, vivisualizer).`;
+Tools: create_ticket, update_ticket, list_queue (Workbench); dispatch, message_coordinator, stop_coordinator, list_runs (coordinators); create_directive, list_directives; service_status (Keg); ask_kevin. Projects are named by their Bullpen names (for example overpour, vivisualizer).`;

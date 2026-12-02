@@ -6,12 +6,14 @@ import { z } from 'zod';
 import type { KegClient } from '../clients/keg.js';
 import type { CreateTicketInput, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
 import { createDirective, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import { leonAllowedTools } from './agent.js';
 import { buildLeonTools } from './tools.js';
 import type { LeonToolDeps } from './tools.js';
 import { CREATE_TICKET_SHAPE, ticketIdempotencyKey } from './tools-tickets.js';
@@ -27,6 +29,9 @@ const PROJECTS: ProjectConfig[] = [
   },
 ];
 const SECRET = 'super-secret-token-value';
+const RUN_SUMMARY: RunSummary = {
+  runId: 'run-9', project: 'overpour', ticket: 'POUR-7', directiveId: 0, status: 'running', startedAt: '2026-12-01T00:00:00Z',
+};
 
 type DispatchInput = Parameters<LeonToolDeps['supervisor']['dispatch']>[0];
 
@@ -90,6 +95,7 @@ function harness(): Harness {
       },
       stop: async () => undefined,
       message: async () => undefined,
+      activeRuns: () => [RUN_SUMMARY],
     },
     sendTelegram: async (text) => {
       sent.push(text);
@@ -127,7 +133,7 @@ test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
     'create_ticket', 'update_ticket', 'list_queue',
-    'dispatch', 'message_coordinator', 'stop_coordinator',
+    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin',
   ]);
@@ -234,4 +240,13 @@ test('directive tools create and list directives', async () => {
   assert.equal(JSON.parse(created.text).kind, 'standing');
   const listed = await call(h, 'list_directives', {});
   assert.deepEqual(JSON.parse(listed.text).map((d: { id: number }) => d.id), [0, 1]);
+});
+
+test('list_runs returns the active runs compactly', async () => {
+  const h = harness();
+  const result = await call(h, 'list_runs', {});
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(JSON.parse(result.text), [RUN_SUMMARY]);
+  assert.deepEqual(events(h.db)[0]?.payload, { name: 'list_runs' });
+  assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__list_runs'));
 });

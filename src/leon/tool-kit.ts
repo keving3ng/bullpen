@@ -20,7 +20,7 @@ export interface LeonToolDeps {
   /** Workbench client acting as agent `bullpen-leon`. */
   workbench: WorkbenchClient;
   keg: KegClient;
-  supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message'>;
+  supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
   /** Telegram `send`; throws on failure. */
   sendTelegram: (text: string) => Promise<void>;
 }

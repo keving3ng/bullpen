@@ -25,6 +25,8 @@ export const STOP_COORDINATOR_SHAPE = {
   reason: z.string().min(1),
 };
 
+export const LIST_RUNS_SHAPE = {};
+
 /** Explicit directive, else the ticket's link, else #0 for a Ready ticket, else none (the dispatcher refuses). */
 async function resolveDirective(deps: LeonToolDeps, ticket: string, explicit: number | undefined): Promise<number | undefined> {
   if (explicit !== undefined) return explicit;
@@ -71,5 +73,13 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [dispatch, messageCoordinator, stopCoordinator];
+  const listRuns = defineTool(
+    deps,
+    'list_runs',
+    'List running coordinators (runId, project, ticket, directiveId, status, startedAt).',
+    LIST_RUNS_SHAPE,
+    async () => JSON.stringify(deps.supervisor.activeRuns()),
+  );
+
+  return [dispatch, messageCoordinator, stopCoordinator, listRuns];
 }
