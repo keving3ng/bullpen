@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
+const ROTATION_WRITES_ON_VALUE = '1';
 const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
@@ -52,6 +53,8 @@ export interface AppConfig {
   tz: string;
   /** Minutes between heartbeat turns (BULLPEN_HEARTBEAT_MINUTES). */
   heartbeatMinutes: number;
+  /** BULLPEN_ROTATION_WRITES=1: the rotation job may mint and write secrets. Off: age reminders only. */
+  rotationWrites: boolean;
   projects: ProjectConfig[];
 }
 
@@ -126,6 +129,7 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().refine((value) => HEARTBEAT_MINUTES_ALLOWED.includes(value), `must be one of ${HEARTBEAT_MINUTES_ALLOWED.join(', ')}`).default(DEFAULT_HEARTBEAT_MINUTES),
   ),
+  BULLPEN_ROTATION_WRITES: z.string().optional(),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -237,6 +241,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
+    rotationWrites: values.BULLPEN_ROTATION_WRITES === ROTATION_WRITES_ON_VALUE,
     projects,
   };
 }

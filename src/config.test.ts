@@ -178,3 +178,9 @@ test('BULLPEN_HEARTBEAT_MINUTES=7 → ConfigError', () => {
     (error: unknown) => error instanceof ConfigError && /BULLPEN_HEARTBEAT_MINUTES/.test(error.message),
   );
 });
+
+test('BULLPEN_ROTATION_WRITES is off unless exactly 1', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).rotationWrites, false);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '1' }, PROJECTS_JSON).rotationWrites, true);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: 'true' }, PROJECTS_JSON).rotationWrites, false);
+});

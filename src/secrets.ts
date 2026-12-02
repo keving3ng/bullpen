@@ -6,9 +6,11 @@ export type SecretName =
   | 'github-token'
   /** Pay-as-you-go API key for urgent directives while the subscription is paused (Task B5); may be absent. */
   | 'anthropic-overflow-key'
+  /** Throwaway value Bullpen rotates weekly to prove its rotation path works (Task B11). */
+  | 'rotation-canary'
   | `keg-token-${string}`;
 
-export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing';
+export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';
 
 export class SecretError extends Error {
   readonly code: SecretErrorCode;
@@ -32,16 +34,29 @@ export interface SecretReaderOptions {
   timeoutMs?: number;
 }
 
+/** KV v2 metadata of one secret: when its current version was written, and that version. */
+export interface SecretMetadata {
+  updatedTime: string;
+  version: number;
+}
+
 export interface SecretReader {
   getSecret(name: SecretName): Promise<string>;
+  getSecretMetadata(name: SecretName): Promise<SecretMetadata>;
+  /** Writes `value` as a new version only if the current version is `cas`; resolves to the new version. */
+  putSecret(name: SecretName, value: string, cas: number): Promise<number>;
 }
 
 const SECRET_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const KV_PREFIX = '/v1/kv/data/projects/bullpen/';
+const METADATA_PREFIX = '/v1/kv/metadata/projects/bullpen/';
 const LOGIN_PATH = '/v1/auth/approle/login';
 const HTTP_FORBIDDEN = 403;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
+const HTTP_BAD_REQUEST = 400;
+/** OpenBao answers a check-and-set mismatch with 400 and this phrase in `errors`. */
+const CAS_ERROR_PATTERN = /check-and-set/i;
 const HTTP_SERVER_ERROR_MIN = 500;
 const VAULT_TIMEOUT_MS = 15_000;
 const WHITESPACE_PATTERN = /\s+/g;
@@ -67,6 +82,26 @@ function extractClientToken(body: unknown): string | null {
   if (!isRecord(body) || !isRecord(body['auth'])) return null;
   const token = body['auth']['client_token'];
   return typeof token === 'string' && token.length > 0 ? token : null;
+}
+
+function extractMetadata(body: unknown): SecretMetadata | null {
+  if (!isRecord(body) || !isRecord(body['data'])) return null;
+  const updatedTime = body['data']['updated_time'];
+  const version = body['data']['current_version'];
+  if (typeof updatedTime !== 'string' || typeof version !== 'number') return null;
+  return { updatedTime, version };
+}
+
+function extractWrittenVersion(body: unknown): number | null {
+  if (!isRecord(body) || !isRecord(body['data'])) return null;
+  const version = body['data']['version'];
+  return typeof version === 'number' ? version : null;
+}
+
+function isCasConflict(response: VaultResponse): boolean {
+  if (response.status !== HTTP_BAD_REQUEST || !isRecord(response.body)) return false;
+  const errors = response.body['errors'];
+  return Array.isArray(errors) && errors.some((error) => typeof error === 'string' && CAS_ERROR_PATTERN.test(error));
 }
 
 function extractSecretValue(body: unknown): string | null {
@@ -121,37 +156,62 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     return clientToken ?? login(name);
   }
 
-  async function readOnce(name: string, token: string): Promise<VaultResponse> {
-    return send(name, `${KV_PREFIX}${name}`, { method: 'GET', token });
-  }
-
-  async function readWithRelogin(name: string): Promise<VaultResponse> {
-    const first = await readOnce(name, await currentToken(name));
+  /** Sends once with the cached token and, on 403 (an expired token), once more after a fresh login. */
+  async function requestWithRelogin(name: string, path: string, init: { method: string; body?: string }): Promise<VaultResponse> {
+    const first = await send(name, path, { ...init, token: await currentToken(name) });
     if (first.status !== HTTP_FORBIDDEN) return first;
-    const second = await readOnce(name, await login(name));
+    const second = await send(name, path, { ...init, token: await login(name) });
     if (second.status === HTTP_FORBIDDEN) throw new SecretError('vault_auth_failed', name);
     return second;
   }
 
-  function valueFrom(name: string, response: VaultResponse): string {
+  function requireOk(name: string, response: VaultResponse): void {
     if (response.status === HTTP_NOT_FOUND) throw new SecretError('vault_secret_missing', name);
     if (response.status === HTTP_UNAUTHORIZED) throw new SecretError('vault_auth_failed', name);
     if (response.status !== 200) throw new SecretError('vault_unavailable', name);
+  }
+
+  function requireValidName(name: string): void {
+    if (!SECRET_NAME_PATTERN.test(name)) throw new SecretError('vault_secret_missing', name);
+  }
+
+  function valueFrom(name: string, response: VaultResponse): string {
+    requireOk(name, response);
     const value = extractSecretValue(response.body);
     if (value === null) throw new SecretError('vault_secret_missing', name);
     return value;
   }
 
   async function getSecret(name: SecretName): Promise<string> {
-    if (!SECRET_NAME_PATTERN.test(name)) {
-      throw new SecretError('vault_secret_missing', name);
-    }
-    const raw = valueFrom(name, await readWithRelogin(name));
+    requireValidName(name);
+    const raw = valueFrom(name, await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'GET' }));
     const value = normalizeToken(raw);
     options.redactor.register(raw);
     options.redactor.register(value);
     return value;
   }
 
-  return { getSecret };
+  async function getSecretMetadata(name: SecretName): Promise<SecretMetadata> {
+    requireValidName(name);
+    const response = await requestWithRelogin(name, `${METADATA_PREFIX}${name}`, { method: 'GET' });
+    requireOk(name, response);
+    const metadata = extractMetadata(response.body);
+    if (metadata === null) throw new SecretError('vault_unavailable', name);
+    return metadata;
+  }
+
+  async function putSecret(name: SecretName, value: string, cas: number): Promise<number> {
+    // Registered first, so no later log line, event or error can carry the value unredacted.
+    options.redactor.register(value);
+    requireValidName(name);
+    const body = JSON.stringify({ options: { cas }, data: { value } });
+    const response = await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'POST', body });
+    if (isCasConflict(response)) throw new SecretError('vault_cas_conflict', name);
+    requireOk(name, response);
+    const version = extractWrittenVersion(response.body);
+    if (version === null) throw new SecretError('vault_unavailable', name);
+    return version;
+  }
+
+  return { getSecret, getSecretMetadata, putSecret };
 }

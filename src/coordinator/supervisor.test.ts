@@ -298,6 +298,7 @@ function makeHarness(options: FakeOptions): Harness {
     allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
+    rotationWrites: false,
     projects: [
       {
         name: 'overpour',

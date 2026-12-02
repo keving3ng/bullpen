@@ -264,3 +264,39 @@ test('token secrets have all whitespace removed, including a line break from a w
   assert.equal(redactor.redact(`x ${value} y`).includes(value), false);
   assert.equal(redactor.redact(`log ${wrapped}`).includes('ijklmnop'), false);
 });
+
+test('getSecretMetadata reads updated_time and current_version from the metadata path', async () => {
+  const { fetch: fakeFetch, requests } = makeFetch((request) => {
+    if (request.url.endsWith('/v1/auth/approle/login')) return loginOk();
+    return json(200, { data: { current_version: 4, updated_time: '2026-11-01T00:00:00Z', versions: {} } });
+  });
+  const metadata = await makeReader(fakeFetch).getSecretMetadata('rotation-canary');
+  assert.deepEqual(metadata, { updatedTime: '2026-11-01T00:00:00Z', version: 4 });
+  assert.equal(requests[1]?.url, `${BAO_ADDR}/v1/kv/metadata/projects/bullpen/rotation-canary`);
+});
+
+test('putSecret registers the value with the redactor before the request and sends cas', async () => {
+  const redactor = new Redactor();
+  const newValue = 'brand-new-secret-value';
+  const { fetch: fakeFetch, requests } = makeFetch((request) => {
+    assert.equal(redactor.redact(newValue), '[redacted]', 'value registered before any request');
+    if (request.url.endsWith('/v1/auth/approle/login')) return loginOk();
+    return json(200, { data: { version: 6 } });
+  });
+  assert.equal(await makeReader(fakeFetch, redactor).putSecret('rotation-canary', newValue, 5), 6);
+  const write = requests[1];
+  assert.equal(write?.method, 'POST');
+  assert.equal(write?.url, `${BAO_ADDR}/v1/kv/data/projects/bullpen/rotation-canary`);
+  assert.deepEqual(JSON.parse(write?.body ?? '{}'), { options: { cas: 5 }, data: { value: newValue } });
+});
+
+test('putSecret CAS mismatch → vault_cas_conflict without the value in the error', async () => {
+  const newValue = 'brand-new-secret-value';
+  const { fetch: fakeFetch } = makeFetch((request) => {
+    if (request.url.endsWith('/v1/auth/approle/login')) return loginOk();
+    return json(400, { errors: ['check-and-set parameter did not match the current version'] });
+  });
+  const error = await rejection(makeReader(fakeFetch).putSecret('rotation-canary', newValue, 5));
+  assert.equal(error.code, 'vault_cas_conflict');
+  assert.ok(!error.message.includes(newValue));
+});
