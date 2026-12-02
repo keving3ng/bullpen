@@ -39,7 +39,7 @@ function directiveForLeon(directive: Directive): Directive {
   return { ...directive, text: fenceUntrusted('directive', directive.text) };
 }
 
-export function standingRuleNotice(id: number, text: string): string {
+function standingRuleNotice(id: number, text: string): string {
   return `New standing rule #${id} proposed: "${text}". Reply /approve ${id} to activate.`;
 }
 
