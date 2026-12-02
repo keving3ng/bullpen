@@ -17,7 +17,6 @@ import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { seedDirectiveZero } from './directives.js';
-import { createConnectFetch } from './http/connect-fetch.js';
 import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
@@ -108,12 +107,6 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
   return Promise.race([work.then(() => undefined, () => undefined), timeout]);
 }
 
-/** Global/injected fetch, or a fetch pinned to `connectIp` (hostname kept for SNI/Host/cert) when one is set. */
-function fetchFor(connectIp: string | undefined, fallback: typeof fetch): typeof fetch {
-  if (connectIp === undefined) return fallback;
-  return createConnectFetch(connectIp);
-}
-
 /** Ready tickets across every configured project (the brief's Queue line). Rejects if any project fails. */
 async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectConfig[]): Promise<number> {
   const perProject = await Promise.all(projects.map((project) => workbench.listReady(project.workbenchProject)));
@@ -185,13 +178,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     baoAddr: config.baoAddr,
     roleId: config.baoRoleId,
     readSecretId: deps.readSecretId,
-    fetch: fetchFor(config.baoConnectIp, deps.fetch),
+    fetch: deps.fetch,
     redactor,
   });
   const getSecret = (name: SecretName): Promise<string> => secrets.getSecret(name);
-  const kegFetch = fetchFor(config.kegConnectIp, deps.fetch);
   // Mint-only: the supervisor mints per-run credentials with it; presence reads the catalog with it.
-  const kegMinter = createKegMinterClient({ baseUrl: config.kegUrl, agent: KEG_MINTER_AGENT, fetch: kegFetch });
+  const kegMinter = createKegMinterClient({ baseUrl: config.kegUrl, agent: KEG_MINTER_AGENT, fetch: deps.fetch });
   // getSecret registers every value it reads (the minter token included) with the redactor.
   const { readServiceKegToken, hasServiceKegToken, hasDispatchKegToken } = createKegTokenResolver(getSecret, {
     catalog: (minterToken) => kegMinter.serviceCatalog(minterToken),
@@ -208,7 +200,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (token === undefined) throw new SecretError('vault_secret_missing', `keg-token-${service}`);
       return token;
     },
-    fetch: kegFetch,
+    fetch: deps.fetch,
   });
   // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
   const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });

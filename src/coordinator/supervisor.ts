@@ -744,7 +744,6 @@ export class Supervisor {
       claudeAuth,
       githubToken,
       kegUrl: this.deps.config.kegUrl,
-      kegConnectIp: this.deps.config.kegConnectIp,
       kegTokenFile: run.paths.kegTokenFile,
       agent: run.agent,
       ticketId: run.ticketId,

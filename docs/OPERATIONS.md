@@ -5,11 +5,9 @@
 | Variable | Required | Meaning |
 |---|---|---|
 | `WORKBENCH_URL` | yes | Workbench base URL |
-| `KEG_URL` | yes | Keg base URL |
-| `KEG_CONNECT_IP` | no | IP to connect to for Keg (also passed to coordinators). Bullpen's own Keg client connects to this IP while keeping the `KEG_URL` hostname for SNI/Host/cert verification. Must be a valid IP and `KEG_URL` must be https; empty counts as unset |
+| `KEG_URL` | yes | Keg base URL, resolved with normal DNS (inside Keg containers `*.keglab.dev` resolves to Jonas). Also passed to coordinators |
 | `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen clones it to `repos/jonas-config` and resets it to `origin/main` before each coordinator run (tool-only, never edited). Non-https values are a config error |
-| `BAO_ADDR` | yes | OpenBao address |
-| `BAO_CONNECT_IP` | no | IP to connect to for OpenBao, keeping the `BAO_ADDR` hostname for SNI/Host/cert verification (Keg containers cannot resolve `*.keglab.dev`). Set to `192.168.0.126` on Jonas. Must be a valid IP and `BAO_ADDR` must be https; empty counts as unset |
+| `BAO_ADDR` | yes | OpenBao address, resolved with normal DNS. Leftover IP-override variables from older releases are ignored |
 | `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
 | `BAO_SECRET_ID_FILE` | yes | Path of the mounted AppRole secret-id file |
 | `TELEGRAM_OWNER_ID` | yes | Kevin's numeric Telegram user id; all other senders are dropped |

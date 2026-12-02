@@ -8,7 +8,6 @@ const BASE = {
   claudeAuth: { kind: 'oauth', token: 'claude-token-value' } as const,
   githubToken: 'github-token-value',
   kegUrl: 'https://keg.test',
-  kegConnectIp: undefined,
   kegTokenFile: '/data/run/r1/keg-token',
   agent: 'bullpen-coord-overpour-POUR-7',
   ticketId: 'POUR-7',
@@ -57,8 +56,9 @@ test('buildRunEnv gives coordinators the configured git commit identity', () => 
   });
 });
 
-test('buildRunEnv includes KEG_CONNECT_IP only when configured', () => {
-  assert.equal(buildRunEnv({ ...BASE, kegConnectIp: '10.0.0.5' })['KEG_CONNECT_IP'], '10.0.0.5');
+test('buildRunEnv gives the coordinator only KEG_URL, KEG_TOKEN_FILE and KEG_AGENT for Keg (normal DNS, no IP override)', () => {
+  const kegKeys = Object.keys(buildRunEnv(BASE)).filter((key) => key.startsWith('KEG_')).sort();
+  assert.deepEqual(kegKeys, ['KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL']);
 });
 
 test('buildRunEnv puts HOME and CLAUDE_CONFIG_DIR under coord-home, never the parent process HOME', () => {

@@ -15,7 +15,6 @@ export interface RunEnvInput {
   claudeAuth: ClaudeAuth;
   githubToken: string;
   kegUrl: string;
-  kegConnectIp: string | undefined;
   kegTokenFile: string;
   agent: string;
   ticketId: string;
@@ -82,6 +81,5 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     BULLPEN_MEMORY_PROJECT: input.memoryProjectDir,
     BULLPEN_MEMORY_SHARED: input.memorySharedDir,
   };
-  if (input.kegConnectIp !== undefined) env['KEG_CONNECT_IP'] = input.kegConnectIp;
   return env;
 }
