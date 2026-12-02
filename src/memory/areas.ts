@@ -28,8 +28,8 @@ export const MAX_WRITE_BYTES = 16 * 1024;
 export const READ_LIMIT_BYTES = 65536;
 /** Memory file names: flat, lowercase, `.md`. Anything else in an area is ignored and pruned. */
 export const MEMORY_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}\.md$/;
-/** A project name usable as a directory name: no dots (so never `.` or `..`) and no slash. */
-const PROJECT_DIR_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/** A project name usable as a directory name: no slash, and the first character rules out `.` and `..`. */
+const PROJECT_DIR_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 const MEMORY_DIR_NAME = 'memory';
 const LEON_AREA_NAME = 'leon';

@@ -109,7 +109,7 @@ it never creates, chmods or chowns anything inside a coord-owned tree, never cho
 and never follows a symlink (lstat check, then fchmod/fchown through `O_NOFOLLOW` descriptors).
 A layout path that is a symlink or of the wrong type is left untouched and logged as an `error`
 event with `stage: data_layout`, and nothing below it is touched; if it is `/data`, `/data/run` or a DB file, startup fails (exit 1).
-A project whose name does not match `^[a-z0-9][a-z0-9_-]{0,63}$` gets no memory area (logged the same way).
+A project whose name does not match `^[a-z0-9][a-z0-9._-]{0,63}$` gets no memory area (logged the same way).
 A leftover `coord-home/` from earlier builds is unused; delete it once (see below). Per-run dirs are created exclusively (`mkdir` without `-p`) and
 the Keg token with `O_EXCL`, so a pre-planted link makes the run's setup fail instead of
 redirecting the write.

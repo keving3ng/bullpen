@@ -182,12 +182,14 @@ test('layout creates areas with modes and owners, refuses symlink', () => {
 
 test('a project name that cannot name a directory gets no memory area', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
-  const problems = prepareDataDirs(dataDir, undefined, fsRecordingChowns([]), ['../escape', 'ok-project']);
-  assert.equal(problems.length, 1);
+  const problems = prepareDataDirs(dataDir, undefined, fsRecordingChowns([]), ['../escape', 'ok-project', 'kgeng.dev', '..', 'Upper']);
+  assert.equal(problems.length, 3);
   assert.match(problems[0]?.message ?? '', /cannot name a directory/);
   assert.equal(existsSync(join(dataDir, 'memory', 'escape')), false);
   assert.equal(existsSync(join(dataDir, 'escape')), false);
   assert.equal(mode(join(dataDir, 'memory', 'projects', 'ok-project')), 0o700);
+  assert.equal(mode(join(dataDir, 'memory', 'projects', 'kgeng.dev')), 0o700);
+  assert.equal(existsSync(join(dataDir, 'memory', 'projects', 'Upper')), false);
 });
 
 test('hardenProcess sets a 077 umask', () => {
