@@ -1,0 +1,44 @@
+/** Git credential helper that reads the token from the env at call time, so the token never appears on a command line. */
+export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
+const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
+const INHERITED_KEYS = ['PATH', 'HOME'];
+
+export interface RunEnvInput {
+  claudeToken: string;
+  githubToken: string;
+  kegUrl: string;
+  kegConnectIp: string | undefined;
+  kegTokenFile: string;
+  agent: string;
+  ticketId: string;
+  resultFile: string;
+  processEnv: NodeJS.ProcessEnv;
+}
+
+function inheritedEnv(processEnv: NodeJS.ProcessEnv): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of INHERITED_KEYS) {
+    const value = processEnv[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+/** Builds the coordinator's complete environment: an allowlist, nothing else inherited. */
+export function buildRunEnv(input: RunEnvInput): Record<string, string> {
+  const env: Record<string, string> = {
+    ...inheritedEnv(input.processEnv),
+    CLAUDE_CODE_OAUTH_TOKEN: input.claudeToken,
+    GITHUB_TOKEN: input.githubToken,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: GITHUB_HELPER_KEY,
+    GIT_CONFIG_VALUE_0: GITHUB_CREDENTIAL_HELPER,
+    KEG_URL: input.kegUrl,
+    KEG_TOKEN_FILE: input.kegTokenFile,
+    KEG_AGENT: input.agent,
+    WORKBENCH_TASK_ID: input.ticketId,
+    BULLPEN_RESULT_FILE: input.resultFile,
+  };
+  if (input.kegConnectIp !== undefined) env['KEG_CONNECT_IP'] = input.kegConnectIp;
+  return env;
+}

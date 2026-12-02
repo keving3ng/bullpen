@@ -1,0 +1,372 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import type { StoredEvent } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+import { seedDirectiveZero } from '../directives.js';
+import { WorkbenchError } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { AppConfig } from '../config.js';
+import type { SecretName } from '../secrets.js';
+import { Supervisor } from './supervisor.js';
+import type { ChildProcessLike } from './supervisor.js';
+import type { GitRunner } from './worktree.js';
+
+const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
+const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
+const TICKET_ID = 'POUR-7';
+const CLAIM_TOKEN = 'claim-token-abcdef123';
+const SECRETS: Record<string, string> = {
+  'claude-oauth-token': 'claude-oauth-secret-value',
+  'github-token': 'github-secret-value-xyz',
+  'keg-token-overpour': 'keg-secret-value-overpour',
+};
+const ALLOWED_ENV = new Set([
+  'CLAUDE_CODE_OAUTH_TOKEN', 'GITHUB_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0',
+  'KEG_URL', 'KEG_CONNECT_IP', 'KEG_TOKEN_FILE', 'KEG_AGENT', 'WORKBENCH_TASK_ID', 'BULLPEN_RESULT_FILE', 'PATH', 'HOME',
+]);
+const DONE_RESULT = {
+  status: 'done',
+  summary: 'Added the pour timer',
+  evidence: { commit: 'abc123', release_id: 'rel-42', image: 'img@sha256:1', job_id: 'job-9', url: 'https://overpour.keglab.dev/', health: '200 OK' },
+};
+
+interface WbCall { agent: string; method: string; args: unknown[] }
+
+interface FakeOptions {
+  fixture?: string;
+  result?: unknown;
+  exit?: number;
+  delayMs?: number;
+  echo?: string;
+  heartbeatError?: number;
+  claimFails?: boolean;
+  heartbeatMs?: number;
+}
+
+interface SpawnRecord { args: string[]; cwd: string; env: Record<string, string>; kegTokenMode: number; kegTokenValue: string }
+
+interface Harness {
+  sup: Supervisor;
+  db: DatabaseSync;
+  dataDir: string;
+  wbCalls: WbCall[];
+  spawns: SpawnRecord[];
+  events: () => StoredEvent[];
+  runRow: (runId: string) => Record<string, unknown> | undefined;
+}
+
+function makeTicket(): WorkbenchTicket {
+  return { id: TICKET_ID, projectId: 'pour', title: 'Add pour timer', description: 'Timer', acceptance: 'Counts', status: 'ready', version: 3, labels: [] };
+}
+
+function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) => WorkbenchClient {
+  return (agent) => {
+    const record = (method: string, ...args: unknown[]): void => { calls.push({ agent, method, args }); };
+    return {
+      async listReady() { record('listReady'); return []; },
+      async getTicket(id) { record('getTicket', id); return { ...makeTicket(), status: 'in_progress', version: 5 }; },
+      async createTicket() { record('createTicket'); return makeTicket(); },
+      async updateTicket(id, version, patch, claimToken) { record('updateTicket', id, version, patch, claimToken); return makeTicket(); },
+      async claim(id, leaseSeconds) {
+        record('claim', id, leaseSeconds);
+        if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
+        return { claimToken: CLAIM_TOKEN, ticket: makeTicket() };
+      },
+      async heartbeat(id, claimToken) {
+        record('heartbeat', id, claimToken);
+        if (options.heartbeatError !== undefined) throw new WorkbenchError('lease lost', options.heartbeatError);
+      },
+      async release(id, claimToken, reason) { record('release', id, claimToken, reason); },
+      async comment(id, body) { record('comment', id, body); },
+    };
+  };
+}
+
+const fakeGit: GitRunner = async (args, _cwd) => {
+  if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
+  if (args[0] === 'worktree' && args[1] === 'add' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
+  if (args[0] === 'worktree' && args[1] === 'remove' && args[3] !== undefined) rmSync(args[3], { recursive: true, force: true });
+  return { code: 0, stdout: '', stderr: '' };
+};
+
+function fixtureEnv(options: FakeOptions): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (options.fixture !== undefined) env['FAKE_CLAUDE_FIXTURE'] = join(FIXTURE_DIR, options.fixture);
+  if (options.result !== undefined) env['FAKE_CLAUDE_RESULT'] = JSON.stringify(options.result);
+  if (options.exit !== undefined) env['FAKE_CLAUDE_EXIT'] = String(options.exit);
+  if (options.delayMs !== undefined) env['FAKE_CLAUDE_DELAY_MS'] = String(options.delayMs);
+  if (options.echo !== undefined) env['FAKE_CLAUDE_ECHO'] = options.echo;
+  return env;
+}
+
+function makeHarness(options: FakeOptions): Harness {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sup-'));
+  const db = openDatabase(':memory:');
+  seedDirectiveZero(db);
+  const config: AppConfig = {
+    dataDir, workbenchUrl: 'http://workbench.test', kegUrl: 'http://keg.test', kegConnectIp: undefined,
+    baoAddr: 'http://bao.test', baoRoleId: 'role', baoSecretIdFile: '/x', telegramOwnerId: 1,
+    projects: [{
+      name: 'overpour', workbenchProject: 'pour', repo: 'https://github.com/keving3ng/overpour.git', kegService: 'overpour',
+      testCommand: ['npm', 'run', 'build'], deployCommand: ['npm', 'run', 'homelab:deploy'], healthUrl: 'https://overpour.keglab.dev/',
+    }],
+  };
+  const wbCalls: WbCall[] = [];
+  const spawns: SpawnRecord[] = [];
+  const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string> }): ChildProcessLike => {
+    const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
+    spawns.push({
+      args, cwd: opts.cwd, env: opts.env,
+      kegTokenMode: statSync(tokenFile).mode & 0o777, kegTokenValue: readFileSync(tokenFile, 'utf8'),
+    });
+    return spawn(process.execPath, [FAKE_CLAUDE], { cwd: opts.cwd, env: { ...opts.env, ...fixtureEnv(options) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  };
+  const sup = new Supervisor({
+    db, redactor: new Redactor(), config, workbench: fakeWorkbench(wbCalls, options),
+    getSecret: async (name: SecretName) => SECRETS[name] ?? 'unknown-secret-value',
+    git: fakeGit, spawnClaude, now: () => new Date('2026-12-01T12:00:00Z'), heartbeatMs: options.heartbeatMs ?? 60_000,
+  });
+  return {
+    sup, db, dataDir, wbCalls, spawns,
+    events: () => listEvents(db, 0, 1000),
+    runRow: (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Record<string, unknown> | undefined,
+  };
+}
+
+async function dispatchAndWait(h: Harness): Promise<string> {
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  assert.equal(guard.ok, true);
+  const runId = guard.runId ?? '';
+  await h.sup.whenIdle(runId);
+  return runId;
+}
+
+const kinds = (events: StoredEvent[]): string[] => events.map((e) => e.kind);
+const writes = (calls: WbCall[]): WbCall[] => calls.filter((c) => ['updateTicket', 'release'].includes(c.method));
+
+test('happy path → ticket done with evidence, events run_start…done…run_end', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  const k = kinds(h.events());
+  assert.equal(k[0], 'dispatch');
+  assert.equal(k[1], 'run_start');
+  for (const kind of ['test', 'commit', 'push', 'deploy', 'subagent_start', 'subagent_stop']) assert.ok(k.includes(kind), kind);
+  assert.equal(k.at(-2), 'done');
+  assert.equal(k.at(-1), 'run_end');
+  const update = h.wbCalls.find((c) => c.method === 'updateTicket');
+  assert.ok(update);
+  const [id, version, patch, token] = update.args as [string, number, Record<string, unknown>, string];
+  assert.equal(id, TICKET_ID);
+  assert.equal(version, 5);
+  assert.equal(token, CLAIM_TOKEN);
+  assert.equal(patch['status'], 'done');
+  assert.ok(String(patch['result']).includes('Added the pour timer'));
+  assert.ok(String(patch['result']).includes('rel-42'));
+  assert.equal(h.wbCalls.every((c) => c.agent === `bullpen-coord-overpour-${TICKET_ID}`), true);
+  assert.deepEqual(h.wbCalls.find((c) => c.method === 'claim')?.args, [TICKET_ID, 1800]);
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'done');
+  assert.equal(row?.['outcome'], 'done');
+  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
+  const spawned = h.spawns[0];
+  assert.ok(spawned);
+  assert.equal(spawned.cwd, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`));
+  assert.deepEqual(spawned.args.slice(0, 1), ['-p']);
+  assert.deepEqual(spawned.args.slice(2), ['--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus']);
+  assert.deepEqual(h.sup.activeRuns(), []);
+});
+
+test('refuses without directive and logs refused', async () => {
+  const h = makeHarness({});
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: undefined });
+  assert.deepEqual(guard, { ok: false, reason: 'no_directive' });
+  const refused = h.events().find((e) => e.kind === 'refused');
+  assert.equal(refused?.payload['reason'], 'no_directive');
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+  assert.equal(h.wbCalls.length, 0);
+});
+
+test('second dispatch same repo → repo_busy', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const first = h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const second = h.sup.dispatch({ project: 'overpour', ticket: 'POUR-8', directiveId: 0 });
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.ok, true);
+  assert.deepEqual(b, { ok: false, reason: 'repo_busy' });
+  const active = h.sup.activeRuns();
+  assert.equal(active.length, 1);
+  assert.equal(active[0]?.ticket, TICKET_ID);
+  assert.equal(active[0]?.status, 'running');
+  await h.sup.whenIdle(a.runId ?? '');
+});
+
+test('missing result file → blocked "coordinator produced no valid result"', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl' });
+  const runId = await dispatchAndWait(h);
+  const update = h.wbCalls.find((c) => c.method === 'updateTicket');
+  const patch = update?.args[2] as Record<string, unknown>;
+  assert.equal(patch['status'], 'blocked');
+  assert.deepEqual(patch['blocker'], {
+    cause: 'verification', reason: 'coordinator produced no valid result', resolution: { owner: 'agent', action: 'Leon reviews' },
+  });
+  assert.equal(h.wbCalls.some((c) => c.method === 'release'), false);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.equal(h.events().find((e) => e.kind === 'blocked')?.payload['reason'], 'coordinator produced no valid result');
+});
+
+test('blocked result → ticket blocked with the coordinator reason', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' } });
+  const runId = await dispatchAndWait(h);
+  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.equal((patch['blocker'] as Record<string, unknown>)['reason'], 'tests fail on main');
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('limit fixture → released, usage_pause with resetsAt', async () => {
+  const h = makeHarness({ fixture: 'stream-limit.jsonl', exit: 1 });
+  const runId = await dispatchAndWait(h);
+  const release = h.wbCalls.find((c) => c.method === 'release');
+  assert.equal(release?.args[1], CLAIM_TOKEN);
+  assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.events().find((e) => e.kind === 'usage_pause')?.payload['resetsAt'], 1796200000);
+  assert.equal(h.runRow(runId)?.['status'], 'released');
+});
+
+test('error outcome retries once in the same worktree, then blocked', async () => {
+  const h = makeHarness({ fixture: 'stream-error.jsonl', exit: 1 });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 2);
+  assert.equal(h.spawns[0]?.cwd, h.spawns[1]?.cwd);
+  assert.equal(h.wbCalls.filter((c) => c.method === 'claim').length, 1);
+  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.equal(patch['status'], 'blocked');
+  assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), /Reached max turns/);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench writes', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20 });
+  const started = Date.now();
+  const runId = await dispatchAndWait(h);
+  assert.ok(Date.now() - started < 5_000, 'child was not killed');
+  assert.deepEqual(writes(h.wbCalls), []);
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'lost_claim');
+  assert.equal(row?.['outcome'], 'lost_claim');
+  assert.equal(h.events().at(-1)?.kind, 'run_end');
+  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
+});
+
+test('other heartbeat errors are logged and the run continues', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 150, heartbeatError: 503, heartbeatMs: 20 });
+  const runId = await dispatchAndWait(h);
+  assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('heartbeat')));
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
+test('stop releases the claim with the reason and marks the run stopped', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  await h.sup.stop(runId, 'Kevin asked to stop');
+  assert.deepEqual(h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args[2]), ['Kevin asked to stop']);
+  assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
+  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+});
+
+test('stop with reason shutdown leaves the row running and does not touch Workbench', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  await h.sup.stop(runId, 'shutdown');
+  assert.deepEqual(writes(h.wbCalls), []);
+  assert.equal(h.runRow(runId)?.['status'], 'running');
+  assert.equal(existsSync(join(h.dataDir, 'run', runId, 'keg-token')), false);
+});
+
+test('claim failure ends the run with claim_failed and never spawns', async () => {
+  const h = makeHarness({ claimFails: true });
+  const runId = await dispatchAndWait(h);
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'ended');
+  assert.equal(row?.['outcome'], 'claim_failed');
+  assert.equal(h.spawns.length, 0);
+  assert.ok(h.events().some((e) => e.kind === 'error'));
+  assert.deepEqual(writes(h.wbCalls), []);
+});
+
+test('message records an answer and is appended to the retry prompt', async () => {
+  const h = makeHarness({ fixture: 'stream-error.jsonl', exit: 1, delayMs: 200 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  await h.sup.message(runId, 'Use the existing Timer component');
+  await h.sup.whenIdle(runId);
+  assert.equal(h.events().find((e) => e.kind === 'answer')?.payload['text'], 'Use the existing Timer component');
+  assert.ok(h.spawns[1]?.args[1]?.includes('Use the existing Timer component'));
+});
+
+test('reconcileOnStartup marks running rows interrupted, releases claim, removes worktree', async () => {
+  const h = makeHarness({});
+  const worktree = join(h.dataDir, 'repos', 'overpour--POUR-3');
+  mkdirSync(worktree, { recursive: true });
+  h.db.prepare(
+    "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')",
+  ).run(CLAIM_TOKEN, worktree);
+  await h.sup.reconcileOnStartup();
+  const row = h.runRow('old-run');
+  assert.equal(row?.['status'], 'interrupted');
+  const release = h.wbCalls.find((c) => c.method === 'release');
+  assert.deepEqual(release?.args.slice(0, 2), ['POUR-3', CLAIM_TOKEN]);
+  assert.equal(release?.agent, 'bullpen-coord-overpour-POUR-3');
+  assert.equal(existsSync(worktree), false);
+  assert.equal(h.events().at(-1)?.kind, 'run_end');
+});
+
+test('run env contains no keys beyond the allowlist and keg token file is deleted after run', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  const spawned = h.spawns[0];
+  assert.ok(spawned);
+  for (const key of Object.keys(spawned.env)) assert.ok(ALLOWED_ENV.has(key), `unexpected env key ${key}`);
+  assert.equal(spawned.env['CLAUDE_CODE_OAUTH_TOKEN'], SECRETS['claude-oauth-token']);
+  assert.equal(spawned.env['GITHUB_TOKEN'], SECRETS['github-token']);
+  assert.equal(spawned.env['KEG_AGENT'], `bullpen-coord-overpour-${TICKET_ID}`);
+  assert.equal(spawned.env['WORKBENCH_TASK_ID'], TICKET_ID);
+  assert.equal(spawned.env['KEG_TOKEN_FILE'], join(h.dataDir, 'run', runId, 'keg-token'));
+  assert.equal(spawned.env['BULLPEN_RESULT_FILE'], join(h.dataDir, 'run', runId, 'result.json'));
+  assert.equal(spawned.kegTokenMode, 0o600);
+  assert.equal(spawned.kegTokenValue, SECRETS['keg-token-overpour']);
+  assert.equal(existsSync(join(h.dataDir, 'run', runId, 'keg-token')), false);
+  for (const arg of spawned.args) {
+    for (const secret of Object.values(SECRETS)) assert.ok(!arg.includes(secret), 'secret on command line');
+  }
+});
+
+test('event log has no registered secret after a run', async () => {
+  const echo = `echo ${Object.values(SECRETS).join(' ')}`;
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
+  await dispatchAndWait(h);
+  const raw = JSON.stringify(h.events());
+  assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
+  for (const secret of [...Object.values(SECRETS), CLAIM_TOKEN]) assert.ok(!raw.includes(secret), `secret leaked: ${secret}`);
+});
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 3_000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('waitFor timed out');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

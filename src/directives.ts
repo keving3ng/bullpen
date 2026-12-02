@@ -45,7 +45,7 @@ export function seedDirectiveZero(db: DatabaseSync): void {
   ).run(DIRECTIVE_ZERO_ID, DIRECTIVE_ZERO_TEXT, new Date().toISOString());
 }
 
-function getDirective(db: DatabaseSync, id: number): Directive | undefined {
+export function getDirective(db: DatabaseSync, id: number): Directive | undefined {
   const row = db.prepare('SELECT id, kind, text, created_at, active FROM directives WHERE id = ?').get(id);
   return row === undefined ? undefined : toDirective(row as unknown as DirectiveRow);
 }
