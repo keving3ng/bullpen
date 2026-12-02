@@ -139,7 +139,23 @@ test('a resume that fails before any message retries once without resume', async
   assert.equal(kevinMessages.length, 1);
 });
 
-test('a resumed turn that fails after starting is not retried', async () => {
+test('a resume that ends in an error result before init retries once without resume', async () => {
+  const { db, fake, leon } = setup([[errorResult(['No conversation found with session ID: s-gone'])], [successResult('Back.', 's-fresh')]]);
+  saveConversationSession(db, MAIN_CONVERSATION, 's-gone');
+  assert.equal(await leon.handle('hi', 'telegram'), 'Back.');
+  assert.deepEqual(fake.calls.map((options) => options.resume), ['s-gone', undefined]);
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-fresh');
+});
+
+test('the fresh retry happens at most once', async () => {
+  const { db, fake, leon } = setup([new Error('gone'), new Error('still failing'), [successResult('x', 's-x')]]);
+  saveConversationSession(db, MAIN_CONVERSATION, 's-gone');
+  assert.equal(await leon.handle('hi', 'telegram'), LEON_APOLOGY);
+  assert.equal(fake.calls.length, 2);
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-gone');
+});
+
+test('a resumed turn that fails after init is not retried', async () => {
   const { db, fake, leon } = setup([[initMessage('s-1'), errorResult(['api error'])], [successResult('x', 's-x')]]);
   saveConversationSession(db, MAIN_CONVERSATION, 's-1');
   assert.equal(await leon.handle('hi', 'telegram'), LEON_APOLOGY);

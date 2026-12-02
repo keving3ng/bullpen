@@ -41,7 +41,7 @@ export interface Leon {
 
 type TurnOutcome =
   | { ok: true; reply: string; sessionId: string }
-  | { ok: false; error: string; messagesSeen: number };
+  | { ok: false; error: string; initialized: boolean };
 
 export function leonAllowedTools(tools: SdkMcpToolDefinition[]): string[] {
   return tools.map((definition) => `mcp__${LEON_MCP_SERVER}__${definition.name}`);
@@ -69,28 +69,32 @@ function buildOptions(deps: LeonDeps, resume: string | undefined): Options {
   return options;
 }
 
-function outcomeFromResult(message: SDKMessage, messagesSeen: number): TurnOutcome | undefined {
+function isInitMessage(message: SDKMessage): boolean {
+  return message.type === 'system' && message.subtype === 'init';
+}
+
+function outcomeFromResult(message: SDKMessage, initialized: boolean): TurnOutcome | undefined {
   if (message.type !== 'result') return undefined;
   if (message.subtype === 'success' && !message.is_error) {
     return { ok: true, reply: message.result, sessionId: message.session_id };
   }
   const detail = message.subtype === 'success' ? message.result : message.errors.join('; ');
-  return { ok: false, error: `${message.subtype}: ${detail}`, messagesSeen };
+  return { ok: false, error: `${message.subtype}: ${detail}`, initialized };
 }
 
 /** Runs one SDK query to completion; never throws. */
 async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefined): Promise<TurnOutcome> {
-  let messagesSeen = 0;
+  let initialized = false;
   let outcome: TurnOutcome | undefined;
   try {
     for await (const message of deps.query({ prompt, options: buildOptions(deps, resume) })) {
-      messagesSeen += 1;
-      outcome = outcomeFromResult(message, messagesSeen) ?? outcome;
+      initialized = initialized || isInitMessage(message);
+      outcome = outcomeFromResult(message, initialized) ?? outcome;
     }
   } catch (error) {
-    return { ok: false, error: messageOf(error), messagesSeen };
+    return { ok: false, error: messageOf(error), initialized };
   }
-  return outcome ?? { ok: false, error: NO_RESULT_ERROR, messagesSeen };
+  return outcome ?? { ok: false, error: NO_RESULT_ERROR, initialized };
 }
 
 export function createLeon(deps: LeonDeps): Leon {
@@ -99,13 +103,14 @@ export function createLeon(deps: LeonDeps): Leon {
   }
 
   /**
-   * Resumes the stored session. A resumed run that fails before producing any message is
-   * taken to mean the session is gone, so it is retried once as a fresh session.
+   * Resumes the stored session. A resumed run that fails before the session initialized
+   * (no system/init message) is taken to mean the session is gone, so it is retried once
+   * as a fresh session. Failures after init (API errors and the like) are not retried.
    */
   async function runTurn(text: string): Promise<TurnOutcome> {
     const resume = getConversationSession(deps.db, MAIN_CONVERSATION);
     const first = await runQuery(deps, text, resume);
-    if (first.ok || resume === undefined || first.messagesSeen > 0) return first;
+    if (first.ok || resume === undefined || first.initialized) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
     return runQuery(deps, text, undefined);
   }
