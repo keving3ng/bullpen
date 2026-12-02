@@ -27,8 +27,8 @@ test('loads a full env', () => {
   assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
 });
 
-test('day-one projects are overpour only', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).projects.map((project) => project.name), ['overpour']);
+test('configured projects are overpour, vivisualizer and vball-tracker (Workbench excluded)', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).projects.map((project) => project.name), ['overpour', 'vivisualizer', 'vball-tracker']);
 });
 
 test('BULLPEN_GIT_NAME and BULLPEN_GIT_EMAIL are required and non-empty', () => {
