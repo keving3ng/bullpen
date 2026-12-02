@@ -9,6 +9,8 @@ const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_ACTOR = 'usage-probe';
 const UNAVAILABLE_STAGE = 'usage_probe_unavailable';
 const TIMEOUT_MESSAGE = 'usage probe timed out';
+/** How long `interrupt()` may take before the probe stops waiting for it. */
+const INTERRUPT_TIMEOUT_MS = 2_000;
 const NULL_LIMITS_MESSAGE = 'usage response has no rate_limits';
 
 /** The slice of the SDK `query` the probe uses; tests inject a fake. */
@@ -33,6 +35,13 @@ async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage
   }
 }
 
+class ProbeTimeoutError extends Error {
+  constructor() {
+    super(TIMEOUT_MESSAGE);
+    this.name = 'ProbeTimeoutError';
+  }
+}
+
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -52,7 +61,7 @@ function buildOptions(deps: UsageProbeDeps, abortController: AbortController): O
 function timeoutAfter(ms: number): { promise: Promise<never>; cancel: () => void } {
   let timer: NodeJS.Timeout | undefined;
   const promise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(TIMEOUT_MESSAGE)), ms);
+    timer = setTimeout(() => reject(new ProbeTimeoutError()), ms);
   });
   return { promise, cancel: () => clearTimeout(timer) };
 }
@@ -73,10 +82,14 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
 
   async function interruptQuietly(handle: Pick<Query, 'interrupt'> | undefined): Promise<void> {
     if (handle === undefined) return;
+    // Bounded: after a timeout the SDK process is the likeliest thing to be stuck, so interrupt may never settle.
+    const bound = timeoutAfter(INTERRUPT_TIMEOUT_MS);
     try {
-      await handle.interrupt();
+      await Promise.race([handle.interrupt(), bound.promise]);
     } catch {
-      // The probe is finished either way; a failed interrupt must not mask its result.
+      // The probe is finished either way; a failed or stuck interrupt must not mask its result.
+    } finally {
+      bound.cancel();
     }
   }
 
@@ -94,12 +107,12 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
       if (readings === undefined) disable(NULL_LIMITS_MESSAGE);
       return readings;
     } catch (error) {
-      if (!(error instanceof Error && error.message === TIMEOUT_MESSAGE)) disable(messageOf(error));
+      if (!(error instanceof ProbeTimeoutError)) disable(messageOf(error));
       return undefined;
     } finally {
       timeout.cancel();
-      await interruptQuietly(handle);
       abortController.abort();
+      await interruptQuietly(handle);
     }
   };
 }

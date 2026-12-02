@@ -7,6 +7,8 @@ import type { UsageQueryFn } from './probe.js';
 
 const NOW = new Date('2026-12-01T17:00:00.000Z');
 const SHORT_TIMEOUT_MS = 20;
+/** Above the probe's own interrupt bound (2 s) so a hang is distinguishable from a bounded wait. */
+const HUNG_BOUND_MS = 5_000;
 
 interface FakeState {
   queries: number;
@@ -15,7 +17,7 @@ interface FakeState {
   options: unknown[];
 }
 
-function fakeQuery(usage: () => Promise<unknown>): { fn: UsageQueryFn; state: FakeState } {
+function fakeQuery(usage: () => Promise<unknown>, interrupt?: () => Promise<undefined>): { fn: UsageQueryFn; state: FakeState } {
   const state: FakeState = { queries: 0, interrupts: 0, usageArgs: [], options: [] };
   const fn: UsageQueryFn = (params) => {
     state.queries += 1;
@@ -27,7 +29,7 @@ function fakeQuery(usage: () => Promise<unknown>): { fn: UsageQueryFn; state: Fa
       },
       interrupt: async () => {
         state.interrupts += 1;
-        return undefined;
+        return interrupt === undefined ? undefined : interrupt();
       },
     };
   };
@@ -94,4 +96,15 @@ test('interrupt always called', async () => {
   });
   await makeProbe(bad.fn).probe();
   assert.equal(bad.state.interrupts, 1);
+});
+
+test('a hung interrupt does not hang the probe', async () => {
+  const { fn, state } = fakeQuery(
+    () => new Promise<unknown>(() => undefined),
+    () => new Promise<undefined>(() => undefined),
+  );
+  const { probe } = makeProbe(fn, SHORT_TIMEOUT_MS);
+  const settled = await Promise.race([probe(), new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), HUNG_BOUND_MS))]);
+  assert.equal(settled, undefined);
+  assert.equal(state.interrupts, 1);
 });
