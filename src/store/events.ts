@@ -43,16 +43,21 @@ function toStoredEvent(row: Record<string, unknown>): StoredEvent {
   return event;
 }
 
+function redactText(redactor: Redactor, value: string | undefined): string | null {
+  if (value === undefined) return null;
+  return redactor.redact(value);
+}
+
 export function appendEvent(db: DatabaseSync, redactor: Redactor, event: NewEvent): number {
   const payload = redactor.redact(JSON.stringify(event.payload));
   const result = db
     .prepare('INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(
       new Date().toISOString(),
-      event.actor,
+      redactor.redact(event.actor),
       event.kind,
-      event.project ?? null,
-      event.ticket ?? null,
+      redactText(redactor, event.project),
+      redactText(redactor, event.ticket),
       event.directive ?? null,
       payload,
     );

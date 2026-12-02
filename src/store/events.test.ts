@@ -64,3 +64,36 @@ test('payload containing a registered secret is stored redacted', () => {
     db.close();
   });
 });
+
+test('secret with quote, backslash and newline is absent from stored row in raw and escaped form', () => {
+  withDb((dbPath) => {
+    const db = openDatabase(dbPath);
+    const redactor = new Redactor();
+    const secret = 'pa"ss\\wor\nd-9999';
+    redactor.register(secret);
+    appendEvent(db, redactor, { actor: 'leon', kind: 'message', payload: { note: `x ${secret} y` } });
+    const raw = String(db.prepare('SELECT payload FROM events').get()?.['payload']);
+    assert.ok(!raw.includes(secret));
+    assert.ok(!raw.includes(JSON.stringify(secret).slice(1, -1)));
+    assert.ok(raw.includes('[redacted]'));
+    db.close();
+  });
+});
+
+test('secret in actor, project or ticket is redacted', () => {
+  withDb((dbPath) => {
+    const db = openDatabase(dbPath);
+    const redactor = new Redactor();
+    redactor.register('s3cr3t-value-123');
+    appendEvent(db, redactor, {
+      actor: 'a-s3cr3t-value-123', kind: 'error', project: 'p-s3cr3t-value-123', ticket: 't-s3cr3t-value-123', payload: {},
+    });
+    const row = db.prepare('SELECT actor, project, ticket FROM events').get();
+    for (const column of ['actor', 'project', 'ticket']) {
+      const value = String(row?.[column]);
+      assert.ok(!value.includes('s3cr3t'), column);
+      assert.ok(value.includes('[redacted]'), column);
+    }
+    db.close();
+  });
+});

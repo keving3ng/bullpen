@@ -13,3 +13,12 @@ test('Redactor ignores values shorter than 8', () => {
   redactor.register('short');
   assert.equal(redactor.redact('this is short text'), 'this is short text');
 });
+
+test('Redactor replaces longest secret first when secrets overlap', () => {
+  const redactor = new Redactor();
+  redactor.register('abcdefgh');
+  redactor.register('abcdefgh-LONGER-TAIL');
+  const output = redactor.redact('x abcdefgh-LONGER-TAIL y');
+  assert.equal(output, 'x [redacted] y');
+  assert.ok(!output.includes('LONGER'));
+});
