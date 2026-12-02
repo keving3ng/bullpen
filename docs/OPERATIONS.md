@@ -125,17 +125,32 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 - **Direct directives** (one-off asks) can only be recorded by Leon during a turn that one of
   Kevin's Telegram messages started. The row stores that message's `source_message_id` and a
   redacted copy of its text (`source_text`). Turns that Kevin did not start, such as heartbeat
-  or cron in Plan B, cannot create them.
+  or cron in Plan B, cannot create them. Each tool call is bound to its turn: a call that arrives
+  after its turn has ended is refused.
 - **Standing rules** are always stored inactive. Bullpen sends Kevin:
   `New standing rule #<id> proposed: "<text>". Reply /approve <id> to activate.`
+  In that notice the text is on one line, double quotes become single quotes, and it is capped
+  at 300 characters with an ellipsis.
+- Directive text and source text are redacted at insert.
 - Kevin's exact `/approve <id>` and `/revoke <id>` messages are handled by Bullpen itself, never
-  by Leon. `/approve` activates an inactive directive. `/revoke` deactivates any directive except
-  #0. Both append an `answer` event. Leon has no tool that activates directives, and dispatch
-  refuses inactive directives.
+  by Leon:
+  - `/approve` activates an inactive directive and replies `Standing rule #<id> is active: "<text>"`,
+    with the text shortened as in the notice.
+  - `/revoke` deactivates a directive.
+  - Both append an `answer` event.
+  - A message that starts with `/approve` or `/revoke` but is not an exact match gets a reply
+    with the exact syntax, and Leon never sees it.
+  - Leon has no tool that activates directives, and dispatch refuses inactive directives.
+- **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
+  authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
+  never overwrites the existing #0 row. `/approve 0` restores it.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
   coordinator are labelled `From Leon (not Kevin):`.
+- **No migration of existing standing rules:** Bullpen has never been deployed, so no volume
+  predates Task 12 and none holds a standing rule that was stored active before approvals
+  existed. The provenance columns are still added by a guarded `ALTER TABLE` at startup.
 
 ## First boot
 
