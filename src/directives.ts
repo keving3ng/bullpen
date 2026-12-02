@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { Redactor } from './store/redact.js';
 
 export interface Directive {
   id: number;
@@ -50,7 +51,7 @@ export function getDirective(db: DatabaseSync, id: number): Directive | undefine
   return row === undefined ? undefined : toDirective(row as unknown as DirectiveRow);
 }
 
-/** The Telegram message a direct directive was created from (text already redacted). */
+/** The Telegram message a direct directive was created from (text redacted at insert). */
 export interface DirectiveSource {
   messageId: number;
   text: string;
@@ -63,7 +64,8 @@ interface NewDirective {
   source: DirectiveSource | undefined;
 }
 
-function insertDirective(db: DatabaseSync, directive: NewDirective): Directive {
+/** Text is redacted here, at insert, so no registered secret is ever stored in a directive row. */
+function insertDirective(db: DatabaseSync, redactor: Redactor, directive: NewDirective): Directive {
   // Ids start above zero: id 0 is reserved for the seeded standing directive.
   const nextId = db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS next FROM directives').get();
   const id = Number(nextId?.['next'] ?? 1);
@@ -71,11 +73,11 @@ function insertDirective(db: DatabaseSync, directive: NewDirective): Directive {
     .run(
       id,
       directive.kind,
-      directive.text,
+      redactor.redact(directive.text),
       new Date().toISOString(),
       directive.active ? 1 : 0,
       directive.source?.messageId ?? null,
-      directive.source?.text ?? null,
+      directive.source === undefined ? null : redactor.redact(directive.source.text),
     );
   const created = getDirective(db, id);
   if (created === undefined) {
@@ -85,18 +87,18 @@ function insertDirective(db: DatabaseSync, directive: NewDirective): Directive {
 }
 
 /** An active directive with no recorded source. Not used by Leon (see recordDirectDirective / proposeStandingDirective). */
-export function createDirective(db: DatabaseSync, kind: 'direct' | 'standing', text: string): Directive {
-  return insertDirective(db, { kind, text, active: true, source: undefined });
+export function createDirective(db: DatabaseSync, redactor: Redactor, kind: 'direct' | 'standing', text: string): Directive {
+  return insertDirective(db, redactor, { kind, text, active: true, source: undefined });
 }
 
 /** Kevin's one-off ask, active at once. Callers must have checked the turn was started by Kevin's message `source`. */
-export function recordDirectDirective(db: DatabaseSync, text: string, source: DirectiveSource): Directive {
-  return insertDirective(db, { kind: 'direct', text, active: true, source });
+export function recordDirectDirective(db: DatabaseSync, redactor: Redactor, text: string, source: DirectiveSource): Directive {
+  return insertDirective(db, redactor, { kind: 'direct', text, active: true, source });
 }
 
 /** A standing rule is only a proposal: stored inactive until Kevin's `/approve <id>`. */
-export function proposeStandingDirective(db: DatabaseSync, text: string): Directive {
-  return insertDirective(db, { kind: 'standing', text, active: false, source: undefined });
+export function proposeStandingDirective(db: DatabaseSync, redactor: Redactor, text: string): Directive {
+  return insertDirective(db, redactor, { kind: 'standing', text, active: false, source: undefined });
 }
 
 export function setDirectiveActive(db: DatabaseSync, id: number, active: boolean): void {

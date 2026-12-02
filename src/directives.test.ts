@@ -1,12 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from './store/db.js';
+import { Redactor } from './store/redact.js';
 import {
   seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, directiveLabel, getTicketDirective,
   getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveActive,
 } from './directives.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
+const REDACTOR = new Redactor();
+const SECRET = 'directive-secret-value-123';
+REDACTOR.register(SECRET);
 
 function freshDb(): ReturnType<typeof openDatabase> {
   const db = openDatabase(':memory:');
@@ -32,7 +36,7 @@ test('seedDirectiveZero is idempotent', () => {
 
 test('createDirective assigns ids above zero and listDirectives filters active', () => {
   const db = freshDb();
-  const created = createDirective(db, 'direct', 'Ship it');
+  const created = createDirective(db, REDACTOR, 'direct', 'Ship it');
   assert.ok(created.id > 0);
   db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(created.id);
   assert.equal(listDirectives(db, true).length, 1);
@@ -48,7 +52,7 @@ test('dispatch without directive → no_directive', () => {
 
 test('inactive directive refused', () => {
   const db = freshDb();
-  const d = createDirective(db, 'direct', 'x');
+  const d = createDirective(db, REDACTOR, 'direct', 'x');
   db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(d.id);
   const result = checkDispatch(db, { project: 'overpour', ticket: 'T1', directiveId: d.id, knownProjects: PROJECTS });
   assert.deepEqual(result, { ok: false, reason: 'inactive_directive' });
@@ -101,7 +105,7 @@ test('a dispatch under #0 never downgrades an existing non-zero link', () => {
 
 test('recordDirectDirective stores an active direct directive with its source message', () => {
   const db = freshDb();
-  const directive = recordDirectDirective(db, 'Add CSV export', { messageId: 4242, text: 'please add csv export' });
+  const directive = recordDirectDirective(db, REDACTOR, 'Add CSV export', { messageId: 4242, text: 'please add csv export' });
   assert.equal(directive.kind, 'direct');
   assert.equal(directive.active, true);
   assert.deepEqual(getDirectiveSource(db, directive.id), { messageId: 4242, text: 'please add csv export' });
@@ -109,7 +113,7 @@ test('recordDirectDirective stores an active direct directive with its source me
 
 test('proposeStandingDirective stores an inactive standing directive with no source', () => {
   const db = freshDb();
-  const directive = proposeStandingDirective(db, 'Keep deps patched');
+  const directive = proposeStandingDirective(db, REDACTOR, 'Keep deps patched');
   assert.equal(directive.kind, 'standing');
   assert.equal(directive.active, false);
   assert.equal(getDirectiveSource(db, directive.id), undefined);
@@ -117,7 +121,7 @@ test('proposeStandingDirective stores an inactive standing directive with no sou
 
 test('setDirectiveActive flips the flag', () => {
   const db = freshDb();
-  const directive = proposeStandingDirective(db, 'x');
+  const directive = proposeStandingDirective(db, REDACTOR, 'x');
   setDirectiveActive(db, directive.id, true);
   assert.equal(getDirective(db, directive.id)?.active, true);
   setDirectiveActive(db, directive.id, false);
@@ -126,8 +130,19 @@ test('setDirectiveActive flips the flag', () => {
 
 test('dispatch under a proposed (not yet approved) standing directive is refused', () => {
   const db = freshDb();
-  const proposed = proposeStandingDirective(db, 'Deploy every hour');
+  const proposed = proposeStandingDirective(db, REDACTOR, 'Deploy every hour');
   const result = checkDispatch(db, { project: 'overpour', ticket: 'T1', directiveId: proposed.id, knownProjects: PROJECTS });
   assert.deepEqual(result, { ok: false, reason: 'inactive_directive' });
   assert.equal(getTicketDirective(db, 'T1'), undefined);
+});
+
+test('directive text and source text are redacted at insert', () => {
+  const db = freshDb();
+  const direct = recordDirectDirective(db, REDACTOR, `deploy with ${SECRET}`, { messageId: 1, text: `token ${SECRET}` });
+  const standing = proposeStandingDirective(db, REDACTOR, `rotate ${SECRET} weekly`);
+  const plain = createDirective(db, REDACTOR, 'direct', `use ${SECRET}`);
+  for (const directive of [direct, standing, plain]) {
+    assert.ok(!(getDirective(db, directive.id)?.text ?? '').includes(SECRET), directive.text);
+  }
+  assert.ok(!(getDirectiveSource(db, direct.id)?.text ?? '').includes(SECRET));
 });

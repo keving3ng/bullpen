@@ -6,8 +6,16 @@ import { createOwnerMessageRouter } from './owner-router.js';
 import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 
-function setup(): { db: ReturnType<typeof openDatabase>; calls: [string, TurnOrigin][]; route: ReturnType<typeof createOwnerMessageRouter> } {
+interface Setup {
+  db: ReturnType<typeof openDatabase>;
+  redactor: Redactor;
+  calls: [string, TurnOrigin][];
+  route: ReturnType<typeof createOwnerMessageRouter>;
+}
+
+function setup(): Setup {
   const db = openDatabase(':memory:');
+  const redactor = new Redactor();
   seedDirectiveZero(db);
   const calls: [string, TurnOrigin][] = [];
   const leon = {
@@ -16,12 +24,12 @@ function setup(): { db: ReturnType<typeof openDatabase>; calls: [string, TurnOri
       return 'leon reply';
     },
   };
-  return { db, calls, route: createOwnerMessageRouter({ db, redactor: new Redactor(), leon }) };
+  return { db, redactor, calls, route: createOwnerMessageRouter({ db, redactor, leon }) };
 }
 
 test('/approve is answered by Bullpen and never reaches Leon', async () => {
-  const { db, calls, route } = setup();
-  const proposed = proposeStandingDirective(db, 'Keep deps patched');
+  const { db, redactor, calls, route } = setup();
+  const proposed = proposeStandingDirective(db, redactor, 'Keep deps patched');
   assert.equal(await route({ text: `/approve ${proposed.id}`, messageId: 5 }), `Standing rule #${proposed.id} is active: "Keep deps patched"`);
   assert.equal(getDirective(db, proposed.id)?.active, true);
   assert.deepEqual(calls, []);

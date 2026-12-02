@@ -187,7 +187,7 @@ test('create_ticket without directive_id rejected by schema', async () => {
 
 test('create_ticket labels the directive, maps the project, links the ticket', async () => {
   const h = harness();
-  const directive = createDirective(h.db, 'direct', 'Add CSV export to overpour');
+  const directive = createDirective(h.db, h.deps.redactor, 'direct', 'Add CSV export to overpour');
   const args = { project: 'overpour', title: 'CSV export', description: 'd', acceptance: 'a', directive_id: directive.id };
   const result = await call(h, 'create_ticket', args);
   assert.equal(result.isError, false, result.text);
@@ -207,11 +207,11 @@ test('create_ticket refuses an unknown or inactive directive and an unknown proj
   const missing = await call(h, 'create_ticket', { ...base, project: 'overpour', directive_id: 99 });
   assert.equal(missing.isError, true);
   assert.match(missing.text, /directive 99 does not exist/);
-  const inactive = createDirective(h.db, 'direct', 'old');
+  const inactive = createDirective(h.db, h.deps.redactor, 'direct', 'old');
   h.db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(inactive.id);
   const stale = await call(h, 'create_ticket', { ...base, project: 'overpour', directive_id: inactive.id });
   assert.match(stale.text, /not active/);
-  const live = createDirective(h.db, 'direct', 'live');
+  const live = createDirective(h.db, h.deps.redactor, 'direct', 'live');
   const unknown = await call(h, 'create_ticket', { ...base, project: 'kwant', directive_id: live.id });
   assert.equal(unknown.isError, true);
   assert.match(unknown.text, /known projects: overpour, vivisualizer/);
@@ -231,7 +231,7 @@ test('dispatch tool calls supervisor and returns guard reason on refusal', async
 
 test('dispatch resolves the directive from the link, else #0 for Ready, else none', async () => {
   const h = harness();
-  const directive = createDirective(h.db, 'direct', 'linked');
+  const directive = createDirective(h.db, h.deps.redactor, 'direct', 'linked');
   linkTicket(h.db, 'L-1', directive.id);
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'L-1' });
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'R-1' });
@@ -243,7 +243,7 @@ test('dispatch resolves the directive from the link, else #0 for Ready, else non
 
 test('dispatch refuses explicit directive #0 for a ticket Leon created under another directive', async () => {
   const h = harness();
-  const directive = createDirective(h.db, 'direct', 'Add CSV export');
+  const directive = createDirective(h.db, h.deps.redactor, 'direct', 'Add CSV export');
   const created = await call(h, 'create_ticket', {
     project: 'overpour', title: 'CSV export', description: 'd', acceptance: 'a', directive_id: directive.id, status: 'ready',
   });
@@ -457,7 +457,7 @@ test('list_queue fences ticket text and neutralises a nested closer', async () =
 
 test('create_ticket and update_ticket results echo ticket text inside a fence', async () => {
   const h = harness();
-  const directive = createDirective(h.db, 'direct', 'x');
+  const directive = createDirective(h.db, h.deps.redactor, 'direct', 'x');
   const created = await call(h, 'create_ticket', {
     project: 'overpour', title: HOSTILE, description: 'd', acceptance: 'a', directive_id: directive.id,
   });
@@ -507,7 +507,7 @@ test('a foreign Workbench project id in the managed-project refusal is fenced', 
 
 test('list_directives fences the text of inactive (unapproved or revoked) directives only', async () => {
   const h = harness();
-  const proposed = createDirective(h.db, 'standing', HOSTILE);
+  const proposed = createDirective(h.db, h.deps.redactor, 'standing', HOSTILE);
   h.db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(proposed.id);
   const listed = await call(h, 'list_directives', { active_only: false });
   const directives = JSON.parse(listed.text) as { id: number; text: string }[];

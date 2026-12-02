@@ -47,13 +47,13 @@ function createDirect(deps: LeonToolDeps, text: string): string {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: DIRECT_NEEDS_KEVIN } });
     return `refused: ${DIRECT_NEEDS_KEVIN}`;
   }
-  const source = { messageId: origin.messageId, text: deps.redactor.redact(origin.text) };
-  return JSON.stringify(recordDirectDirective(deps.db, text, source));
+  const source = { messageId: origin.messageId, text: origin.text };
+  return JSON.stringify(recordDirectDirective(deps.db, deps.redactor, text, source));
 }
 
 /** Kind standing: always stored inactive; Bullpen (not Leon) asks Kevin to /approve it. */
 async function proposeStanding(deps: LeonToolDeps, text: string): Promise<string> {
-  const directive = proposeStandingDirective(deps.db, text);
+  const directive = proposeStandingDirective(deps.db, deps.redactor, text);
   const pending = `Standing rule #${directive.id} is proposed and inactive. It takes effect only when Kevin replies /approve ${directive.id}.`;
   try {
     await deps.sendTelegram(deps.redactor.redact(standingRuleNotice(directive.id, text)));
