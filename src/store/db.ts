@@ -82,6 +82,19 @@ CREATE TABLE IF NOT EXISTS heartbeat_state (
   snapshot TEXT NOT NULL,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS blog_posts (
+  id INTEGER PRIMARY KEY,
+  title TEXT,
+  slug TEXT UNIQUE,
+  body TEXT,
+  body_sha256 TEXT,
+  status TEXT CHECK(status IN ('draft','approved','published','rejected')),
+  doc_id TEXT,
+  approved_sha256 TEXT,
+  created_at TEXT,
+  approved_at TEXT,
+  published_at TEXT
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

@@ -184,3 +184,33 @@ test('BULLPEN_ROTATION_WRITES is off unless exactly 1', () => {
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '1' }, PROJECTS_JSON).rotationWrites, true);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: 'true' }, PROJECTS_JSON).rotationWrites, false);
 });
+
+test('blog settings are off by default', () => {
+  const config = loadConfig(FULL_ENV, PROJECTS_JSON);
+  assert.equal(config.blogSchedule, undefined);
+  assert.equal(config.blogPublishUrl, undefined);
+  assert.deepEqual(config.blogPrivateTerms, []);
+  const empty = loadConfig({ ...FULL_ENV, BULLPEN_BLOG_SCHEDULE: '', BULLPEN_BLOG_PUBLISH_URL: '', BULLPEN_BLOG_PRIVATE_TERMS: '' }, PROJECTS_JSON);
+  assert.equal(empty.blogSchedule, undefined);
+  assert.equal(empty.blogPublishUrl, undefined);
+  assert.deepEqual(empty.blogPrivateTerms, []);
+});
+
+test('BULLPEN_BLOG_SCHEDULE is validated with the schedule grammar', () => {
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_BLOG_SCHEDULE: 'days sun 10:00' }, PROJECTS_JSON).blogSchedule, 'days sun 10:00');
+  assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BLOG_SCHEDULE: 'weekly sunday' }, PROJECTS_JSON), (error: unknown) =>
+    error instanceof ConfigError && /BULLPEN_BLOG_SCHEDULE/.test(error.message));
+});
+
+test('BULLPEN_BLOG_PUBLISH_URL must be an https origin', () => {
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PUBLISH_URL: 'https://kgeng.dev' }, PROJECTS_JSON).blogPublishUrl, 'https://kgeng.dev');
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PUBLISH_URL: 'https://kgeng.dev/' }, PROJECTS_JSON).blogPublishUrl, 'https://kgeng.dev');
+  for (const bad of ['http://kgeng.dev', 'https://kgeng.dev/api', 'https://user:pw@kgeng.dev', 'https://kgeng.dev/?x=1', 'kgeng.dev']) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PUBLISH_URL: bad }, PROJECTS_JSON), ConfigError, bad);
+  }
+});
+
+test('BULLPEN_BLOG_PRIVATE_TERMS is comma-separated, trimmed, empty entries ignored', () => {
+  const config = loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PRIVATE_TERMS: ' Acme Corp , ,secret-project,, ' }, PROJECTS_JSON);
+  assert.deepEqual(config.blogPrivateTerms, ['Acme Corp', 'secret-project']);
+});

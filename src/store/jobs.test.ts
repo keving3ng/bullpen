@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './db.js';
-import { insertJob, listJobs, markFired, seedBuiltinJobs, setJobActive } from './jobs.js';
+import { insertJob, listJobs, markFired, seedBuiltinJobs, setJobActive, syncBlogJob } from './jobs.js';
 
 const HEARTBEAT_MINUTES = 30;
 
@@ -80,4 +80,20 @@ test('a Plan A shaped database migrates and then seeds and lists', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('blog-draft exists only while BULLPEN_BLOG_SCHEDULE is set', () => {
+  const db = openDatabase(':memory:');
+  seedBuiltinJobs(db, 30);
+  syncBlogJob(db, undefined);
+  assert.equal(listJobs(db, false).some((job) => job.name === 'blog-draft'), false);
+  syncBlogJob(db, 'days sun 10:00');
+  const job = listJobs(db, false).find((candidate) => candidate.name === 'blog-draft');
+  assert.equal(job?.kind, 'blog');
+  assert.equal(job?.schedule, 'days sun 10:00');
+  assert.equal(job?.active, true);
+  syncBlogJob(db, 'daily 09:00');
+  assert.equal(listJobs(db, false).filter((candidate) => candidate.name === 'blog-draft').map((candidate) => candidate.schedule).join(), 'daily 09:00');
+  syncBlogJob(db, undefined);
+  assert.equal(listJobs(db, false).some((candidate) => candidate.name === 'blog-draft'), false);
 });

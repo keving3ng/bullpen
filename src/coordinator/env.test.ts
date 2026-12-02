@@ -21,6 +21,7 @@ const BASE = {
     PATH: '/usr/bin', HOME: '/root', SECRET_THING: 'nope', BAO_SECRET_ID_FILE: '/x', BAO_ROLE_ID: 'role', BAO_ADDR: 'http://bao',
     TELEGRAM_OWNER_ID: '1', WORKBENCH_URL: 'http://wb', KEG_TOKEN: 'keg-token-value', CLAUDE_CONFIG_DIR: '/data/claude-leon',
     ANTHROPIC_API_KEY: 'parent-api-key', CLAUDE_CODE_OAUTH_TOKEN: 'parent-oauth-token',
+    BULLPEN_BLOG_SCHEDULE: 'days sun 10:00', BULLPEN_BLOG_PUBLISH_URL: 'https://blog.test', BULLPEN_BLOG_PRIVATE_TERMS: 'private-term',
   },
 };
 

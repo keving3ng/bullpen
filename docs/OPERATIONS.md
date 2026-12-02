@@ -21,6 +21,9 @@
 | `BULLPEN_TZ` | no | IANA time zone for schedules and pacer bands (never the container TZ), default `America/Toronto`; invalid zone refuses to start |
 | `BULLPEN_HEARTBEAT_MINUTES` | no | Minutes between heartbeat turns, one of `5,10,15,20,30,60`, default `30` (distinct from the Workbench lease `HEARTBEAT_MS`) |
 | `BULLPEN_ROTATION_WRITES` | no | `1` lets the `secret-rotation` job mint and write secrets (the canary, and Keg tokens once Keg offers credential ops). Unset or any other value: reminders only, nothing is written. See "Secret age and rotation" |
+| `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
+| `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent (the CMS write endpoint, SITE-31, does not exist yet). Anything but an https origin refuses to start |
+| `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -37,6 +40,9 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `anthropic-overflow-key` (optional): a pay-as-you-go Anthropic API key used only by urgent
   directives while the subscription is paused (see "Overflow API key" below). When it is absent,
   overflow is off and paused dispatches are refused as usual.
+- `kgeng-cms-admin-secret` (optional): the kgeng.dev CMS admin bearer secret, read only when
+  `BULLPEN_BLOG_PUBLISH_URL` is set and Kevin sends `/publish <id>`. It is not in the rotation policy
+  (not provisioned until SITE-31); no Notion token is used.
 - `rotation-canary`: a throwaway random value the rotation job rotates weekly to prove the write
   path works. Seed it once by hand (any value); until it exists its age check logs an error.
 
@@ -159,6 +165,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - A message that starts with `/approve` or `/revoke` but is not an exact match gets a reply
     with the exact syntax, and Leon never sees it.
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Overflow API key").
+  - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
+    when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
@@ -271,9 +279,9 @@ the Telegram client.
 | Kind | Sent by | Policy |
 |---|---|---|
 | `conversation_reply` | Bullpen, for Leon's reply to Kevin's own Telegram message | always sent |
-| `command_reply` | Bullpen, for `/approve`, `/revoke`, `/urgent` and other owner commands | always sent |
+| `command_reply` | Bullpen, for `/approve`, `/revoke`, `/urgent`, `/publish` and other owner commands | always sent |
 | `question` | `ask_kevin`; Bullpen when the monthly overflow cap first refuses | always sent |
-| `approval_request` | Bullpen, for a proposed standing rule | always sent |
+| `approval_request` | Bullpen, for a proposed standing rule or a blog draft | always sent |
 | `brief`, `digest`, `job_report` | scheduled jobs | always sent |
 | `exception` | Leon's `notify_kevin` (category `exception`) | deduped and capped |
 | `rule_fired` | Bullpen, code only; also accepted from `notify_kevin` | deduped and capped |
@@ -315,6 +323,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
+| `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
 
@@ -471,6 +480,44 @@ directives, jobs or messages.
   A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` for a document filed in the last 7 days.
+
+## Leon's blog
+
+Opt-in (`BULLPEN_BLOG_SCHEDULE`). A separate drafting agent writes posts for Leon's own section of
+kgeng.dev from Bullpen's records. Nothing is published without Kevin's exact `/publish <id>`, and
+publishing is code, not an agent.
+
+- **Drafting** (`blog-draft`, kind `blog`, a P2 pacer job; a denial logs `job_skipped`, `reason: pacer_denied`):
+  its own SDK query (`claude-opus-5-5`, at most 30 turns, 15 min), never Leon's conversation, on a
+  freshly read `claude-oauth-token`. Its MCP server `bullpen-blog` has exactly `blog_sources` (recent
+  posts and slugs, recent runs), the self-audit's five read tools and `submit_draft { title ≤ 100 one
+  line, slug /^[a-z0-9-]{3,80}$/ unused, markdown ≤ 20000 }`, once per run. All reads are fenced and
+  redacted. Leon has no blog tool, and no tool can approve or publish.
+- **checkDraft** runs on the title, slug and markdown. It rejects registered secrets, IPv4 and IPv6
+  addresses, `keglab.dev`, `.local`, `.lan`, the word `jonas` (any case), `sk-ant-`, `ghp_`,
+  `github_pat_`, `hvs.`, email addresses and `BULLPEN_BLOG_PRIVATE_TERMS`. A failing draft logs
+  `blog_rejected` with rule categories only (never the matched text) and nothing is stored.
+- A passing draft is stored in `blog_posts` (status `draft`, `body_sha256`), filed as a Workbench
+  proposal document in project `bullpen` (agent `bullpen-blog`) and submitted for review, and Kevin
+  gets an `approval_request`:
+  `Blog draft #<id> "<title>" is ready: <doc id>. Reply /publish <id> to publish it on kgeng.dev.`
+  It logs `blog_draft`. A draft whose document could not be filed can never be approved.
+- **`/publish <id>`** (exact) needs status `draft` with a filed document. It sets status `approved`,
+  `approved_sha256 = body_sha256` and logs an `answer` event. Any other status gets a short reply
+  and nothing changes.
+  - `BULLPEN_BLOG_PUBLISH_URL` unset: the reply says publishing waits on the kgeng.dev CMS endpoint
+    (SITE-31); nothing is sent anywhere.
+  - Set: Bullpen publishes at once and replies with the outcome (`published`, `refused`, `failed`).
+- **Publishing** refuses (event `refused`) unless the status is `approved`, the current body hashes
+  to `approved_sha256` and checkDraft passes again (after the CMS secret is read). It then sends
+  `PUT <origin>/api/cms/posts/<slug>` with `Authorization: Bearer <kgeng-cms-admin-secret>` and
+  `{ title, markdown, source: "bullpen", published: true }`, and an unauthenticated
+  `GET <origin>/api/posts/<slug>` must answer 200 (redirects are errors, 30 s timeout each). Only then
+  is the post `published` (event `blog_published`). Any failure logs an `error` event
+  (`stage: blog_publish`, status codes only; `putLanded: true` when the PUT succeeded) and the post
+  stays `approved`.
+- Kevin's posts stay in Notion; Leon's never go there. The CMS endpoint, the `source` column and the
+  separate listing are kgeng.dev's side (SITE-31).
 
 ## First boot
 

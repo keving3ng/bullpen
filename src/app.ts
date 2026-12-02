@@ -5,6 +5,8 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createAuditRunner, runAudit } from './audit/agent.js';
 import { latestAuditLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
+import { createBlogRunner, runBlogDraft } from './blog/draft.js';
+import { publishApproved } from './blog/publish.js';
 import { createKegClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
 import type { WorkbenchClient } from './clients/workbench.js';
@@ -29,18 +31,21 @@ import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier } from './messaging/notifier.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
+import type { BlogPublisher } from './owner-commands.js';
 import { createOwnerMessageRouter } from './owner-router.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
 import { createPromptRunner } from './scheduler/prompt-runner.js';
 import { Scheduler } from './scheduler/scheduler.js';
+import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
-import { seedBuiltinJobs } from './store/jobs.js';
+import { seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
+import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import { Pacer } from './usage/pacer.js';
@@ -50,6 +55,8 @@ import type { OwnerMessage, Telegram } from './telegram.js';
 const LEON_AGENT = 'bullpen-leon';
 /** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
 const AUDIT_AGENT = 'bullpen-audit';
+/** The blog drafter's Workbench identity: it only creates and submits review documents. */
+const BLOG_AGENT = 'bullpen-blog';
 const DB_FILE = 'bullpen.db';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
@@ -138,7 +145,7 @@ interface AuditQueryDeps {
 }
 
 /**
- * The audit's SDK query: its own process on a freshly read OAuth token in Leon's env shape (never the
+ * The audit's (and the blog drafter's) SDK query: its own process on a freshly read OAuth token in Leon's env shape (never the
  * overflow key), cwd the data dir. Its usage readings feed the pacer like Leon's.
  */
 function auditQuery(deps: AuditQueryDeps): QueryFn {
@@ -165,6 +172,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const db = openDatabase(join(config.dataDir, DB_FILE));
   seedDirectiveZero(db);
   seedBuiltinJobs(db, config.heartbeatMinutes);
+  syncBlogJob(db, config.blogSchedule);
   const redactor = new Redactor();
   logLayoutProblems(db, redactor, layoutProblems);
   const transcriptsDir = transcriptsDirFor(config.dataDir);
@@ -306,6 +314,26 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       now,
     }),
   });
+  // Leon's blog (opt-in): a separate read-only drafting query; nothing is published without Kevin's /publish.
+  const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {
+    blog: createBlogRunner({
+      db,
+      redactor,
+      pacer,
+      activeRuns: () => supervisor.activeRuns().length,
+      draft: () => runBlogDraft({
+        query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
+        db,
+        redactor,
+        workbench: workbenchFor(BLOG_AGENT),
+        notifier,
+        transcriptsDir,
+        memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
+        privateTerms: config.blogPrivateTerms,
+        now,
+      }),
+    }),
+  };
   // Keg credential ops are not wired until Keg offers them (INFRA-56): Keg tokens stay reminder-only.
   const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier });
   const scheduler = new Scheduler({
@@ -321,11 +349,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       rotation,
       prompt: createPromptRunner({ leon, notifier, db }),
       audit,
+      ...blogRunners,
     },
   });
 
-  // Kevin's /approve and /revoke are answered by Bullpen and never reach Leon; anything else is a Leon turn.
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier });
+  // Kevin's /approve, /revoke, /urgent and /publish are answered by Bullpen and never reach Leon; anything else is a Leon turn.
+  // Until BULLPEN_BLOG_PUBLISH_URL is set (SITE-31), /publish only records Kevin's approval.
+  const blogPublishUrl = config.blogPublishUrl;
+  const publishBlogPost: BlogPublisher | undefined = blogPublishUrl === undefined ? undefined : (id) => publishApproved({
+    db,
+    redactor,
+    privateTerms: config.blogPrivateTerms,
+    baseUrl: blogPublishUrl,
+    fetch: deps.fetch,
+    getSecret,
+    now,
+  }, id);
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();

@@ -506,6 +506,11 @@ test('no Leon tool name contains urgent', () => {
   assert.deepEqual(Object.keys(CREATE_DIRECTIVE_SHAPE).filter((key) => /urgent|overflow/i.test(key)), []);
 });
 
+test('Leon has no blog tool', () => {
+  const names = harness().tools.map((definition) => definition.name);
+  assert.deepEqual(names.filter((name) => /blog|publish|draft|post/i.test(name)), []);
+});
+
 test('list_runs returns the active runs compactly', async () => {
   const h = harness();
   const result = await call(h, 'list_runs', {});

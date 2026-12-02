@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { insertDraft, setDraftDocId } from './blog/posts.js';
 import { getDirective, proposeStandingDirective, seedDirectiveZero } from './directives.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import type { Notice } from './messaging/notifier.js';
@@ -57,5 +58,26 @@ test('a near-miss command gets the syntax reply and never reaches Leon', async (
   await route({ text: '/approve #3', messageId: 6 });
   assert.equal(notices[0]?.kind, 'command_reply');
   assert.match(notices[0]?.text ?? '', /^Use exactly \/approve <id>/);
+  assert.deepEqual(calls, []);
+});
+
+test('/publish is answered by Bullpen with the configured publisher and never reaches Leon', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const id = insertDraft(db, { title: 'Flaky tests', slug: 'flaky-tests', body: 'A clean post.' }, new Date());
+  setDraftDocId(db, id, 'DOC-1');
+  const calls: string[] = [];
+  const notices: Notice[] = [];
+  const published: number[] = [];
+  const route = createOwnerMessageRouter({
+    db,
+    redactor,
+    leon: { handle: async (text: string): Promise<string> => { calls.push(text); return 'leon reply'; } },
+    notifier: { notify: async (notice: Notice): Promise<'sent'> => { notices.push(notice); return 'sent'; } },
+    publishBlogPost: async (publishId) => { published.push(publishId); return 'published'; },
+  });
+  await route({ text: `/publish ${id}`, messageId: 9 });
+  assert.deepEqual(published, [id]);
+  assert.deepEqual(notices, [{ kind: 'command_reply', text: `Blog post #${id} is published on kgeng.dev.` }]);
   assert.deepEqual(calls, []);
 });

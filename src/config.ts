@@ -1,5 +1,7 @@
 import { isIP } from 'node:net';
 import { z } from 'zod';
+import { parsePrivateTerms } from './blog/check.js';
+import { parseSchedule } from './scheduler/schedule.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
@@ -55,6 +57,12 @@ export interface AppConfig {
   heartbeatMinutes: number;
   /** BULLPEN_ROTATION_WRITES=1: the rotation job may mint and write secrets. Off: age reminders only. */
   rotationWrites: boolean;
+  /** BULLPEN_BLOG_SCHEDULE: when the `blog-draft` job runs. Undefined: no blog job (opt-in). */
+  blogSchedule: string | undefined;
+  /** Origin of BULLPEN_BLOG_PUBLISH_URL (kgeng.dev). Undefined: `/publish` only approves (SITE-31 pending). */
+  blogPublishUrl: string | undefined;
+  /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
+  blogPrivateTerms: string[];
   projects: ProjectConfig[];
 }
 
@@ -108,6 +116,22 @@ function isHttpsUrl(value: string): boolean {
   }
 }
 
+function isValidSchedule(value: string): boolean {
+  try {
+    parseSchedule(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** An https origin only (no path, query or credentials): publish paths are appended to it. */
+function isHttpsOrigin(value: string): boolean {
+  if (!isHttpsUrl(value)) return false;
+  const url = new URL(value);
+  return url.username === '' && url.password === '' && url.search === '' && url.hash === '' && url.pathname === '/';
+}
+
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
@@ -130,6 +154,9 @@ const envSchema = z.object({
     z.string().refine((value) => HEARTBEAT_MINUTES_ALLOWED.includes(value), `must be one of ${HEARTBEAT_MINUTES_ALLOWED.join(', ')}`).default(DEFAULT_HEARTBEAT_MINUTES),
   ),
   BULLPEN_ROTATION_WRITES: z.string().optional(),
+  BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
+  BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
+  BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -242,6 +269,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
     rotationWrites: values.BULLPEN_ROTATION_WRITES === ROTATION_WRITES_ON_VALUE,
+    blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
+    blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
+    blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     projects,
   };
 }

@@ -65,6 +65,23 @@ export function seedBuiltinJobs(db: DatabaseSync, heartbeatMinutes: number): voi
   db.prepare('UPDATE jobs SET schedule = ? WHERE name = ?').run(`every ${heartbeatMinutes}m`, HEARTBEAT_JOB_NAME);
 }
 
+/** Task B15: the opt-in blog job. Its row exists only while BULLPEN_BLOG_SCHEDULE is set. */
+export const BLOG_JOB_NAME = 'blog-draft';
+
+/**
+ * Inserts or reschedules `blog-draft` (kind `blog`) when `schedule` is set; deletes it when unset, so an
+ * unset BULLPEN_BLOG_SCHEDULE means there is no blog job at all. `active` is never touched otherwise.
+ */
+export function syncBlogJob(db: DatabaseSync, schedule: string | undefined): void {
+  if (schedule === undefined) {
+    db.prepare('DELETE FROM jobs WHERE name = ?').run(BLOG_JOB_NAME);
+    return;
+  }
+  db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'blog', ?, ?, 'none', 1)")
+    .run(BLOG_JOB_NAME, schedule, SEED_PROMPT);
+  db.prepare('UPDATE jobs SET schedule = ? WHERE name = ?').run(schedule, BLOG_JOB_NAME);
+}
+
 export function listJobs(db: DatabaseSync, activeOnly: boolean): Job[] {
   const where = activeOnly ? ' WHERE active = 1' : '';
   return db.prepare(`SELECT ${JOB_COLUMNS} FROM jobs${where} ORDER BY id ASC`).all().map(toJob);

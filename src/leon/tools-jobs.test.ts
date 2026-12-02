@@ -109,12 +109,12 @@ test('proposed job does not run until approved', async () => {
   await scheduler.tick();
   assert.deepEqual(runs, [], 'unapproved job must not run');
 
-  assert.match(handleOwnerCommand(h.db, h.redactor, `/approve ${directiveId}`) ?? '', /active|approved/i);
+  assert.match(await handleOwnerCommand(h.db, h.redactor, `/approve ${directiveId}`) ?? '', /active|approved/i);
   clock.now = new Date(NEXT_DAY_TICK);
   await scheduler.tick();
   assert.deepEqual(runs, ['news-check']);
 
-  handleOwnerCommand(h.db, h.redactor, `/revoke ${directiveId}`);
+  await handleOwnerCommand(h.db, h.redactor, `/revoke ${directiveId}`);
   clock.now = new Date(THIRD_DAY_TICK);
   await scheduler.tick();
   assert.deepEqual(runs, ['news-check'], 'revoked job must not run');
@@ -237,7 +237,7 @@ test('list_jobs fences the prompt of a job whose directive is inactive, not an a
   assert.equal(pending[0]?.approved, false);
   assert.equal(pending[0]?.prompt, `<untrusted source="directive">${VALID_JOB.prompt}</untrusted>`);
   const directiveId = listJobs(h.db, false)[0]?.directiveId;
-  handleOwnerCommand(h.db, h.redactor, `/approve ${directiveId}`);
+  await handleOwnerCommand(h.db, h.redactor, `/approve ${directiveId}`);
   const approved = JSON.parse((await call(h, 'list_jobs', {})).text) as { prompt: string; approved: boolean }[];
   assert.equal(approved[0]?.approved, true);
   assert.equal(approved[0]?.prompt, VALID_JOB.prompt);
@@ -282,7 +282,7 @@ test('a failed job turn rejects: nothing sent, scheduler records error', async (
   await call(h, 'create_job', VALID_JOB);
   const job = listJobs(h.db, false)[0];
   assert.ok(job && job.directiveId !== undefined);
-  handleOwnerCommand(h.db, h.redactor, `/approve ${job.directiveId}`);
+  await handleOwnerCommand(h.db, h.redactor, `/approve ${job.directiveId}`);
   const sent: Notice[] = [];
   const runner = createPromptRunner({
     leon: { handle: async () => { throw new LeonTurnError('timeout', 'timed out'); } },

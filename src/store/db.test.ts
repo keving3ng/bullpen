@@ -167,3 +167,28 @@ test('openDatabase adds directives.urgent (default 0) to a Plan A db, keeping it
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('openDatabase adds blog_posts to a Plan A db, keeping its runs, with the status check', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const old = new DatabaseSync(path);
+    old.exec(PLAN_A_RUNS);
+    old.close();
+    const db = openDatabase(path);
+    const columns = db.prepare('PRAGMA table_info(blog_posts)').all().map((row) => String(row['name']));
+    assert.deepEqual(columns, [
+      'id', 'title', 'slug', 'body', 'body_sha256', 'status', 'doc_id', 'approved_sha256', 'created_at', 'approved_at', 'published_at',
+    ]);
+    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'run-a'").get()?.['status'], 'done');
+    assert.throws(() => db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'live')").run());
+    db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'draft')").run();
+    assert.throws(() => db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'draft')").run());
+    db.close();
+    const again = openDatabase(path);
+    assert.equal(again.prepare('SELECT COUNT(*) AS n FROM blog_posts').get()?.['n'], 1);
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

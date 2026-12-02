@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { getBlogPost, insertDraft, setDraftDocId } from './blog/posts.js';
 import { checkDispatch, createDirective, getDirective, proposeStandingDirective, seedDirectiveZero, setDirectiveActive } from './directives.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import { openDatabase } from './store/db.js';
@@ -16,10 +17,10 @@ function setup(): { db: ReturnType<typeof openDatabase>; redactor: Redactor } {
   return { db, redactor: new Redactor() };
 }
 
-test('/approve activates an inactive directive, logs an answer event and confirms with the rule text', () => {
+test('/approve activates an inactive directive, logs an answer event and confirms with the rule text', async () => {
   const { db, redactor } = setup();
   const proposed = proposeStandingDirective(db, redactor, 'Keep deps patched');
-  const reply = handleOwnerCommand(db, redactor, `/approve ${proposed.id}`);
+  const reply = await handleOwnerCommand(db, redactor, `/approve ${proposed.id}`);
   assert.equal(reply, `Standing rule #${proposed.id} is active: "Keep deps patched"`);
   assert.equal(getDirective(db, proposed.id)?.active, true);
   const answer = listEvents(db, 0, 10).find((event) => event.kind === 'answer');
@@ -28,10 +29,10 @@ test('/approve activates an inactive directive, logs an answer event and confirm
   assert.deepEqual(answer?.payload, { command: 'approve', directiveId: proposed.id });
 });
 
-test('the /approve reply collapses newlines and quotes in the rule text and caps it', () => {
+test('the /approve reply collapses newlines and quotes in the rule text and caps it', async () => {
   const { db, redactor } = setup();
   const proposed = proposeStandingDirective(db, redactor, `Deploy "now"\nand ${'x'.repeat(400)}`);
-  const reply = handleOwnerCommand(db, redactor, `/approve ${proposed.id}`) ?? '';
+  const reply = await handleOwnerCommand(db, redactor, `/approve ${proposed.id}`) ?? '';
   assert.ok(!reply.includes('\n'));
   assert.ok(reply.startsWith(`Standing rule #${proposed.id} is active: "Deploy 'now' and xxx`), reply);
   const quoted = reply.slice(reply.indexOf('"') + 1, -1);
@@ -40,56 +41,56 @@ test('the /approve reply collapses newlines and quotes in the rule text and caps
   assert.equal(quoted.includes('"'), false);
 });
 
-test('/approve of an unknown id or an already active directive gets a short reply and changes nothing', () => {
+test('/approve of an unknown id or an already active directive gets a short reply and changes nothing', async () => {
   const { db, redactor } = setup();
-  assert.equal(handleOwnerCommand(db, redactor, '/approve 99'), 'No directive #99.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/approve 99'), 'No directive #99.');
   const active = createDirective(db, redactor, 'direct', 'x');
-  assert.equal(handleOwnerCommand(db, redactor, `/approve ${active.id}`), `Directive #${active.id} is already active.`);
+  assert.equal(await handleOwnerCommand(db, redactor, `/approve ${active.id}`), `Directive #${active.id} is already active.`);
   assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 0);
 });
 
-test('/revoke deactivates a directive; unknown and inactive ids get short replies', () => {
+test('/revoke deactivates a directive; unknown and inactive ids get short replies', async () => {
   const { db, redactor } = setup();
   const active = createDirective(db, redactor, 'direct', 'x');
-  assert.equal(handleOwnerCommand(db, redactor, `/revoke ${active.id}`), `Directive #${active.id} is revoked. Reply /approve ${active.id} to restore it.`);
+  assert.equal(await handleOwnerCommand(db, redactor, `/revoke ${active.id}`), `Directive #${active.id} is revoked. Reply /approve ${active.id} to restore it.`);
   assert.equal(getDirective(db, active.id)?.active, false);
-  assert.equal(handleOwnerCommand(db, redactor, `/revoke ${active.id}`), `Directive #${active.id} is already inactive.`);
-  assert.equal(handleOwnerCommand(db, redactor, '/revoke 77'), 'No directive #77.');
+  assert.equal(await handleOwnerCommand(db, redactor, `/revoke ${active.id}`), `Directive #${active.id} is already inactive.`);
+  assert.equal(await handleOwnerCommand(db, redactor, '/revoke 77'), 'No directive #77.');
   const answers = listEvents(db, 0, 10).filter((event) => event.kind === 'answer');
   assert.deepEqual(answers.map((event) => event.payload), [{ command: 'revoke', directiveId: active.id }]);
 });
 
-test('kill switch: /revoke 0 pauses the Ready-queue authority and /approve 0 restores it', () => {
+test('kill switch: /revoke 0 pauses the Ready-queue authority and /approve 0 restores it', async () => {
   const { db, redactor } = setup();
-  assert.equal(handleOwnerCommand(db, redactor, '/revoke 0'), 'Directive #0 is revoked. Reply /approve 0 to restore it.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/revoke 0'), 'Directive #0 is revoked. Reply /approve 0 to restore it.');
   assert.equal(getDirective(db, 0)?.active, false);
   const guard = checkDispatch(db, { project: 'overpour', ticket: 'T-1', directiveId: 0, knownProjects: ['overpour'] });
   assert.deepEqual(guard, { ok: false, reason: 'inactive_directive' });
   seedDirectiveZero(db);
   assert.equal(getDirective(db, 0)?.active, false, 'a restart must not silently restore #0');
-  assert.equal(handleOwnerCommand(db, redactor, '/approve 0'), 'Standing rule #0 is active: "Work the Ready queue"');
+  assert.equal(await handleOwnerCommand(db, redactor, '/approve 0'), 'Standing rule #0 is active: "Work the Ready queue"');
   assert.equal(getDirective(db, 0)?.active, true);
 });
 
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 
-test('near-miss /approve and /revoke commands get the exact syntax and change nothing', () => {
+test('near-miss /approve and /revoke commands get the exact syntax and change nothing', async () => {
   const { db, redactor } = setup();
   const proposed = proposeStandingDirective(db, redactor, 'x');
   for (const text of [
     `/approve ${proposed.id} now`, `/approve  ${proposed.id}`, `/approve #${proposed.id}`, `/APPROVE ${proposed.id}`,
     ` /approve ${proposed.id}`, '/approve', '/approved 1', '/revoke', '/revoke all', `/Revoke ${proposed.id}`,
   ]) {
-    assert.equal(handleOwnerCommand(db, redactor, text), SYNTAX_REPLY, text);
+    assert.equal(await handleOwnerCommand(db, redactor, text), SYNTAX_REPLY, text);
   }
   assert.equal(getDirective(db, proposed.id)?.active, false);
 });
 
-test('messages that do not start with a command go to Leon; an oversized exact id is unknown', () => {
+test('messages that do not start with a command go to Leon; an oversized exact id is unknown', async () => {
   const { db, redactor } = setup();
-  assert.equal(handleOwnerCommand(db, redactor, 'please /approve 1'), undefined);
-  assert.equal(handleOwnerCommand(db, redactor, 'hello'), undefined);
-  assert.equal(handleOwnerCommand(db, redactor, '/approve 99999999999999999999'), 'No directive #99999999999999999999.');
+  assert.equal(await handleOwnerCommand(db, redactor, 'please /approve 1'), undefined);
+  assert.equal(await handleOwnerCommand(db, redactor, 'hello'), undefined);
+  assert.equal(await handleOwnerCommand(db, redactor, '/approve 99999999999999999999'), 'No directive #99999999999999999999.');
 });
 
 test('a non-owner /approve never reaches the command handler (existing Telegram owner gate)', async () => {
@@ -105,7 +106,7 @@ test('a non-owner /approve never reaches the command handler (existing Telegram 
     ownerId: OWNER,
     fetch: fakeFetch,
     onMessage: async (message: OwnerMessage) => {
-      const reply = handleOwnerCommand(db, redactor, message.text);
+      const reply = await handleOwnerCommand(db, redactor, message.text);
       if (reply !== undefined) replies.push(reply);
     },
     log: () => undefined,
@@ -119,16 +120,16 @@ test('a non-owner /approve never reaches the command handler (existing Telegram 
 
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 
-test('/urgent marks an active directive urgent and /urgent <id> off clears it, each logging an answer', () => {
+test('/urgent marks an active directive urgent and /urgent <id> off clears it, each logging an answer', async () => {
   const { db, redactor } = setup();
   const directive = createDirective(db, redactor, 'direct', 'Fix prod');
   assert.equal(
-    handleOwnerCommand(db, redactor, `/urgent ${directive.id}`),
+    await handleOwnerCommand(db, redactor, `/urgent ${directive.id}`),
     `Directive #${directive.id} is urgent: it may use the overflow API key when the subscription window is exhausted.`,
   );
   assert.equal(getDirective(db, directive.id)?.urgent, true);
   assert.equal(
-    handleOwnerCommand(db, redactor, `/urgent ${directive.id} off`),
+    await handleOwnerCommand(db, redactor, `/urgent ${directive.id} off`),
     `Directive #${directive.id} is no longer urgent: it will not use the overflow API key.`,
   );
   assert.equal(getDirective(db, directive.id)?.urgent, false);
@@ -139,25 +140,25 @@ test('/urgent marks an active directive urgent and /urgent <id> off clears it, e
   ]);
 });
 
-test('/urgent needs an active directive; /urgent <id> off works on an inactive one', () => {
+test('/urgent needs an active directive; /urgent <id> off works on an inactive one', async () => {
   const { db, redactor } = setup();
-  assert.equal(handleOwnerCommand(db, redactor, '/urgent 99'), 'No directive #99.');
-  assert.equal(handleOwnerCommand(db, redactor, '/urgent 99 off'), 'No directive #99.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/urgent 99'), 'No directive #99.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/urgent 99 off'), 'No directive #99.');
   const proposed = proposeStandingDirective(db, redactor, 'x');
   assert.equal(
-    handleOwnerCommand(db, redactor, `/urgent ${proposed.id}`),
+    await handleOwnerCommand(db, redactor, `/urgent ${proposed.id}`),
     `Directive #${proposed.id} is not active, so it cannot be urgent. Reply /approve ${proposed.id} first.`,
   );
   assert.equal(getDirective(db, proposed.id)?.urgent, false);
   const revoked = createDirective(db, redactor, 'direct', 'y');
-  handleOwnerCommand(db, redactor, `/urgent ${revoked.id}`);
+  await handleOwnerCommand(db, redactor, `/urgent ${revoked.id}`);
   setDirectiveActive(db, revoked.id, false);
-  handleOwnerCommand(db, redactor, `/urgent ${revoked.id} off`);
+  await handleOwnerCommand(db, redactor, `/urgent ${revoked.id} off`);
   assert.equal(getDirective(db, revoked.id)?.urgent, false, '/urgent <id> off must clear the flag on an inactive directive');
   assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 2);
 });
 
-test('/urgent near-miss gets syntax reply', () => {
+test('/urgent near-miss gets syntax reply', async () => {
   const { db, redactor } = setup();
   const directive = createDirective(db, redactor, 'direct', 'Fix prod');
   for (const text of [
@@ -165,17 +166,93 @@ test('/urgent near-miss gets syntax reply', () => {
     ` /urgent ${directive.id}`, `/urgent ${directive.id} on`, `/urgent ${directive.id} OFF`, `/urgent ${directive.id} off now`,
     '/urgently 3', `/Urgent ${directive.id}`,
   ]) {
-    assert.equal(handleOwnerCommand(db, redactor, text), URGENT_SYNTAX_REPLY, text);
+    assert.equal(await handleOwnerCommand(db, redactor, text), URGENT_SYNTAX_REPLY, text);
   }
   assert.equal(getDirective(db, directive.id)?.urgent, false);
-  assert.equal(handleOwnerCommand(db, redactor, 'make #1 /urgent 1'), undefined);
+  assert.equal(await handleOwnerCommand(db, redactor, 'make #1 /urgent 1'), undefined);
 });
 
-test('/urgent 0 and /urgent 0 off are refused: #0 can never be urgent', () => {
+test('/urgent 0 and /urgent 0 off are refused: #0 can never be urgent', async () => {
   const { db, redactor } = setup();
   const reply = 'Directive #0 cannot be urgent: it covers the whole Ready queue. Mark the specific directive instead.';
-  assert.equal(handleOwnerCommand(db, redactor, '/urgent 0'), reply);
-  assert.equal(handleOwnerCommand(db, redactor, '/urgent 0 off'), reply);
+  assert.equal(await handleOwnerCommand(db, redactor, '/urgent 0'), reply);
+  assert.equal(await handleOwnerCommand(db, redactor, '/urgent 0 off'), reply);
   assert.equal(getDirective(db, 0)?.urgent, false);
   assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 0);
+});
+
+// ---- /publish (Task B15) -----------------------------------------------------------------------
+
+const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
+
+function blogDraft(db: ReturnType<typeof openDatabase>, slug = 'flaky-tests'): number {
+  const id = insertDraft(db, { title: 'Flaky tests', slug, body: 'A clean post.' }, new Date());
+  setDraftDocId(db, id, 'DOC-1');
+  return id;
+}
+
+test('/publish near-miss gets syntax reply', async () => {
+  const { db, redactor } = setup();
+  const id = blogDraft(db);
+  let published = 0;
+  const publisher = async (): Promise<'published'> => {
+    published += 1;
+    return 'published';
+  };
+  for (const text of [`/publish ${id} now`, `/publish  ${id}`, `/publish #${id}`, `/PUBLISH ${id}`, ` /publish ${id}`, '/publish', '/published 1', '/publish all']) {
+    assert.equal(await handleOwnerCommand(db, redactor, text, publisher), PUBLISH_SYNTAX_REPLY, text);
+  }
+  assert.equal(getBlogPost(db, id)?.status, 'draft');
+  assert.equal(published, 0);
+  assert.equal(await handleOwnerCommand(db, redactor, `please /publish ${id}`, publisher), undefined);
+});
+
+test('/publish with publishing unconfigured approves only and says it waits on SITE-31', async () => {
+  const { db, redactor } = setup();
+  const id = blogDraft(db);
+  assert.equal(
+    await handleOwnerCommand(db, redactor, `/publish ${id}`),
+    `Blog draft #${id} is approved. Publishing waits on the kgeng.dev CMS endpoint (SITE-31); nothing was sent.`,
+  );
+  const post = getBlogPost(db, id);
+  assert.equal(post?.status, 'approved');
+  assert.equal(post?.approvedSha256, post?.bodySha256);
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`), `Blog post #${id} is approved, not a draft; nothing was done.`);
+  assert.equal(await handleOwnerCommand(db, redactor, '/publish 999'), 'No blog draft #999.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/publish 99999999999999999999'), 'No blog draft #99999999999999999999.');
+});
+
+test('/publish approves, then calls the publisher and reports its outcome', async () => {
+  const { db, redactor } = setup();
+  const replies: Record<string, string> = {
+    published: 'is published on kgeng.dev.',
+    refused: 'was not published: it failed the publish checks (see the event log).',
+    failed: 'is approved but publishing failed (see the event log).',
+  };
+  for (const outcome of ['published', 'refused', 'failed'] as const) {
+    const id = blogDraft(db, `post-${outcome}`);
+    const seen: number[] = [];
+    const publisher = async (publishId: number): Promise<typeof outcome> => {
+      // Approval is recorded before the publisher runs.
+      assert.equal(getBlogPost(db, publishId)?.status, 'approved');
+      seen.push(publishId);
+      return outcome;
+    };
+    assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`, publisher), `Blog post #${id} ${replies[outcome]}`);
+    assert.deepEqual(seen, [id]);
+  }
+});
+
+test('/publish refuses a draft without a review document, and never touches a rejected post', async () => {
+  const { db, redactor } = setup();
+  const noDoc = insertDraft(db, { title: 'x', slug: 'no-doc', body: 'b' }, new Date());
+  let calls = 0;
+  const publisher = async (): Promise<'published'> => {
+    calls += 1;
+    return 'published';
+  };
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${noDoc}`, publisher), `Blog draft #${noDoc} has no review document, so it cannot be approved.`);
+  db.prepare("UPDATE blog_posts SET status = 'rejected', doc_id = 'DOC-2' WHERE id = ?").run(noDoc);
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${noDoc}`, publisher), `Blog post #${noDoc} is rejected, not a draft; nothing was done.`);
+  assert.equal(calls, 0);
 });
