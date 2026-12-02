@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { rmSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
@@ -14,12 +13,15 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
+import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
+import type { CoordExec } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import {
-  COORD_DIR_MODE, coordHomeFor, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, RUN_DIR_MODE, runPaths, RUNS_DIR_MODE,
+  COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, RUN_DIR_MODE, runDirFor, runPaths,
+  RUNS_DIR_MODE,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
@@ -59,6 +61,15 @@ export interface SupervisorDeps {
   finalizeBackoffMs?: number;
   /** Run dir / token file / ownership operations; default realFsOps. */
   fsOps?: FsOps;
+  /** Runs commands as coord (kill-all, recursive removal); default createCoordExec(config.coordUser). */
+  coordExec?: CoordExec;
+}
+
+/** Who a cleanup step belongs to, for its error events. */
+interface RunContext {
+  project: string;
+  ticket: string;
+  runId: string;
 }
 
 const LEASE_SECONDS = 1800;
@@ -76,6 +87,8 @@ const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
 const WRONG_PROJECT_STATUS = 'wrong_project';
 const FINALIZE_FAILED_STATUS = 'finalize_failed';
+/** cwd for coord commands: always traversable by coord. */
+const ROOT_DIR = '/';
 
 interface ActiveRun {
   runId: string;
@@ -112,6 +125,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function isMissing(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
 function formatDuration(ms: number): string {
   if (ms % HOUR_MS === 0) return `${ms / HOUR_MS}h`;
   if (ms % MINUTE_MS === 0) return `${ms / MINUTE_MS}m`;
@@ -125,6 +142,7 @@ export class Supervisor {
   private readonly killGraceMs: number;
   private readonly finalizeBackoffMs: number;
   private readonly fs: FsOps;
+  private readonly exec: CoordExec;
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
@@ -132,6 +150,7 @@ export class Supervisor {
     this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
+    this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
   }
 
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
@@ -164,6 +183,8 @@ export class Supervisor {
     const rows = this.deps.db
       .prepare("SELECT id, project, ticket, claim_token, worktree FROM runs WHERE status = 'running'")
       .all() as unknown as RunningRow[];
+    // Boot: no run is active yet, so any coord process is a leftover from before the restart.
+    await this.killCoordProcesses();
     for (const row of rows) await this.reconcileRow(row);
   }
 
@@ -289,7 +310,7 @@ export class Supervisor {
     let lastError = '';
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       if (run.termination !== undefined) return run.termination;
-      rmSync(run.paths.resultFile, { force: true });
+      this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return run.termination;
       if (outcome.kind === 'limit_hit') return { kind: 'limit_hit', resetsAt: outcome.resetsAt };
@@ -320,14 +341,15 @@ export class Supervisor {
       ticketId: run.ticketId,
       resultFile: run.paths.resultFile,
       gitIdentity: this.deps.config.gitIdentity,
-      coordHome: coordHomeFor(this.deps.config.dataDir),
+      coordHome: run.paths.homeDir,
       processEnv: process.env,
     });
   }
 
   /**
-   * `${data}/run/<runId>/` (0700) holding the keg token (0600). Created by root; the token is
-   * written and chowned before the dir is handed to coord, so coord never controls the path it is written to.
+   * `${data}/run/<runId>/` (0700) holding the keg token (0600) and the coordinator's fresh per-run HOME
+   * (0700). Created by root; everything inside is created and chowned before the dir is handed to coord,
+   * so coord never controls a path root writes to.
    */
   private prepareRunDir(paths: RunPaths, kegToken: string): void {
     const user = this.deps.config.coordUser;
@@ -337,8 +359,11 @@ export class Supervisor {
     this.fs.chmod(paths.runDir, RUN_DIR_MODE);
     this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
     this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
+    this.fs.mkdirNew(paths.homeDir, COORD_DIR_MODE);
+    this.fs.chmod(paths.homeDir, COORD_DIR_MODE);
     if (user === undefined) return;
     this.fs.chown(paths.kegTokenFile, user.uid, user.gid);
+    this.fs.chown(paths.homeDir, user.uid, user.gid);
     this.fs.chown(paths.runDir, user.uid, user.gid);
   }
 
@@ -469,7 +494,11 @@ export class Supervisor {
   }
 
   private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean): Promise<void> {
-    this.fs.remove(run.paths.kegTokenFile);
+    const context = this.contextOf(run);
+    this.unlinkIfPresent(run.paths.kegTokenFile, context);
+    // I1: nothing the coordinator started may outlive its run (other runs' processes share the uid).
+    if (this.isOnlyActiveRun(run.runId)) await this.killCoordProcesses();
+    await this.removeRunDir(run.paths.runDir, context);
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
     const status = finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind];
@@ -490,7 +519,9 @@ export class Supervisor {
         this.event('error', { ...context, payload: { runId, message: `release after restart failed: ${errorMessage(error)}` } });
       }
     }
-    this.fs.remove(kegTokenFileFor(this.deps.config.dataDir, runId));
+    const runContext = { ...context, runId };
+    this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
+    await this.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext);
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
   }
@@ -499,10 +530,61 @@ export class Supervisor {
 
   private async removeWorktreeLogged(project: string, ticketId: string, worktreeDir: string, runId: string): Promise<void> {
     try {
-      await removeWorktree(this.deps.git, repoDirFor(this.deps.config.dataDir, project), worktreeDir, ticketId);
+      const removeTree = async (path: string): Promise<void> => {
+        await this.removeTreeAsCoord(path);
+      };
+      await removeWorktree(this.deps.git, repoDirFor(this.deps.config.dataDir, project), worktreeDir, ticketId, removeTree);
     } catch (error) {
       this.event('error', { project, ticket: ticketId, payload: { runId, message: `worktree removal failed: ${errorMessage(error)}` } });
     }
+  }
+
+  /** I1: SIGKILL every coord-uid process. Only with isolation on: as Bullpen's own user it would kill Bullpen. */
+  private async killCoordProcesses(): Promise<void> {
+    if (this.deps.config.coordUser === undefined) return;
+    // Exit status is non-zero when there was nothing to kill; that is the normal case.
+    await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR);
+  }
+
+  private isOnlyActiveRun(runId: string): boolean {
+    return [...this.active.keys()].every((id) => id === runId);
+  }
+
+  /** I2: recursive deletes run as coord, so they can only remove what coord itself could. Returns the exit code. */
+  private async removeTreeAsCoord(path: string): Promise<number> {
+    return (await this.exec(removeTreeCommand(path), ROOT_DIR)).code;
+  }
+
+  /**
+   * Coord empties its run dir (it cannot unlink the dir itself from the root-owned `${data}/run`),
+   * then root removes the now-empty directory with a non-recursive rmdir.
+   */
+  private async removeRunDir(runDir: string, context: RunContext): Promise<void> {
+    await this.removeTreeAsCoord(runDir);
+    try {
+      this.fs.rmdir(runDir);
+    } catch (error) {
+      if (isMissing(error)) return;
+      this.contextEvent(context, `could not remove run dir ${runDir}: ${errorMessage(error)}`);
+    }
+  }
+
+  /** Non-recursive unlink; a missing file is fine, anything else (e.g. a planted directory) is logged. */
+  private unlinkIfPresent(path: string, context: RunContext): void {
+    try {
+      this.fs.unlink(path);
+    } catch (error) {
+      if (isMissing(error)) return;
+      this.contextEvent(context, `could not unlink ${path}: ${errorMessage(error)}`);
+    }
+  }
+
+  private contextOf(run: ActiveRun): RunContext {
+    return { project: run.project.name, ticket: run.ticketId, runId: run.runId };
+  }
+
+  private contextEvent(context: RunContext, message: string): void {
+    this.event('error', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message } });
   }
 
   private async secret(name: SecretName): Promise<string> {

@@ -2,6 +2,8 @@ import { join } from 'node:path';
 
 export interface RunPaths {
   runDir: string;
+  /** The coordinator's per-run HOME (coord-owned, removed with the run dir); CLAUDE_CONFIG_DIR is `.claude` in it. */
+  homeDir: string;
   resultFile: string;
   kegTokenFile: string;
   repoDir: string;
@@ -12,7 +14,7 @@ export interface RunPaths {
 export const RUNS_DIR_MODE = 0o711;
 /** `${data}/run/<runId>`: owned by coord, private to it. */
 export const RUN_DIR_MODE = 0o700;
-/** Coord-owned directories (`${data}/repos`, `${data}/coord-home`, `.claude` under it): private to coord (and root). */
+/** Coord-owned directories (`${data}/repos`, a run's `home`): private to coord (and root). */
 export const COORD_DIR_MODE = 0o700;
 /** `${data}/run/<runId>/keg-token`: owned by coord, deleted at run end. */
 export const KEG_TOKEN_FILE_MODE = 0o600;
@@ -20,7 +22,7 @@ export const KEG_TOKEN_FILE_MODE = 0o600;
 const RESULT_FILE_NAME = 'result.json';
 const REPOS_DIR_NAME = 'repos';
 const RUN_DIR_NAME = 'run';
-const COORD_HOME_DIR_NAME = 'coord-home';
+const RUN_HOME_DIR_NAME = 'home';
 const KEG_TOKEN_FILE_NAME = 'keg-token';
 
 export function reposDirFor(dataDir: string): string {
@@ -29,11 +31,6 @@ export function reposDirFor(dataDir: string): string {
 
 export function runsDirFor(dataDir: string): string {
   return join(dataDir, RUN_DIR_NAME);
-}
-
-/** The coordinators' HOME (owned by coord); their CLAUDE_CONFIG_DIR is `.claude` inside it. */
-export function coordHomeFor(dataDir: string): string {
-  return join(dataDir, COORD_HOME_DIR_NAME);
 }
 
 export function repoDirFor(dataDir: string, project: string): string {
@@ -52,6 +49,7 @@ export function runPaths(dataDir: string, project: string, ticketId: string, run
   const runDir = runDirFor(dataDir, runId);
   return {
     runDir,
+    homeDir: join(runDir, RUN_HOME_DIR_NAME),
     resultFile: join(runDir, RESULT_FILE_NAME),
     kegTokenFile: kegTokenFileFor(dataDir, runId),
     repoDir: repoDirFor(dataDir, project),

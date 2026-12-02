@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 /** `env` is merged over the runner's base env (used for the GitHub credential helper). */
@@ -39,11 +38,20 @@ export async function prepareWorktree(
   await runGit(git, ['worktree', 'add', '-B', branchName(ticketId), worktreeDir, BASE_REF], repoDir, env);
 }
 
-/** Best-effort removal: tolerates a missing repo or worktree, and always deletes the directory. */
-export async function removeWorktree(git: GitRunner, repoDir: string, worktreeDir: string, ticketId: string): Promise<void> {
+/**
+ * Best-effort removal: tolerates a missing repo or worktree, and always deletes the directory through
+ * `removeTree` (which runs as coord under isolation: root never deletes recursively in a coord-writable tree).
+ */
+export async function removeWorktree(
+  git: GitRunner,
+  repoDir: string,
+  worktreeDir: string,
+  ticketId: string,
+  removeTree: (path: string) => Promise<void>,
+): Promise<void> {
   if (existsSync(repoDir)) {
     await git(['worktree', 'remove', '--force', worktreeDir], repoDir);
     await git(['branch', '-D', branchName(ticketId)], repoDir);
   }
-  await rm(worktreeDir, { recursive: true, force: true });
+  await removeTree(worktreeDir);
 }

@@ -8,7 +8,6 @@ import type { AppConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
-import { coordHomeFor } from './coordinator/paths.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { seedDirectiveZero } from './directives.js';
 import { realFsOps } from './fs-ops.js';
@@ -46,10 +45,10 @@ export interface App {
   shutdown(): Promise<void>;
 }
 
-/** With isolation on, supervisor git runs as coord with HOME at coord-home (coord cannot read root's HOME). */
+/** With isolation on, supervisor git runs as coord (no HOME, no global/system config). */
 function gitRunnerOptions(config: AppConfig): GitRunnerOptions {
   if (config.coordUser === undefined) return {};
-  return { user: config.coordUser, home: coordHomeFor(config.dataDir) };
+  return { user: config.coordUser };
 }
 
 function isDbOk(db: DatabaseSync): boolean {

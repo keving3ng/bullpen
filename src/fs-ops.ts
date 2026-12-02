@@ -1,4 +1,4 @@
-import { closeSync, constants, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 
 /** What is at a path, without following a final symlink. */
 export type PathKind = 'missing' | 'directory' | 'file' | 'symlink' | 'other';
@@ -21,8 +21,10 @@ export interface FsOps {
   chown(path: string, uid: number, gid: number): void;
   /** Creates the file (O_EXCL); fails if anything (file or symlink) already exists at the path. */
   writeNewFile(path: string, data: string, mode: number): void;
-  /** rm -f (recursive); a symlink is unlinked, never followed. */
-  remove(path: string): void;
+  /** Removes one non-directory entry (a symlink itself, never its target). Throws, e.g. ENOENT or EISDIR. */
+  unlink(path: string): void;
+  /** Removes one empty directory; throws on a non-empty dir, a symlink or a missing path. Never recursive. */
+  rmdir(path: string): void;
 }
 
 const CREATE_EXCLUSIVE = 'wx';
@@ -61,5 +63,6 @@ export const realFsOps: FsOps = {
   chmod: (path, mode) => withNoFollowFd(path, (fd) => fchmodSync(fd, mode)),
   chown: (path, uid, gid) => withNoFollowFd(path, (fd) => fchownSync(fd, uid, gid)),
   writeNewFile: (path, data, mode) => writeFileSync(path, data, { mode, flag: CREATE_EXCLUSIVE }),
-  remove: (path) => rmSync(path, { recursive: true, force: true }),
+  unlink: (path) => unlinkSync(path),
+  rmdir: (path) => rmdirSync(path),
 };

@@ -9,7 +9,7 @@ RUN npm i -g @anthropic-ai/claude-code@2.1.332
 # Coordinators run as this unprivileged user (Ruling R16); the Bullpen main process stays root
 # so it can keep the DB, Leon's sessions and the secret-id file root-only. No Docker socket.
 RUN groupadd -g 1001 coord \
- && useradd -u 1001 -g 1001 -M -d /data/coord-home -s /usr/sbin/nologin coord
+ && useradd -u 1001 -g 1001 -M -d /nonexistent -s /usr/sbin/nologin coord
 
 WORKDIR /app
 COPY package.json package-lock.json ./

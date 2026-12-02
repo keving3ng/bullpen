@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { prepareWorktree, removeWorktree } from './worktree.js';
+import { rmSync } from 'node:fs';
 import type { GitRunner } from './worktree.js';
 
 interface GitCall {
@@ -76,7 +77,13 @@ test('removeWorktree removes the worktree and branch and deletes a leftover dire
   mkdirSync(worktreeDir, { recursive: true });
   mkdirSync(repoDir, { recursive: true });
   const calls: GitCall[] = [];
-  await removeWorktree(recordingGit(calls, 'worktree'), repoDir, worktreeDir, 'T');
+  const removed: string[] = [];
+  const removeTree = async (path: string): Promise<void> => {
+    removed.push(path);
+    rmSync(path, { recursive: true, force: true });
+  };
+  await removeWorktree(recordingGit(calls, 'worktree'), repoDir, worktreeDir, 'T', removeTree);
+  assert.deepEqual(removed, [worktreeDir], 'leftover directory must go through the injected (coord) removeTree');
   assert.deepEqual(
     calls.map((c) => c.args),
     [
@@ -90,6 +97,6 @@ test('removeWorktree removes the worktree and branch and deletes a leftover dire
 test('removeWorktree tolerates a missing repo', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-wt-'));
   const calls: GitCall[] = [];
-  await removeWorktree(recordingGit(calls), join(root, 'nope'), join(root, 'nope--T'), 'T');
+  await removeWorktree(recordingGit(calls), join(root, 'nope'), join(root, 'nope--T'), 'T', async () => undefined);
   assert.equal(calls.length, 0);
 });

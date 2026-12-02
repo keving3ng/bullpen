@@ -6,18 +6,27 @@ import type { GitRunner } from './worktree.js';
 const GIT_TIMEOUT_MS = 300_000;
 const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
+/** Hooks never run for supervisor git: a coordinator could have planted them in the shared clone. */
+const NO_HOOKS_ARGS = ['-c', 'core.hooksPath=/dev/null'];
+/** Under isolation git gets no HOME and no global/system config a coordinator could have written. */
+const NO_HOME = '/nonexistent';
+const NO_CONFIG_FILE = '/dev/null';
+
 export interface GitRunnerOptions {
   /** Run git as this uid/gid (needs a root parent); undefined = same user as Bullpen. */
   user?: CoordUser;
-  /** HOME for git; set to coord-home with `user`, since coord cannot read root's HOME. Default: the process HOME. */
-  home?: string;
 }
 
-function gitEnv(home: string | undefined): Record<string, string> {
+function gitEnv(isolated: boolean): Record<string, string> {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
   if (process.env['PATH'] !== undefined) env['PATH'] = process.env['PATH'];
-  const resolvedHome = home ?? process.env['HOME'];
-  if (resolvedHome !== undefined) env['HOME'] = resolvedHome;
+  if (isolated) {
+    env['HOME'] = NO_HOME;
+    env['GIT_CONFIG_GLOBAL'] = NO_CONFIG_FILE;
+    env['GIT_CONFIG_NOSYSTEM'] = '1';
+    return env;
+  }
+  if (process.env['HOME'] !== undefined) env['HOME'] = process.env['HOME'];
   return env;
 }
 
@@ -25,7 +34,7 @@ function gitEnv(home: string | undefined): Record<string, string> {
 export function gitExecOptions(cwd: string, extraEnv: Record<string, string> | undefined, options: GitRunnerOptions): ExecFileOptions {
   const execOptions: ExecFileOptions = {
     cwd,
-    env: { ...gitEnv(options.home), ...extraEnv },
+    env: { ...gitEnv(options.user !== undefined), ...extraEnv },
     timeout: GIT_TIMEOUT_MS,
     maxBuffer: MAX_BUFFER_BYTES,
   };
@@ -39,11 +48,11 @@ function exitCodeOf(error: unknown): number {
   return typeof code === 'number' ? code : 1;
 }
 
-/** Runs `git` with a minimal env (plus any per-call `env`); resolves with the exit code instead of rejecting on failure. */
+/** Runs `git -c core.hooksPath=/dev/null` with a minimal env (plus any per-call `env`); resolves with the exit code instead of rejecting. */
 export function createGitRunner(options: GitRunnerOptions = {}): GitRunner {
   return (args, cwd, env) =>
     new Promise((resolve) => {
-      execFile('git', args, gitExecOptions(cwd, env, options), (error, stdout, stderr) => {
+      execFile('git', [...NO_HOOKS_ARGS, ...args], gitExecOptions(cwd, env, options), (error, stdout, stderr) => {
         resolve({ code: error === null ? 0 : exitCodeOf(error), stdout: String(stdout), stderr: String(stderr) });
       });
     });

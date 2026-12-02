@@ -20,6 +20,8 @@ import type { SecretName } from '../secrets.js';
 import { Supervisor } from './supervisor.js';
 import type { ChildProcessLike } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
+import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
+import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
@@ -82,6 +84,8 @@ interface FakeOptions {
   killGraceMs?: number;
   coordUser?: CoordUser;
   runId?: string;
+  /** The fake coordinator replaces its keg-token file with a directory. */
+  plantDirAtToken?: boolean;
 }
 
 interface GitCall {
@@ -115,6 +119,7 @@ interface Harness {
   spawns: SpawnRecord[];
   gitCalls: GitCall[];
   fsCalls: FsCall[];
+  execCalls: string[][];
   events: () => StoredEvent[];
   runRow: (runId: string) => Record<string, unknown> | undefined;
 }
@@ -220,13 +225,33 @@ function recordingFsOps(calls: FsCall[]): FsOps {
       calls.push({ op: 'mkdirNew', path, mode });
       realFsOps.mkdirNew(path, mode);
     },
-    remove: (path) => {
-      calls.push({ op: 'remove', path });
-      realFsOps.remove(path);
+    unlink: (path) => {
+      calls.push({ op: 'unlink', path });
+      realFsOps.unlink(path);
+    },
+    rmdir: (path) => {
+      calls.push({ op: 'rmdir', path });
+      realFsOps.rmdir(path);
     },
     kind: (path) => realFsOps.kind(path),
   };
 }
+
+const KILL_COMMAND = KILL_ALL_COORD_PROCESSES.join(' ');
+const asCommand = (args: string[]): string => args.join(' ');
+
+/** Runs commands as the test user, except the kill-all, which is only recorded (it would kill the test runner). */
+function recordingCoordExec(calls: string[][]): CoordExec {
+  const real = createCoordExec(undefined);
+  return async (args, cwd) => {
+    calls.push(args);
+    if (asCommand(args) === KILL_COMMAND) return { code: 0, stdout: '', stderr: '' };
+    return real(args, cwd);
+  };
+}
+
+const kills = (calls: string[][]): number => calls.filter((args) => asCommand(args) === KILL_COMMAND).length;
+const removedAsCoord = (calls: string[][], path: string): boolean => calls.some((args) => asCommand(args) === asCommand(removeTreeCommand(path)));
 
 function makeHarness(options: FakeOptions): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sup-'));
@@ -254,12 +279,22 @@ function makeHarness(options: FakeOptions): Harness {
         deployCommand: ['npm', 'run', 'homelab:deploy'],
         healthUrl: 'https://overpour.keglab.dev/',
       },
+      {
+        name: 'second',
+        workbenchProject: 'pour',
+        repo: 'https://github.com/keving3ng/second.git',
+        kegService: 'overpour',
+        testCommand: ['npm', 'test'],
+        deployCommand: ['npm', 'run', 'deploy'],
+        healthUrl: 'https://second.invalid/',
+      },
     ],
   };
   const wbCalls: WbCall[] = [];
   const spawns: SpawnRecord[] = [];
   const gitCalls: GitCall[] = [];
   const fsCalls: FsCall[] = [];
+  const execCalls: string[][] = [];
   const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string>; user: CoordUser | undefined }): ChildProcessLike => {
     const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
     spawns.push({
@@ -270,6 +305,10 @@ function makeHarness(options: FakeOptions): Harness {
       kegTokenValue: readFileSync(tokenFile, 'utf8'),
       user: opts.user,
     });
+    if (options.plantDirAtToken === true) {
+      rmSync(tokenFile);
+      mkdirSync(join(tokenFile, 'inside'), { recursive: true });
+    }
     return spawn(process.execPath, [FAKE_CLAUDE], {
       cwd: opts.cwd,
       env: { ...opts.env, ...fixtureEnv(options) },
@@ -294,6 +333,7 @@ function makeHarness(options: FakeOptions): Harness {
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
     fsOps: recordingFsOps(fsCalls),
+    coordExec: recordingCoordExec(execCalls),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
   });
   return {
@@ -304,6 +344,7 @@ function makeHarness(options: FakeOptions): Harness {
     spawns,
     gitCalls,
     fsCalls,
+    execCalls,
     events: () => listEvents(db, 0, 1000),
     runRow: (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Record<string, unknown> | undefined,
   };
@@ -753,13 +794,64 @@ test('with isolation, the coordinator spawns as coord and its run dir and keg to
   assert.ok(h.fsCalls.some((c) => c.op === 'chmod' && c.path === runDir && c.mode === 0o700));
   assert.ok(h.fsCalls.some((c) => c.op === 'writeNewFile' && c.path === tokenFile && c.mode === 0o600));
   const chowns = h.fsCalls.filter((c) => c.op === 'chown');
+  const homeDir = join(runDir, 'home');
   const tokenChown = chowns.findIndex((c) => c.path === tokenFile && c.uid === 1001 && c.gid === 1001);
+  const homeChown = chowns.findIndex((c) => c.path === homeDir && c.uid === 1001 && c.gid === 1001);
   const dirChown = chowns.findIndex((c) => c.path === runDir && c.uid === 1001 && c.gid === 1001);
   assert.ok(tokenChown >= 0, 'keg token not chowned');
-  assert.ok(dirChown > tokenChown, 'run dir must be chowned after the token is written and chowned');
+  assert.ok(homeChown >= 0, 'per-run home not chowned');
+  assert.ok(dirChown > tokenChown && dirChown > homeChown, 'run dir must be handed to coord last');
+  assert.ok(h.fsCalls.some((c) => c.op === 'mkdirNew' && c.path === homeDir && c.mode === 0o700));
+  assert.equal(h.spawns[0]?.env['HOME'], homeDir);
+  assert.equal(h.spawns[0]?.env['CLAUDE_CONFIG_DIR'], join(homeDir, '.claude'));
   assert.ok(chowns.some((c) => c.path === join(h.dataDir, 'repos') && c.uid === 1001), 'repos dir not chowned');
-  assert.ok(h.fsCalls.some((c) => c.op === 'remove' && c.path === tokenFile));
+  assert.ok(h.fsCalls.some((c) => c.op === 'unlink' && c.path === tokenFile));
   assert.equal(existsSync(tokenFile), false);
+  assert.equal(kills(h.execCalls), 1, 'stray coord processes not killed at run end');
+  assert.ok(removedAsCoord(h.execCalls, runDir), 'run dir not removed as coord');
+  assert.ok(removedAsCoord(h.execCalls, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), 'worktree not removed as coord');
+  assert.equal(existsSync(runDir), false, 'run dir left behind');
+});
+
+test('the kill-all waits until no other run is active', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, coordUser: COORD_USER });
+  const a = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0 });
+  const b = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0 });
+  await waitFor(() => h.spawns.length === 2);
+  await h.sup.stop(b.runId ?? '', 'stop b');
+  assert.equal(kills(h.execCalls), 0, 'killed coord processes while another run was active');
+  await h.sup.stop(a.runId ?? '', 'stop a');
+  assert.equal(kills(h.execCalls), 1);
+});
+
+test('without isolation the kill-all never runs, and the run dir is still removed', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  await h.sup.reconcileOnStartup();
+  assert.equal(kills(h.execCalls), 0);
+  assert.equal(existsSync(join(h.dataDir, 'run', runId)), false);
+});
+
+test('a keg-token replaced by a directory is not deleted recursively by root: error logged, coord removal cleans it', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, plantDirAtToken: true });
+  const runId = await dispatchAndWait(h);
+  assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('keg-token')));
+  assert.equal(existsSync(join(h.dataDir, 'run', runId)), false);
+});
+
+test('reconcileOnStartup with isolation kills stray coord processes and removes the run dir as coord', async () => {
+  const h = makeHarness({ coordUser: COORD_USER });
+  const runDir = join(h.dataDir, 'run', 'old-run');
+  mkdirSync(join(runDir, 'home'), { recursive: true });
+  h.db
+    .prepare(
+      "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, NULL, '2026-11-30T00:00:00Z')",
+    )
+    .run(CLAIM_TOKEN);
+  await h.sup.reconcileOnStartup();
+  assert.equal(kills(h.execCalls), 1);
+  assert.ok(removedAsCoord(h.execCalls, runDir));
+  assert.equal(existsSync(runDir), false);
 });
 
 test('a symlink pre-planted at the run dir is refused: no token written through it, ticket blocked', async () => {
@@ -780,15 +872,16 @@ test('without isolation, nothing is chowned and spawn carries no user', async ()
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns[0]?.user, undefined);
   assert.deepEqual(h.fsCalls.filter((c) => c.op === 'chown'), []);
-  assert.equal(statSync(join(h.dataDir, 'run', runId)).mode & 0o777, 0o700);
+  assert.ok(h.fsCalls.some((c) => c.op === 'mkdirNew' && c.path === join(h.dataDir, 'run', runId) && c.mode === 0o700));
+  assert.equal(existsSync(join(h.dataDir, 'run', runId)), false);
 });
 
-test('coordinator env lives under coord-home and holds no Bullpen-only values', async () => {
+test('coordinator env has a fresh per-run HOME and holds no Bullpen-only values', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
-  await dispatchAndWait(h);
+  const runId = await dispatchAndWait(h);
   const env = h.spawns[0]?.env ?? {};
-  assert.equal(env['HOME'], join(h.dataDir, 'coord-home'));
-  assert.equal(env['CLAUDE_CONFIG_DIR'], join(h.dataDir, 'coord-home', '.claude'));
+  assert.equal(env['HOME'], join(h.dataDir, 'run', runId, 'home'));
+  assert.equal(env['CLAUDE_CONFIG_DIR'], join(h.dataDir, 'run', runId, 'home', '.claude'));
   for (const key of Object.keys(env)) {
     assert.ok(!/^(BAO_|TELEGRAM_)/.test(key) && key !== 'KEG_TOKEN', `forbidden key ${key}`);
     assert.ok(!key.startsWith('WORKBENCH_') || key === 'WORKBENCH_TASK_ID', `forbidden key ${key}`);

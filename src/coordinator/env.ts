@@ -4,7 +4,7 @@ import type { GitIdentity } from '../config.js';
 /** Git credential helper that reads the token from the env at call time, so the token never appears on a command line. */
 export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
 const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
-/** Only PATH comes from Bullpen's own env; HOME is coord-home, never root's. */
+/** Only PATH comes from Bullpen's own env; HOME is the run's own home dir, never root's. */
 const INHERITED_KEYS = ['PATH'];
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
 
@@ -18,7 +18,7 @@ export interface RunEnvInput {
   ticketId: string;
   resultFile: string;
   gitIdentity: GitIdentity;
-  /** The coordinator's HOME (`${data}/coord-home`, owned by coord); its Claude config lives in `.claude` under it. */
+  /** The coordinator's per-run HOME (`${data}/run/<id>/home`, owned by coord); its Claude config lives in `.claude` under it. */
   coordHome: string;
   processEnv: NodeJS.ProcessEnv;
 }

@@ -21,12 +21,14 @@ test('createGitRunner without extra env has no helper configured', async () => {
   assert.notEqual(result.code, 0);
 });
 
-test('gitExecOptions runs git as the coord uid/gid with HOME at coord-home when configured', () => {
-  const options = gitExecOptions('/data/repos/x', { GITHUB_TOKEN: 't' }, { user: { uid: 1001, gid: 1002 }, home: '/data/coord-home' });
+test('gitExecOptions runs git as the coord uid/gid with no readable global or system config when configured', () => {
+  const options = gitExecOptions('/data/repos/x', { GITHUB_TOKEN: 't' }, { user: { uid: 1001, gid: 1002 } });
   assert.equal(options.uid, 1001);
   assert.equal(options.gid, 1002);
   assert.equal(options.cwd, '/data/repos/x');
-  assert.equal(options.env?.['HOME'], '/data/coord-home');
+  assert.equal(options.env?.['HOME'], '/nonexistent');
+  assert.equal(options.env?.['GIT_CONFIG_GLOBAL'], '/dev/null');
+  assert.equal(options.env?.['GIT_CONFIG_NOSYSTEM'], '1');
   assert.equal(options.env?.['GITHUB_TOKEN'], 't');
   assert.equal(options.env?.['GIT_TERMINAL_PROMPT'], '0');
 });
@@ -36,4 +38,11 @@ test('gitExecOptions carries no uid/gid and keeps the process HOME when isolatio
   assert.equal('uid' in options, false);
   assert.equal('gid' in options, false);
   assert.equal(options.env?.['HOME'], process.env['HOME']);
+});
+
+test('createGitRunner disables hooks with -c core.hooksPath=/dev/null', async () => {
+  const git = createGitRunner();
+  const cwd = mkdtempSync(join(tmpdir(), 'bullpen-git-'));
+  const result = await git(['config', '--get', 'core.hooksPath'], cwd);
+  assert.equal(result.stdout.trim(), '/dev/null');
 });
