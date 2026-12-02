@@ -1,6 +1,7 @@
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
+import { neutraliseTag } from '../untrusted.js';
 
 const RESULT_SCHEMA = `{
   "status": "done" | "blocked",
@@ -16,12 +17,11 @@ const RESULT_SCHEMA = `{
   "blocker_reason": "<only when status is blocked: what stopped you and what a human must do>"
 }`;
 
-const TICKET_DELIMITER_PATTERN = /<\s*\/?\s*ticket\s*>/gi;
-const NEUTRALISED_DELIMITER = '[ticket-tag removed]';
+const TICKET_TAG = 'ticket';
 
 /** Ticket text is untrusted: neutralise anything that could open or close the fence. */
 function fenceSafe(text: string): string {
-  return text.replace(TICKET_DELIMITER_PATTERN, NEUTRALISED_DELIMITER);
+  return neutraliseTag(text, TICKET_TAG);
 }
 
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {

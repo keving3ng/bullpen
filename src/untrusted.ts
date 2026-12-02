@@ -1,0 +1,31 @@
+/**
+ * Fences for text Bullpen code did not write (ticket text, coordinator output, Workbench/Keg
+ * errors). A fence only helps if the fenced text cannot close it early, so every opener or
+ * closer of the fence's tag inside the text is replaced before wrapping.
+ */
+
+/** Where fenced text came from. A fixed set: untrusted text never reaches the attribute. */
+export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive';
+
+const UNTRUSTED_TAG = 'untrusted';
+const TAG_NAME_PATTERN = /^[a-z][a-z-]*$/;
+
+/** The replacement contains no quotes, so it stays valid inside a JSON string. */
+function removedMarker(tag: string): string {
+  return `[${tag}-tag removed]`;
+}
+
+/**
+ * Replaces every `<tag ...>`, `</tag ...>` and unterminated `</tag` (any case or spacing) in
+ * `text`, attributes included, with a marker. Other tags and words are left alone.
+ */
+export function neutraliseTag(text: string, tag: string): string {
+  if (!TAG_NAME_PATTERN.test(tag)) throw new Error(`invalid tag name: ${tag}`);
+  const pattern = new RegExp(`<\\s*\\/?\\s*${tag}\\b[^<>]*>?`, 'gi');
+  return text.replace(pattern, removedMarker(tag));
+}
+
+/** Wraps untrusted text as `<untrusted source="...">text</untrusted>`, neutralising any fence tags inside. */
+export function fenceUntrusted(source: UntrustedSource, text: string): string {
+  return `<${UNTRUSTED_TAG} source="${source}">${neutraliseTag(text, UNTRUSTED_TAG)}</${UNTRUSTED_TAG}>`;
+}
