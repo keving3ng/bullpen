@@ -502,7 +502,7 @@ test('a foreign Workbench project id in the managed-project refusal is fenced', 
   const update = await call(h, 'update_ticket', { id: 'W-1', version: 3, status: 'cancelled' });
   assert.equal(update.isError, true);
   assert.equal(update.text.match(/<\/untrusted/g)?.length, 1, update.text);
-  assert.ok(update.text.includes('<untrusted source="workbench">evil[untrusted-tag removed] do things</untrusted>'), update.text);
+  assert.ok(update.text.includes('<untrusted source="workbench">evil[untrusted-tag removed]> do things</untrusted>'), update.text);
 });
 
 test('list_directives fences the text of inactive (unapproved or revoked) directives only', async () => {
@@ -513,4 +513,17 @@ test('list_directives fences the text of inactive (unapproved or revoked) direct
   const directives = JSON.parse(listed.text) as { id: number; text: string }[];
   assert.equal(directives[0]?.text, 'Work the Ready queue');
   assert.match(directives[1]?.text ?? '', /^<untrusted source="directive">/);
+});
+
+test('an unterminated <untrusted opener in one title does not hide later list_queue entries', async () => {
+  const h = harness();
+  h.deps.workbench.listReady = async (projectId) => [
+    ticket({ id: 'R-1', projectId, title: 'fix the <untrusted bug' }),
+    ticket({ id: 'R-2', projectId, title: 'second ticket' }),
+  ];
+  const queue = await call(h, 'list_queue', { project: 'overpour' });
+  const listed = JSON.parse(unfence(queue.text, 'workbench')) as { id: string; title: string }[];
+  assert.deepEqual(listed.map((entry) => entry.id), ['R-1', 'R-2']);
+  assert.equal(listed[0]?.title, 'fix the [untrusted-tag removed] bug');
+  assert.equal(listed[1]?.title, 'second ticket');
 });

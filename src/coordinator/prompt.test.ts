@@ -77,3 +77,11 @@ test('prompt uses the shared fence helper: unterminated or attributed ticket tag
   assert.equal(prompt.match(/<\s*ticket\b/gi)?.length, 1, 'exactly one opener');
   assert.ok(prompt.includes('[ticket-tag removed]'));
 });
+
+test('an unterminated <ticket opener in the description does not swallow the rest of the prompt', () => {
+  const hostile: WorkbenchTicket = { ...TICKET, description: 'see the <ticket component', acceptance: 'Timer counts down' };
+  const prompt = buildCoordinatorPrompt(hostile, PROJECT, DIRECTIVE);
+  assert.ok(prompt.includes('see the [ticket-tag removed] component'), prompt);
+  assert.ok(prompt.includes('Timer counts down'));
+  assert.ok(prompt.includes('## Lifecycle'));
+});

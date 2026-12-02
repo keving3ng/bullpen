@@ -14,8 +14,16 @@ test('neutraliseTag catches closers without ">", attributes, case and spacing, a
   const hostile = 'a </untrusted b </UNTRUSTED foo="x"> c < / untrusted> d <untrusted source="kevin"> e';
   const safe = neutraliseTag(hostile, 'untrusted');
   assert.equal(/<\s*\/?\s*untrusted/i.test(safe), false, safe);
-  assert.equal(safe.includes('"'), false, 'replacement must not add quotes (JSON safety)');
   assert.ok(safe.includes('[untrusted-tag removed]'));
+});
+
+test('neutraliseTag replaces only the tag head: text after an unterminated opener survives', () => {
+  const safe = neutraliseTag('fix the <untrusted bug", "id": "R-2", and more>', 'untrusted');
+  assert.equal(safe, 'fix the [untrusted-tag removed] bug", "id": "R-2", and more>');
+});
+
+test('the marker adds no quotes (JSON safety)', () => {
+  assert.equal(neutraliseTag('<untrusted', 'untrusted').includes('"'), false);
 });
 
 test('neutraliseTag leaves other tags and similar words alone', () => {
