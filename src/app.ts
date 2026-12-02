@@ -8,6 +8,8 @@ import { createWorkbenchClient } from './clients/workbench.js';
 import type { AppConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createGitRunner } from './coordinator/git.js';
+import type { GitRunnerOptions } from './coordinator/git.js';
+import { coordHomeFor } from './coordinator/paths.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { seedDirectiveZero } from './directives.js';
 import { createHealthServer } from './health.js';
@@ -41,6 +43,12 @@ export interface App {
   start(): Promise<void>;
   /** Stops polling, stops active coordinators with reason `shutdown`, closes server and DB. */
   shutdown(): Promise<void>;
+}
+
+/** With isolation on, supervisor git runs as coord with HOME at coord-home (coord cannot read root's HOME). */
+function gitRunnerOptions(config: AppConfig): GitRunnerOptions {
+  if (config.coordUser === undefined) return {};
+  return { user: config.coordUser, home: coordHomeFor(config.dataDir) };
 }
 
 function isDbOk(db: DatabaseSync): boolean {
@@ -92,7 +100,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     config,
     workbench: workbenchFor,
     getSecret,
-    git: createGitRunner(),
+    git: createGitRunner(gitRunnerOptions(config)),
     spawnClaude: spawnClaudeFromPath,
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,

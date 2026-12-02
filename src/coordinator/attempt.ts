@@ -1,9 +1,16 @@
 import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import type { CoordUser } from '../config.js';
 
 export type ChildProcessLike = Pick<ChildProcess, 'stdout' | 'stderr' | 'kill' | 'on' | 'pid'>;
-export type SpawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string> }) => ChildProcessLike;
+export interface SpawnClaudeOptions {
+  cwd: string;
+  env: Record<string, string>;
+  /** Run as this uid/gid (needs a root parent); undefined = same user as Bullpen. */
+  user: CoordUser | undefined;
+}
+export type SpawnClaude = (args: string[], opts: SpawnClaudeOptions) => ChildProcessLike;
 
 export interface ChildExit {
   /** Exit code; SIGNAL_EXIT_CODE when the child was killed by a signal or failed to start. */
@@ -21,11 +28,18 @@ export function buildClaudeArgs(prompt: string): string[] {
 }
 
 /**
- * Real coordinator spawner: `claude` from PATH, stdin closed so `-p` never waits on it.
- * Detached so the coordinator leads its own process group and killProcessGroup reaches its subprocesses.
+ * The exact options handed to spawn: stdin closed so `-p` never waits on it; detached so the
+ * coordinator leads its own process group and killProcessGroup reaches its subprocesses; and,
+ * when isolation is on, the unprivileged coord uid/gid.
  */
-export const spawnClaudeFromPath: SpawnClaude = (args, opts) =>
-  spawn(CLAUDE_BINARY, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+export function claudeSpawnOptions(opts: SpawnClaudeOptions): SpawnOptions {
+  const options: SpawnOptions = { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true };
+  if (opts.user === undefined) return options;
+  return { ...options, uid: opts.user.uid, gid: opts.user.gid };
+}
+
+/** Real coordinator spawner: `claude` from PATH. */
+export const spawnClaudeFromPath: SpawnClaude = (args, opts) => spawn(CLAUDE_BINARY, args, claudeSpawnOptions(opts));
 
 /** Signals the child's whole process group; falls back to the child alone when it leads no group. */
 export function killProcessGroup(child: ChildProcessLike, signal: NodeJS.Signals): void {

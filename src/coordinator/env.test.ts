@@ -14,13 +14,17 @@ const BASE = {
   ticketId: 'POUR-7',
   resultFile: '/data/run/r1/result.json',
   gitIdentity: IDENTITY,
-  processEnv: { PATH: '/usr/bin', HOME: '/home/x', SECRET_THING: 'nope', BAO_SECRET_ID_FILE: '/x' },
+  coordHome: '/data/coord-home',
+  processEnv: {
+    PATH: '/usr/bin', HOME: '/root', SECRET_THING: 'nope', BAO_SECRET_ID_FILE: '/x', BAO_ROLE_ID: 'role', BAO_ADDR: 'http://bao',
+    TELEGRAM_OWNER_ID: '1', WORKBENCH_URL: 'http://wb', KEG_TOKEN: 'keg-token-value', CLAUDE_CONFIG_DIR: '/data/claude-leon',
+  },
 };
 
 test('buildRunEnv contains exactly the allowlisted keys', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
-    'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
@@ -47,4 +51,22 @@ test('buildRunEnv gives coordinators the configured git commit identity', () => 
 
 test('buildRunEnv includes KEG_CONNECT_IP only when configured', () => {
   assert.equal(buildRunEnv({ ...BASE, kegConnectIp: '10.0.0.5' })['KEG_CONNECT_IP'], '10.0.0.5');
+});
+
+test('buildRunEnv puts HOME and CLAUDE_CONFIG_DIR under coord-home, never the parent process HOME', () => {
+  const env = buildRunEnv(BASE);
+  assert.equal(env['HOME'], '/data/coord-home');
+  assert.equal(env['CLAUDE_CONFIG_DIR'], '/data/coord-home/.claude');
+});
+
+test('buildRunEnv carries no BAO_*, TELEGRAM_*, WORKBENCH_* (except WORKBENCH_TASK_ID) or KEG_TOKEN', () => {
+  const env = buildRunEnv(BASE);
+  for (const key of Object.keys(env)) {
+    assert.ok(!/^(BAO_|TELEGRAM_)/.test(key), `forbidden key ${key}`);
+    assert.ok(!key.startsWith('WORKBENCH_') || key === 'WORKBENCH_TASK_ID', `forbidden key ${key}`);
+    assert.notEqual(key, 'KEG_TOKEN');
+  }
+  for (const value of Object.values(env)) {
+    assert.ok(!['role', 'keg-token-value', 'http://wb', 'http://bao'].includes(value), `forbidden value ${value}`);
+  }
 });

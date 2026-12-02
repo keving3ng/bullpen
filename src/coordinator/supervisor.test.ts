@@ -13,7 +13,9 @@ import { Redactor } from '../store/redact.js';
 import { seedDirectiveZero } from '../directives.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import type { AppConfig } from '../config.js';
+import type { AppConfig, CoordUser } from '../config.js';
+import { realFsOps } from '../fs-ops.js';
+import type { FsOps } from '../fs-ops.js';
 import type { SecretName } from '../secrets.js';
 import { Supervisor } from './supervisor.js';
 import type { ChildProcessLike } from './supervisor.js';
@@ -47,6 +49,7 @@ const ALLOWED_ENV = new Set([
   'BULLPEN_RESULT_FILE',
   'PATH',
   'HOME',
+  'CLAUDE_CONFIG_DIR',
 ]);
 const DONE_RESULT = {
   status: 'done',
@@ -77,6 +80,7 @@ interface FakeOptions {
   heartbeatDelayMs?: number;
   maxRunMs?: number;
   killGraceMs?: number;
+  coordUser?: CoordUser;
 }
 
 interface GitCall {
@@ -91,6 +95,15 @@ interface SpawnRecord {
   env: Record<string, string>;
   kegTokenMode: number;
   kegTokenValue: string;
+  user: CoordUser | undefined;
+}
+
+interface FsCall {
+  op: string;
+  path: string;
+  mode?: number;
+  uid?: number;
+  gid?: number;
 }
 
 interface Harness {
@@ -100,6 +113,7 @@ interface Harness {
   wbCalls: WbCall[];
   spawns: SpawnRecord[];
   gitCalls: GitCall[];
+  fsCalls: FsCall[];
   events: () => StoredEvent[];
   runRow: (runId: string) => Record<string, unknown> | undefined;
 }
@@ -183,6 +197,31 @@ function fixtureEnv(options: FakeOptions): Record<string, string> {
   return env;
 }
 
+/** Real filesystem ops, except chown, which needs root: it is only recorded. */
+function recordingFsOps(calls: FsCall[]): FsOps {
+  return {
+    mkdir: (path, mode) => {
+      calls.push({ op: 'mkdir', path, mode });
+      realFsOps.mkdir(path, mode);
+    },
+    chmod: (path, mode) => {
+      calls.push({ op: 'chmod', path, mode });
+      realFsOps.chmod(path, mode);
+    },
+    chown: (path, uid, gid) => {
+      calls.push({ op: 'chown', path, uid, gid });
+    },
+    writeNewFile: (path, data, mode) => {
+      calls.push({ op: 'writeNewFile', path, mode });
+      realFsOps.writeNewFile(path, data, mode);
+    },
+    remove: (path) => {
+      calls.push({ op: 'remove', path });
+      realFsOps.remove(path);
+    },
+  };
+}
+
 function makeHarness(options: FakeOptions): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sup-'));
   const db = openDatabase(':memory:');
@@ -197,7 +236,7 @@ function makeHarness(options: FakeOptions): Harness {
     baoSecretIdFile: '/x',
     telegramOwnerId: 1,
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
-    coordUser: undefined,
+    coordUser: options.coordUser,
     projects: [
       {
         name: 'overpour',
@@ -213,7 +252,8 @@ function makeHarness(options: FakeOptions): Harness {
   const wbCalls: WbCall[] = [];
   const spawns: SpawnRecord[] = [];
   const gitCalls: GitCall[] = [];
-  const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string> }): ChildProcessLike => {
+  const fsCalls: FsCall[] = [];
+  const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string>; user: CoordUser | undefined }): ChildProcessLike => {
     const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
     spawns.push({
       args,
@@ -221,6 +261,7 @@ function makeHarness(options: FakeOptions): Harness {
       env: opts.env,
       kegTokenMode: statSync(tokenFile).mode & 0o777,
       kegTokenValue: readFileSync(tokenFile, 'utf8'),
+      user: opts.user,
     });
     return spawn(process.execPath, [FAKE_CLAUDE], {
       cwd: opts.cwd,
@@ -245,6 +286,7 @@ function makeHarness(options: FakeOptions): Harness {
     maxRunMs: options.maxRunMs ?? 60_000,
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
+    fsOps: recordingFsOps(fsCalls),
   });
   return {
     sup,
@@ -253,6 +295,7 @@ function makeHarness(options: FakeOptions): Harness {
     wbCalls,
     spawns,
     gitCalls,
+    fsCalls,
     events: () => listEvents(db, 0, 1000),
     runRow: (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Record<string, unknown> | undefined,
   };
@@ -687,6 +730,49 @@ test('supervisor git operations authenticate via the credential helper env, neve
   for (const call of h.gitCalls) {
     for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(token), `token in git argument: ${call.args.join(' ')}`);
   }
+});
+
+const COORD_USER: CoordUser = { uid: 1001, gid: 1001 };
+
+test('with isolation, the coordinator spawns as coord and its run dir and keg token are chowned to coord', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER });
+  const runId = await dispatchAndWait(h);
+  const runDir = join(h.dataDir, 'run', runId);
+  const tokenFile = join(runDir, 'keg-token');
+  assert.deepEqual(h.spawns[0]?.user, COORD_USER);
+  assert.equal(h.spawns[0]?.kegTokenMode, 0o600);
+  assert.ok(h.fsCalls.some((c) => c.op === 'mkdir' && c.path === runDir && c.mode === 0o700));
+  assert.ok(h.fsCalls.some((c) => c.op === 'chmod' && c.path === runDir && c.mode === 0o700));
+  assert.ok(h.fsCalls.some((c) => c.op === 'writeNewFile' && c.path === tokenFile && c.mode === 0o600));
+  const chowns = h.fsCalls.filter((c) => c.op === 'chown');
+  const tokenChown = chowns.findIndex((c) => c.path === tokenFile && c.uid === 1001 && c.gid === 1001);
+  const dirChown = chowns.findIndex((c) => c.path === runDir && c.uid === 1001 && c.gid === 1001);
+  assert.ok(tokenChown >= 0, 'keg token not chowned');
+  assert.ok(dirChown > tokenChown, 'run dir must be chowned after the token is written and chowned');
+  assert.ok(chowns.some((c) => c.path === join(h.dataDir, 'repos') && c.uid === 1001), 'repos dir not chowned');
+  assert.ok(h.fsCalls.some((c) => c.op === 'remove' && c.path === tokenFile));
+  assert.equal(existsSync(tokenFile), false);
+});
+
+test('without isolation, nothing is chowned and spawn carries no user', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns[0]?.user, undefined);
+  assert.deepEqual(h.fsCalls.filter((c) => c.op === 'chown'), []);
+  assert.equal(statSync(join(h.dataDir, 'run', runId)).mode & 0o777, 0o700);
+});
+
+test('coordinator env lives under coord-home and holds no Bullpen-only values', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  const env = h.spawns[0]?.env ?? {};
+  assert.equal(env['HOME'], join(h.dataDir, 'coord-home'));
+  assert.equal(env['CLAUDE_CONFIG_DIR'], join(h.dataDir, 'coord-home', '.claude'));
+  for (const key of Object.keys(env)) {
+    assert.ok(!/^(BAO_|TELEGRAM_)/.test(key) && key !== 'KEG_TOKEN', `forbidden key ${key}`);
+    assert.ok(!key.startsWith('WORKBENCH_') || key === 'WORKBENCH_TASK_ID', `forbidden key ${key}`);
+  }
+  assert.ok(!Object.values(env).includes(SECRETS['keg-token-overpour'] ?? ''), 'keg token value in env');
 });
 
 async function waitFor(condition: () => boolean): Promise<void> {

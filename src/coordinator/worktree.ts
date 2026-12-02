@@ -29,7 +29,8 @@ export async function prepareWorktree(
   env?: Record<string, string>,
 ): Promise<void> {
   if (!existsSync(join(repoDir, '.git'))) {
-    // The repos directory may not exist yet on a fresh volume; git clone needs its cwd.
+    // The repos directory may not exist yet on a fresh volume; git clone needs its cwd. (With isolation
+    // on, the Supervisor and boot prep have already created it owned by coord, so this is a no-op.)
     mkdirSync(dirname(repoDir), { recursive: true });
     await runGit(git, ['clone', repoUrl, repoDir], dirname(repoDir), env);
   }

@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
+import { realFsOps } from '../fs-ops.js';
+import type { FsOps } from '../fs-ops.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { checkDispatch, getDirective } from '../directives.js';
@@ -15,7 +18,9 @@ import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
-import { coordinatorAgent, kegTokenFileFor, repoDirFor, runPaths } from './paths.js';
+import {
+  COORD_DIR_MODE, coordHomeFor, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, RUN_DIR_MODE, runPaths, RUNS_DIR_MODE,
+} from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
 import { readResult } from './result.js';
@@ -52,6 +57,8 @@ export interface SupervisorDeps {
   killGraceMs?: number;
   /** Base backoff between Workbench finalize attempts; default FINALIZE_BACKOFF_MS. */
   finalizeBackoffMs?: number;
+  /** Run dir / token file / ownership operations; default realFsOps. */
+  fsOps?: FsOps;
 }
 
 const LEASE_SECONDS = 1800;
@@ -60,7 +67,6 @@ const SUPERVISOR_ACTOR = 'bullpen';
 const SHUTDOWN_REASON = 'shutdown';
 const INTERRUPTED_RELEASE_REASON = 'Bullpen restarted; coordinator run interrupted';
 const HTTP_CONFLICT = 409;
-const TOKEN_FILE_MODE = 0o600;
 const TICKET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -118,12 +124,14 @@ export class Supervisor {
   private readonly maxRunMs: number;
   private readonly killGraceMs: number;
   private readonly finalizeBackoffMs: number;
+  private readonly fs: FsOps;
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
     this.maxRunMs = deps.maxRunMs ?? MAX_RUN_MS;
     this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
+    this.fs = deps.fsOps ?? realFsOps;
   }
 
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
@@ -297,9 +305,8 @@ export class Supervisor {
     const claudeToken = await this.secret('claude-oauth-token');
     const githubToken = await this.secret('github-token');
     const kegToken = await this.secret(`keg-token-${run.project.kegService}`);
-    mkdirSync(run.paths.runDir, { recursive: true });
-    writeFileSync(run.paths.kegTokenFile, kegToken, { mode: TOKEN_FILE_MODE });
-    chmodSync(run.paths.kegTokenFile, TOKEN_FILE_MODE);
+    this.prepareRunDir(run.paths, kegToken);
+    this.ensureReposDir();
     const { repoDir, worktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
     await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv);
@@ -313,13 +320,42 @@ export class Supervisor {
       ticketId: run.ticketId,
       resultFile: run.paths.resultFile,
       gitIdentity: this.deps.config.gitIdentity,
+      coordHome: coordHomeFor(this.deps.config.dataDir),
       processEnv: process.env,
     });
   }
 
+  /**
+   * `${data}/run/<runId>/` (0700) holding the keg token (0600). Created by root; the token is
+   * written and chowned before the dir is handed to coord, so coord never controls the path it is written to.
+   */
+  private prepareRunDir(paths: RunPaths, kegToken: string): void {
+    const user = this.deps.config.coordUser;
+    this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
+    this.fs.mkdir(paths.runDir, RUN_DIR_MODE);
+    this.fs.chmod(paths.runDir, RUN_DIR_MODE);
+    this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
+    this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
+    if (user === undefined) return;
+    this.fs.chown(paths.kegTokenFile, user.uid, user.gid);
+    this.fs.chown(paths.runDir, user.uid, user.gid);
+  }
+
+  /** git runs as coord and clones into `${data}/repos`, so that directory must exist and belong to coord. */
+  private ensureReposDir(): void {
+    const user = this.deps.config.coordUser;
+    const reposDir = reposDirFor(this.deps.config.dataDir);
+    this.fs.mkdir(reposDir, COORD_DIR_MODE);
+    if (user !== undefined) this.fs.chown(reposDir, user.uid, user.gid);
+  }
+
   private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
-    const child = this.deps.spawnClaude(buildClaudeArgs(this.promptFor(run, ticket)), { cwd: run.paths.worktreeDir, env });
+    const child = this.deps.spawnClaude(buildClaudeArgs(this.promptFor(run, ticket)), {
+      cwd: run.paths.worktreeDir,
+      env,
+      user: this.deps.config.coordUser,
+    });
     run.child = child;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
     const tracker = new OutcomeTracker();
@@ -432,7 +468,7 @@ export class Supervisor {
   }
 
   private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean): Promise<void> {
-    rmSync(run.paths.kegTokenFile, { force: true });
+    this.fs.remove(run.paths.kegTokenFile);
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
     const status = finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind];
@@ -453,7 +489,7 @@ export class Supervisor {
         this.event('error', { ...context, payload: { runId, message: `release after restart failed: ${errorMessage(error)}` } });
       }
     }
-    rmSync(kegTokenFileFor(this.deps.config.dataDir, runId), { force: true });
+    this.fs.remove(kegTokenFileFor(this.deps.config.dataDir, runId));
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
   }
