@@ -1,16 +1,20 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { flattenDirectiveText } from './directive-notice.js';
 import { getDirective, setDirectiveActive } from './directives.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 
 /**
  * Kevin's directive commands, handled in app code before Leon sees the message. Only exact
- * `/approve <id>` and `/revoke <id>` match. The Telegram owner gate already limits callers to Kevin.
+ * `/approve <id>` and `/revoke <id>` act; anything else that starts like one gets the syntax and
+ * never reaches Leon. The Telegram owner gate already limits callers to Kevin. `/revoke 0` is
+ * Kevin's kill switch for the Ready-queue authority; `/approve 0` restores it.
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke)/i;
+const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const KEVIN_ACTOR = 'kevin';
-const READY_QUEUE_DIRECTIVE_ID = 0;
 
 type Command = 'approve' | 'revoke';
 
@@ -32,23 +36,23 @@ function approve(db: DatabaseSync, redactor: Redactor, id: number): string {
   if (directive.active) return `Directive #${id} is already active.`;
   setDirectiveActive(db, id, true);
   logAnswer(db, redactor, 'approve', id);
-  return directive.kind === 'standing' ? `Standing rule #${id} is active.` : `Directive #${id} is active.`;
+  const label = directive.kind === 'standing' ? 'Standing rule' : 'Directive';
+  return `${label} #${id} is active: "${flattenDirectiveText(directive.text)}"`;
 }
 
 function revoke(db: DatabaseSync, redactor: Redactor, id: number): string {
-  if (id === READY_QUEUE_DIRECTIVE_ID) return `Directive #${id} cannot be revoked.`;
   const directive = getDirective(db, id);
   if (directive === undefined) return `No directive #${id}.`;
   if (!directive.active) return `Directive #${id} is already inactive.`;
   setDirectiveActive(db, id, false);
   logAnswer(db, redactor, 'revoke', id);
-  return `Directive #${id} is revoked.`;
+  return `Directive #${id} is revoked. Reply /approve ${id} to restore it.`;
 }
 
-/** Returns the reply to send Kevin when `text` is a directive command, or undefined to pass it to Leon. */
+/** Returns the reply to send Kevin when `text` is (or looks like) a directive command, or undefined to pass it to Leon. */
 export function handleOwnerCommand(db: DatabaseSync, redactor: Redactor, text: string): string | undefined {
   const parsed = parseCommand(text);
-  if (parsed === undefined) return undefined;
+  if (parsed === undefined) return NEAR_MISS_PATTERN.test(text) ? SYNTAX_REPLY : undefined;
   const id = Number(parsed.digits);
   if (!Number.isSafeInteger(id)) return `No directive #${parsed.digits}.`;
   return parsed.command === 'approve' ? approve(db, redactor, id) : revoke(db, redactor, id);

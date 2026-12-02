@@ -1,5 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { standingRuleNotice } from '../directive-notice.js';
 import { listDirectives, proposeStandingDirective, recordDirectDirective } from '../directives.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
@@ -37,10 +38,6 @@ export const ASK_KEVIN_SHAPE = {
 function directiveForLeon(directive: Directive): Directive {
   if (directive.active) return directive;
   return { ...directive, text: fenceUntrusted('directive', directive.text) };
-}
-
-function standingRuleNotice(id: number, text: string): string {
-  return `New standing rule #${id} proposed: "${text}". Reply /approve ${id} to activate.`;
 }
 
 /** Kind direct: active only when the turn's origin (never the tool input) is Kevin's Telegram message. */

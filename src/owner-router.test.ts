@@ -22,7 +22,7 @@ function setup(): { db: ReturnType<typeof openDatabase>; calls: [string, TurnOri
 test('/approve is answered by Bullpen and never reaches Leon', async () => {
   const { db, calls, route } = setup();
   const proposed = proposeStandingDirective(db, 'Keep deps patched');
-  assert.equal(await route({ text: `/approve ${proposed.id}`, messageId: 5 }), `Standing rule #${proposed.id} is active.`);
+  assert.equal(await route({ text: `/approve ${proposed.id}`, messageId: 5 }), `Standing rule #${proposed.id} is active: "Keep deps patched"`);
   assert.equal(getDirective(db, proposed.id)?.active, true);
   assert.deepEqual(calls, []);
 });
@@ -31,4 +31,10 @@ test('any other message is a Leon turn with a kevin_telegram origin carrying the
   const { calls, route } = setup();
   assert.equal(await route({ text: 'hello', messageId: 4242 }), 'leon reply');
   assert.deepEqual(calls, [['hello', { kind: 'kevin_telegram', messageId: 4242, text: 'hello' }]]);
+});
+
+test('a near-miss command gets the syntax reply and never reaches Leon', async () => {
+  const { calls, route } = setup();
+  assert.match(await route({ text: '/approve #3', messageId: 6 }), /^Use exactly \/approve <id>/);
+  assert.deepEqual(calls, []);
 });
