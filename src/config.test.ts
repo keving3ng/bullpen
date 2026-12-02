@@ -51,3 +51,8 @@ test('rejects duplicate project names', () => {
     (error: unknown) => error instanceof ConfigError && /duplicate/i.test(error.message),
   );
 });
+
+test('treats an empty KEG_CONNECT_IP as unset', () => {
+  const config = loadConfig({ ...FULL_ENV, KEG_CONNECT_IP: '' }, PROJECTS_JSON);
+  assert.equal(config.kegConnectIp, undefined);
+});

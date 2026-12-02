@@ -33,11 +33,16 @@ export class ConfigError extends Error {
 
 const requiredString = z.string().min(1);
 
+/** An env var set to the empty string (e.g. `KEG_CONNECT_IP=`) counts as unset. */
+function emptyToUndefined(value: unknown): unknown {
+  return value === '' ? undefined : value;
+}
+
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
   KEG_URL: requiredString,
-  KEG_CONNECT_IP: requiredString.optional(),
+  KEG_CONNECT_IP: z.preprocess(emptyToUndefined, requiredString.optional()),
   BAO_ADDR: requiredString,
   BAO_ROLE_ID: requiredString,
   BAO_SECRET_ID_FILE: requiredString,

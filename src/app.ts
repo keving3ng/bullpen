@@ -1,0 +1,167 @@
+import { mkdirSync } from 'node:fs';
+import type { Server } from 'node:http';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createKegClient } from './clients/keg.js';
+import { createWorkbenchClient } from './clients/workbench.js';
+import type { AppConfig } from './config.js';
+import { spawnClaudeFromPath } from './coordinator/attempt.js';
+import { createGitRunner } from './coordinator/git.js';
+import { Supervisor } from './coordinator/supervisor.js';
+import { seedDirectiveZero } from './directives.js';
+import { createHealthServer } from './health.js';
+import { createLeon } from './leon/agent.js';
+import { buildLeonTools } from './leon/tools.js';
+import { createSecretReader } from './secrets.js';
+import { openDatabase } from './store/db.js';
+import { appendEvent } from './store/events.js';
+import { Redactor } from './store/redact.js';
+import { createTelegram } from './telegram.js';
+import type { Telegram } from './telegram.js';
+
+const LEON_AGENT = 'bullpen-leon';
+const DB_FILE = 'bullpen.db';
+const HEARTBEAT_MS = 600_000;
+const SHUTDOWN_REASON = 'shutdown';
+const SHUTDOWN_WAIT_MS = 5_000;
+const APP_ACTOR = 'bullpen';
+
+export interface AppDeps {
+  fetch: typeof fetch;
+  readSecretId: () => Promise<string>;
+  /** PATH and HOME are passed through to Leon's Claude Code process. */
+  processEnv: NodeJS.ProcessEnv;
+  port: number;
+}
+
+export interface App {
+  /** Reconciles interrupted runs, starts Telegram polling and the health server. */
+  start(): Promise<void>;
+  /** Stops polling, stops active coordinators with reason `shutdown`, closes server and DB. */
+  shutdown(): Promise<void>;
+}
+
+function requireEnvString(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name];
+  if (value === undefined || value === '') throw new Error(`${name} is not set in the environment`);
+  return value;
+}
+
+function isDbOk(db: DatabaseSync): boolean {
+  db.prepare('SELECT 1').get();
+  return true;
+}
+
+function listen(server: Server, port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, resolve);
+  });
+}
+
+function closeServer(server: Server): Promise<void> {
+  return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
+  return Promise.race([work.then(() => undefined, () => undefined), timeout]);
+}
+
+/** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
+export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
+  mkdirSync(config.dataDir, { recursive: true });
+  const db = openDatabase(join(config.dataDir, DB_FILE));
+  seedDirectiveZero(db);
+  const redactor = new Redactor();
+  const { getSecret } = createSecretReader({
+    baoAddr: config.baoAddr,
+    roleId: config.baoRoleId,
+    readSecretId: deps.readSecretId,
+    fetch: deps.fetch,
+    redactor,
+  });
+
+  const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
+    createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
+  const keg = createKegClient({
+    baseUrl: config.kegUrl,
+    agent: LEON_AGENT,
+    getToken: (service) => getSecret(`keg-token-${service}`),
+    fetch: deps.fetch,
+  });
+  const supervisor = new Supervisor({
+    db,
+    redactor,
+    config,
+    workbench: workbenchFor,
+    getSecret,
+    git: createGitRunner(),
+    spawnClaude: spawnClaudeFromPath,
+    now: () => new Date(),
+    heartbeatMs: HEARTBEAT_MS,
+  });
+
+  const telegramToken = await getSecret('telegram-bot-token');
+  const leonEnv = {
+    CLAUDE_CODE_OAUTH_TOKEN: await getSecret('claude-oauth-token'),
+    PATH: requireEnvString(deps.processEnv, 'PATH'),
+    HOME: requireEnvString(deps.processEnv, 'HOME'),
+  };
+
+  // Telegram and Leon reference each other (Leon's ask_kevin sends; Telegram's onMessage calls Leon).
+  const late: { telegram: Telegram | undefined } = { telegram: undefined };
+  const sendTelegram = async (text: string): Promise<void> => {
+    if (late.telegram === undefined) throw new Error('telegram is not started');
+    await late.telegram.send(text);
+  };
+  const leon = createLeon({
+    query,
+    db,
+    redactor,
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram }),
+    env: leonEnv,
+    cwd: config.dataDir,
+  });
+
+  // R14: one Leon turn at a time, in order; onMessage returns at once so polling never stalls.
+  let turns: Promise<void> = Promise.resolve();
+  const enqueueTurn = (text: string): void => {
+    turns = turns.then(async () => {
+      try {
+        await sendTelegram(await leon.handle(text, 'telegram'));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message } });
+      }
+    });
+  };
+  const telegram = createTelegram({
+    token: telegramToken,
+    ownerId: config.telegramOwnerId,
+    fetch: deps.fetch,
+    onMessage: async (text) => enqueueTurn(text),
+    log: (event) => appendEvent(db, redactor, event),
+  });
+  late.telegram = telegram;
+
+  const server = createHealthServer({ isDbOk: () => isDbOk(db), lastPollOkAt: () => telegram.lastPollOkAt(), now: () => Date.now() });
+  const abort = new AbortController();
+  let polling: Promise<void> = Promise.resolve();
+
+  return {
+    async start() {
+      await supervisor.reconcileOnStartup();
+      polling = telegram.run(abort.signal);
+      await listen(server, deps.port);
+    },
+    async shutdown() {
+      abort.abort();
+      await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
+      await waitAtMost(Promise.all([polling, turns]), SHUTDOWN_WAIT_MS);
+      await closeServer(server);
+      db.close();
+    },
+  };
+}
