@@ -1008,3 +1008,18 @@ async function waitFor(condition: () => boolean): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test('secrets are read per run, not cached: a rotated claude-oauth-token reaches the next run', async () => {
+  const original = SECRETS['claude-oauth-token'];
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  try {
+    await dispatchAndWait(h);
+    SECRETS['claude-oauth-token'] = 'claude-oauth-rotated-value';
+    await dispatchAndWait(h);
+    assert.equal(h.spawns.length, 2);
+    assert.equal(h.spawns[0]?.env['CLAUDE_CODE_OAUTH_TOKEN'], original);
+    assert.equal(h.spawns[1]?.env['CLAUDE_CODE_OAUTH_TOKEN'], 'claude-oauth-rotated-value');
+  } finally {
+    if (original !== undefined) SECRETS['claude-oauth-token'] = original;
+  }
+});

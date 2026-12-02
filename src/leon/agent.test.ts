@@ -8,7 +8,7 @@ import { getConversationSession, saveConversationSession } from '../store/conver
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { bindToolsToTurn, createLeon, LEON_APOLOGY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
+import { bindToolsToTurn, createLeon, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
 import type { QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -84,7 +84,7 @@ function setup(scripts: Script[], turnTimeoutMs?: number, queryOverride?: QueryF
   redactor.register(SECRET);
   const fake = fakeQuery(scripts);
   const turn = new TurnContext();
-  const base = { query: queryOverride ?? fake.fn, db, redactor, tools: [PING_TOOL], env: ENV, cwd: '/data', turn };
+  const base = { query: queryOverride ?? fake.fn, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: (token: string) => ({ ...ENV, CLAUDE_CODE_OAUTH_TOKEN: token }), cwd: '/data', turn };
   const leon = createLeon(turnTimeoutMs === undefined ? base : { ...base, turnTimeoutMs });
   return { db, fake, leon, turn };
 }
@@ -321,4 +321,87 @@ test('bound tools keep their names and schemas', () => {
   const [bound] = bindToolsToTurn([PING_TOOL], turn, turn.begin({ kind: 'system' }));
   assert.equal(bound?.name, PING_TOOL.name);
   assert.equal(bound?.inputSchema, PING_TOOL.inputSchema);
+});
+
+const AUTH_ERROR = 'Claude Code returned an error result: Failed to authenticate. API Error: 401 Invalid bearer token';
+const NEW_TOKEN = 'sk-ant-oat-fresh-token-456';
+
+function authSetup(scripts: Script[], getSecret: (name: string) => Promise<string>): Setup & { reads: string[] } {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  redactor.register(SECRET);
+  const fake = fakeQuery(scripts);
+  const turn = new TurnContext();
+  const reads: string[] = [];
+  const leon = createLeon({
+    query: fake.fn,
+    db,
+    redactor,
+    tools: [PING_TOOL],
+    env: () => ENV,
+    getSecret: async (name) => {
+      reads.push(name);
+      return getSecret(name);
+    },
+    buildEnv: (token) => ({ ...ENV, CLAUDE_CODE_OAUTH_TOKEN: token }),
+    cwd: '/data',
+    turn,
+  });
+  return { db, fake, leon, turn, reads };
+}
+
+test('auth failure re-reads claude-oauth-token, rebuilds env and retries once', async () => {
+  const { fake, leon, reads, db } = authSetup(
+    [[errorResult([AUTH_ERROR])], [successResult('Back.', 's-ok')]],
+    async () => NEW_TOKEN,
+  );
+  const reply = await leon.handle('hi', kevin('hi'));
+  assert.equal(reply, 'Back.');
+  assert.deepEqual(reads, ['claude-oauth-token']);
+  assert.equal(fake.calls.length, 2);
+  assert.equal(fake.calls[0]?.env?.['CLAUDE_CODE_OAUTH_TOKEN'], SECRET);
+  assert.equal(fake.calls[1]?.env?.['CLAUDE_CODE_OAUTH_TOKEN'], NEW_TOKEN);
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-ok');
+});
+
+test('auth failure matching is case-insensitive and also covers thrown errors', async () => {
+  const { leon, fake } = authSetup(
+    [new Error('FAILED TO AUTHENTICATE'), [successResult('ok', 's-1')]],
+    async () => NEW_TOKEN,
+  );
+  assert.equal(await leon.handle('hi', kevin('hi')), 'ok');
+  assert.equal(fake.calls.length, 2);
+});
+
+test('persistent auth failure gives the specific reply, logs claude_auth, and leaks no token', async () => {
+  const { db, leon, fake } = authSetup(
+    [[errorResult([`${AUTH_ERROR} ${SECRET}`])], [errorResult([`${AUTH_ERROR} ${NEW_TOKEN}`])]],
+    async () => NEW_TOKEN,
+  );
+  const reply = await leon.handle('hi', kevin('hi'));
+  assert.equal(reply, LEON_AUTH_REPLY);
+  assert.ok(reply.includes('claude setup-token'));
+  assert.ok(reply.includes('kv/projects/bullpen/claude-oauth-token'));
+  assert.equal(fake.calls.length, 2);
+  const errors = listEvents(db, 0, 20).filter((event) => event.kind === 'error');
+  assert.deepEqual(errors.map((event) => event.payload['stage']), ['claude_auth']);
+  const logged = JSON.stringify(listEvents(db, 0, 20));
+  assert.ok(!logged.includes(SECRET));
+  assert.ok(!logged.includes(NEW_TOKEN));
+});
+
+test('auth failure keeps the stored session when the vault read fails', async () => {
+  const { db, leon, fake } = authSetup([[errorResult([AUTH_ERROR])]], async () => {
+    throw new Error('secret claude-oauth-token: vault_unavailable');
+  });
+  saveConversationSession(db, MAIN_CONVERSATION, 's-keep');
+  assert.equal(await leon.handle('hi', kevin('hi')), LEON_AUTH_REPLY);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-keep');
+});
+
+test('non-auth failures do not re-read the secret', async () => {
+  const { leon, reads } = authSetup([[errorResult(['boom'])]], async () => NEW_TOKEN);
+  assert.equal(await leon.handle('hi', kevin('hi')), LEON_APOLOGY);
+  assert.deepEqual(reads, []);
 });

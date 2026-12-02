@@ -19,7 +19,9 @@ import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createOwnerMessageRouter } from './owner-router.js';
+import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createSecretReader } from './secrets.js';
+import type { SecretName } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
@@ -81,6 +83,15 @@ function fetchFor(connectIp: string | undefined, fallback: typeof fetch): typeof
   return createConnectFetch(connectIp);
 }
 
+/** A missing or unreadable github-token is not reported here: coordinators fail on it when they start. */
+async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor): Promise<void> {
+  try {
+    checkSecretShape(db, redactor, 'github-token', await getSecret('github-token'), [GITHUB_FINE_GRAINED_PREFIX, GITHUB_CLASSIC_PREFIX]);
+  } catch {
+    return;
+  }
+}
+
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
@@ -120,11 +131,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   const telegramToken = await getSecret('telegram-bot-token');
-  const leonEnv = prepareLeonEnv({
-    oauthToken: await getSecret('claude-oauth-token'),
-    processEnv: deps.processEnv,
-    dataDir: config.dataDir,
-  });
+  const oauthToken = await getSecret('claude-oauth-token');
+  // Shape problems are logged, never fatal: Leon's first turn tells Kevin what to fix.
+  checkSecretShape(db, redactor, 'claude-oauth-token', oauthToken, [OAUTH_TOKEN_PREFIX]);
+  await warnIfGithubTokenMalformed(getSecret, db, redactor);
+  const buildLeonEnv = (token: string): Record<string, string> =>
+    prepareLeonEnv({ oauthToken: token, processEnv: deps.processEnv, dataDir: config.dataDir });
+  const startupEnv = buildLeonEnv(oauthToken);
 
   // Telegram and Leon reference each other (Leon's ask_kevin sends; Telegram's onMessage calls Leon).
   const late: { telegram: Telegram | undefined } = { telegram: undefined };
@@ -139,7 +152,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram, turn }),
-    env: leonEnv,
+    env: () => startupEnv,
+    getSecret,
+    buildEnv: buildLeonEnv,
     cwd: config.dataDir,
   });
 

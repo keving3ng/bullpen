@@ -12,10 +12,14 @@ export const LEON_MODEL = 'claude-opus-5-5';
 export const LEON_MCP_SERVER = 'bullpen';
 export const MAIN_CONVERSATION = 'main';
 export const LEON_APOLOGY = 'Sorry, something went wrong on my side handling that. The details are in the event log.';
+export const LEON_AUTH_REPLY =
+  'My Claude login was rejected. Store a fresh token from `claude setup-token` (it starts with sk-ant-oat) at kv/projects/bullpen/claude-oauth-token, then message me again.';
 export const LEON_TIMEOUT_REPLY = 'Sorry, that took too long and I stopped. Try again or ask for less at once.';
 /** Wall-clock limit for one Leon turn, including a fresh retry. */
 export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
 
+const OAUTH_SECRET_NAME = 'claude-oauth-token';
+const AUTH_ERROR_PATTERN = /401|authenticate/i;
 const MCP_SERVER_VERSION = '1.0.0';
 const KEVIN_ACTOR = 'kevin';
 const SYSTEM_ACTOR = 'system';
@@ -35,7 +39,11 @@ export interface LeonDeps {
   redactor: Redactor;
   tools: SdkMcpToolDefinition[];
   /** Exactly the environment main provides (see prepareLeonEnv). It replaces the subprocess env. */
-  env: Record<string, string>;
+  env: () => Record<string, string>;
+  /** Reads a secret from the vault; used to re-read the OAuth token after an authentication failure. */
+  getSecret: (name: typeof OAUTH_SECRET_NAME) => Promise<string>;
+  /** Builds Leon's environment around a freshly read OAuth token (see prepareLeonEnv). */
+  buildEnv: (oauthToken: string) => Record<string, string>;
   /** Working directory for the Claude Code process: the Bullpen data dir. */
   cwd: string;
   model?: string;
@@ -57,6 +65,10 @@ export interface Leon {
 type TurnOutcome =
   | { ok: true; reply: string; sessionId: string }
   | { ok: false; error: string; timedOut: boolean };
+
+function isAuthFailure(outcome: TurnOutcome): boolean {
+  return !outcome.ok && !outcome.timedOut && AUTH_ERROR_PATTERN.test(outcome.error);
+}
 
 export function leonAllowedTools(tools: SdkMcpToolDefinition[]): string[] {
   return tools.map((definition) => `mcp__${LEON_MCP_SERVER}__${definition.name}`);
@@ -83,7 +95,7 @@ export function bindToolsToTurn(tools: SdkMcpToolDefinition[], turn: TurnContext
   }));
 }
 
-function buildOptions(deps: LeonDeps, resume: string | undefined, abortController: AbortController, generation: number): Options {
+function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: string | undefined, abortController: AbortController, generation: number): Options {
   const tools = bindToolsToTurn(deps.tools, deps.turn, generation);
   const options: Options = {
     abortController,
@@ -96,7 +108,7 @@ function buildOptions(deps: LeonDeps, resume: string | undefined, abortControlle
     permissionMode: 'dontAsk',
     settingSources: [],
     cwd: deps.cwd,
-    env: deps.env,
+    env,
   };
   if (resume !== undefined) options.resume = resume;
   if (deps.pathToClaudeCodeExecutable !== undefined) options.pathToClaudeCodeExecutable = deps.pathToClaudeCodeExecutable;
@@ -113,10 +125,10 @@ function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
 }
 
 /** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
-async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefined, abort: AbortController, generation: number): Promise<TurnOutcome> {
+async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
   try {
-    for await (const message of deps.query({ prompt, options: buildOptions(deps, resume, abort, generation) })) {
+    for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation) })) {
       outcome = outcomeFromResult(message) ?? outcome;
     }
   } catch (error) {
@@ -128,6 +140,9 @@ async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefin
 }
 
 export function createLeon(deps: LeonDeps): Leon {
+  // Replaced after an authentication failure with an env built from a re-read token.
+  let currentEnv: () => Record<string, string> = deps.env;
+
   function log(actor: string, kind: 'message' | 'error', payload: Record<string, unknown>): void {
     appendEvent(deps.db, deps.redactor, { actor, kind, payload });
   }
@@ -139,12 +154,32 @@ export function createLeon(deps: LeonDeps): Leon {
    */
   async function attemptTurn(text: string, abort: AbortController, generation: number): Promise<TurnOutcome> {
     const resume = getConversationSession(deps.db, MAIN_CONVERSATION);
-    const first = await runQuery(deps, text, resume, abort, generation);
-    if (first.ok || first.timedOut || resume === undefined) return first;
+    const first = await runQuery(deps, currentEnv(), text, resume, abort, generation);
+    // An auth failure says nothing about the session, so keep it for the retry with a fresh token.
+    if (first.ok || first.timedOut || resume === undefined || isAuthFailure(first)) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
-    const fresh = await runQuery(deps, text, undefined, abort, generation);
+    const fresh = await runQuery(deps, currentEnv(), text, undefined, abort, generation);
     if (!fresh.ok) clearConversationSession(deps.db, MAIN_CONVERSATION);
     return fresh;
+  }
+
+  /** Re-reads the OAuth token and rebuilds Leon's env; false (after logging) if the vault read or rebuild failed. */
+  async function reloadEnv(): Promise<boolean> {
+    try {
+      const rebuilt = deps.buildEnv(await deps.getSecret(OAUTH_SECRET_NAME));
+      currentEnv = () => rebuilt;
+      return true;
+    } catch (error) {
+      log(LEON_ACTOR, 'error', { stage: 'claude_auth_reload', message: messageOf(error) });
+      return false;
+    }
+  }
+
+  /** On an authentication failure, re-reads the token and retries the whole turn once. */
+  async function attemptTurnWithAuthRetry(text: string, abort: AbortController, generation: number): Promise<TurnOutcome> {
+    const first = await attemptTurn(text, abort, generation);
+    if (!isAuthFailure(first) || !(await reloadEnv())) return first;
+    return attemptTurn(text, abort, generation);
   }
 
   /** The origin is set for exactly the duration of the turn, so tools read it from deps.turn. */
@@ -153,7 +188,7 @@ export function createLeon(deps: LeonDeps): Leon {
     const timer = setTimeout(() => abort.abort(), deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS);
     const generation = deps.turn.begin(origin);
     try {
-      return await attemptTurn(text, abort, generation);
+      return await attemptTurnWithAuthRetry(text, abort, generation);
     } finally {
       deps.turn.end();
       clearTimeout(timer);
@@ -171,6 +206,11 @@ export function createLeon(deps: LeonDeps): Leon {
   async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
     logIncoming(text, origin);
     const outcome = await runTurn(text, origin);
+    if (!outcome.ok && isAuthFailure(outcome)) {
+      // The event carries no error text: the token is never logged, even redacted.
+      log(LEON_ACTOR, 'error', { stage: 'claude_auth', message: 'Claude rejected the OAuth token' });
+      return LEON_AUTH_REPLY;
+    }
     if (!outcome.ok) {
       log(LEON_ACTOR, 'error', { stage: outcome.timedOut ? 'timeout' : 'turn', message: outcome.error });
       return outcome.timedOut ? LEON_TIMEOUT_REPLY : LEON_APOLOGY;
