@@ -75,10 +75,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // Autonomous means not started by Kevin; it is logged and capped but never changes the pacer's verdict.
       const autonomous = deps.turn.current().kind !== 'kevin_telegram';
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date())) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
-      const result = await deps.supervisor.dispatch({ project: project.name, ticket: input.ticket, directiveId, priority: ticket.priority, autonomous });
+      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous });
       if (!result.ok) return `refused: ${result.reason}`;
       await announceRuleFired(deps, project.name, ticket, result.directiveId);
-      return `dispatched: run ${result.runId ?? '(unknown)'} on ${input.ticket} under directive ${result.directiveId}`;
+      return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}`;
     },
   );
 

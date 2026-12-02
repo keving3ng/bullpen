@@ -283,6 +283,20 @@ test('4th autonomous dispatch in 24h is refused in a system turn but not in Kevi
   assert.equal(h.dispatched.length, 1);
 });
 
+test('cap holds when Leon passes a non-canonical ticket id that Workbench resolves', async () => {
+  const h = harness();
+  h.deps.workbench.getTicket = async () => ticket({ id: 'T-1', projectId: 'pour' });
+  h.turn.begin({ kind: 'heartbeat' });
+  for (let i = 0; i < 3; i += 1) {
+    await call(h, 'dispatch', { project: 'overpour', ticket: 't-1', directive_id: 0 });
+    appendEvent(h.db, h.deps.redactor, { actor: 'supervisor', kind: 'dispatch', project: 'overpour', ticket: h.dispatched[i]?.ticket ?? '', directive: 0, payload: { auto: true } });
+  }
+  const fourth = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-01', directive_id: 0 });
+  h.turn.end();
+  assert.deepEqual(h.dispatched.map((input) => input.ticket), ['T-1', 'T-1', 'T-1']);
+  assert.match(fourth.text, /^refused: autonomous dispatch cap reached/);
+});
+
 test('usage_status returns band, windows, pause and the last decision', async () => {
   const h = harness();
   const result = await call(h, 'usage_status', {});
