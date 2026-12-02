@@ -13,6 +13,7 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { listJobs, seedBuiltinJobs } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
+import { LeonTurnError } from './agent.js';
 import { buildLeonTools } from './tools.js';
 import type { LeonToolDeps } from './tools.js';
 import { UPDATE_JOB_SHAPE } from './tools-jobs.js';
@@ -245,4 +246,50 @@ test('job prompt is redacted in storage', async () => {
   await call(h, 'create_job', { ...VALID_JOB, prompt: `use ${SECRET} to check` });
   assert.equal(listJobs(h.db, false)[0]?.prompt.includes(SECRET), false);
   assert.equal(listEvents(h.db, 0, 100).some((event) => JSON.stringify(event.payload).includes(SECRET)), false);
+});
+
+test('prompts Kevin could not see in full are refused', async () => {
+  const h = harness();
+  for (const prompt of ['line one\nline two', 'zero\u200bwidth', 'flip\u202eed', 'tag\u{E0041}', 'two  spaces', 'say "hi"', ' padded']) {
+    const result = await call(h, 'create_job', { ...VALID_JOB, prompt });
+    assert.match(result.text, /^refused: /, JSON.stringify(prompt));
+  }
+  assert.deepEqual(listJobs(h.db, false), []);
+  assert.deepEqual(h.notices, []);
+});
+
+test('an accepted prompt is identical in the approval notice and the runner input', async () => {
+  const h = harness();
+  await call(h, 'create_job', VALID_JOB);
+  assert.ok((h.notices[0]?.text ?? '').includes(`: ${VALID_JOB.prompt}"`));
+  const job = listJobs(h.db, false)[0];
+  assert.ok(job);
+  const inputs: string[] = [];
+  const runner = createPromptRunner({
+    leon: { handle: async (text) => { inputs.push(text); return ''; } },
+    notifier: { notify: async () => 'sent' },
+    db: h.db,
+  });
+  await runner(job, new Date(FIRST_TICK));
+  assert.ok((inputs[0] ?? '').endsWith(`\n${VALID_JOB.prompt}`));
+  assert.equal(job.prompt, VALID_JOB.prompt);
+});
+
+test('a failed job turn rejects: nothing sent, scheduler records error', async () => {
+  const h = harness();
+  await call(h, 'create_job', VALID_JOB);
+  const job = listJobs(h.db, false)[0];
+  assert.ok(job && job.directiveId !== undefined);
+  handleOwnerCommand(h.db, h.redactor, `/approve ${job.directiveId}`);
+  const sent: Notice[] = [];
+  const runner = createPromptRunner({
+    leon: { handle: async () => { throw new LeonTurnError('timeout', 'timed out'); } },
+    notifier: { notify: async (notice) => { sent.push(notice); return 'sent'; } },
+    db: h.db,
+  });
+  const scheduler = new Scheduler({ db: h.db, redactor: h.redactor, tz: TZ, now: () => new Date(FIRST_TICK), runners: { prompt: runner } });
+  await scheduler.tick();
+  assert.deepEqual(sent, []);
+  const run = listEvents(h.db, 0, 100).find((event) => event.kind === 'job_run');
+  assert.equal(run?.payload['status'], 'error');
 });

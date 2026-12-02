@@ -29,6 +29,7 @@ export function jobHeader(job: Job): string {
 export function createPromptRunner(deps: PromptRunnerDeps): JobRunner {
   return async (job: Job): Promise<JobRunStatus> => {
     const origin = { kind: 'job' as const, jobId: job.id, directiveId: job.directiveId };
+    // A failed turn rejects (LeonTurnError): the scheduler records 'error' and nothing is sent.
     const reply = await deps.leon.handle(`${jobHeader(job)}\n${job.prompt}`, origin);
     if (job.delivery !== 'telegram') return 'ok';
     if (reply.trim() === '') return 'ok';

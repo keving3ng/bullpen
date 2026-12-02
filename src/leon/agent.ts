@@ -16,6 +16,16 @@ export const LEON_APOLOGY = 'Sorry, something went wrong on my side handling tha
 export const LEON_AUTH_REPLY =
   'My Claude login was rejected. Store a fresh token from `claude setup-token` (it starts with sk-ant-oat) at kv/projects/bullpen/claude-oauth-token, then message me again.';
 export const LEON_TIMEOUT_REPLY = 'Sorry, that took too long and I stopped. Try again or ask for less at once.';
+export type LeonTurnFailure = 'timeout' | 'auth' | 'failed';
+
+/** Why a turn that Kevin did not start failed. Kevin's own turns get a canned reply instead of this error. */
+export class LeonTurnError extends Error {
+  constructor(readonly reason: LeonTurnFailure, message: string) {
+    super(message);
+    this.name = 'LeonTurnError';
+  }
+}
+
 /** Wall-clock limit for one Leon turn, including a fresh retry. */
 export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
 /** Wall-clock limit for a system (heartbeat/job) turn. */
@@ -235,6 +245,12 @@ export function createLeon(deps: LeonDeps): Leon {
     log(SYSTEM_ACTOR, 'message', { text, source: origin.kind, trigger: origin.kind });
   }
 
+  /** Kevin gets the canned reply; every other origin gets a rejection so its caller can react (retry, report error). */
+  function failedTurn(origin: TurnOrigin, reason: LeonTurnFailure, cannedReply: string): string {
+    if (origin.kind === 'kevin_telegram') return cannedReply;
+    throw new LeonTurnError(reason, `Leon ${origin.kind} turn failed (${reason})`);
+  }
+
   async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
     // Computed before logging so Kevin's own message does not hide the asks it answers.
     const preface = origin.kind === 'kevin_telegram' ? pendingAsksPreface(deps.db, new Date()) : undefined;
@@ -243,11 +259,11 @@ export function createLeon(deps: LeonDeps): Leon {
     if (!outcome.ok && isAuthFailure(outcome)) {
       // The event carries no error text: the token is never logged, even redacted.
       log(LEON_ACTOR, 'error', { stage: 'claude_auth', message: 'Claude rejected the OAuth token' });
-      return LEON_AUTH_REPLY;
+      return failedTurn(origin, 'auth', LEON_AUTH_REPLY);
     }
     if (!outcome.ok) {
       log(LEON_ACTOR, 'error', { stage: outcome.timedOut ? 'timeout' : 'turn', message: outcome.error });
-      return outcome.timedOut ? LEON_TIMEOUT_REPLY : LEON_APOLOGY;
+      return outcome.timedOut ? failedTurn(origin, 'timeout', LEON_TIMEOUT_REPLY) : failedTurn(origin, 'failed', LEON_APOLOGY);
     }
     if (origin.kind === 'kevin_telegram') saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
     const reply = deps.redactor.redact(outcome.reply);

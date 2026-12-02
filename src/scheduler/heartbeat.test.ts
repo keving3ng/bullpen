@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { LeonTurnError } from '../leon/agent.js';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -472,7 +473,7 @@ test('after a run ends in the daytime, no heartbeat runs', async () => {
 test('a failed wake is logged and the heartbeat event still written', async () => {
   const h = harness();
   h.world.ready = { pour: [ticket('P-1', 'pour')] };
-  h.deps.leon = { handle: async () => { throw new Error('sdk exploded'); } };
+  h.deps.leon = { handle: async () => { throw new LeonTurnError('timeout', 'Leon heartbeat turn failed (timeout)'); } };
   assert.deepEqual(await runHeartbeat(h.deps), { changes: [{ kind: 'ready_changed', ref: 'overpour:P-1' }], wokeLeon: false });
   const events = heartbeatEvents(h.db);
   assert.equal(events.length, 1);

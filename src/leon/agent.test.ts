@@ -10,7 +10,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import { buildLeonTools } from './tools.js';
 import { seedDirectiveZero } from '../directives.js';
 import { Redactor } from '../store/redact.js';
-import { bindToolsToTurn, createLeon, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
+import { bindToolsToTurn, createLeon, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
 import type { QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -477,7 +477,7 @@ test('system turn: no resume, no save, direct directive refused', async () => {
 test('system turn failure does not clear the main session and logs the trigger', async () => {
   const { db, leon } = setup([new Error('boom'), new Error('boom')]);
   saveConversationSession(db, MAIN_CONVERSATION, 's-main');
-  await leon.handle('wake', { kind: 'heartbeat' });
+  await assert.rejects(leon.handle('wake', { kind: 'heartbeat' }), (error: unknown) => error instanceof LeonTurnError && error.reason === 'failed');
   assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-main');
   const incoming = listEvents(db, 0, 20).find((event) => event.kind === 'message' && event.actor === 'system');
   assert.equal(incoming?.payload['trigger'], 'heartbeat');
@@ -487,7 +487,19 @@ test('system turns use systemTurnTimeoutMs, not the Kevin timeout', async () => 
   const db = openDatabase(':memory:');
   const fake = fakeQuery(['hang']);
   const leon = createLeon({ query: fake.fn, db, redactor: new Redactor(), tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), turnTimeoutMs: 60_000, systemTurnTimeoutMs: 20 });
-  assert.equal(await leon.handle('wake', { kind: 'heartbeat' }), LEON_TIMEOUT_REPLY);
+  await assert.rejects(leon.handle('wake', { kind: 'heartbeat' }), (error: unknown) => error instanceof LeonTurnError && error.reason === 'timeout');
+});
+
+test('system origins reject on timeout and failure; the queue keeps working; kevin still gets canned text', async () => {
+  const db = openDatabase(':memory:');
+  const fake = fakeQuery(['hang', [successResult('fine', 's-1')], new Error('boom'), new Error('boom')]);
+  const leon = createLeon({ query: fake.fn, db, redactor: new Redactor(), tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), turnTimeoutMs: 30, systemTurnTimeoutMs: 30 });
+  const jobTurn = leon.handle('job', { kind: 'job', jobId: 1, directiveId: 2 });
+  const systemOk = leon.handle('system ok', { kind: 'system' });
+  await assert.rejects(jobTurn, (error: unknown) => error instanceof LeonTurnError && error.reason === 'timeout');
+  assert.equal(await systemOk, 'fine');
+  await assert.rejects(leon.handle('sys', { kind: 'system' }), (error: unknown) => error instanceof LeonTurnError && error.reason === 'failed');
+  assert.equal(await leon.handle('hi', kevin('hi')), LEON_APOLOGY);
 });
 
 test('kevin turn still resumes main', async () => {

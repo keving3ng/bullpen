@@ -1,6 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { MAX_QUOTED_DIRECTIVE_LENGTH } from '../directive-notice.js';
+import { flattenDirectiveText, MAX_QUOTED_DIRECTIVE_LENGTH } from '../directive-notice.js';
 import { getDirective, proposeStandingDirective } from '../directives.js';
 import { parseSchedule, ScheduleError } from '../scheduler/schedule.js';
 import { insertJob, listJobs, setJobActive } from '../store/jobs.js';
@@ -10,6 +10,8 @@ import { announceStandingRule } from './standing-proposal.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
+/** Control and format characters (newlines, zero-width, bidi, tag block) can hide text from Kevin. */
+const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}]/u;
 const JOB_NAME_PATTERN = /^[a-z0-9-]{3,40}$/;
 
 export const CREATE_JOB_SHAPE = {
@@ -49,13 +51,23 @@ function scheduleProblem(schedule: string): string | undefined {
   }
 }
 
+/** The prompt must already be the exact one-line text Kevin sees, so what he approves is what runs. */
+function promptFormProblem(prompt: string): string | undefined {
+  if (HIDDEN_CHARACTERS.test(prompt)) return 'the prompt contains control or invisible characters (newlines, zero-width, direction marks); use plain visible text on one line';
+  if (flattenDirectiveText(prompt) !== prompt) return 'the prompt must be one line with single spaces, no double quotes and no leading or trailing space, exactly as Kevin will read it';
+  return undefined;
+}
+
 /** Why this job cannot be proposed, or undefined when it can. Nothing is stored before every check passes. */
 function creationProblem(deps: LeonToolDeps, input: CreateJobInput, text: string): string | undefined {
   const badSchedule = scheduleProblem(input.schedule);
   if (badSchedule !== undefined) return `bad schedule: ${badSchedule}`;
-  if (text.length > MAX_QUOTED_DIRECTIVE_LENGTH) {
-    return `the job text is ${text.length} characters; at most ${MAX_QUOTED_DIRECTIVE_LENGTH} so Kevin sees all of it. Shorten the prompt.`;
+  const storedLength = deps.redactor.redact(text).length;
+  if (storedLength > MAX_QUOTED_DIRECTIVE_LENGTH) {
+    return `the job text is ${storedLength} characters; at most ${MAX_QUOTED_DIRECTIVE_LENGTH} so Kevin sees all of it. Shorten the prompt.`;
   }
+  const promptProblem = promptFormProblem(input.prompt);
+  if (promptProblem !== undefined) return promptProblem;
   if (listJobs(deps.db, false).some((job) => job.name === input.name)) return `a job named ${input.name} already exists`;
   return undefined;
 }
