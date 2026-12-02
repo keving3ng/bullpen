@@ -147,16 +147,21 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
   return outcome ?? { ok: false, error: NO_RESULT_ERROR, timedOut: false };
 }
 
+/** Questions Leon asked Kevin (`ask` events) since Kevin's last Telegram message. */
+export function pendingAskQuestions(db: DatabaseSync): string[] {
+  const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
+  const afterId = Number(lastKevin?.['id'] ?? 0);
+  const rows = db.prepare("SELECT payload FROM events WHERE kind = 'ask' AND id > ? ORDER BY id ASC").all(afterId);
+  return rows.map((row) => String(JSON.parse(String(row['payload']))['question'] ?? '')).filter((question) => question !== '');
+}
+
 /**
  * Lists the questions Leon asked Kevin (ask events) since Kevin's last message, fenced as `leon` text,
  * so his answer to a question asked in a heartbeat turn has its context. Undefined when there are none.
  * `now` is unused: the preface has no age limit.
  */
 export function pendingAsksPreface(db: DatabaseSync, _now: Date): string | undefined {
-  const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
-  const afterId = Number(lastKevin?.['id'] ?? 0);
-  const rows = db.prepare("SELECT payload FROM events WHERE kind = 'ask' AND id > ? ORDER BY id ASC").all(afterId);
-  const questions = rows.map((row) => String(JSON.parse(String(row['payload']))['question'] ?? '')).filter((question) => question !== '');
+  const questions = pendingAskQuestions(db);
   if (questions.length === 0) return undefined;
   const list = questions.map((question) => `- ${question}`).join('\n');
   return `Questions you asked Kevin since his last message (his message may answer one):\n${fenceUntrusted('leon', list)}`;

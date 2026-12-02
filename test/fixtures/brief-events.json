@@ -1,0 +1,209 @@
+[
+  {
+    "ts": "2026-11-26T15:00:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-20",
+    "payload": {
+      "runId": "r0"
+    }
+  },
+  {
+    "ts": "2026-11-26T15:30:00.000Z",
+    "actor": "coordinator",
+    "kind": "blocked",
+    "project": "overpour",
+    "ticket": "OVERPOUR-20",
+    "payload": {
+      "reason": "tests failing in CI"
+    }
+  },
+  {
+    "ts": "2026-11-26T16:00:00.000Z",
+    "actor": "coordinator",
+    "kind": "usage",
+    "project": "overpour",
+    "ticket": "OVERPOUR-20",
+    "payload": {
+      "unifiedWindows": {
+        "five_hour": {
+          "status": "allowed",
+          "utilization": 0.72,
+          "resetsAt": 1795000000
+        },
+        "seven_day": {
+          "status": "allowed",
+          "utilization": 0.45,
+          "resetsAt": 1795400000
+        }
+      }
+    }
+  },
+  {
+    "ts": "2026-12-01T00:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-01",
+    "payload": {
+      "runId": "p0"
+    }
+  },
+  {
+    "ts": "2026-12-01T00:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "done",
+    "project": "overpour",
+    "ticket": "OVERPOUR-01",
+    "payload": {
+      "summary": "ok"
+    }
+  },
+  {
+    "ts": "2026-12-01T01:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-02",
+    "payload": {
+      "runId": "p1"
+    }
+  },
+  {
+    "ts": "2026-12-01T01:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "done",
+    "project": "overpour",
+    "ticket": "OVERPOUR-02",
+    "payload": {
+      "summary": "ok"
+    }
+  },
+  {
+    "ts": "2026-12-01T02:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-03",
+    "payload": {
+      "runId": "p2"
+    }
+  },
+  {
+    "ts": "2026-12-01T02:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "done",
+    "project": "overpour",
+    "ticket": "OVERPOUR-03",
+    "payload": {
+      "summary": "ok"
+    }
+  },
+  {
+    "ts": "2026-12-01T03:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-04",
+    "payload": {
+      "runId": "p3"
+    }
+  },
+  {
+    "ts": "2026-12-01T03:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "done",
+    "project": "overpour",
+    "ticket": "OVERPOUR-04",
+    "payload": {
+      "summary": "ok"
+    }
+  },
+  {
+    "ts": "2026-12-01T04:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-05",
+    "payload": {
+      "runId": "p4"
+    }
+  },
+  {
+    "ts": "2026-12-01T04:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "done",
+    "project": "overpour",
+    "ticket": "OVERPOUR-05",
+    "payload": {
+      "summary": "ok"
+    }
+  },
+  {
+    "ts": "2026-12-01T05:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "vivisualizer",
+    "ticket": "VIVI-9",
+    "payload": {
+      "runId": "v1"
+    }
+  },
+  {
+    "ts": "2026-12-01T05:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "done",
+    "project": "vivisualizer",
+    "ticket": "VIVI-9",
+    "payload": {
+      "summary": "ok"
+    }
+  },
+  {
+    "ts": "2026-12-01T06:10:00.000Z",
+    "actor": "coordinator",
+    "kind": "run_start",
+    "project": "overpour",
+    "ticket": "OVERPOUR-31",
+    "payload": {
+      "runId": "p9"
+    }
+  },
+  {
+    "ts": "2026-12-01T06:40:00.000Z",
+    "actor": "coordinator",
+    "kind": "blocked",
+    "project": "overpour",
+    "ticket": "OVERPOUR-31",
+    "payload": {
+      "reason": "tests failing in CI"
+    }
+  },
+  {
+    "ts": "2026-12-01T07:00:00.000Z",
+    "actor": "coordinator",
+    "kind": "usage",
+    "project": "overpour",
+    "ticket": "OVERPOUR-31",
+    "payload": {
+      "unifiedWindows": {
+        "five_hour": {
+          "status": "allowed",
+          "utilization": 0.34,
+          "resetsAt": 1795000000
+        }
+      }
+    }
+  },
+  {
+    "ts": "2026-12-01T08:00:00.000Z",
+    "actor": "leon",
+    "kind": "message",
+    "project": "overpour",
+    "ticket": null,
+    "payload": {
+      "text": "noise"
+    }
+  }
+]

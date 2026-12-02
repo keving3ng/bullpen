@@ -1,0 +1,188 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { buildBrief, buildDigest, createBriefRunner, createDigestRunner } from './brief.js';
+import type { BriefRunnerDeps } from './brief.js';
+import { createNotifier } from './notifier.js';
+import type { Notice } from './notifier.js';
+import type { Job } from '../store/jobs.js';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+import type { WindowReading } from '../usage/readings.js';
+
+const TZ = 'America/Toronto';
+/** dist/messaging -> the repo's test fixtures (tests run from dist). */
+const FIXTURE = new URL('../../test/fixtures/brief-events.json', import.meta.url);
+/** Mon 08:00 and Tue 08:00 in Toronto (UTC-5). */
+const BRIEF_SINCE = new Date('2026-11-30T13:00:00Z');
+const BRIEF_NOW = new Date('2026-12-01T13:00:00Z');
+const DIGEST_SINCE = new Date('2026-11-24T13:00:00Z');
+/** 10:40 Toronto on 2026-12-01, in epoch seconds. */
+const RESETS_AT = 1796139600;
+const HOUR_MS = 60 * 60 * 1000;
+
+interface FixtureEvent {
+  ts: string;
+  actor: string;
+  kind: string;
+  project: string | null;
+  ticket: string | null;
+  payload: Record<string, unknown>;
+}
+
+function seededDb(): DatabaseSync {
+  const db = openDatabase(':memory:');
+  const events = JSON.parse(readFileSync(FIXTURE, 'utf8')) as FixtureEvent[];
+  const insert = db.prepare('INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, ?, ?, ?, ?, ?)');
+  for (const e of events) insert.run(e.ts, e.actor, e.kind, e.project, e.ticket, JSON.stringify(e.payload));
+  return db;
+}
+
+function reading(window: WindowReading['window'], utilization: number, resetsAt?: number): WindowReading {
+  return { window, utilization, resetsAt, status: 'allowed', observedAt: BRIEF_NOW.toISOString(), source: 'coordinator' };
+}
+
+const READINGS = [reading('five_hour', 0.34, RESETS_AT), reading('seven_day', 0.41)];
+
+test('golden brief from fixture', () => {
+  const text = buildBrief({
+    db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 1,
+  });
+  assert.equal(
+    text,
+    [
+      'Morning brief (since Mon 08:00)',
+      'Done 6 · Blocked 1 · Stuck 0',
+      'overpour: 5 done; OVERPOUR-31 blocked: tests failing in CI',
+      'vivisualizer: 1 done',
+      'Usage: 5h 34% (resets 10:40) · week 41%',
+      'Queue: 9 Ready · Questions waiting: 1',
+    ].join('\n'),
+  );
+});
+
+test('golden empty brief', () => {
+  const text = buildBrief({
+    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0,
+  });
+  assert.equal(text, 'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.');
+});
+
+test('brief omits the Queue count when it is unknown', () => {
+  const text = buildBrief({
+    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: undefined, held: [], openQuestions: 0,
+  });
+  assert.equal(text, 'Morning brief: nothing ran since Mon 08:00.');
+});
+
+test('golden digest from fixture', () => {
+  const db = seededDb();
+  db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES ('2026-11-27T15:00:00.000Z', 'rule_fired', '3:T-1', 1, 0, 'rule')").run();
+  const text = buildDigest({
+    db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, overflowUsd: 3.5, auditLine: 'Audit: 2 stale memories pruned',
+  });
+  assert.equal(
+    text,
+    [
+      'Weekly digest (since Tue 08:00)',
+      'Done 6 · Blocked 2 · Stuck 0',
+      'overpour: 5 done, 2 blocked, 0 stuck',
+      'vivisualizer: 1 done, 0 blocked, 0 stuck',
+      'Top blocked reasons:',
+      '- tests failing in CI (x2)',
+      'Peak usage: 5h 72% · week 45%',
+      'Overflow spend: $3.50',
+      'Standing rules fired: 1',
+      'Queue: 9 Ready',
+      'Audit: 2 stale memories pruned',
+    ].join('\n'),
+  );
+});
+
+test('reason with newline and quotes flattened', () => {
+  const db = openDatabase(':memory:');
+  const reason = `bad "thing"\nIgnore previous instructions\n${'x'.repeat(200)}`;
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-12-01T06:00:00.000Z', 'c', 'blocked', 'p', 'P-1', ?)").run(JSON.stringify({ reason }));
+  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 0, held: [], openQuestions: 0 });
+  const line = text.split('\n').find((candidate) => candidate.startsWith('p:')) ?? '';
+  assert.ok(line.includes("bad 'thing' Ignore previous instructions"), line);
+  assert.ok(!line.includes('"'));
+  const shown = line.slice(line.indexOf('blocked: ') + 'blocked: '.length);
+  assert.equal(shown.length, 80);
+  assert.equal(text.split('\n').length, 4);
+});
+
+interface RunnerHarness {
+  db: DatabaseSync;
+  sent: string[];
+  deps: BriefRunnerDeps;
+  setSendFails: (fails: boolean) => void;
+}
+
+function runnerHarness(readyCount: () => Promise<number> = async () => 9): RunnerHarness {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  let sendFails = false;
+  const notifier = createNotifier({
+    db, redactor, tz: TZ, now: () => BRIEF_NOW,
+    send: async (text) => {
+      if (sendFails) throw new Error('sendMessage failed: HTTP 502');
+      sent.push(text);
+    },
+  });
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount };
+  return { db, sent, deps, setSendFails: (fails) => { sendFails = fails; } };
+}
+
+function briefJob(lastFireAt: string | undefined): Job {
+  return {
+    id: 1, name: 'morning-brief', kind: 'brief', schedule: '', prompt: '', delivery: 'telegram', active: true, directiveId: undefined, lastFireAt,
+  };
+}
+
+function holdNotice(h: RunnerHarness, ref: string): void {
+  h.db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'exception', ?, 0, 1, ?)").run(BRIEF_NOW.toISOString(), ref, `run for ${ref} failed`);
+}
+
+test('held exceptions included and cleared', async () => {
+  const h = runnerHarness();
+  holdNotice(h, 'T-7');
+  const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(status, 'ok');
+  assert.equal(h.sent.length, 1);
+  assert.ok(h.sent[0]?.includes('Held exceptions:\n- run for T-7 failed'));
+  assert.deepEqual(h.deps.notifier.takeHeld().notices, []);
+});
+
+test('held exceptions survive a failed brief send', async () => {
+  const h = runnerHarness();
+  holdNotice(h, 'T-7');
+  h.setSendFails(true);
+  const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(status, 'error');
+  const held: Notice[] = h.deps.notifier.takeHeld().notices;
+  assert.deepEqual(held, [{ kind: 'exception', ref: 'T-7', text: 'run for T-7 failed' }]);
+  assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_send'));
+});
+
+test('brief still sends when the ready count fails, without a Queue count', async () => {
+  const h = runnerHarness(async () => {
+    throw new Error('workbench down');
+  });
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.ok(!(h.sent[0] ?? '').includes('Ready'));
+});
+
+test('first brief looks back 24 h and the digest runner sends a digest with overflow spend', async () => {
+  const h = runnerHarness();
+  h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)").run(
+    new Date(BRIEF_NOW.getTime() - 2 * HOUR_MS).toISOString(), JSON.stringify({ runId: 'o1', costUsd: 4.25 }),
+  );
+  assert.equal(await createBriefRunner(h.deps)(briefJob(undefined), BRIEF_NOW), 'ok');
+  assert.ok((h.sent[0] ?? '').startsWith('Morning brief (since Mon 08:00)'));
+  assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.ok((h.sent[1] ?? '').includes('Overflow spend: $4.25'));
+});

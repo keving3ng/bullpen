@@ -1,0 +1,359 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { flattenDirectiveText } from '../directive-notice.js';
+import { pendingAskQuestions } from '../leon/agent.js';
+import { localParts } from '../scheduler/schedule.js';
+import type { JobRunner } from '../scheduler/scheduler.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { overflowSpentSince } from '../usage/overflow.js';
+import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
+import type { WindowReading } from '../usage/readings.js';
+import type { Notice, Notifier } from './notifier.js';
+
+/** Untrusted reasons (coordinator or Workbench text) are shown on one line, at most this long. */
+export const MAX_REASON_LENGTH = 80;
+/** Held notices were composed by code, so they get a longer cap. */
+const MAX_HELD_LINE_LENGTH = 160;
+/** Blocked tickets named per project in the brief; the rest are counted. */
+const MAX_BLOCKED_PER_PROJECT = 3;
+const TOP_BLOCKED_REASONS = 3;
+const FIRST_BRIEF_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const FIRST_DIGEST_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+const PERCENT = 100;
+const MS_PER_SECOND = 1_000;
+const SEPARATOR = ' · ';
+const ELLIPSIS = '…';
+const UNKNOWN_PROJECT = 'unknown';
+const NO_REASON = 'no reason given';
+const BRIEF_ACTOR = 'bullpen';
+
+export interface BriefInput {
+  db: DatabaseSync;
+  since: Date;
+  now: Date;
+  tz: string;
+  readings: WindowReading[];
+  /** Ready tickets across projects; undefined when Workbench could not be asked (the Queue count is omitted). */
+  readyCount: number | undefined;
+  held: Notice[];
+  openQuestions: number;
+}
+
+export interface DigestInput {
+  db: DatabaseSync;
+  since: Date;
+  now: Date;
+  tz: string;
+  readings: WindowReading[];
+  readyCount: number | undefined;
+  overflowUsd: number;
+  auditLine?: string;
+}
+
+interface BlockedItem {
+  ticket: string;
+  reason: string;
+}
+
+interface ProjectStats {
+  done: number;
+  blocked: BlockedItem[];
+  stuck: string[];
+}
+
+interface WindowStats {
+  ran: boolean;
+  done: number;
+  blocked: number;
+  stuck: number;
+  projects: Map<string, ProjectStats>;
+  blockedReasons: string[];
+  usageReadings: WindowReading[];
+}
+
+interface EventRow {
+  ts: string;
+  kind: string;
+  project: string | null;
+  ticket: string | null;
+  payload: string;
+}
+
+/** One line, quotes turned single, capped. */
+function flatten(text: string, max: number): string {
+  const flat = flattenDirectiveText(text);
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max - ELLIPSIS.length)}${ELLIPSIS}`;
+}
+
+function twoDigits(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function clockTime(at: Date, tz: string): string {
+  const parts = localParts(at, tz);
+  return `${twoDigits(parts.hour)}:${twoDigits(parts.minute)}`;
+}
+
+/** "Sat 08:00" in the configured zone. */
+function dayTime(at: Date, tz: string): string {
+  const weekday = localParts(at, tz).weekday;
+  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)} ${clockTime(at, tz)}`;
+}
+
+function percent(utilization: number): number {
+  return Math.round(utilization * PERCENT);
+}
+
+function payloadOf(row: EventRow): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(row.payload);
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+}
+
+function projectStats(stats: WindowStats, project: string): ProjectStats {
+  const existing = stats.projects.get(project);
+  if (existing !== undefined) return existing;
+  const created: ProjectStats = { done: 0, blocked: [], stuck: [] };
+  stats.projects.set(project, created);
+  return created;
+}
+
+function reasonOf(payload: Record<string, unknown>): string {
+  const reason = payload['reason'];
+  return flatten(typeof reason === 'string' && reason.trim() !== '' ? reason : NO_REASON, MAX_REASON_LENGTH);
+}
+
+function addEvent(stats: WindowStats, row: EventRow): void {
+  if (row.kind === 'run_start') stats.ran = true;
+  if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payloadOf(row), 'coordinator', row.ts));
+  const project = flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
+  const ticket = flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
+  if (row.kind === 'done') {
+    stats.done += 1;
+    projectStats(stats, project).done += 1;
+  }
+  if (row.kind === 'blocked') {
+    const reason = reasonOf(payloadOf(row));
+    stats.blocked += 1;
+    stats.blockedReasons.push(reason);
+    projectStats(stats, project).blocked.push({ ticket, reason });
+  }
+  if (row.kind === 'stuck') {
+    stats.stuck += 1;
+    projectStats(stats, project).stuck.push(ticket);
+  }
+}
+
+function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
+  const stats: WindowStats = { ran: false, done: 0, blocked: 0, stuck: 0, projects: new Map(), blockedReasons: [], usageReadings: [] };
+  const rows = db
+    .prepare(
+      "SELECT ts, kind, project, ticket, payload FROM events WHERE ts > ? AND ts <= ? AND kind IN ('run_start', 'done', 'blocked', 'stuck', 'usage') ORDER BY id",
+    )
+    .all(since.toISOString(), now.toISOString()) as unknown as EventRow[];
+  for (const row of rows) addEvent(stats, row);
+  return stats;
+}
+
+function readingFor(readings: WindowReading[], window: WindowReading['window']): WindowReading | undefined {
+  return readings.find((reading) => reading.window === window);
+}
+
+function fiveHourText(reading: WindowReading, tz: string): string {
+  const resets = reading.resetsAt === undefined ? '' : ` (resets ${clockTime(new Date(reading.resetsAt * MS_PER_SECOND), tz)})`;
+  return `5h ${percent(reading.utilization)}%${resets}`;
+}
+
+function usageLine(readings: WindowReading[], tz: string): string | undefined {
+  const fiveHour = readingFor(readings, 'five_hour');
+  const week = readingFor(readings, 'seven_day');
+  const parts: string[] = [];
+  if (fiveHour !== undefined) parts.push(fiveHourText(fiveHour, tz));
+  if (week !== undefined) parts.push(`week ${percent(week.utilization)}%`);
+  return parts.length === 0 ? undefined : `Usage: ${parts.join(SEPARATOR)}`;
+}
+
+function queueLine(readyCount: number | undefined, openQuestions: number): string | undefined {
+  const parts: string[] = [];
+  if (readyCount !== undefined) parts.push(`${readyCount} Ready`);
+  if (openQuestions > 0) parts.push(`Questions waiting: ${openQuestions}`);
+  return parts.length === 0 ? undefined : `Queue: ${parts.join(SEPARATOR)}`;
+}
+
+function heldLines(held: Notice[]): string[] {
+  if (held.length === 0) return [];
+  return ['Held exceptions:', ...held.map((notice) => `- ${flatten(notice.text, MAX_HELD_LINE_LENGTH)}`)];
+}
+
+function briefProjectLine(project: string, stats: ProjectStats): string {
+  const parts: string[] = [];
+  if (stats.done > 0) parts.push(`${stats.done} done`);
+  for (const item of stats.blocked.slice(0, MAX_BLOCKED_PER_PROJECT)) parts.push(`${item.ticket} blocked: ${item.reason}`);
+  const unlisted = stats.blocked.length - MAX_BLOCKED_PER_PROJECT;
+  if (unlisted > 0) parts.push(`${unlisted} more blocked`);
+  for (const ticket of stats.stuck) parts.push(`${ticket} stuck`);
+  return `${project}: ${parts.join('; ')}`;
+}
+
+function compact(lines: Array<string | undefined>): string[] {
+  return lines.filter((line): line is string => line !== undefined);
+}
+
+function emptyBrief(input: BriefInput): string {
+  const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
+  const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
+  const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
+  return [head, ...questions, ...heldLines(input.held)].join('\n');
+}
+
+/** The morning brief, built from the event log in code (no model call). */
+export function buildBrief(input: BriefInput): string {
+  const stats = gatherStats(input.db, input.since, input.now);
+  if (!stats.ran && stats.done + stats.blocked + stats.stuck === 0) return emptyBrief(input);
+  const projectLines = [...stats.projects.entries()].map(([project, projectData]) => briefProjectLine(project, projectData));
+  return compact([
+    `Morning brief (since ${dayTime(input.since, input.tz)})`,
+    `Done ${stats.done}${SEPARATOR}Blocked ${stats.blocked}${SEPARATOR}Stuck ${stats.stuck}`,
+    ...projectLines,
+    usageLine(input.readings, input.tz),
+    queueLine(input.readyCount, input.openQuestions),
+    ...heldLines(input.held),
+  ]).join('\n');
+}
+
+function topBlockedReasons(reasons: string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const reason of reasons) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  return ranked.slice(0, TOP_BLOCKED_REASONS).map(([reason, count]) => `- ${reason} (x${count})`);
+}
+
+function digestProjectLine(project: string, stats: ProjectStats): string {
+  return `${project}: ${stats.done} done, ${stats.blocked.length} blocked, ${stats.stuck.length} stuck`;
+}
+
+function peakUtilization(readings: WindowReading[], window: WindowReading['window']): number | undefined {
+  const values = readings.filter((reading) => reading.window === window).map((reading) => reading.utilization);
+  return values.length === 0 ? undefined : Math.max(...values);
+}
+
+function peakLine(readings: WindowReading[]): string | undefined {
+  const fiveHour = peakUtilization(readings, 'five_hour');
+  const week = peakUtilization(readings, 'seven_day');
+  const parts: string[] = [];
+  if (fiveHour !== undefined) parts.push(`5h ${percent(fiveHour)}%`);
+  if (week !== undefined) parts.push(`week ${percent(week)}%`);
+  return parts.length === 0 ? undefined : `Peak usage: ${parts.join(SEPARATOR)}`;
+}
+
+function rulesFired(db: DatabaseSync, since: Date, now: Date): number {
+  const row = db
+    .prepare("SELECT COUNT(*) AS n FROM notices WHERE kind = 'rule_fired' AND ts > ? AND ts <= ?")
+    .get(since.toISOString(), now.toISOString());
+  return Number(row?.['n'] ?? 0);
+}
+
+function digestQueueLine(readyCount: number | undefined): string | undefined {
+  return readyCount === undefined ? undefined : `Queue: ${readyCount} Ready`;
+}
+
+/** The weekly digest, built from the event log in code (no model call). */
+export function buildDigest(input: DigestInput): string {
+  const stats = gatherStats(input.db, input.since, input.now);
+  const projectLines = [...stats.projects.entries()].map(([project, projectData]) => digestProjectLine(project, projectData));
+  const topBlocked = topBlockedReasons(stats.blockedReasons);
+  const auditLine = input.auditLine === undefined ? undefined : flatten(input.auditLine, MAX_HELD_LINE_LENGTH);
+  return compact([
+    `Weekly digest (since ${dayTime(input.since, input.tz)})`,
+    `Done ${stats.done}${SEPARATOR}Blocked ${stats.blocked}${SEPARATOR}Stuck ${stats.stuck}`,
+    ...projectLines,
+    ...(topBlocked.length === 0 ? [] : ['Top blocked reasons:', ...topBlocked]),
+    peakLine([...stats.usageReadings, ...input.readings]),
+    `Overflow spend: $${input.overflowUsd.toFixed(2)}`,
+    `Standing rules fired: ${rulesFired(input.db, input.since, input.now)}`,
+    digestQueueLine(input.readyCount),
+    auditLine,
+  ]).join('\n');
+}
+
+export interface BriefRunnerDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  notifier: Pick<Notifier, 'notify' | 'takeHeld'>;
+  tz: string;
+  now: () => Date;
+  /** Ready tickets across projects (Workbench). A failure only omits the Queue count. */
+  readyCount: () => Promise<number>;
+  /** The latest weekly audit summary, when there is one. */
+  auditLine?: () => string | undefined;
+}
+
+function previousFire(lastFireAt: string | undefined, now: Date, fallbackMs: number): Date {
+  return lastFireAt === undefined ? new Date(now.getTime() - fallbackMs) : new Date(lastFireAt);
+}
+
+async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | undefined> {
+  try {
+    return await deps.readyCount();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_ready_count', message } });
+    return undefined;
+  }
+}
+
+function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage, message } });
+}
+
+/** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
+export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
+  return async (job) => {
+    const now = deps.now();
+    const held = deps.notifier.takeHeld();
+    const text = buildBrief({
+      db: deps.db,
+      since: previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS),
+      now,
+      tz: deps.tz,
+      readings: latestReadings(deps.db, now),
+      readyCount: await readyCountOrUndefined(deps),
+      held: held.notices,
+      openQuestions: pendingAskQuestions(deps.db).length,
+    });
+    try {
+      await deps.notifier.notify({ kind: 'brief', text });
+    } catch (error) {
+      logSendFailure(deps, 'brief_send', error);
+      return 'error';
+    }
+    held.clear();
+    return 'ok';
+  };
+}
+
+/** Job runner for the `digest` kind. */
+export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
+  return async (job) => {
+    const now = deps.now();
+    const since = previousFire(job.lastFireAt, now, FIRST_DIGEST_LOOKBACK_MS);
+    const text = buildDigest({
+      db: deps.db,
+      since,
+      now,
+      tz: deps.tz,
+      readings: latestReadings(deps.db, now),
+      readyCount: await readyCountOrUndefined(deps),
+      overflowUsd: overflowSpentSince(deps.db, since, now),
+      ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
+    });
+    try {
+      await deps.notifier.notify({ kind: 'digest', text });
+    } catch (error) {
+      logSendFailure(deps, 'digest_send', error);
+      return 'error';
+    }
+    return 'ok';
+  };
+}

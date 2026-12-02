@@ -82,8 +82,12 @@ test('7th exception of the day held, returned by takeHeld', async () => {
   for (let i = 1; i <= MAX_ALERTS_PER_LOCAL_DAY; i += 1) assert.equal(await t.notifier.notify(exception(`T-${i}`)), 'sent');
   assert.equal(await t.notifier.notify(exception('T-7')), 'held');
   assert.equal(t.sent.length, 6);
-  assert.deepEqual(t.notifier.takeHeld(), [{ kind: 'exception', ref: 'T-7', text: 'run for T-7 failed' }]);
-  assert.deepEqual(t.notifier.takeHeld(), []);
+  const held = t.notifier.takeHeld();
+  assert.deepEqual(held.notices, [{ kind: 'exception', ref: 'T-7', text: 'run for T-7 failed' }]);
+  // Taking is not clearing: until the brief is sent the notice stays held.
+  assert.equal(t.notifier.takeHeld().notices.length, 1);
+  held.clear();
+  assert.deepEqual(t.notifier.takeHeld().notices, []);
   // A held notice is not sent again by a repeat within 24 h.
   assert.equal(await t.notifier.notify(exception('T-7')), 'deduped');
   // rule_fired shares the cap.

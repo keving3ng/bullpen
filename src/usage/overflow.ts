@@ -75,6 +75,13 @@ export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string):
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
 
+/** Overflow spend of runs whose charge was logged in `[since, now]`, counted per run like the monthly total. */
+export function overflowSpentSince(db: DatabaseSync, since: Date, now: Date): number {
+  return chargePerRun(recentRows(db, 'overflow_run', now))
+    .filter((charge) => charge.ts >= since && charge.ts <= now)
+    .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
+}
+
 /** True once an `overflow_cap` error event has been logged in `now`'s local month. */
 export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string): boolean {
   return payloadsThisMonth(db, 'error', now, tz).some((payload) => asRecord(payload)['stage'] === OVERFLOW_CAP_STAGE);

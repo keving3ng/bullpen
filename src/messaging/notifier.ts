@@ -21,10 +21,17 @@ export interface SendOptions {
   silent: boolean;
 }
 
+/** Notices held by the daily cap. They stay held until the caller confirms delivery with `clear`. */
+export interface HeldNotices {
+  notices: Notice[];
+  /** Marks exactly these notices as delivered. Call it only after the brief carrying them was sent. */
+  clear(): void;
+}
+
 export interface Notifier {
   notify(notice: Notice): Promise<NotifyResult>;
-  /** Notices held by the daily cap since the last call; the caller (the next brief) now owns them. */
-  takeHeld(): Notice[];
+  /** Notices held by the daily cap and not yet cleared; the next brief reports them, then clears them. */
+  takeHeld(): HeldNotices;
 }
 
 export interface NotifierDeps {
@@ -112,11 +119,16 @@ function toNotice(row: Record<string, unknown>): Notice {
   return notice;
 }
 
-function takeHeldNotices(deps: NotifierDeps): Notice[] {
+function takeHeldNotices(deps: NotifierDeps): HeldNotices {
   const rows = deps.db.prepare('SELECT id, kind, ref, text FROM notices WHERE held = 1 ORDER BY id').all();
-  const markTaken = deps.db.prepare('UPDATE notices SET held = 0 WHERE id = ?');
-  for (const row of rows) markTaken.run(Number(row['id']));
-  return rows.map(toNotice);
+  const ids = rows.map((row) => Number(row['id']));
+  return {
+    notices: rows.map(toNotice),
+    clear() {
+      const markDelivered = deps.db.prepare('UPDATE notices SET held = 0 WHERE id = ?');
+      for (const id of ids) markDelivered.run(id);
+    },
+  };
 }
 
 /**
