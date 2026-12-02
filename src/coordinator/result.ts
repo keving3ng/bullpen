@@ -1,4 +1,4 @@
-import { closeSync, constants, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 
 export const CoordinatorResult = z.object({
@@ -17,14 +17,34 @@ export const CoordinatorResult = z.object({
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;
 
-/** Bullpen (root) reads a file in a coord-owned dir: O_NOFOLLOW so a planted symlink cannot point it at a root-only file. */
-const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW;
+/** Upper bound on result.json; anything larger is an invalid result. */
+export const MAX_RESULT_BYTES = 64 * 1024;
+/**
+ * Bullpen (root) reads a file in a coord-owned dir: O_NOFOLLOW so a planted symlink cannot point it at a
+ * root-only file, O_NONBLOCK so a planted FIFO cannot hang it.
+ */
+const READ_SAFELY = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+/** Reads at most MAX_RESULT_BYTES + 1 bytes from a regular file; undefined for anything else or anything larger. */
+function readBoundedRegularFile(fd: number): string | undefined {
+  if (!fstatSync(fd).isFile()) return undefined;
+  const buffer = Buffer.alloc(MAX_RESULT_BYTES + 1);
+  let total = 0;
+  for (;;) {
+    const read = readSync(fd, buffer, total, buffer.length - total, null);
+    if (read === 0) break;
+    total += read;
+    if (total > MAX_RESULT_BYTES) return undefined;
+  }
+  return buffer.subarray(0, total).toString('utf8');
+}
 
 function readJson(path: string): unknown {
   let fd: number | undefined;
   try {
-    fd = openSync(path, READ_NO_FOLLOW);
-    return JSON.parse(readFileSync(fd, 'utf8'));
+    fd = openSync(path, READ_SAFELY);
+    const text = readBoundedRegularFile(fd);
+    return text === undefined ? undefined : JSON.parse(text);
   } catch {
     return undefined;
   } finally {

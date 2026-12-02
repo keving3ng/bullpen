@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realFsOps } from './fs-ops.js';
 import type { FsOps } from './fs-ops.js';
-import { prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
+import {
+  assertNoCriticalLayoutProblems, decideIsolationAtStartup, hardenProcess, prepareDataDirs, warnIfIsolationDisabled,
+} from './isolation.js';
 import { openDatabase } from './store/db.js';
 import { listEvents } from './store/events.js';
 import { Redactor } from './store/redact.js';
@@ -31,7 +33,8 @@ test('with isolation, coord dirs are created and chowned to coord, root-only pat
   assert.deepEqual(problems, []);
   const owner = (path: string): Chown | undefined => chowns.find((c) => c.path === path);
   assert.equal(existsSync(join(dataDir, 'coord-home', '.claude')), false, 'root must not create paths inside coord-owned trees');
-  for (const dir of ['repos', 'coord-home']) {
+  assert.equal(existsSync(join(dataDir, 'coord-home')), false, 'no shared coordinator HOME');
+  for (const dir of ['repos']) {
     assert.deepEqual(owner(join(dataDir, dir)), { path: join(dataDir, dir), uid: 1001, gid: 1002 }, dir);
     assert.equal(mode(join(dataDir, dir)), 0o700, dir);
   }
@@ -50,7 +53,7 @@ test('without isolation, the dirs exist with the same modes and nothing is chown
   assert.deepEqual(prepareDataDirs(dataDir, undefined, fsRecordingChowns(chowns)), []);
   assert.deepEqual(chowns, []);
   assert.equal(mode(join(dataDir, 'run')), 0o711);
-  assert.equal(mode(join(dataDir, 'coord-home')), 0o700);
+  assert.equal(mode(join(dataDir, 'repos')), 0o700);
 });
 
 test('a symlink planted at any layout path is refused: target mode and owner untouched, problem reported', () => {
@@ -62,7 +65,6 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
   mkdirSync(dirTarget, { mode: 0o755 });
   const planted = {
     repos: fileTarget,
-    'coord-home': dirTarget,
     run: dirTarget,
     'claude-leon': dirTarget,
     'bullpen.db': fileTarget,
@@ -73,7 +75,7 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
   const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns));
   for (const name of Object.keys(planted)) {
     const path = join(dataDir, name);
-    assert.ok(problems.some((problem) => problem.includes(path) && problem.includes('symlink')), `no problem for ${name}`);
+    assert.ok(problems.some((problem) => problem.path === path && problem.message.includes('symlink')), `no problem for ${name}`);
     assert.equal(lstatSync(path).isSymbolicLink(), true, `${name} was replaced`);
     assert.equal(chowns.some((c) => c.path === path), false, `${name} was chowned`);
   }
@@ -86,7 +88,7 @@ test('a layout path of the wrong type is refused', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   writeFileSync(join(dataDir, 'repos'), 'not a dir', { mode: 0o644 });
   const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns([]));
-  assert.ok(problems.some((problem) => problem.includes(join(dataDir, 'repos')) && problem.includes('file')));
+  assert.ok(problems.some((problem) => problem.path === join(dataDir, 'repos') && problem.message.includes('file')));
   assert.equal(mode(join(dataDir, 'repos')), 0o644);
 });
 
@@ -100,4 +102,40 @@ test('warnIfIsolationDisabled logs one isolation_disabled event only when no coo
   assert.equal(events.length, 1);
   assert.equal(events[0]?.kind, 'isolation_disabled');
   assert.equal(events[0]?.actor, 'bullpen');
+});
+
+test('startup refuses root without a coord user unless BULLPEN_ALLOW_UNISOLATED is set', () => {
+  const root = (): number => 0;
+  const refused = decideIsolationAtStartup({ getuid: root, coordUser: undefined, allowUnisolated: false });
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? '' : refused.reason, /BULLPEN_COORD_UID/);
+  const allowed = decideIsolationAtStartup({ getuid: root, coordUser: undefined, allowUnisolated: true });
+  assert.equal(allowed.ok, true);
+  assert.match(allowed.ok ? allowed.warning ?? '' : '', /isolation_disabled/);
+  const devUser = decideIsolationAtStartup({ getuid: () => 501, coordUser: undefined, allowUnisolated: false });
+  assert.equal(devUser.ok, true);
+  assert.match(devUser.ok ? devUser.warning ?? '' : '', /isolation_disabled/);
+  const isolated = decideIsolationAtStartup({ getuid: root, coordUser: { uid: 1001, gid: 1001 }, allowUnisolated: false });
+  assert.deepEqual(isolated, { ok: true, warning: undefined });
+});
+
+test('critical layout problems (data dir, run dir, DB files) fail boot; others do not', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
+  symlinkSync(outside, join(dataDir, 'repos'));
+  const soft = prepareDataDirs(dataDir, undefined, fsRecordingChowns([]));
+  assert.equal(soft.length, 1);
+  assert.doesNotThrow(() => assertNoCriticalLayoutProblems(soft));
+  for (const name of ['run', 'bullpen.db']) {
+    const dir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+    symlinkSync(outside, join(dir, name));
+    const problems = prepareDataDirs(dir, undefined, fsRecordingChowns([]));
+    assert.throws(() => assertNoCriticalLayoutProblems(problems), new RegExp(name));
+  }
+});
+
+test('hardenProcess sets a 077 umask', () => {
+  const masks: number[] = [];
+  hardenProcess({ umask: (mask: number) => masks.push(mask) });
+  assert.deepEqual(masks, [0o077]);
 });

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const DEFAULT_DATA_DIR = '/data';
+const ALLOW_UNISOLATED_VALUE = '1';
 
 export interface ProjectConfig {
   name: string;
@@ -38,6 +39,8 @@ export interface AppConfig {
   telegramOwnerId: number;
   gitIdentity: GitIdentity;
   coordUser: CoordUser | undefined;
+  /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
+  allowUnisolated: boolean;
   projects: ProjectConfig[];
 }
 
@@ -79,6 +82,7 @@ const envSchema = z.object({
   BULLPEN_GIT_EMAIL: requiredString,
   BULLPEN_COORD_UID: optionalIdSchema,
   BULLPEN_COORD_GID: optionalIdSchema,
+  BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -174,6 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),
     gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
     coordUser,
+    allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     projects,
   };
 }

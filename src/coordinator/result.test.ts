@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readResult } from './result.js';
+import { MAX_RESULT_BYTES, readResult } from './result.js';
 
 function writeTemp(content: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-result-'));
@@ -46,4 +47,22 @@ test('a result file that is a symlink is refused (root must not follow a coordin
   symlinkSync(target, link);
   assert.notEqual(readResult(target), undefined);
   assert.equal(readResult(link), undefined);
+});
+
+test('a FIFO at the result path is an invalid result and does not hang', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'bullpen-result-')), 'result.json');
+  assert.equal(spawnSync('mkfifo', [path]).status, 0);
+  assert.equal(readResult(path), undefined);
+});
+
+test('a result file over MAX_RESULT_BYTES is an invalid result', () => {
+  assert.equal(MAX_RESULT_BYTES, 64 * 1024);
+  const padded = { ...DONE, summary: 'x'.repeat(MAX_RESULT_BYTES) };
+  assert.equal(readResult(writeTemp(JSON.stringify(padded))), undefined);
+  const justUnder = { ...DONE, summary: 'x'.repeat(MAX_RESULT_BYTES - 1000) };
+  assert.notEqual(readResult(writeTemp(JSON.stringify(justUnder))), undefined);
+});
+
+test('a directory at the result path is an invalid result', () => {
+  assert.equal(readResult(mkdtempSync(join(tmpdir(), 'bullpen-result-'))), undefined);
 });

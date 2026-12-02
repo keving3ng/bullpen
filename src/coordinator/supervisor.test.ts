@@ -243,6 +243,7 @@ function makeHarness(options: FakeOptions): Harness {
     telegramOwnerId: 1,
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     coordUser: options.coordUser,
+    allowUnisolated: false,
     projects: [
       {
         name: 'overpour',

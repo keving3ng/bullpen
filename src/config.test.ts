@@ -107,3 +107,9 @@ test('BULLPEN_COORD_UID/GID must be integers greater than zero', () => {
     );
   }
 });
+
+test('BULLPEN_ALLOW_UNISOLATED is true only when set to 1', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).allowUnisolated, false);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ALLOW_UNISOLATED: '1' }, PROJECTS_JSON).allowUnisolated, true);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ALLOW_UNISOLATED: 'true' }, PROJECTS_JSON).allowUnisolated, false);
+});
