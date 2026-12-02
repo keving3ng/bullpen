@@ -1,0 +1,109 @@
+import { createHash } from 'node:crypto';
+import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import type { WorkbenchTicket } from '../clients/workbench.js';
+import { directiveLabel, getDirective, linkTicket } from '../directives.js';
+import { defineTool, resolveProject } from './tool-kit.js';
+import type { LeonToolDeps } from './tool-kit.js';
+
+const IDEMPOTENCY_PREFIX = 'leon-';
+const DEFAULT_NEW_STATUS = 'ready';
+
+export const CREATE_TICKET_SHAPE = {
+  project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
+  title: z.string().min(1),
+  description: z.string(),
+  acceptance: z.string(),
+  directive_id: z.number().int().min(0).describe('The directive this work traces to (required)'),
+  status: z.enum(['backlog', 'ready']).default(DEFAULT_NEW_STATUS),
+};
+
+export const UPDATE_TICKET_SHAPE = {
+  id: z.string().min(1),
+  version: z.number().int(),
+  title: z.string().min(1).optional(),
+  description: z.string().optional(),
+  acceptance: z.string().optional(),
+  status: z.enum(['backlog', 'ready', 'cancelled']).optional(),
+};
+
+export const LIST_QUEUE_SHAPE = {
+  project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
+};
+
+type UpdateTicketInput = z.output<z.ZodObject<typeof UPDATE_TICKET_SHAPE>>;
+
+/** Stable across retries of the same request, so Workbench dedupes a repeated create. */
+export function ticketIdempotencyKey(project: string, title: string, directiveId: number): string {
+  const digest = createHash('sha256').update(JSON.stringify([project, title, directiveId])).digest('hex');
+  return `${IDEMPOTENCY_PREFIX}${digest}`;
+}
+
+function summarize(ticket: WorkbenchTicket): Record<string, unknown> {
+  return { id: ticket.id, title: ticket.title, status: ticket.status, version: ticket.version, labels: ticket.labels };
+}
+
+function requireActiveDirective(deps: LeonToolDeps, directiveId: number): void {
+  const directive = getDirective(deps.db, directiveId);
+  if (directive === undefined) throw new Error(`directive ${directiveId} does not exist`);
+  if (!directive.active) throw new Error(`directive ${directiveId} is not active`);
+}
+
+function buildPatch(input: UpdateTicketInput): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  if (input.title !== undefined) patch['title'] = input.title;
+  if (input.description !== undefined) patch['description'] = input.description;
+  if (input.acceptance !== undefined) patch['acceptance'] = input.acceptance;
+  if (input.status !== undefined) patch['status'] = input.status;
+  return patch;
+}
+
+export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
+  const createTicket = defineTool(
+    deps,
+    'create_ticket',
+    'Create a Workbench ticket under a directive. Every ticket must name the directive it serves.',
+    CREATE_TICKET_SHAPE,
+    async (input) => {
+      requireActiveDirective(deps, input.directive_id);
+      const project = resolveProject(deps.projects, input.project);
+      const ticket = await deps.workbench.createTicket({
+        projectId: project.workbenchProject,
+        title: input.title,
+        description: input.description,
+        acceptance: input.acceptance,
+        labels: [directiveLabel(input.directive_id)],
+        status: input.status,
+        idempotencyKey: ticketIdempotencyKey(input.project, input.title, input.directive_id),
+      });
+      linkTicket(deps.db, ticket.id, input.directive_id);
+      return JSON.stringify(summarize(ticket));
+    },
+  );
+
+  const updateTicket = defineTool(
+    deps,
+    'update_ticket',
+    'Edit an unclaimed Workbench ticket (title, description, acceptance, or status backlog/ready/cancelled). Needs the current version.',
+    UPDATE_TICKET_SHAPE,
+    async (input) => {
+      const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
+      return JSON.stringify(summarize(ticket));
+    },
+  );
+
+  const listQueue = defineTool(
+    deps,
+    'list_queue',
+    "List a project's Ready tickets in Workbench.",
+    LIST_QUEUE_SHAPE,
+    async (input) => {
+      const project = resolveProject(deps.projects, input.project);
+      const tickets = await deps.workbench.listReady(project.workbenchProject);
+      const compact = tickets.map((ticket) => ({ id: ticket.id, title: ticket.title, version: ticket.version, labels: ticket.labels }));
+      return JSON.stringify(compact);
+    },
+  );
+
+  return [createTicket, updateTicket, listQueue];
+}

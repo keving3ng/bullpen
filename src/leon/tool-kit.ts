@@ -1,0 +1,80 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import type { KegClient } from '../clients/keg.js';
+import type { WorkbenchClient } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import type { Supervisor } from '../coordinator/supervisor.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+
+export const LEON_ACTOR = 'leon';
+
+/** The SDK does not re-export MCP's CallToolResult; derive it from the handler type. */
+type CallToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
+
+export interface LeonToolDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  projects: ProjectConfig[];
+  /** Workbench client acting as agent `bullpen-leon`. */
+  workbench: WorkbenchClient;
+  keg: KegClient;
+  supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message'>;
+  /** Telegram `send`; throws on failure. */
+  sendTelegram: (text: string) => Promise<void>;
+}
+
+/** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */
+type ToolBody<S extends z.ZodRawShape> = (input: z.output<z.ZodObject<S>>) => Promise<string>;
+
+function textResult(text: string): CallToolResult {
+  return { content: [{ type: 'text', text }] };
+}
+
+function errorResult(text: string): CallToolResult {
+  return { content: [{ type: 'text', text: `error: ${text}` }], isError: true };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Wraps a typed tool body so the SDK handler never throws: it logs a `tool_use` event,
+ * validates the input against the shape, and converts any failure into an `isError` result
+ * plus an `error` event. Text is redacted before it reaches the model.
+ */
+export function defineTool<S extends z.ZodRawShape>(
+  deps: LeonToolDeps,
+  name: string,
+  description: string,
+  shape: S,
+  body: ToolBody<S>,
+): SdkMcpToolDefinition {
+  const schema = z.object(shape);
+  return {
+    name,
+    description,
+    inputSchema: shape,
+    handler: async (args: unknown): Promise<CallToolResult> => {
+      appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'tool_use', payload: { name } });
+      try {
+        const input = schema.parse(args);
+        return textResult(deps.redactor.redact(await body(input)));
+      } catch (error) {
+        const message = deps.redactor.redact(messageOf(error));
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', payload: { tool: name, message } });
+        return errorResult(message);
+      }
+    },
+  };
+}
+
+/** Maps a Bullpen project name to its config; throws a message listing the known names. */
+export function resolveProject(projects: ProjectConfig[], name: string): ProjectConfig {
+  const project = projects.find((candidate) => candidate.name === name);
+  if (project !== undefined) return project;
+  const known = projects.map((candidate) => candidate.name).join(', ');
+  throw new Error(`unknown project "${name}"; known projects: ${known}`);
+}

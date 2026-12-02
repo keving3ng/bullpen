@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from './store/db.js';
 import {
-  seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, directiveLabel,
+  seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, directiveLabel, getTicketDirective,
 } from './directives.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
@@ -80,4 +80,11 @@ test('ok links ticket_directive', () => {
 
 test('directiveLabel', () => {
   assert.equal(directiveLabel(7), 'directive:7');
+});
+
+test('getTicketDirective returns the linked directive or undefined', () => {
+  const db = freshDb();
+  assert.equal(getTicketDirective(db, 'T-1'), undefined);
+  linkTicket(db, 'T-1', 0);
+  assert.equal(getTicketDirective(db, 'T-1'), 0);
 });

@@ -75,6 +75,12 @@ export function linkTicket(db: DatabaseSync, ticket: string, directiveId: number
   ).run(ticket, directiveId);
 }
 
+/** The directive a ticket was linked to (by create_ticket or a previous dispatch), if any. */
+export function getTicketDirective(db: DatabaseSync, ticket: string): number | undefined {
+  const row = db.prepare('SELECT directive FROM ticket_directive WHERE ticket = ?').get(ticket);
+  return row === undefined ? undefined : Number(row['directive']);
+}
+
 function isRepoBusy(db: DatabaseSync, project: string): boolean {
   const row = db.prepare('SELECT 1 AS busy FROM runs WHERE project = ? AND status = ? LIMIT 1').get(project, RUNNING_STATUS);
   return row !== undefined;
