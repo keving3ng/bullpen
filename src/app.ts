@@ -40,8 +40,8 @@ import { createPromptRunner } from './scheduler/prompt-runner.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
-import { createHasKegToken, missingKegServices } from './keg-token-presence.js';
-import { createSecretReader } from './secrets.js';
+import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
+import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
@@ -187,14 +187,18 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
   });
   const getSecret = (name: SecretName): Promise<string> => secrets.getSecret(name);
-  const hasKegToken = createHasKegToken(getSecret);
+  const { resolveKegToken, hasKegToken } = createKegTokenResolver(getSecret);
 
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
   const keg = createKegClient({
     baseUrl: config.kegUrl,
     agent: LEON_AGENT,
-    getToken: (service) => getSecret(`keg-token-${service}`),
+    getToken: async (service) => {
+      const token = await resolveKegToken(service);
+      if (token === undefined) throw new SecretError('vault_secret_missing', `keg-token-${service}`);
+      return token;
+    },
     fetch: fetchFor(config.kegConnectIp, deps.fetch),
   });
   // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.

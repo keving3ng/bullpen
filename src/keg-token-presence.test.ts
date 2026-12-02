@@ -1,51 +1,64 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHasKegToken, kegTokenVaultPath, missingKegServices } from './keg-token-presence.js';
+import { KEG_FLEET_TOKEN_VAULT_PATH, createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
 import { SecretError } from './secrets.js';
 import type { SecretName } from './secrets.js';
 
-const SECRET_VALUE = 'keg-secret-value-must-never-leak';
+const SERVICE_VALUE = 'per-service-secret-value';
+const FLEET_VALUE = 'fleet-secret-value';
 
-test('present token is true and the value is not returned', async () => {
-  const asked: string[] = [];
-  const hasKegToken = createHasKegToken(async (name: SecretName) => {
+/** A vault holding exactly `secrets`; every other name is vault_secret_missing. */
+function vault(secrets: Record<string, string>, asked: string[] = []): (name: SecretName) => Promise<string> {
+  return async (name) => {
     asked.push(name);
-    return SECRET_VALUE;
-  });
-  const result = await hasKegToken('overpour');
-  assert.equal(result, true);
+    const value = secrets[name];
+    if (value === undefined) throw new SecretError('vault_secret_missing', name);
+    return value;
+  };
+}
+
+test('per-service token wins and the fleet token is not read', async () => {
+  const asked: string[] = [];
+  const { resolveKegToken, hasKegToken } = createKegTokenResolver(vault({ 'keg-token-overpour': SERVICE_VALUE, 'keg-token-fleet': FLEET_VALUE }, asked));
+  assert.equal(await resolveKegToken('overpour'), SERVICE_VALUE);
   assert.deepEqual(asked, ['keg-token-overpour']);
-  assert.ok(!JSON.stringify(result).includes(SECRET_VALUE));
+  const present = await hasKegToken('overpour');
+  assert.equal(present, true);
+  assert.ok(!JSON.stringify(present).includes(SERVICE_VALUE));
 });
 
-test('vault_secret_missing is false', async () => {
-  const hasKegToken = createHasKegToken(async (name) => {
-    throw new SecretError('vault_secret_missing', name);
-  });
+test('fleet token is the fallback when the per-service token is missing', async () => {
+  const { resolveKegToken, hasKegToken } = createKegTokenResolver(vault({ 'keg-token-fleet': FLEET_VALUE }));
+  assert.equal(await resolveKegToken('vivisualizer'), FLEET_VALUE);
+  assert.equal(await hasKegToken('vivisualizer'), true);
+});
+
+test('both missing resolves to undefined and hasKegToken is false', async () => {
+  const { resolveKegToken, hasKegToken } = createKegTokenResolver(vault({}));
+  assert.equal(await resolveKegToken('vivisualizer'), undefined);
   assert.equal(await hasKegToken('vivisualizer'), false);
 });
 
-test('any other error is rethrown, not read as missing or present', async () => {
+test('any other error is rethrown, from either secret', async () => {
   for (const code of ['vault_unavailable', 'vault_auth_failed', 'vault_cas_conflict'] as const) {
-    const hasKegToken = createHasKegToken(async (name) => {
-      throw new SecretError(code, name);
-    });
-    await assert.rejects(hasKegToken('overpour'), (error: unknown) => error instanceof SecretError && error.code === code);
+    const failing = createKegTokenResolver(async (name) => { throw new SecretError(code, name); });
+    await assert.rejects(failing.resolveKegToken('overpour'), (error: unknown) => error instanceof SecretError && error.code === code);
+    await assert.rejects(failing.hasKegToken('overpour'), (error: unknown) => error instanceof SecretError && error.code === code);
   }
-  const plain = createHasKegToken(async () => {
-    throw new Error('network down');
+  const fleetDown = createKegTokenResolver(async (name) => {
+    if (name === 'keg-token-fleet') throw new SecretError('vault_unavailable', name);
+    throw new SecretError('vault_secret_missing', name);
   });
-  await assert.rejects(plain('overpour'), /network down/);
+  await assert.rejects(fleetDown.resolveKegToken('overpour'), (error: unknown) => error instanceof SecretError && error.code === 'vault_unavailable');
+  const plain = createKegTokenResolver(async () => { throw new Error('network down'); });
+  await assert.rejects(plain.hasKegToken('overpour'), /network down/);
 });
 
 test('no negative caching: a token created later counts on the next check', async () => {
-  let created = false;
-  const hasKegToken = createHasKegToken(async (name) => {
-    if (!created) throw new SecretError('vault_secret_missing', name);
-    return SECRET_VALUE;
-  });
+  const secrets: Record<string, string> = {};
+  const { hasKegToken } = createKegTokenResolver(vault(secrets));
   assert.equal(await hasKegToken('overpour'), false);
-  created = true;
+  secrets['keg-token-fleet'] = FLEET_VALUE;
   assert.equal(await hasKegToken('overpour'), true);
 });
 
@@ -56,6 +69,6 @@ test('missingKegServices dedupes, keeps order, and lets a check failure reject',
   await assert.rejects(missingKegServices(['a'], async () => { throw new Error('vault down'); }), /vault down/);
 });
 
-test('kegTokenVaultPath', () => {
-  assert.equal(kegTokenVaultPath('vivisualizer'), 'kv/projects/bullpen/keg-token-vivisualizer');
+test('fleet vault path', () => {
+  assert.equal(KEG_FLEET_TOKEN_VAULT_PATH, 'kv/projects/bullpen/keg-token-fleet');
 });

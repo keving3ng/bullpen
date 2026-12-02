@@ -10,6 +10,11 @@ export type SecretName =
   | 'rotation-canary'
   /** kgeng.dev CMS admin bearer secret: Leon's blog publishing only (Task B15); may be absent until SITE-31. */
   | 'kgeng-cms-admin-secret'
+  /**
+   * One Bullpen Keg credential authorized by Keg for every service that lists bullpen as a deployer
+   * (INFRA ticket); per-service keg-token-<service> wins when present.
+   */
+  | 'keg-token-fleet'
   | `keg-token-${string}`;
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';

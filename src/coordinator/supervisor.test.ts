@@ -97,8 +97,8 @@ interface FakeOptions {
   failSecret?: SecretName;
   /** failSecret only throws from this many reads of that secret onward (the presence check is the first read). */
   failSecretAfterReads?: number;
-  /** This secret throws SecretError vault_secret_missing. */
-  missingSecret?: SecretName;
+  /** These secrets throw SecretError vault_secret_missing. */
+  missingSecrets?: SecretName[];
   ignoreSigterm?: boolean;
   claimProjectId?: string;
   /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
@@ -381,7 +381,7 @@ function makeHarness(options: FakeOptions): Harness {
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
       secretReads.set(name, reads);
-      if (options.missingSecret === name) throw new SecretError('vault_secret_missing', name);
+      if (options.missingSecrets?.includes(name) === true) throw new SecretError('vault_secret_missing', name);
       if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
       return SECRETS[name] ?? 'unknown-secret-value';
     },
@@ -1479,7 +1479,7 @@ test('a throwing memory area check is logged and the run row still ends', async 
 });
 
 test('missing Keg token refuses the dispatch before any claim, with a refused event', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecret: 'keg-token-overpour' });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-token-fleet'] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
   assert.equal(h.wbCalls.length, 0);
@@ -1504,7 +1504,13 @@ test('a vault outage during the Keg token check refuses, logs an error and never
 });
 
 test('an unknown project is still refused by the guard, not by the token check', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecret: 'keg-token-overpour' });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-token-fleet'] });
   const guard = await h.sup.dispatch({ project: 'nope', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'unknown_project' });
+});
+
+test('the fleet token stands in when the per-service token is missing', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour'] });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['outcome'], 'done');
 });

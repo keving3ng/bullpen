@@ -9,7 +9,7 @@ import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { checkDispatch, getDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
-import { createHasKegToken } from '../keg-token-presence.js';
+import { createKegTokenResolver } from '../keg-token-presence.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
@@ -278,7 +278,7 @@ export class Supervisor {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return undefined;
     try {
-      const present = await createHasKegToken((name) => this.secret(name))(project.kegService);
+      const present = await this.kegTokens().hasKegToken(project.kegService);
       return present ? undefined : 'keg_token_missing';
     } catch (error) {
       this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_token_check', message: errorMessage(error) } });
@@ -570,7 +570,8 @@ export class Supervisor {
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeAuth = await this.claudeAuthFor(run);
     const githubToken = await this.secret('github-token');
-    const kegToken = await this.secret(`keg-token-${run.project.kegService}`);
+    const kegToken = await this.kegTokens().resolveKegToken(run.project.kegService);
+    if (kegToken === undefined) throw new SecretError('vault_secret_missing', `keg-token-${run.project.kegService}`);
     this.prepareRunDir(run.paths, kegToken);
     this.ensureReposDir();
     const { repoDir, worktreeDir } = run.paths;
@@ -952,6 +953,10 @@ export class Supervisor {
 
   private contextEvent(context: RunContext, message: string): void {
     this.event('error', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message } });
+  }
+
+  private kegTokens(): ReturnType<typeof createKegTokenResolver> {
+    return createKegTokenResolver((name) => this.secret(name));
   }
 
   private async secret(name: SecretName): Promise<string> {
