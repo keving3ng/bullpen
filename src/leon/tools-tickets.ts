@@ -3,11 +3,14 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
-import { defineTool, resolveProject } from './tool-kit.js';
+import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'ready';
+/** Directive #0 ("work the Ready queue") covers only tickets Kevin himself moved to Ready. */
+const READY_QUEUE_DIRECTIVE_ID = 0;
+const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets Kevin moved to Ready';
 
 export const CREATE_TICKET_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
@@ -24,7 +27,7 @@ export const UPDATE_TICKET_SHAPE = {
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   acceptance: z.string().optional(),
-  status: z.enum(['backlog', 'ready', 'cancelled']).optional(),
+  status: z.enum(['backlog', 'cancelled']).optional(),
 };
 
 export const LIST_QUEUE_SHAPE = {
@@ -65,6 +68,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     'Create a Workbench ticket under a directive. Every ticket must name the directive it serves.',
     CREATE_TICKET_SHAPE,
     async (input) => {
+      if (input.directive_id === READY_QUEUE_DIRECTIVE_ID) throw new Error(RESERVED_DIRECTIVE_ERROR);
       requireActiveDirective(deps, input.directive_id);
       const project = resolveProject(deps.projects, input.project);
       const ticket = await deps.workbench.createTicket({
@@ -84,9 +88,10 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed Workbench ticket (title, description, acceptance, or status backlog/ready/cancelled). Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, or status backlog/cancelled). Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
+      await requireManagedTicket(deps, input.id);
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return JSON.stringify(summarize(ticket));
     },

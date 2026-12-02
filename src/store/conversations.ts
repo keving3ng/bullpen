@@ -13,3 +13,8 @@ export function saveConversationSession(db: DatabaseSync, conversationId: string
       + 'ON CONFLICT(id) DO UPDATE SET sdk_session_id = excluded.sdk_session_id, updated_at = excluded.updated_at',
   ).run(conversationId, sessionId, new Date().toISOString());
 }
+
+/** Forgets the stored session so the next turn starts fresh. */
+export function clearConversationSession(db: DatabaseSync, conversationId: string): void {
+  db.prepare('DELETE FROM conversations WHERE id = ?').run(conversationId);
+}

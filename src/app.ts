@@ -12,6 +12,7 @@ import { Supervisor } from './coordinator/supervisor.js';
 import { seedDirectiveZero } from './directives.js';
 import { createHealthServer } from './health.js';
 import { createLeon } from './leon/agent.js';
+import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { createSecretReader } from './secrets.js';
 import { openDatabase } from './store/db.js';
@@ -30,7 +31,7 @@ const APP_ACTOR = 'bullpen';
 export interface AppDeps {
   fetch: typeof fetch;
   readSecretId: () => Promise<string>;
-  /** PATH and HOME are passed through to Leon's Claude Code process. */
+  /** PATH and HOME are passed through to Leon's Claude Code process (see prepareLeonEnv). */
   processEnv: NodeJS.ProcessEnv;
   port: number;
 }
@@ -40,12 +41,6 @@ export interface App {
   start(): Promise<void>;
   /** Stops polling, stops active coordinators with reason `shutdown`, closes server and DB. */
   shutdown(): Promise<void>;
-}
-
-function requireEnvString(env: NodeJS.ProcessEnv, name: string): string {
-  const value = env[name];
-  if (value === undefined || value === '') throw new Error(`${name} is not set in the environment`);
-  return value;
 }
 
 function isDbOk(db: DatabaseSync): boolean {
@@ -104,11 +99,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   const telegramToken = await getSecret('telegram-bot-token');
-  const leonEnv = {
-    CLAUDE_CODE_OAUTH_TOKEN: await getSecret('claude-oauth-token'),
-    PATH: requireEnvString(deps.processEnv, 'PATH'),
-    HOME: requireEnvString(deps.processEnv, 'HOME'),
-  };
+  const leonEnv = prepareLeonEnv({
+    oauthToken: await getSecret('claude-oauth-token'),
+    processEnv: deps.processEnv,
+    dataDir: config.dataDir,
+  });
 
   // Telegram and Leon reference each other (Leon's ask_kevin sends; Telegram's onMessage calls Leon).
   const late: { telegram: Telegram | undefined } = { telegram: undefined };

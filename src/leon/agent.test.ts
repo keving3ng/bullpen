@@ -8,7 +8,7 @@ import { getConversationSession, saveConversationSession } from '../store/conver
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { createLeon, LEON_APOLOGY, LEON_MODEL, MAIN_CONVERSATION } from './agent.js';
+import { createLeon, LEON_APOLOGY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
 import type { QueryFn } from './agent.js';
 import { ASK_FIRST_CASES, LEON_SYSTEM_PROMPT } from './persona.js';
 
@@ -19,7 +19,8 @@ const SECRET = 'oauth-token-value-123';
 const REAL_QUERY: QueryFn = query;
 void REAL_QUERY;
 
-type Script = SDKMessage[] | Error;
+/** 'hang' yields nothing until the turn's abortController fires, then throws like the SDK does. */
+type Script = SDKMessage[] | Error | 'hang';
 
 interface FakeQuery {
   fn: QueryFn;
@@ -39,15 +40,23 @@ function initMessage(sessionId: string): SDKMessage {
   return { type: 'system', subtype: 'init', session_id: sessionId } as unknown as SDKMessage;
 }
 
-/** Each call consumes the next script: yields its messages, or throws its error before yielding anything. */
+function waitForAbort(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(new Error('Claude Code process aborted by user')));
+  });
+}
+
+/** Each call consumes the next script: yields its messages, throws its error, or hangs until aborted. */
 function fakeQuery(scripts: Script[]): FakeQuery {
   const calls: Options[] = [];
   const fn: QueryFn = (params) => {
-    calls.push(params.options ?? {});
+    const options = params.options ?? {};
+    calls.push(options);
     const script = scripts.shift() ?? [];
     return (async function* (): AsyncGenerator<SDKMessage> {
+      if (script === 'hang') await waitForAbort(options.abortController?.signal);
       if (script instanceof Error) throw script;
-      yield* script;
+      if (Array.isArray(script)) yield* script;
     })();
   };
   return { fn, calls };
@@ -60,12 +69,13 @@ const PING_TOOL: SdkMcpToolDefinition = {
   handler: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
 };
 
-function setup(scripts: Script[]): { db: DatabaseSync; fake: FakeQuery; leon: ReturnType<typeof createLeon> } {
+function setup(scripts: Script[], turnTimeoutMs?: number): { db: DatabaseSync; fake: FakeQuery; leon: ReturnType<typeof createLeon> } {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   redactor.register(SECRET);
   const fake = fakeQuery(scripts);
-  const leon = createLeon({ query: fake.fn, db, redactor, tools: [PING_TOOL], env: ENV, cwd: '/data' });
+  const base = { query: fake.fn, db, redactor, tools: [PING_TOOL], env: ENV, cwd: '/data' };
+  const leon = createLeon(turnTimeoutMs === undefined ? base : { ...base, turnTimeoutMs });
   return { db, fake, leon };
 }
 
@@ -110,17 +120,23 @@ test('options pass tools: [] and allowedTools = mcp__bullpen__<each>', async () 
   assert.deepEqual(options.env, ENV);
   assert.deepEqual(Object.keys(options.mcpServers ?? {}), ['bullpen']);
   assert.equal(options.pathToClaudeCodeExecutable, undefined);
+  assert.ok(options.abortController instanceof AbortController);
 });
 
-test('error result returns an apology without secrets and keeps the session', async () => {
+test('error result returns an apology without secrets', async () => {
   const { db, leon } = setup([[initMessage('s-2'), errorResult([`boom ${SECRET}`])]]);
-  saveConversationSession(db, MAIN_CONVERSATION, 's-1');
   const reply = await leon.handle('hi', 'telegram');
   assert.equal(reply, LEON_APOLOGY);
-  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-1');
   const logged = listEvents(db, 0, 10);
   assert.deepEqual(logged.map((event) => event.kind), ['message', 'error']);
   assert.ok(!JSON.stringify(logged).includes(SECRET));
+});
+
+test('a failed fresh turn (no stored session) is not retried', async () => {
+  const { db, fake, leon } = setup([new Error('boom'), [successResult('x', 's-x')]]);
+  assert.equal(await leon.handle('hi', 'telegram'), LEON_APOLOGY);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), undefined);
 });
 
 test('thrown query error returns the apology', async () => {
@@ -147,20 +163,35 @@ test('a resume that ends in an error result before init retries once without res
   assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-fresh');
 });
 
-test('the fresh retry happens at most once', async () => {
+test('the fresh retry happens at most once, and its failure clears the stored session', async () => {
   const { db, fake, leon } = setup([new Error('gone'), new Error('still failing'), [successResult('x', 's-x')]]);
   saveConversationSession(db, MAIN_CONVERSATION, 's-gone');
   assert.equal(await leon.handle('hi', 'telegram'), LEON_APOLOGY);
   assert.equal(fake.calls.length, 2);
-  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-gone');
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), undefined);
 });
 
-test('a resumed turn that fails after init is not retried', async () => {
-  const { db, fake, leon } = setup([[initMessage('s-1'), errorResult(['api error'])], [successResult('x', 's-x')]]);
+test('a resumed turn that fails after init is retried fresh and the new session replaces the old', async () => {
+  const { db, fake, leon } = setup([[initMessage('s-1'), errorResult(['api error'])], [successResult('Back.', 's-x')]]);
   saveConversationSession(db, MAIN_CONVERSATION, 's-1');
-  assert.equal(await leon.handle('hi', 'telegram'), LEON_APOLOGY);
+  assert.equal(await leon.handle('hi', 'telegram'), 'Back.');
+  assert.deepEqual(fake.calls.map((options) => options.resume), ['s-1', undefined]);
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-x');
+});
+
+test('a turn past the timeout is aborted with a short reply, logged, and not retried', async () => {
+  const { db, fake, leon } = setup(['hang', [successResult('x', 's-x')]], 30);
+  saveConversationSession(db, MAIN_CONVERSATION, 's-1');
+  const started = Date.now();
+  const reply = await leon.handle('hi', 'telegram');
+  assert.ok(Date.now() - started < 2_000);
+  assert.equal(reply, LEON_TIMEOUT_REPLY);
+  assert.match(LEON_TIMEOUT_REPLY, /took too long/);
   assert.equal(fake.calls.length, 1);
+  assert.equal(fake.calls[0]?.abortController?.signal.aborted, true);
   assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-1');
+  const errors = listEvents(db, 0, 10).filter((event) => event.kind === 'error');
+  assert.deepEqual(errors.map((event) => event.payload['stage']), ['timeout']);
 });
 
 test('persona names every ask-first case verbatim', () => {
@@ -171,4 +202,5 @@ test('persona names every ask-first case verbatim', () => {
   assert.match(LEON_SYSTEM_PROMPT, /never write code/);
   assert.match(LEON_SYSTEM_PROMPT, /Every dispatch names a directive/);
   assert.match(LEON_SYSTEM_PROMPT, /directive level only/);
+  assert.match(LEON_SYSTEM_PROMPT, /recent_runs/);
 });

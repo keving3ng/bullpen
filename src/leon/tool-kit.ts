@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { KegClient } from '../clients/keg.js';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import { appendEvent } from '../store/events.js';
@@ -69,6 +69,14 @@ export function defineTool<S extends z.ZodRawShape>(
       }
     },
   };
+}
+
+/** Fetches a ticket and throws unless it belongs to one of the managed projects' Workbench projects. */
+export async function requireManagedTicket(deps: LeonToolDeps, id: string): Promise<WorkbenchTicket> {
+  const ticket = await deps.workbench.getTicket(id);
+  const managed = deps.projects.some((project) => project.workbenchProject === ticket.projectId);
+  if (!managed) throw new Error(`ticket ${id} is not in a managed project (Workbench project "${ticket.projectId}")`);
+  return ticket;
 }
 
 /** Maps a Bullpen project name to its config; throws a message listing the known names. */

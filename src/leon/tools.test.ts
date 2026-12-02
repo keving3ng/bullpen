@@ -44,6 +44,9 @@ interface Harness {
   sent: string[];
   setGuard(result: GuardResult & { runId?: string }): void;
   setTicketStatus(status: string): void;
+  setTicketProject(projectId: string): void;
+  setUpdateFails(fails: boolean): void;
+  updated: unknown[][];
 }
 
 function ticket(overrides: Partial<WorkbenchTicket>): WorkbenchTicket {
@@ -66,15 +69,20 @@ function harness(): Harness {
   const sent: string[] = [];
   let guard: GuardResult & { runId?: string } = { ok: true, directiveId: 0, runId: 'run-1' };
   let ticketStatus = 'ready';
+  let ticketProject = 'pour';
+  let updateFails = false;
+  const updated: unknown[][] = [];
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'NEW-1', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
     },
-    updateTicket: async () => {
-      throw new Error(`ticket is claimed (${SECRET})`);
+    updateTicket: async (id, version, patch) => {
+      if (updateFails) throw new Error(`ticket is claimed (${SECRET})`);
+      updated.push([id, version, patch]);
+      return ticket({ id, version: version + 1 });
     },
     claim: notUsed,
     heartbeat: notUsed,
@@ -102,12 +110,18 @@ function harness(): Harness {
     },
   };
   return {
-    deps, db, tools: buildLeonTools(deps), created, dispatched, sent,
+    deps, db, tools: buildLeonTools(deps), created, dispatched, sent, updated,
     setGuard: (result) => {
       guard = result;
     },
     setTicketStatus: (status) => {
       ticketStatus = status;
+    },
+    setTicketProject: (projectId) => {
+      ticketProject = projectId;
+    },
+    setUpdateFails: (fails) => {
+      updateFails = fails;
     },
   };
 }
@@ -133,7 +147,7 @@ test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
     'create_ticket', 'update_ticket', 'list_queue',
-    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs',
+    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin',
   ]);
@@ -175,7 +189,8 @@ test('create_ticket refuses an unknown or inactive directive and an unknown proj
   h.db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(inactive.id);
   const stale = await call(h, 'create_ticket', { ...base, project: 'overpour', directive_id: inactive.id });
   assert.match(stale.text, /not active/);
-  const unknown = await call(h, 'create_ticket', { ...base, project: 'kwant', directive_id: 0 });
+  const live = createDirective(h.db, 'direct', 'live');
+  const unknown = await call(h, 'create_ticket', { ...base, project: 'kwant', directive_id: live.id });
   assert.equal(unknown.isError, true);
   assert.match(unknown.text, /known projects: overpour, vivisualizer/);
   assert.equal(h.created.length, 0);
@@ -204,8 +219,44 @@ test('dispatch resolves the directive from the link, else #0 for Ready, else non
   assert.equal(h.dispatched[0]?.project, 'vivisualizer');
 });
 
+test('create_ticket refuses directive #0, which is reserved for tickets Kevin moved to Ready', async () => {
+  const h = harness();
+  const result = await call(h, 'create_ticket', { project: 'overpour', title: 'x', description: 'd', acceptance: 'a', directive_id: 0 });
+  assert.equal(result.isError, true);
+  assert.match(result.text, /directive #0 is reserved for tickets Kevin moved to Ready/);
+  assert.equal(h.created.length, 0);
+});
+
+test('update_ticket cannot move a ticket to Ready', async () => {
+  const h = harness();
+  const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'ready' });
+  assert.equal(result.isError, true);
+  assert.deepEqual(h.updated, []);
+});
+
+test('update_ticket edits a managed project ticket', async () => {
+  const h = harness();
+  const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'backlog', title: 'New' });
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(h.updated, [['T-1', 3, { title: 'New', status: 'backlog' }]]);
+});
+
+test('update_ticket and dispatch refuse tickets outside the managed projects', async () => {
+  const h = harness();
+  h.setTicketProject('workbench');
+  const update = await call(h, 'update_ticket', { id: 'W-1', version: 3, status: 'cancelled' });
+  assert.equal(update.isError, true);
+  assert.match(update.text, /not in a managed project/);
+  assert.deepEqual(h.updated, []);
+  const dispatch = await call(h, 'dispatch', { project: 'overpour', ticket: 'W-1', directive_id: 0 });
+  assert.equal(dispatch.isError, true);
+  assert.match(dispatch.text, /not in a managed project/);
+  assert.deepEqual(h.dispatched, []);
+});
+
 test('tool errors are returned redacted, never thrown, and logged', async () => {
   const h = harness();
+  h.setUpdateFails(true);
   const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'cancelled' });
   assert.equal(result.isError, true);
   assert.ok(result.text.startsWith('error: '));
@@ -249,4 +300,28 @@ test('list_runs returns the active runs compactly', async () => {
   assert.deepEqual(JSON.parse(result.text), [RUN_SUMMARY]);
   assert.deepEqual(events(h.db)[0]?.payload, { name: 'list_runs' });
   assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__list_runs'));
+});
+
+test('recent_runs returns ended runs with the reason, filtered by project', async () => {
+  const h = harness();
+  const insert = h.db.prepare(
+    'INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES (?, ?, ?, 0, ?, ?, ?, ?)',
+  );
+  insert.run('r1', 'overpour', 'POUR-1', 'blocked', '2026-12-01T00:00:00Z', '2026-12-01T01:00:00Z', 'blocked');
+  insert.run('r2', 'vivisualizer', 'VIVI-1', 'done', '2026-12-01T00:00:00Z', '2026-12-01T02:00:00Z', 'done');
+  h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('t', 'bullpen', 'blocked', ?)")
+    .run(JSON.stringify({ runId: 'r1', reason: 'tests fail on main' }));
+  const result = await call(h, 'recent_runs', { project: 'overpour' });
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(JSON.parse(result.text), [{
+    runId: 'r1', project: 'overpour', ticket: 'POUR-1', directive: 0, status: 'blocked', outcome: 'blocked',
+    startedAt: '2026-12-01T00:00:00Z', endedAt: '2026-12-01T01:00:00Z', reason: 'tests fail on main',
+  }]);
+  const all = await call(h, 'recent_runs', {});
+  assert.deepEqual(JSON.parse(all.text).map((run: { runId: string }) => run.runId), ['r2', 'r1']);
+  const tooMany = await call(h, 'recent_runs', { limit: 51 });
+  assert.equal(tooMany.isError, true);
+  const unknown = await call(h, 'recent_runs', { project: 'kwant' });
+  assert.equal(unknown.isError, true);
+  assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__recent_runs'));
 });

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, query, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
-import { getConversationSession, saveConversationSession } from '../store/conversations.js';
+import { clearConversationSession, getConversationSession, saveConversationSession } from '../store/conversations.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { LEON_SYSTEM_PROMPT } from './persona.js';
@@ -11,10 +11,14 @@ export const LEON_MODEL = 'claude-opus-5-5';
 export const LEON_MCP_SERVER = 'bullpen';
 export const MAIN_CONVERSATION = 'main';
 export const LEON_APOLOGY = 'Sorry, something went wrong on my side handling that. The details are in the event log.';
+export const LEON_TIMEOUT_REPLY = 'Sorry, that took too long and I stopped. Try again or ask for less at once.';
+/** Wall-clock limit for one Leon turn, including a fresh retry. */
+export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
 
 const MCP_SERVER_VERSION = '1.0.0';
 const KEVIN_ACTOR = 'kevin';
 const NO_RESULT_ERROR = 'query ended without a result message';
+const TIMEOUT_ERROR = 'turn timed out';
 
 /**
  * The slice of the SDK's `query` that Leon uses: same parameters, consumed only as an
@@ -27,12 +31,14 @@ export interface LeonDeps {
   db: DatabaseSync;
   redactor: Redactor;
   tools: SdkMcpToolDefinition[];
-  /** Exactly the environment main provides (CLAUDE_CODE_OAUTH_TOKEN, PATH, HOME). It replaces the subprocess env. */
+  /** Exactly the environment main provides (see prepareLeonEnv). It replaces the subprocess env. */
   env: Record<string, string>;
   /** Working directory for the Claude Code process: the Bullpen data dir. */
   cwd: string;
   model?: string;
   pathToClaudeCodeExecutable?: string;
+  /** Default LEON_TURN_TIMEOUT_MS. */
+  turnTimeoutMs?: number;
 }
 
 export interface Leon {
@@ -41,7 +47,7 @@ export interface Leon {
 
 type TurnOutcome =
   | { ok: true; reply: string; sessionId: string }
-  | { ok: false; error: string; initialized: boolean };
+  | { ok: false; error: string; timedOut: boolean };
 
 export function leonAllowedTools(tools: SdkMcpToolDefinition[]): string[] {
   return tools.map((definition) => `mcp__${LEON_MCP_SERVER}__${definition.name}`);
@@ -51,8 +57,9 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function buildOptions(deps: LeonDeps, resume: string | undefined): Options {
+function buildOptions(deps: LeonDeps, resume: string | undefined, abortController: AbortController): Options {
   const options: Options = {
+    abortController,
     systemPrompt: LEON_SYSTEM_PROMPT,
     model: deps.model ?? LEON_MODEL,
     // A fresh server instance per turn: an in-process MCP server binds to one transport.
@@ -69,32 +76,28 @@ function buildOptions(deps: LeonDeps, resume: string | undefined): Options {
   return options;
 }
 
-function isInitMessage(message: SDKMessage): boolean {
-  return message.type === 'system' && message.subtype === 'init';
-}
-
-function outcomeFromResult(message: SDKMessage, initialized: boolean): TurnOutcome | undefined {
+function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
   if (message.type !== 'result') return undefined;
   if (message.subtype === 'success' && !message.is_error) {
     return { ok: true, reply: message.result, sessionId: message.session_id };
   }
   const detail = message.subtype === 'success' ? message.result : message.errors.join('; ');
-  return { ok: false, error: `${message.subtype}: ${detail}`, initialized };
+  return { ok: false, error: `${message.subtype}: ${detail}`, timedOut: false };
 }
 
-/** Runs one SDK query to completion; never throws. */
-async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefined): Promise<TurnOutcome> {
-  let initialized = false;
+/** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
+async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefined, abort: AbortController): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
   try {
-    for await (const message of deps.query({ prompt, options: buildOptions(deps, resume) })) {
-      initialized = initialized || isInitMessage(message);
-      outcome = outcomeFromResult(message, initialized) ?? outcome;
+    for await (const message of deps.query({ prompt, options: buildOptions(deps, resume, abort) })) {
+      outcome = outcomeFromResult(message) ?? outcome;
     }
   } catch (error) {
-    return { ok: false, error: messageOf(error), initialized };
+    if (abort.signal.aborted) return { ok: false, error: TIMEOUT_ERROR, timedOut: true };
+    return { ok: false, error: messageOf(error), timedOut: false };
   }
-  return outcome ?? { ok: false, error: NO_RESULT_ERROR, initialized };
+  if (outcome === undefined && abort.signal.aborted) return { ok: false, error: TIMEOUT_ERROR, timedOut: true };
+  return outcome ?? { ok: false, error: NO_RESULT_ERROR, timedOut: false };
 }
 
 export function createLeon(deps: LeonDeps): Leon {
@@ -103,16 +106,28 @@ export function createLeon(deps: LeonDeps): Leon {
   }
 
   /**
-   * Resumes the stored session. A resumed run that fails before the session initialized
-   * (no system/init message) is taken to mean the session is gone, so it is retried once
-   * as a fresh session. Failures after init (API errors and the like) are not retried.
+   * Resumes the stored session. Any failed resumed turn is retried once as a fresh session;
+   * if that also fails the stored session is cleared so the next turn starts fresh. A timed-out
+   * turn is not retried (the deadline covers the whole turn).
    */
-  async function runTurn(text: string): Promise<TurnOutcome> {
+  async function attemptTurn(text: string, abort: AbortController): Promise<TurnOutcome> {
     const resume = getConversationSession(deps.db, MAIN_CONVERSATION);
-    const first = await runQuery(deps, text, resume);
-    if (first.ok || resume === undefined || first.initialized) return first;
+    const first = await runQuery(deps, text, resume, abort);
+    if (first.ok || first.timedOut || resume === undefined) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
-    return runQuery(deps, text, undefined);
+    const fresh = await runQuery(deps, text, undefined, abort);
+    if (!fresh.ok) clearConversationSession(deps.db, MAIN_CONVERSATION);
+    return fresh;
+  }
+
+  async function runTurn(text: string): Promise<TurnOutcome> {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS);
+    try {
+      return await attemptTurn(text, abort);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   return {
@@ -120,8 +135,8 @@ export function createLeon(deps: LeonDeps): Leon {
       log(KEVIN_ACTOR, 'message', { text, source });
       const outcome = await runTurn(text);
       if (!outcome.ok) {
-        log(LEON_ACTOR, 'error', { stage: 'turn', message: outcome.error });
-        return LEON_APOLOGY;
+        log(LEON_ACTOR, 'error', { stage: outcome.timedOut ? 'timeout' : 'turn', message: outcome.error });
+        return outcome.timedOut ? LEON_TIMEOUT_REPLY : LEON_APOLOGY;
       }
       saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
       const reply = deps.redactor.redact(outcome.reply);
