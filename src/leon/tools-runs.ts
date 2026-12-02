@@ -53,7 +53,7 @@ function resolveDirective(deps: LeonToolDeps, ticket: WorkbenchTicket, explicit:
  */
 function refuseDirectiveZero(deps: LeonToolDeps, ticket: WorkbenchTicket, explicit: number | undefined, resolved: number | undefined): string | undefined {
   if (resolved !== READY_QUEUE_DIRECTIVE_ID) return undefined;
-  if (ticket.status !== READY_STATUS) return `directive #0 covers only Ready tickets (ticket is ${ticket.status})`;
+  if (ticket.status !== READY_STATUS) return `directive #0 covers only Ready tickets (ticket is ${fenceUntrusted('workbench', ticket.status)})`;
   if (explicit !== READY_QUEUE_DIRECTIVE_ID) return undefined;
   const linked = getTicketDirective(deps.db, ticket.id);
   if (linked !== undefined && linked !== READY_QUEUE_DIRECTIVE_ID) return `ticket is linked to directive ${linked}; dispatch it under that directive`;

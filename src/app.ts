@@ -17,7 +17,7 @@ import { createLeon } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { TurnContext } from './leon/turn-context.js';
-import { handleOwnerCommand } from './owner-commands.js';
+import { createOwnerMessageRouter } from './owner-router.js';
 import { createSecretReader } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
@@ -136,12 +136,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     cwd: config.dataDir,
   });
 
-  // Kevin's /approve and /revoke are answered by app code and never reach Leon; anything else is a Leon turn.
-  const replyTo = async (message: OwnerMessage): Promise<string> => {
-    const commandReply = handleOwnerCommand(db, redactor, message.text);
-    if (commandReply !== undefined) return commandReply;
-    return leon.handle(message.text, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
-  };
+  // Kevin's /approve and /revoke are answered by Bullpen and never reach Leon; anything else is a Leon turn.
+  const replyTo = createOwnerMessageRouter({ db, redactor, leon });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();

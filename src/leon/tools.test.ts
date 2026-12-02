@@ -260,6 +260,7 @@ test('dispatch refuses directive #0 unless the ticket is Ready', async () => {
   h.setTicketStatus('backlog');
   const explicit = await call(h, 'dispatch', { project: 'overpour', ticket: 'B-1', directive_id: 0 });
   assert.match(explicit.text, /^refused: /);
+  assert.ok(explicit.text.includes('<untrusted source="workbench">backlog</untrusted>'), explicit.text);
   linkTicket(h.db, 'B-2', 0);
   const linked = await call(h, 'dispatch', { project: 'overpour', ticket: 'B-2' });
   assert.match(linked.text, /^refused: /);
