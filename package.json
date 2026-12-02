@@ -8,8 +8,8 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsc && node --test 'dist/**/*.test.js'",
-    "start": "node dist/main.js"
+    "test": "tsc && node --disable-warning=ExperimentalWarning --test 'dist/**/*.test.js'",
+    "start": "node --disable-warning=ExperimentalWarning dist/main.js"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.334",
