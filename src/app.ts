@@ -44,7 +44,7 @@ import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OA
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
 import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
-import { openDatabase } from './store/db.js';
+import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
@@ -61,7 +61,6 @@ const KEG_MINTER_AGENT = 'bullpen-supervisor';
 const AUDIT_AGENT = 'bullpen-audit';
 /** The blog drafter's Workbench identity: it only creates and submits review documents. */
 const BLOG_AGENT = 'bullpen-blog';
-const DB_FILE = 'bullpen.db';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
 const SHUTDOWN_WAIT_MS = 5_000;
@@ -167,7 +166,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
   const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name));
   assertNoCriticalLayoutProblems(layoutProblems);
-  const db = openDatabase(join(config.dataDir, DB_FILE));
+  const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
   seedDirectiveZero(db);
   seedBuiltinJobs(db, config.heartbeatMinutes);
   syncBlogJob(db, config.blogSchedule);

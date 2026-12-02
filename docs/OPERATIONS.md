@@ -216,6 +216,14 @@ otherwise the reason is `daytime_reserve`.
   was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. The
   active probe (Task B4a) is not wired yet, so the pacer is passive. It learns usage only from
   coordinator and Leon `rate_limit_event`s.
+- **Usage probe check (Task B4a Step 0).** Before the probe is wired in, run once on Jonas:
+  `docker exec bullpen node dist/usage/probe-check.js`. It reads the OAuth token from the vault the
+  way the app does, prints the latest stored `five_hour`/`seven_day` readings, runs the probe,
+  waits about 20 s, runs it again, then prints `rate_limits: non-null|null`,
+  `five_hour delta: <x>` and `VERDICT: enable|keep-disabled`. The verdict is `enable` only when both
+  probes returned rate limits and `five_hour` moved by less than 0.01. Exit code 0 = enable,
+  2 = keep-disabled, 1 = error. It never prints a secret, opens the database read-only (it records
+  no readings) and does not start the app or touch the pacer.
 - **Priority:** Workbench P0 tickets skip the ceilings, warnings and concurrency limit. They
   never pass a pause or the stale-usage rule. P1–P3 obey every limit whoever asked, Kevin included. A
   ticket with no valid priority counts as P2. Whether Kevin or a system turn started the

@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { realFsOps } from '../fs-ops.js';
 
 const MEMORY_DB = ':memory:';
+/** Bullpen's database file inside the data dir. */
+export const DB_FILE_NAME = 'bullpen.db';
 /** Root-only: coordinators (uid coord) must not read or write Bullpen's database. */
 const DB_FILE_MODE = 0o600;
 const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
