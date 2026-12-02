@@ -1,0 +1,97 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDatabase } from '../store/db.js';
+import { Redactor } from '../store/redact.js';
+import { createUsageProbe } from './probe.js';
+import type { UsageQueryFn } from './probe.js';
+
+const NOW = new Date('2026-12-01T17:00:00.000Z');
+const SHORT_TIMEOUT_MS = 20;
+
+interface FakeState {
+  queries: number;
+  interrupts: number;
+  usageArgs: unknown[];
+  options: unknown[];
+}
+
+function fakeQuery(usage: () => Promise<unknown>): { fn: UsageQueryFn; state: FakeState } {
+  const state: FakeState = { queries: 0, interrupts: 0, usageArgs: [], options: [] };
+  const fn: UsageQueryFn = (params) => {
+    state.queries += 1;
+    state.options.push(params.options);
+    return {
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: (opts) => {
+        state.usageArgs.push(opts);
+        return usage() as ReturnType<ReturnType<UsageQueryFn>['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET']>;
+      },
+      interrupt: async () => {
+        state.interrupts += 1;
+        return undefined;
+      },
+    };
+  };
+  return { fn, state };
+}
+
+function makeProbe(fn: UsageQueryFn, timeoutMs?: number) {
+  const db = openDatabase(':memory:');
+  const probe = createUsageProbe({ query: fn, env: () => ({ A: 'b' }), cwd: '/tmp', db, redactor: new Redactor(), now: () => NOW, timeoutMs });
+  const unavailableEvents = (): number =>
+    Number(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'error' AND payload LIKE '%usage_probe_unavailable%'").get()?.['n']);
+  return { probe, unavailableEvents };
+}
+
+test('returns percent-normalised readings', async () => {
+  const response = { rate_limits: { five_hour: { utilization: 21, resets_at: '2026-12-01T20:00:00Z' } } };
+  const { fn, state } = fakeQuery(async () => response);
+  const { probe } = makeProbe(fn);
+  const readings = await probe();
+  assert.deepEqual(readings, [
+    { window: 'five_hour', utilization: 0.21, resetsAt: Date.parse('2026-12-01T20:00:00Z') / 1000, status: 'allowed', observedAt: NOW.toISOString(), source: 'probe' },
+  ]);
+  assert.deepEqual(state.usageArgs, [{ skipBehaviors: true }]);
+  const options = state.options[0] as Record<string, unknown>;
+  assert.deepEqual(options['tools'], []);
+  assert.deepEqual(options['settingSources'], []);
+  assert.deepEqual(options['mcpServers'], {});
+});
+
+test('null → undefined and disabled after one event', async () => {
+  const { fn, state } = fakeQuery(async () => ({ rate_limits: null }));
+  const { probe, unavailableEvents } = makeProbe(fn);
+  assert.equal(await probe(), undefined);
+  assert.equal(await probe(), undefined);
+  assert.equal(state.queries, 1);
+  assert.equal(unavailableEvents(), 1);
+});
+
+test('a throw disables the probe after one event', async () => {
+  const { fn, state } = fakeQuery(async () => {
+    throw new Error('boom');
+  });
+  const { probe, unavailableEvents } = makeProbe(fn);
+  assert.equal(await probe(), undefined);
+  assert.equal(await probe(), undefined);
+  assert.equal(state.queries, 1);
+  assert.equal(unavailableEvents(), 1);
+});
+
+test('timeout → undefined', async () => {
+  const { fn, state } = fakeQuery(() => new Promise<unknown>(() => undefined));
+  const { probe, unavailableEvents } = makeProbe(fn, SHORT_TIMEOUT_MS);
+  assert.equal(await probe(), undefined);
+  assert.equal(state.interrupts, 1);
+  assert.equal(unavailableEvents(), 0);
+});
+
+test('interrupt always called', async () => {
+  const ok = fakeQuery(async () => ({ rate_limits: { five_hour: { utilization: 5 } } }));
+  await makeProbe(ok.fn).probe();
+  assert.equal(ok.state.interrupts, 1);
+  const bad = fakeQuery(async () => {
+    throw new Error('boom');
+  });
+  await makeProbe(bad.fn).probe();
+  assert.equal(bad.state.interrupts, 1);
+});
