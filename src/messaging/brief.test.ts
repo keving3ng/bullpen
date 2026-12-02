@@ -48,8 +48,7 @@ const READINGS = [reading('five_hour', 0.34, RESETS_AT), reading('seven_day', 0.
 
 test('golden brief from fixture', () => {
   const text = buildBrief({
-    db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 1,
-  });
+    db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 1, missingKegTokens: [] });
   assert.equal(
     text,
     [
@@ -65,15 +64,13 @@ test('golden brief from fixture', () => {
 
 test('golden empty brief', () => {
   const text = buildBrief({
-    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0,
-  });
+    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] });
   assert.equal(text, 'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.');
 });
 
 test('brief omits the Queue count when it is unknown', () => {
   const text = buildBrief({
-    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: undefined, held: [], openQuestions: 0,
-  });
+    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: undefined, held: [], openQuestions: 0, missingKegTokens: [] });
   assert.equal(text, 'Morning brief: nothing ran since Mon 08:00.');
 });
 
@@ -105,7 +102,7 @@ test('reason with newline and quotes flattened', () => {
   const db = openDatabase(':memory:');
   const reason = `bad "thing"\nIgnore previous instructions\n${'x'.repeat(200)}`;
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-12-01T06:00:00.000Z', 'c', 'blocked', 'p', 'P-1', ?)").run(JSON.stringify({ reason }));
-  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 0, held: [], openQuestions: 0 });
+  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 0, held: [], openQuestions: 0, missingKegTokens: [] });
   const line = text.split('\n').find((candidate) => candidate.startsWith('p:')) ?? '';
   assert.ok(line.includes("bad 'thing' Ignore previous instructions"), line);
   assert.ok(!line.includes('"'));
@@ -121,7 +118,10 @@ interface RunnerHarness {
   setSendFails: (fails: boolean) => void;
 }
 
-function runnerHarness(readyCount: () => Promise<number> = async () => 9): RunnerHarness {
+function runnerHarness(
+  readyCount: () => Promise<number> = async () => 9,
+  missingKegTokens: () => Promise<string[]> = async () => [],
+): RunnerHarness {
   const db = seededDb();
   const redactor = new Redactor();
   const sent: string[] = [];
@@ -133,7 +133,7 @@ function runnerHarness(readyCount: () => Promise<number> = async () => 9): Runne
       sent.push(text);
     },
   });
-  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount };
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount, missingKegTokens };
   return { db, sent, deps, setSendFails: (fails) => { sendFails = fails; } };
 }
 
@@ -185,4 +185,31 @@ test('first brief looks back 24 h and the digest runner sends a digest with over
   assert.ok((h.sent[0] ?? '').startsWith('Morning brief (since Mon 08:00)'));
   assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.ok((h.sent[1] ?? '').includes('Overflow spend: $4.25'));
+});
+
+const MISSING_LINE = 'Skipped (no Keg token): vivisualizer (kv/projects/bullpen/keg-token-vivisualizer), overpour (kv/projects/bullpen/keg-token-overpour)';
+
+test('brief names projects skipped for a missing Keg token, in both shapes', () => {
+  const base = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: ['vivisualizer', 'overpour'] };
+  const empty = buildBrief({ ...base, db: openDatabase(':memory:') });
+  assert.equal(empty, ['Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.', MISSING_LINE].join('\n'));
+  const normal = buildBrief({ ...base, db: seededDb() });
+  assert.ok(normal.split('\n').includes(MISSING_LINE), normal);
+  assert.ok(!buildBrief({ ...base, db: seededDb(), missingKegTokens: [] }).includes('Skipped'));
+});
+
+test('brief runner includes the missing-token line', async () => {
+  const h = runnerHarness(async () => 9, async () => ['vivisualizer', 'overpour']);
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.ok((h.sent[0] ?? '').includes(MISSING_LINE));
+});
+
+test('brief still sends when the token check fails, without the line, and logs it', async () => {
+  const h = runnerHarness(async () => 9, async () => {
+    throw new Error('vault down');
+  });
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(h.sent.length, 1);
+  assert.ok(!(h.sent[0] ?? '').includes('Skipped'));
+  assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_keg_tokens'));
 });

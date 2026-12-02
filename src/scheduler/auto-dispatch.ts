@@ -4,6 +4,7 @@ import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, resolveDispatchDirective } from '../dispatch-authority.js';
+import type { HasKegToken } from '../keg-token-presence.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
@@ -26,6 +27,8 @@ export interface ReadyCandidateDeps {
   workbench: WorkbenchClient;
   supervisor: Pick<Supervisor, 'activeRuns'>;
   pacer: Pick<Pacer, 'admit'>;
+  /** Whether the project's Keg token is in the vault; a project without one is skipped entirely. */
+  hasKegToken: HasKegToken;
   now: () => Date;
 }
 
@@ -59,6 +62,8 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
   for (const project of deps.projects) {
     if (only !== undefined && !only.includes(project.name)) continue;
     if (busy.has(project.name)) continue;
+    // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
+    if (!(await deps.hasKegToken(project.kegService))) continue;
     const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
     for (const ticket of tickets) {
       const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { flattenDirectiveText } from '../directive-notice.js';
+import { kegTokenVaultPath } from '../keg-token-presence.js';
 import { pendingAskQuestions } from '../leon/agent.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -37,6 +38,8 @@ export interface BriefInput {
   readyCount: number | undefined;
   held: Notice[];
   openQuestions: number;
+  /** Keg services whose token is not in the vault; their projects are skipped. */
+  missingKegTokens: string[];
 }
 
 export interface DigestInput {
@@ -195,6 +198,12 @@ function briefProjectLine(project: string, stats: ProjectStats): string {
   return `${project}: ${parts.join('; ')}`;
 }
 
+function missingTokenLines(services: string[]): string[] {
+  if (services.length === 0) return [];
+  const named = services.map((service) => `${flatten(service, MAX_REASON_LENGTH)} (${flatten(kegTokenVaultPath(service), MAX_HELD_LINE_LENGTH)})`);
+  return [`Skipped (no Keg token): ${named.join(', ')}`];
+}
+
 function compact(lines: Array<string | undefined>): string[] {
   return lines.filter((line): line is string => line !== undefined);
 }
@@ -203,7 +212,7 @@ function emptyBrief(input: BriefInput): string {
   const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
   const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
   const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...questions, ...heldLines(input.held)].join('\n');
+  return [head, ...questions, ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
 }
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -217,6 +226,7 @@ export function buildBrief(input: BriefInput): string {
     ...projectLines,
     usageLine(input.readings, input.tz),
     queueLine(input.readyCount, input.openQuestions),
+    ...missingTokenLines(input.missingKegTokens),
     ...heldLines(input.held),
   ]).join('\n');
 }
@@ -284,6 +294,8 @@ export interface BriefRunnerDeps {
   now: () => Date;
   /** Ready tickets across projects (Workbench). A failure only omits the Queue count. */
   readyCount: () => Promise<number>;
+  /** Keg services whose token is missing from the vault. A failure only omits the Skipped line. */
+  missingKegTokens: () => Promise<string[]>;
   /** The latest weekly audit summary, when there is one. */
   auditLine?: () => string | undefined;
 }
@@ -299,6 +311,16 @@ async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | un
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_ready_count', message } });
     return undefined;
+  }
+}
+
+async function missingKegTokensOrEmpty(deps: BriefRunnerDeps): Promise<string[]> {
+  try {
+    return await deps.missingKegTokens();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_keg_tokens', message } });
+    return [];
   }
 }
 
@@ -321,6 +343,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       readyCount: await readyCountOrUndefined(deps),
       held: held.notices,
       openQuestions: pendingAskQuestions(deps.db).length,
+      missingKegTokens: await missingKegTokensOrEmpty(deps),
     });
     try {
       await deps.notifier.notify({ kind: 'brief', text });

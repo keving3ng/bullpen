@@ -43,6 +43,9 @@ interface World {
   failingWorkbench: Set<string>;
   unhealthy: Set<string>;
   failingKeg: Set<string>;
+  missingTokens: Set<string>;
+  failingTokenCheck: boolean;
+  statusCalls: string[];
   active: RunSummary[];
   now: Date;
 }
@@ -58,7 +61,7 @@ interface Harness {
 }
 
 function emptyWorld(now: Date): World {
-  return { ready: {}, failingWorkbench: new Set(), unhealthy: new Set(), failingKeg: new Set(), active: [], now };
+  return { ready: {}, failingWorkbench: new Set(), unhealthy: new Set(), failingKeg: new Set(), missingTokens: new Set(), failingTokenCheck: false, statusCalls: [], active: [], now };
 }
 
 function fakeWorkbench(world: World): WorkbenchClient {
@@ -80,6 +83,7 @@ function fakeWorkbench(world: World): WorkbenchClient {
 }
 
 async function fakeServiceStatus(world: World, service: string): Promise<KegServiceStatus> {
+  world.statusCalls.push(service);
   if (world.failingKeg.has(service)) throw new Error(`keg unreachable for ${service}`);
   return { service, healthy: !world.unhealthy.has(service), detail: {} };
 }
@@ -102,6 +106,10 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     workbench: fakeWorkbench(world),
     supervisor: { activeRuns: () => world.active },
     pacer: { admit: async () => ALLOW },
+    hasKegToken: async (service) => {
+      if (world.failingTokenCheck) throw new Error('vault unavailable');
+      return !world.missingTokens.has(service);
+    },
     keg: { serviceStatus: (service) => fakeServiceStatus(world, service) },
     leon: {
       handle: async (text, origin) => {
@@ -356,6 +364,28 @@ test('Keg error ×3 → check_failing', async () => {
   await runHeartbeat(h.deps);
   assert.equal(h.prompts.length, 1);
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'keg:pour-svc' }]);
+});
+
+test('a service with no Keg token is not checked, not unhealthy and not a failure', async () => {
+  const h = harness();
+  h.world.missingTokens.add('pour-svc');
+  h.world.unhealthy.add('pour-svc');
+  h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  const result = await runHeartbeat(h.deps);
+  assert.ok(!h.world.statusCalls.includes('pour-svc'));
+  assert.ok(h.world.statusCalls.includes('vivi-svc'));
+  assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
+  assert.equal(errorEventCount(h.db), 0);
+});
+
+test('a failing token check is an ordinary check failure', async () => {
+  const h = harness();
+  h.world.failingTokenCheck = true;
+  await runHeartbeat(h.deps);
+  await runHeartbeat(h.deps);
+  const third = await runHeartbeat(h.deps);
+  assert.ok(third.changes.some((change) => change.kind === 'check_failing' && change.ref === 'keg:pour-svc'));
+  assert.deepEqual(h.world.statusCalls, []);
 });
 
 test('a failing Workbench project keeps its last candidates and does not hide the others', async () => {

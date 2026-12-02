@@ -9,6 +9,7 @@ import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { checkDispatch, getDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
+import { createHasKegToken } from '../keg-token-presence.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
@@ -251,6 +252,12 @@ export class Supervisor {
       // After the last await: /urgent off, /revoke and the cap are checked as of the run start.
       if (overflowKey === undefined || !this.mayOverflow(input)) return this.refusePacer(input, refusal, request);
     }
+    // Awaited here, not after checkDispatch (R9). A project without a Keg token fails at setup and blocks the ticket.
+    const tokenRefusal = await this.kegTokenRefusal(input);
+    if (tokenRefusal !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: tokenRefusal, ...request } });
+      return { ok: false, reason: tokenRefusal };
+    }
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects });
     if (!guard.ok) {
@@ -260,6 +267,23 @@ export class Supervisor {
     // R9: no await between checkDispatch and the runs INSERT in startRun.
     const run = this.startRun(this.projectNamed(input.project), input.ticket, this.directiveFor(guard.directiveId), input, overflowKey);
     return { ...guard, runId: run.runId };
+  }
+
+  /**
+   * `keg_token_missing` when the project's Keg token is absent from the vault, `keg_token_unavailable`
+   * when the vault cannot say, undefined when it is present or the project is unknown (checkDispatch
+   * refuses that). Reads no further than the secret's presence and never claims.
+   */
+  private async kegTokenRefusal(input: DispatchRequest): Promise<'keg_token_missing' | 'keg_token_unavailable' | undefined> {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    if (project === undefined) return undefined;
+    try {
+      const present = await createHasKegToken((name) => this.secret(name))(project.kegService);
+      return present ? undefined : 'keg_token_missing';
+    } catch (error) {
+      this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_token_check', message: errorMessage(error) } });
+      return 'keg_token_unavailable';
+    }
   }
 
   /** The pacer's refusal, or undefined when it admits the dispatch (or there is no pacer). */

@@ -40,6 +40,7 @@ import { createPromptRunner } from './scheduler/prompt-runner.js';
 import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
+import { createHasKegToken, missingKegServices } from './keg-token-presence.js';
 import { createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { openDatabase } from './store/db.js';
@@ -186,6 +187,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
   });
   const getSecret = (name: SecretName): Promise<string> => secrets.getSecret(name);
+  const hasKegToken = createHasKegToken(getSecret);
 
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
@@ -281,6 +283,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     workbench: leonWorkbench,
     supervisor,
     pacer,
+    hasKegToken,
     keg,
     leon,
     now,
@@ -294,6 +297,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
+    missingKegTokens: () => missingKegServices(config.projects.map((project) => project.kegService), hasKegToken),
     auditLine: () => latestAuditLine(db, now()),
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.

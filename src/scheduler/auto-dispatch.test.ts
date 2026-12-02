@@ -14,8 +14,8 @@ import type { ReadyCandidate } from './auto-dispatch.js';
 
 const NOW = new Date();
 const PROJECTS: ProjectConfig[] = [
-  { name: 'overpour', workbenchProject: 'pour', repo: 'r', kegService: 's', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
-  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', kegService: 's', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
+  { name: 'overpour', workbenchProject: 'pour', repo: 'r', kegService: 'overpour', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
+  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', kegService: 'vivisualizer', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
 ];
 const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 
@@ -27,7 +27,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[] }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[] }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -60,6 +60,7 @@ function setup(): Setup {
         workbench,
         supervisor: { activeRuns: () => options.active ?? [] },
         pacer: { admit: async (input) => { admitted.push(input.priority); return decision(input.priority); } },
+        hasKegToken: async (service) => !(options.missing ?? []).includes(service),
         now: () => NOW,
       }, options.only);
     },
@@ -133,4 +134,14 @@ test('only limits the projects listed', async () => {
   const s = setup();
   const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
   assert.deepEqual((await s.run({ ready, only: ['vivisualizer'] })).map((c) => c.ticket), ['V-1']);
+});
+
+test('a project without a Keg token is skipped before Workbench and the pacer', async () => {
+  const s = setup();
+  const both = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 1)] };
+  const candidates = await s.run({ ready: both, missing: ['vivisualizer'] });
+  assert.deepEqual(candidates.map((candidate) => candidate.ticket), ['P-1']);
+  assert.deepEqual(s.admitted, [2]);
+  const none = await s.run({ ready: both, missing: ['overpour', 'vivisualizer'] });
+  assert.deepEqual(none, []);
 });

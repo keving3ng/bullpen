@@ -163,6 +163,12 @@ async function collectReady(
   return ready.sort((a, b) => a.priority - b.priority);
 }
 
+/** A service without a Keg token in the vault is not checked (and not unhealthy): the brief reports it. */
+async function isServiceHealthy(deps: HeartbeatDeps, service: string): Promise<boolean> {
+  if (!(await deps.hasKegToken(service))) return true;
+  return (await deps.keg.serviceStatus(service)).healthy;
+}
+
 /** One Keg check per service. A not-running service is unhealthy; a Keg error is a check failure, not a verdict. */
 async function collectUnhealthy(
   deps: HeartbeatDeps, projects: ProjectConfig[], previous: HeartbeatSnapshot, failures: Record<string, number>,
@@ -172,7 +178,7 @@ async function collectUnhealthy(
   const unhealthy = previous.unhealthy.filter((service) => configured.has(service) && !services.includes(service));
   for (const service of services) {
     const wasHealthy = !previous.unhealthy.includes(service);
-    const healthy = await runCheck(deps, failures, `keg:${service}`, async () => (await deps.keg.serviceStatus(service)).healthy, wasHealthy);
+    const healthy = await runCheck(deps, failures, `keg:${service}`, () => isServiceHealthy(deps, service), wasHealthy);
     if (!healthy) unhealthy.push(service);
   }
   return unhealthy;

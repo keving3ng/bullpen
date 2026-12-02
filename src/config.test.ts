@@ -214,3 +214,12 @@ test('BULLPEN_BLOG_PRIVATE_TERMS is comma-separated, trimmed, empty entries igno
   const config = loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PRIVATE_TERMS: ' Acme Corp , ,secret-project,, ' }, PROJECTS_JSON);
   assert.deepEqual(config.blogPrivateTerms, ['Acme Corp', 'secret-project']);
 });
+
+test('the real config/projects.json parses with no problems', () => {
+  const config = loadConfig(FULL_ENV, PROJECTS_JSON);
+  assert.ok(config.projects.length > 0);
+  for (const project of config.projects) {
+    assert.notEqual(project.kegService, '');
+    assert.notEqual(project.workbenchProject, '');
+  }
+});

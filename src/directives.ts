@@ -14,7 +14,7 @@ export interface Directive {
 
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | PacerDenial };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | PacerDenial };
 
 export interface DispatchInput {
   project: string;

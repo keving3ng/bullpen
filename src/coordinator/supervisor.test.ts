@@ -17,6 +17,7 @@ import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { AppConfig, CoordUser } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
+import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { Pacer } from '../usage/pacer.js';
 import type { PacerDecision } from '../usage/pacer.js';
@@ -94,6 +95,10 @@ interface FakeOptions {
   claimFails?: boolean;
   heartbeatMs?: number;
   failSecret?: SecretName;
+  /** failSecret only throws from this many reads of that secret onward (the presence check is the first read). */
+  failSecretAfterReads?: number;
+  /** This secret throws SecretError vault_secret_missing. */
+  missingSecret?: SecretName;
   ignoreSigterm?: boolean;
   claimProjectId?: string;
   /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
@@ -367,13 +372,17 @@ function makeHarness(options: FakeOptions): Harness {
       detached: true,
     });
   };
+  const secretReads = new Map<string, number>();
   const sup = new Supervisor({
     db,
     redactor: new Redactor(),
     config,
     workbench: fakeWorkbench(wbCalls, options),
     getSecret: async (name: SecretName) => {
-      if (name === options.failSecret) throw new Error(`secret ${name}: vault_unavailable`);
+      const reads = (secretReads.get(name) ?? 0) + 1;
+      secretReads.set(name, reads);
+      if (options.missingSecret === name) throw new SecretError('vault_secret_missing', name);
+      if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
       return SECRETS[name] ?? 'unknown-secret-value';
     },
     git: makeFakeGit(gitCalls, options.failToolClone === true),
@@ -815,7 +824,7 @@ test('secret straddling the truncation boundary leaves no fragment in the event 
 });
 
 test('setup failure after claim (secret unavailable) → ticket blocked, not released', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-token-overpour' });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-token-overpour', failSecretAfterReads: 1 });
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 0);
   assert.equal(
@@ -1467,4 +1476,35 @@ test('a throwing memory area check is logged and the run row still ends', async 
   assert.equal(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('memory prune failed: kind exploded')), true);
   const row = h.db.prepare('SELECT status FROM runs ORDER BY id DESC LIMIT 1').get();
   assert.notEqual(row?.['status'], 'running');
+});
+
+test('missing Keg token refuses the dispatch before any claim, with a refused event', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecret: 'keg-token-overpour' });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
+  assert.equal(h.wbCalls.length, 0);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+  const refusal = h.events().find((e) => e.kind === 'refused');
+  assert.equal(refusal?.payload['reason'], 'keg_token_missing');
+  assert.equal(refusal?.payload['priority'], 2);
+  assert.equal(refusal?.payload['auto'], true);
+  assert.equal(refusal?.project, 'overpour');
+  assert.equal(refusal?.ticket, TICKET_ID);
+});
+
+test('a vault outage during the Keg token check refuses, logs an error and never claims', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-token-overpour' });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'keg_token_unavailable' });
+  assert.equal(h.wbCalls.length, 0);
+  const failure = h.events().find((e) => e.kind === 'error');
+  assert.equal(failure?.payload['stage'], 'keg_token_check');
+  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'keg_token_unavailable');
+});
+
+test('an unknown project is still refused by the guard, not by the token check', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecret: 'keg-token-overpour' });
+  const guard = await h.sup.dispatch({ project: 'nope', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'unknown_project' });
 });
