@@ -128,6 +128,7 @@ test('openDatabase adds runs.usage_delta and the pacer tables to a Plan A db, ke
     assert.ok(tables.includes('usage_windows'));
     assert.ok(tables.includes('pacer_state'));
     assert.ok(tables.includes('notices'));
+    assert.ok(tables.includes('heartbeat_state'));
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

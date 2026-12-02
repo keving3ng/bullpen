@@ -284,6 +284,27 @@ the Telegram client.
   held, with the text redacted; every outcome (`sent`, `deduped`, `held`) also logs a `notice` event.
   The table is created with `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start.
 
+## Heartbeat
+
+Every `BULLPEN_HEARTBEAT_MINUTES` (job `heartbeat`) Bullpen checks its state in code: the Ready
+candidates of each idle project (Workbench, with the directive and pacer verdicts), stuck runs
+(active with no event for 30 min), runs that ended `blocked`, `finalize_failed`, `timed_out` or
+`setup_failed` since the last heartbeat, Keg service health, and secrets due for rotation.
+- **Silent unless something appeared.** Leon is woken (a `heartbeat` system turn) only when
+  something is new since the last beat: a ticket turning admissible, a ticket reaching the
+  autonomous cap, a newly stuck or badly ended run, an unhealthy service, a failing check or a
+  secret falling due. A disappearance or recovery wakes nobody. A quiet beat makes no model call
+  and sends nothing. Leon's reply is logged by his turn, never sent; the heartbeat never dispatches.
+- **Failing checks:** each Workbench (`workbench:<project>`) and Keg (`keg:<service>`) call is its
+  own check. A failure logs an `error` event and keeps the last known result; three failures in a
+  row report the check to Leon once; a success resets the count.
+- **Overnight kickoff** (job `overnight-kickoff`, 23:00) runs a heartbeat that always wakes Leon with
+  every candidate.
+- **Record:** one `heartbeat` event per beat with counts. The table `heartbeat_state` (one row:
+  `snapshot` JSON with the last snapshot and the failure counts, and `at`) is created with
+  `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start and a restart does not
+  re-report what Leon already saw.
+
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).

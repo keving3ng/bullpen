@@ -77,6 +77,11 @@ CREATE TABLE IF NOT EXISTS notices (
   text TEXT
 );
 CREATE INDEX IF NOT EXISTS notices_kind_ref ON notices (kind, ref);
+CREATE TABLE IF NOT EXISTS heartbeat_state (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  snapshot TEXT NOT NULL,
+  at TEXT NOT NULL
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
