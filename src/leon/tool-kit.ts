@@ -7,6 +7,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
+import type { Notice, NotifyResult } from '../messaging/notifier.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
@@ -26,8 +27,8 @@ export interface LeonToolDeps {
   workbench: WorkbenchClient;
   keg: KegClient;
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
-  /** Telegram `send`; throws on failure. */
-  sendTelegram: (text: string) => Promise<void>;
+  /** The notifier: the only way a message reaches Kevin. Throws when the send fails. */
+  notify: (notice: Notice) => Promise<NotifyResult>;
   /** The running turn's origin (who started it); never taken from tool input. */
   turn: Pick<TurnContext, 'current'>;
   /** Subscription usage pacer, read by usage_status. */

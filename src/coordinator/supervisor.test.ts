@@ -22,6 +22,9 @@ import { Pacer } from '../usage/pacer.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { recordReadings } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
+import { overflowCapHandler } from '../messaging/notice-text.js';
+import { createNotifier } from '../messaging/notifier.js';
+import type { Notifier } from '../messaging/notifier.js';
 import { Supervisor } from './supervisor.js';
 import type { ChildProcessLike, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
@@ -98,6 +101,7 @@ interface FakeOptions {
   plantDirAtToken?: boolean;
   /** What the recorded kill-all returns (default: code 0, no output). */
   killResult?: Awaited<ReturnType<CoordExec>>;
+  onOverflowCap?: SupervisorDeps['onOverflowCap'];
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
@@ -362,6 +366,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
+    ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
   });
   return {
     sup,
@@ -1261,6 +1266,38 @@ test('monthly cap reached → refused + one overflow_cap event', async () => {
   assert.equal(caps.length, 1);
   assert.equal(caps[0]?.payload['spentUsd'], 90);
   assert.equal(caps[0]?.payload['capUsd'], 90);
+});
+
+test('overflow cap event → one question notice', async () => {
+  const now = new Date();
+  const paused = recordingPacer(PAUSED);
+  const pending: Promise<unknown>[] = [];
+  const sent: string[] = [];
+  let notifier: Notifier | undefined;
+  const h = makeHarness({
+    fixture: 'stream-overflow-ok.jsonl',
+    result: DONE_RESULT,
+    pacer: () => paused.pacer,
+    now,
+    onOverflowCap: overflowCapHandler(
+      (notice) => {
+        const sending = notifier?.notify(notice) ?? Promise.reject(new Error('no notifier'));
+        pending.push(sending);
+        return sending;
+      },
+      (error) => assert.fail(String(error)),
+    ),
+  });
+  notifier = createNotifier({ db: h.db, redactor: new Redactor(), tz: 'America/Toronto', now: () => now, send: async (text) => void sent.push(text) });
+  const request = { project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 0, autonomous: false };
+  insertOverflowCost(h.db, now, 90);
+  await h.sup.dispatch(request);
+  await h.sup.dispatch(request);
+  await Promise.all(pending);
+  assert.equal(capEvents(h).length, 1);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0] ?? '', /monthly overflow API budget is used up \(\$90 of \$90\)/);
+  assert.deepEqual(h.db.prepare('SELECT kind, sent FROM notices').all().map((r) => [r['kind'], r['sent']]), [['question', 1]]);
 });
 
 test('in-flight overflow runs count as $10 each toward the monthly cap', async () => {

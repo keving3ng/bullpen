@@ -86,6 +86,13 @@ export interface SupervisorDeps {
   pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
   /** Called once a run has ended (not on shutdown), after it left the active set. */
   onRunEnd?: (run: RunSummary) => void;
+  /** Called once per local month, when the monthly overflow cap first refuses a dispatch (the same moment as the `overflow_cap` event). */
+  onOverflowCap?: (info: OverflowCapInfo) => void;
+}
+
+export interface OverflowCapInfo {
+  spentUsd: number;
+  capUsd: number;
 }
 
 /** Who a cleanup step belongs to, for its error events. */
@@ -313,6 +320,18 @@ export class Supervisor {
     const payload = { stage: OVERFLOW_CAP_STAGE, message: 'monthly overflow cap reached', ...details };
     const fields = { project: input.project, ticket: input.ticket, payload };
     this.event('error', input.directiveId === undefined ? fields : { ...fields, directive: input.directiveId });
+    this.notifyOverflowCap({ spentUsd: Number(details['spentUsd']), capUsd: Number(details['capUsd']) });
+  }
+
+  /** A throwing callback is logged and never fails the dispatch that hit the cap. */
+  private notifyOverflowCap(info: OverflowCapInfo): void {
+    const onOverflowCap = this.deps.onOverflowCap;
+    if (onOverflowCap === undefined) return;
+    try {
+      onOverflowCap(info);
+    } catch (error) {
+      this.event('error', { payload: { stage: 'overflow_cap_notice', message: errorMessage(error) } });
+    }
   }
 
   async stop(runId: string, reason: string): Promise<void> {

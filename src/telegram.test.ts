@@ -146,6 +146,14 @@ test('long text split into <=4096 chunks on line boundaries', async () => {
   }
 });
 
+test('send marks every chunk silent only when asked', async () => {
+  const t = setup(() => new Response(JSON.stringify({ ok: true, result: {} })));
+  await t.telegram.send('quiet', { silent: true });
+  await t.telegram.send('loud');
+  const flags = t.calls.map((call) => (JSON.parse(String(call.init?.body)) as { disable_notification: boolean }).disable_notification);
+  assert.deepEqual(flags, [true, false]);
+});
+
 test('splitMessage hard-splits an over-long line and keeps short lines together', () => {
   const chunks = splitMessage(`${'b'.repeat(5000)}\nend`);
   assert.deepEqual(chunks.map((c) => c.length), [4096, 904 + 1 + 3]);

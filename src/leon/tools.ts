@@ -20,6 +20,7 @@ export const CREATE_DIRECTIVE_SHAPE = {
   text: z.string().min(1),
 };
 
+const MAX_NOTIFY_TEXT_LENGTH = 1000;
 const DIRECT_NEEDS_KEVIN = 'a direct directive can only be recorded while handling a message from Kevin; this turn was not started by him';
 
 type CreateDirectiveInput = z.output<z.ZodObject<typeof CREATE_DIRECTIVE_SHAPE>>;
@@ -37,6 +38,13 @@ export const ASK_KEVIN_SHAPE = {
 };
 
 export const USAGE_STATUS_SHAPE = {};
+
+/** Only these may be raised by Leon: every other kind is sent by code or by Kevin's own turn. */
+export const NOTIFY_KEVIN_SHAPE = {
+  category: z.enum(['exception', 'rule_fired']).describe('exception: something broke or needs Kevin; rule_fired: a standing rule did something'),
+  ref: z.string().min(1).describe('Stable id of what this is about (e.g. a ticket id); repeats within 24 h are dropped'),
+  text: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
+};
 
 /** An inactive directive (unapproved proposal or revoked) is not Kevin's authority: its text is fenced. */
 function directiveForLeon(directive: Directive): Directive {
@@ -60,7 +68,7 @@ async function proposeStanding(deps: LeonToolDeps, text: string): Promise<string
   const directive = proposeStandingDirective(deps.db, deps.redactor, text);
   const pending = `Standing rule #${directive.id} is proposed and inactive. It takes effect only when Kevin replies /approve ${directive.id}.`;
   try {
-    await deps.sendTelegram(deps.redactor.redact(standingRuleNotice(directive.id, text)));
+    await deps.notify({ kind: 'approval_request', text: standingRuleNotice(directive.id, text) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', directive: directive.id, payload: { stage: 'standing_notice', message } });
@@ -114,9 +122,22 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     'Ask Kevin a question on Telegram. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
     ASK_KEVIN_SHAPE,
     async (input) => {
-      await deps.sendTelegram(deps.redactor.redact(input.question));
+      await deps.notify({ kind: 'question', text: input.question });
       appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question: input.question } });
       return 'asked';
+    },
+  );
+}
+
+function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
+  return defineTool(
+    deps,
+    'notify_kevin',
+    'Send Kevin a short notice on Telegram. Only for an exception (something broke or needs him) or a standing rule that acted. Repeats of the same ref within 24 h are dropped and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
+    NOTIFY_KEVIN_SHAPE,
+    async (input) => {
+      const result = await deps.notify({ kind: input.category, ref: input.ref, text: input.text });
+      return result === 'sent' ? 'sent' : `not sent now: ${result}`;
     },
   );
 }
@@ -160,6 +181,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildDirectiveTools(deps),
     buildServiceStatusTool(deps),
     buildAskKevinTool(deps),
+    buildNotifyKevinTool(deps),
     buildUsageStatusTool(deps),
   ];
 }

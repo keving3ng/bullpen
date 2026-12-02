@@ -8,6 +8,7 @@ import type { KegClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { CreateTicketInput, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
@@ -46,6 +47,7 @@ interface Harness {
   created: CreateTicketInput[];
   dispatched: DispatchInput[];
   sent: string[];
+  notices: Notice[];
   turn: TurnContext;
   setSendFails(fails: boolean): void;
   setGuard(result: GuardResult & { runId?: string }): void;
@@ -82,6 +84,7 @@ function harness(): Harness {
   const created: CreateTicketInput[] = [];
   const dispatched: DispatchInput[] = [];
   const sent: string[] = [];
+  const notices: Notice[] = [];
   let guard: GuardResult & { runId?: string } = { ok: true, directiveId: 0, runId: 'run-1' };
   let ticketStatus = 'ready';
   let ticketProject = 'pour';
@@ -123,15 +126,17 @@ function harness(): Harness {
       message: async () => undefined,
       activeRuns: () => [RUN_SUMMARY],
     },
-    sendTelegram: async (text) => {
+    notify: async (notice) => {
       if (sendFails) throw new Error('sendMessage failed: HTTP 502');
-      sent.push(text);
+      sent.push(notice.text);
+      notices.push(notice);
+      return 'sent';
     },
     turn,
     pacer: { status: () => USAGE_STATUS },
   };
   return {
-    deps, db, tools: buildLeonTools(deps), created, dispatched, sent, updated, turn,
+    deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, turn,
     setSendFails: (fails) => {
       sendFails = fails;
     },
@@ -186,7 +191,7 @@ test('tool list names match exactly', () => {
     'create_ticket', 'update_ticket', 'list_queue',
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
-    'service_status', 'ask_kevin', 'usage_status',
+    'service_status', 'ask_kevin', 'notify_kevin', 'usage_status',
   ]);
 });
 
@@ -591,4 +596,63 @@ test('the standing-rule notice collapses newlines and quotes and caps the text a
   const quoted = notice.slice(notice.indexOf('"') + 1, notice.lastIndexOf('"'));
   assert.equal(quoted.length, 300);
   assert.equal(quoted.includes('"'), false);
+});
+
+test('notify_kevin rejects category "success"', async () => {
+  const h = harness();
+  const refused = await call(h, 'notify_kevin', { category: 'success', ref: 'POUR-1', text: 'all good' });
+  assert.equal(refused.isError, true);
+  assert.deepEqual(h.notices, []);
+  for (const category of ['question', 'brief', 'conversation_reply', 'approval_request']) {
+    assert.equal((await call(h, 'notify_kevin', { category, ref: 'POUR-1', text: 'x' })).isError, true, category);
+  }
+  assert.deepEqual(h.notices, []);
+});
+
+test('notify_kevin sends an exception or rule_fired notice with its ref, within 1000 chars', async () => {
+  const h = harness();
+  const ok = await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-1', text: 'Deploy failed twice' });
+  assert.equal(ok.isError, false);
+  assert.equal(ok.text, 'sent');
+  assert.deepEqual(h.notices, [{ kind: 'exception', ref: 'POUR-1', text: 'Deploy failed twice' }]);
+  assert.equal((await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-1', text: 'y'.repeat(1001) })).isError, true);
+  assert.equal((await call(h, 'notify_kevin', { category: 'exception', ref: '', text: 'x' })).isError, true);
+  assert.equal(h.notices.length, 1);
+});
+
+test('ask_kevin and the standing-rule notice use the notifier with their own kinds', async () => {
+  const h = harness();
+  await call(h, 'ask_kevin', { question: 'Page load or price sync?' });
+  await call(h, 'create_directive', { kind: 'standing', text: 'Keep deps patched' });
+  assert.deepEqual(h.notices.map((n) => n.kind), ['question', 'approval_request']);
+});
+
+test('first dispatch under a standing directive sends a rule_fired notice; #0 and direct directives send none', async () => {
+  const h = harness();
+  const redactor = new Redactor();
+  const standing = createDirective(h.db, redactor, 'standing', 'Keep deps patched');
+  const direct = createDirective(h.db, redactor, 'direct', 'Fix the outage');
+  h.setGuard({ ok: true, directiveId: standing.id, runId: 'run-1' });
+  const dispatched = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: standing.id });
+  assert.equal(dispatched.isError, false, dispatched.text);
+  assert.deepEqual(h.notices, [{ kind: 'rule_fired', ref: `${standing.id}:T-1`, text: `Standing rule #${standing.id} started work: overpour T-1 "t"` }]);
+
+  h.setGuard({ ok: true, directiveId: 0, runId: 'run-2' });
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'T-2', directive_id: 0 });
+  h.setGuard({ ok: true, directiveId: direct.id, runId: 'run-3' });
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'T-3', directive_id: direct.id });
+  h.setGuard({ ok: false, reason: 'repo_busy' });
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'T-4', directive_id: standing.id });
+  assert.equal(h.notices.length, 1);
+});
+
+test('a failed rule_fired send is logged and does not undo the dispatch', async () => {
+  const h = harness();
+  const standing = createDirective(h.db, new Redactor(), 'standing', 'Keep deps patched');
+  h.setGuard({ ok: true, directiveId: standing.id, runId: 'run-1' });
+  h.setSendFails(true);
+  const result = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: standing.id });
+  assert.equal(result.isError, false);
+  assert.match(result.text, /^dispatched: run run-1/);
+  assert.equal(events(h.db).find((e) => e.kind === 'error')?.payload['stage'], 'rule_fired_notice');
 });

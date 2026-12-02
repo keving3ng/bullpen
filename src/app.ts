@@ -18,6 +18,9 @@ import { createLeon } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { TurnContext } from './leon/turn-context.js';
+import { createNotifier } from './messaging/notifier.js';
+import type { Notifier } from './messaging/notifier.js';
+import { overflowCapHandler } from './messaging/notice-text.js';
 import { createOwnerMessageRouter } from './owner-router.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createSecretReader } from './secrets.js';
@@ -94,6 +97,11 @@ async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promi
   }
 }
 
+interface LateBindings {
+  telegram: Telegram | undefined;
+  notifier: Notifier | undefined;
+}
+
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
@@ -122,6 +130,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
   const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });
+  // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
+  // so the supervisor's notices go through this late-bound notify.
+  const late: LateBindings = { telegram: undefined, notifier: undefined };
   const supervisor = new Supervisor({
     db,
     redactor,
@@ -133,6 +144,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     spawnClaude: spawnClaudeFromPath,
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,
+    onOverflowCap: overflowCapHandler(
+      async (notice) => {
+        if (late.notifier === undefined) throw new Error('notifier is not started');
+        return late.notifier.notify(notice);
+      },
+      (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'overflow_cap_notice', message } });
+      },
+    ),
   });
 
   const telegramToken = await getSecret('telegram-bot-token');
@@ -144,19 +165,26 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     prepareLeonEnv({ oauthToken: token, processEnv: deps.processEnv, dataDir: config.dataDir });
   const startupEnv = buildLeonEnv(oauthToken);
 
-  // Telegram and Leon reference each other (Leon's ask_kevin sends; Telegram's onMessage calls Leon).
-  const late: { telegram: Telegram | undefined } = { telegram: undefined };
-  const sendTelegram = async (text: string): Promise<void> => {
-    if (late.telegram === undefined) throw new Error('telegram is not started');
-    await late.telegram.send(text);
-  };
+  // Telegram and Leon reference each other (Leon's notices send; Telegram's onMessage calls Leon).
+  // The notifier is the only caller of Telegram's send.
+  const notifier = createNotifier({
+    db,
+    redactor,
+    tz: config.tz,
+    now: () => new Date(),
+    send: async (text, opts) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      await late.telegram.send(text, { silent: opts.silent });
+    },
+  });
+  late.notifier = notifier;
   const turn = new TurnContext();
   const leon = createLeon({
     query,
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram, turn, pacer }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
@@ -165,14 +193,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   // Kevin's /approve and /revoke are answered by Bullpen and never reach Leon; anything else is a Leon turn.
-  const replyTo = createOwnerMessageRouter({ db, redactor, leon });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
   const enqueueMessage = (message: OwnerMessage): void => {
     turns = turns.then(async () => {
       try {
-        await sendTelegram(await replyTo(message));
+        await routeMessage(message);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message: reason } });

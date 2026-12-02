@@ -17,9 +17,14 @@ export interface TelegramOptions {
   now?: () => number;
 }
 
+export interface TelegramSendOptions {
+  /** Deliver without a sound or vibration (Telegram `disable_notification`). */
+  silent?: boolean;
+}
+
 export interface Telegram {
   pollOnce(): Promise<void>;
-  send(text: string): Promise<void>;
+  send(text: string, opts?: TelegramSendOptions): Promise<void>;
   run(signal: AbortSignal): Promise<void>;
   lastPollOkAt(): number | undefined;
 }
@@ -184,12 +189,12 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return true;
   }
 
-  async function sendChunk(chunk: string): Promise<void> {
+  async function sendChunk(chunk: string, silent: boolean): Promise<void> {
     try {
       await callApi('sendMessage', '', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: opts.ownerId, text: chunk }),
+        body: JSON.stringify({ chat_id: opts.ownerId, text: chunk, disable_notification: silent }),
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
     } catch (cause) {
@@ -201,8 +206,9 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     async pollOnce() {
       await poll(undefined);
     },
-    async send(text) {
-      for (const chunk of splitMessage(text)) await sendChunk(chunk);
+    async send(text, sendOptions) {
+      const silent = sendOptions?.silent === true;
+      for (const chunk of splitMessage(text)) await sendChunk(chunk, silent);
     },
     async run(signal) {
       while (!signal.aborted) {

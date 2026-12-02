@@ -251,6 +251,39 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
   as it can read the OAuth token today. Exposure is capped by auto-reload being off on the
   Anthropic billing account: keep it off.
 
+## Messaging policy (notices)
+
+Every Telegram send goes through one `Notifier` (`src/messaging/notifier.ts`); `telegram.ts` is
+its only caller. A test scans `src/` and fails if any other file calls `telegram.send` or builds
+the Telegram client.
+
+| Kind | Sent by | Policy |
+|---|---|---|
+| `conversation_reply` | Bullpen, for Leon's reply to Kevin's own Telegram message | always sent |
+| `command_reply` | Bullpen, for `/approve`, `/revoke`, `/urgent` and other owner commands | always sent |
+| `question` | `ask_kevin`; Bullpen when the monthly overflow cap first refuses | always sent |
+| `approval_request` | Bullpen, for a proposed standing rule | always sent |
+| `brief`, `digest`, `job_report` | scheduled jobs | always sent |
+| `exception` | Leon's `notify_kevin` (category `exception`) | deduped and capped |
+| `rule_fired` | Bullpen, code only; also accepted from `notify_kevin` | deduped and capped |
+
+- **Replies of system turns are never sent.** Heartbeat, job and system turns have no voice: their
+  reply text is discarded. They reach Kevin only through `notify_kevin` or a code-sent notice.
+- **Dedupe:** an `exception` with the same `ref` is sent once per 24 h. A `rule_fired` notice is sent
+  once per `ref` forever. A notice without a `ref` is deduped on its text.
+- **Cap:** at most 6 `exception` plus `rule_fired` notices are sent per local day (`BULLPEN_TZ`).
+  Further ones are held (`notices.held = 1`) for the next brief, which collects them with `takeHeld()`.
+- **Silent overnight:** every send from 23:00 to 07:00 `BULLPEN_TZ` (the overnight band) sets Telegram
+  `disable_notification`. Nothing is held for being overnight.
+- **Standing-rule notice:** the first successful dispatch of a ticket under a standing directive other
+  than #0 sends `Standing rule #<id> started work: <project> <ticket> "<title>"` (title on one line,
+  capped), deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
+- **Overflow cap:** the first refusal by the monthly overflow cap in a local month (the `overflow_cap`
+  event) also sends one `question` notice to Kevin.
+- **Record:** the `notices` table (`id, ts, kind, ref, sent, held, text`) keeps every notice sent or
+  held, with the text redacted; every outcome (`sent`, `deduped`, `held`) also logs a `notice` event.
+  The table is created with `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start.
+
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).

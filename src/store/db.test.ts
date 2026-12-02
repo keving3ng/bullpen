@@ -127,6 +127,7 @@ test('openDatabase adds runs.usage_delta and the pacer tables to a Plan A db, ke
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r['name']));
     assert.ok(tables.includes('usage_windows'));
     assert.ok(tables.includes('pacer_state'));
+    assert.ok(tables.includes('notices'));
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

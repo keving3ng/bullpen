@@ -67,6 +67,16 @@ CREATE TABLE IF NOT EXISTS pacer_state (
   paused_until INTEGER,
   reason TEXT
 );
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY,
+  ts TEXT,
+  kind TEXT,
+  ref TEXT,
+  sent INTEGER,
+  held INTEGER,
+  text TEXT
+);
+CREATE INDEX IF NOT EXISTS notices_kind_ref ON notices (kind, ref);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

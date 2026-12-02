@@ -1,7 +1,8 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { getTicketDirective } from '../directives.js';
+import { getDirective, getTicketDirective } from '../directives.js';
+import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -60,6 +61,23 @@ function refuseDirectiveZero(deps: LeonToolDeps, ticket: WorkbenchTicket, explic
   return undefined;
 }
 
+/**
+ * Sent by code, not Leon: the first dispatch of a ticket under a standing directive other than #0
+ * tells Kevin the rule acted. The notifier dedupes on `<directive>:<ticket>` forever. A failed send is
+ * logged and never undoes the dispatch.
+ */
+async function announceRuleFired(deps: LeonToolDeps, project: string, ticket: WorkbenchTicket, directiveId: number): Promise<void> {
+  if (directiveId === READY_QUEUE_DIRECTIVE_ID) return;
+  if (getDirective(deps.db, directiveId)?.kind !== 'standing') return;
+  const text = ruleFiredNotice(directiveId, project, ticket.id, ticket.title);
+  try {
+    await deps.notify({ kind: 'rule_fired', ref: `${directiveId}:${ticket.id}`, text });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', project, ticket: ticket.id, directive: directiveId, payload: { stage: 'rule_fired_notice', message } });
+  }
+}
+
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
@@ -79,6 +97,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const autonomous = deps.turn.current().kind !== 'kevin_telegram';
       const result = await deps.supervisor.dispatch({ project: project.name, ticket: input.ticket, directiveId, priority: ticket.priority, autonomous });
       if (!result.ok) return `refused: ${result.reason}`;
+      await announceRuleFired(deps, project.name, ticket, result.directiveId);
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${input.ticket} under directive ${result.directiveId}`;
     },
   );

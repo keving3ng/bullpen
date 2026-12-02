@@ -1,0 +1,158 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY } from './notifier.js';
+import type { Notice } from './notifier.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+
+const TZ = 'America/Toronto';
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+/** 10:00 on 2026-12-02 in Toronto (UTC-5). */
+const DAYTIME = new Date('2026-12-02T15:00:00Z');
+/** 23:30 on 2026-12-02 in Toronto. */
+const LATE_EVENING = new Date('2026-12-03T04:30:00Z');
+
+interface Sent {
+  text: string;
+  silent: boolean;
+}
+
+function setup(start: Date = DAYTIME) {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const sent: Sent[] = [];
+  let now = start;
+  let sendFails = false;
+  const notifier = createNotifier({
+    db,
+    redactor,
+    tz: TZ,
+    now: () => now,
+    send: async (text, opts) => {
+      if (sendFails) throw new Error('sendMessage failed: HTTP 502');
+      sent.push({ text, silent: opts.silent });
+    },
+  });
+  return {
+    db, redactor, sent, notifier,
+    setNow: (at: Date) => {
+      now = at;
+    },
+    setSendFails: (fails: boolean) => {
+      sendFails = fails;
+    },
+  };
+}
+
+const exception = (ref: string): Notice => ({ kind: 'exception', ref, text: `run for ${ref} failed` });
+
+test('system reply never reaches telegram', async () => {
+  const t = setup();
+  const origins: TurnOrigin[] = [
+    { kind: 'heartbeat' },
+    { kind: 'system' },
+    { kind: 'job', jobId: 1, directiveId: 4 },
+  ];
+  for (const origin of origins) await deliverTurnReply(t.notifier, origin, 'Everything is quiet.');
+  assert.deepEqual(t.sent, []);
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM notices').get()?.['n'], 0);
+
+  await deliverTurnReply(t.notifier, { kind: 'kevin_telegram', messageId: 9, text: 'hi' }, 'Hello Kevin');
+  assert.deepEqual(t.sent, [{ text: 'Hello Kevin', silent: false }]);
+  assert.equal(t.db.prepare('SELECT kind FROM notices').get()?.['kind'], 'conversation_reply');
+});
+
+test('exception deduped within 24h', async () => {
+  const t = setup();
+  assert.equal(await t.notifier.notify(exception('POUR-1')), 'sent');
+  t.setNow(new Date(DAYTIME.getTime() + 23 * HOUR_MS));
+  assert.equal(await t.notifier.notify(exception('POUR-1')), 'deduped');
+  assert.equal(await t.notifier.notify(exception('POUR-2')), 'sent');
+  assert.equal(t.sent.length, 2);
+  t.setNow(new Date(DAYTIME.getTime() + 25 * HOUR_MS));
+  assert.equal(await t.notifier.notify(exception('POUR-1')), 'sent');
+  assert.equal(t.sent.length, 3);
+});
+
+test('7th exception of the day held, returned by takeHeld', async () => {
+  const t = setup();
+  for (let i = 1; i <= MAX_ALERTS_PER_LOCAL_DAY; i += 1) assert.equal(await t.notifier.notify(exception(`T-${i}`)), 'sent');
+  assert.equal(await t.notifier.notify(exception('T-7')), 'held');
+  assert.equal(t.sent.length, 6);
+  assert.deepEqual(t.notifier.takeHeld(), [{ kind: 'exception', ref: 'T-7', text: 'run for T-7 failed' }]);
+  assert.deepEqual(t.notifier.takeHeld(), []);
+  // A held notice is not sent again by a repeat within 24 h.
+  assert.equal(await t.notifier.notify(exception('T-7')), 'deduped');
+  // rule_fired shares the cap.
+  assert.equal(await t.notifier.notify({ kind: 'rule_fired', ref: '3:T-8', text: 'rule' }), 'held');
+  // The next local day starts a new count.
+  t.setNow(new Date(DAYTIME.getTime() + DAY_MS));
+  assert.equal(await t.notifier.notify(exception('T-9')), 'sent');
+});
+
+test('the daily cap counts the local day, not the UTC day', async () => {
+  // 21:00 Toronto on Dec 2 is Dec 3 02:00Z: same local day as 10:00 Dec 2.
+  const t = setup(new Date('2026-12-02T15:00:00Z'));
+  for (let i = 1; i <= MAX_ALERTS_PER_LOCAL_DAY; i += 1) await t.notifier.notify(exception(`T-${i}`));
+  t.setNow(new Date('2026-12-03T02:00:00Z'));
+  assert.equal(await t.notifier.notify(exception('T-7')), 'held');
+});
+
+test('23:30 send is silent', async () => {
+  const t = setup(LATE_EVENING);
+  await t.notifier.notify({ kind: 'conversation_reply', text: 'late reply' });
+  await t.notifier.notify({ kind: 'question', text: 'late question' });
+  t.setNow(DAYTIME);
+  await t.notifier.notify({ kind: 'question', text: 'day question' });
+  assert.deepEqual(t.sent.map((s) => s.silent), [true, true, false]);
+  t.setNow(new Date('2026-12-03T12:00:00Z'));
+  await t.notifier.notify({ kind: 'brief', text: '07:00 brief' });
+  assert.equal(t.sent[3]?.silent, false);
+});
+
+test('rule_fired sent once per ticket, never for #0', async () => {
+  const t = setup();
+  const fired = (ref: string): Notice => ({ kind: 'rule_fired', ref, text: `Standing rule started ${ref}` });
+  assert.equal(await t.notifier.notify(fired('3:POUR-1')), 'sent');
+  t.setNow(new Date(DAYTIME.getTime() + 90 * DAY_MS));
+  assert.equal(await t.notifier.notify(fired('3:POUR-1')), 'deduped');
+  assert.equal(await t.notifier.notify(fired('3:POUR-2')), 'sent');
+  assert.equal(await t.notifier.notify(fired('4:POUR-1')), 'sent');
+  assert.equal(t.sent.length, 3);
+});
+
+test('other kinds are never deduped or capped', async () => {
+  const t = setup();
+  for (let i = 0; i < 8; i += 1) assert.equal(await t.notifier.notify({ kind: 'question', ref: 'same', text: 'q' }), 'sent');
+  assert.equal(t.sent.length, 8);
+});
+
+test('text is redacted before it is sent or stored, and a failed send can be retried', async () => {
+  const t = setup();
+  t.redactor.register('super-secret-value');
+  t.setSendFails(true);
+  await assert.rejects(t.notifier.notify(exception('POUR-1')), /HTTP 502/);
+  t.setSendFails(false);
+  assert.equal(await t.notifier.notify({ kind: 'exception', ref: 'POUR-1', text: 'token super-secret-value leaked' }), 'sent');
+  assert.equal(t.sent[0]?.text, 'token [redacted] leaked');
+  assert.equal(t.db.prepare('SELECT text FROM notices').get()?.['text'], 'token [redacted] leaked');
+});
+
+test('every outcome logs a notice event', async () => {
+  const t = setup();
+  await t.notifier.notify(exception('POUR-1'));
+  await t.notifier.notify(exception('POUR-1'));
+  const notices = listEvents(t.db, 0, 50).filter((e) => e.kind === 'notice').map((e) => e.payload);
+  assert.deepEqual(notices.map((p) => p['result']), ['sent', 'deduped']);
+  assert.equal(notices[0]?.['kind'], 'exception');
+  assert.equal(notices[0]?.['ref'], 'POUR-1');
+});
+
+test('a ref-less exception dedupes on its text', async () => {
+  const t = setup();
+  assert.equal(await t.notifier.notify({ kind: 'exception', text: 'disk full' }), 'sent');
+  assert.equal(await t.notifier.notify({ kind: 'exception', text: 'disk full' }), 'deduped');
+});

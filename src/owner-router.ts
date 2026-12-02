@@ -1,5 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from './leon/agent.js';
+import type { TurnOrigin } from './leon/turn-context.js';
+import { deliverTurnReply } from './messaging/notifier.js';
+import type { Notifier } from './messaging/notifier.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
@@ -8,17 +11,22 @@ export interface OwnerMessageRouterDeps {
   db: DatabaseSync;
   redactor: Redactor;
   leon: Pick<Leon, 'handle'>;
+  notifier: Pick<Notifier, 'notify'>;
 }
 
 /**
- * Routes one of Kevin's Telegram messages (already past the owner gate) and returns the reply.
- * `/approve <id>` and `/revoke <id>` are answered by Bullpen and never reach Leon; anything else is a
- * Leon turn whose origin is this message.
+ * Routes one of Kevin's Telegram messages (already past the owner gate) and sends the reply through
+ * the notifier. Owner commands are answered by Bullpen and never reach Leon (a `command_reply`);
+ * anything else is a Leon turn whose origin is this message (a `conversation_reply`).
  */
-export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<string> {
+export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<void> {
   return async (message) => {
     const commandReply = handleOwnerCommand(deps.db, deps.redactor, message.text);
-    if (commandReply !== undefined) return commandReply;
-    return deps.leon.handle(message.text, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
+    if (commandReply !== undefined) {
+      await deps.notifier.notify({ kind: 'command_reply', text: commandReply });
+      return;
+    }
+    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text };
+    await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(message.text, origin));
   };
 }
