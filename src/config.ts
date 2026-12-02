@@ -1,0 +1,128 @@
+import { z } from 'zod';
+
+const DEFAULT_DATA_DIR = '/data';
+
+export interface ProjectConfig {
+  name: string;
+  workbenchProject: string;
+  repo: string;
+  kegService: string;
+  testCommand: string[];
+  deployCommand: string[];
+  healthUrl: string;
+}
+
+export interface AppConfig {
+  dataDir: string;
+  workbenchUrl: string;
+  kegUrl: string;
+  kegConnectIp: string | undefined;
+  baoAddr: string;
+  baoRoleId: string;
+  baoSecretIdFile: string;
+  telegramOwnerId: number;
+  projects: ProjectConfig[];
+}
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+const requiredString = z.string().min(1);
+
+const envSchema = z.object({
+  BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
+  WORKBENCH_URL: requiredString,
+  KEG_URL: requiredString,
+  KEG_CONNECT_IP: requiredString.optional(),
+  BAO_ADDR: requiredString,
+  BAO_ROLE_ID: requiredString,
+  BAO_SECRET_ID_FILE: requiredString,
+  TELEGRAM_OWNER_ID: z.string().regex(/^\d+$/, 'must be a numeric Telegram user id'),
+});
+
+const commandSchema = z.array(requiredString).min(1);
+
+const projectSchema = z.object({
+  name: requiredString,
+  workbench_project: requiredString,
+  repo: requiredString,
+  keg_service: requiredString,
+  test_command: commandSchema,
+  deploy_command: commandSchema,
+  health_url: requiredString,
+});
+
+const projectsSchema = z.array(projectSchema).min(1);
+
+function formatIssues(prefix: string, error: z.ZodError): string[] {
+  return error.issues.map((issue) => {
+    const path = issue.path.length > 0 ? issue.path.join('.') : '(root)';
+    return `${prefix}${path}: ${issue.message}`;
+  });
+}
+
+function findDuplicateNames(names: string[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  return [...duplicates];
+}
+
+function parseProjectsJson(projectsJson: string, problems: string[]): ProjectConfig[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(projectsJson);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    problems.push(`projects.json: invalid JSON (${reason})`);
+    return [];
+  }
+  const parsed = projectsSchema.safeParse(raw);
+  if (!parsed.success) {
+    problems.push(...formatIssues('projects.json ', parsed.error));
+    return [];
+  }
+  const duplicates = findDuplicateNames(parsed.data.map((project) => project.name));
+  if (duplicates.length > 0) {
+    problems.push(`projects.json: duplicate project names: ${duplicates.join(', ')}`);
+  }
+  return parsed.data.map((project) => ({
+    name: project.name,
+    workbenchProject: project.workbench_project,
+    repo: project.repo,
+    kegService: project.keg_service,
+    testCommand: project.test_command,
+    deployCommand: project.deploy_command,
+    healthUrl: project.health_url,
+  }));
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
+  const problems: string[] = [];
+  const envResult = envSchema.safeParse(env);
+  if (!envResult.success) problems.push(...formatIssues('', envResult.error));
+  const projects = parseProjectsJson(projectsJson, problems);
+
+  if (!envResult.success || problems.length > 0) {
+    throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
+  }
+  const values = envResult.data;
+  return {
+    dataDir: values.BULLPEN_DATA_DIR,
+    workbenchUrl: values.WORKBENCH_URL,
+    kegUrl: values.KEG_URL,
+    kegConnectIp: values.KEG_CONNECT_IP,
+    baoAddr: values.BAO_ADDR,
+    baoRoleId: values.BAO_ROLE_ID,
+    baoSecretIdFile: values.BAO_SECRET_ID_FILE,
+    telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),
+    projects,
+  };
+}
