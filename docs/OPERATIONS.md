@@ -11,6 +11,8 @@
 | `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
 | `BAO_SECRET_ID_FILE` | yes | Path of the mounted AppRole secret-id file |
 | `TELEGRAM_OWNER_ID` | yes | Kevin's numeric Telegram user id; all other senders are dropped |
+| `BULLPEN_GIT_NAME` | yes | Name coordinator commits are authored and committed under (commits are made on Kevin's behalf) |
+| `BULLPEN_GIT_EMAIL` | yes | Email coordinator commits are authored and committed under |
 | `BULLPEN_DATA_DIR` | no | Data directory, default `/data` |
 | `PORT` | no | Health server port, default `8410` |
 
@@ -25,7 +27,12 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `claude-oauth-token`
 - `github-token`
 - `keg-token-overpour`
-- `keg-token-vivisualizer`
+
+## Managed projects
+
+`config/projects.json` lists the projects coordinators work on. Day one: `overpour` only.
+`vivisualizer` is left out until Keg owns its deploy (its `homelab:deploy` still uses
+docker-over-ssh); re-adding it also needs a `keg-token-vivisualizer` secret.
 
 ## Data layout (`/data`, persistent volume, uid/gid 1000)
 
@@ -48,4 +55,7 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - Everything: send SIGTERM to the container (or SIGINT). Bullpen stops Telegram polling,
   stops each active coordinator with reason `shutdown`, closes the server and DB, exits 0.
   Run rows stay `running` so the next start reconciles them (claims released, runs marked interrupted).
-- One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool).
+- One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
+  process group gets SIGTERM, then SIGKILL after 10 s; the ticket moves to backlog (or is
+  released if that fails).
+- Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
