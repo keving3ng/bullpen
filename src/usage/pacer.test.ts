@@ -181,18 +181,16 @@ test('p0 bypasses reserve not pause', () => {
     }),
   ];
   assert.deepEqual(decide(input(DAYTIME, { readings: full, activeRuns: 1, priority: 0 })), { allow: true, band: 'daytime' });
-  // Stale usage is part of the reserve logic, so P0 passes it too.
-  assert.equal(
-    decide(
-      input(DAYTIME, {
-        readings: [],
-        activeRuns: 1,
-        recentPause: true,
-        priority: 0,
-      }),
-    ).allow,
-    true,
-  );
+  // The stale-usage rule is not on P0's bypass list.
+  const stale = [reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))];
+  assert.deepEqual(decide(input(DAYTIME, { readings: stale, activeRuns: 1, priority: 0 })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'stale_usage',
+    retryAt: undefined,
+  });
+  assert.equal(decide(input(DAYTIME, { readings: [], recentPause: true, priority: 0 })).allow, false);
+  assert.equal(decide(input(DAYTIME, { readings: stale, priority: 0 })).allow, true);
   const pausedUntil = nowSeconds(DAYTIME) + HOUR_S;
   assert.deepEqual(decide(input(DAYTIME, { pausedUntil, priority: 0 })), {
     allow: false,

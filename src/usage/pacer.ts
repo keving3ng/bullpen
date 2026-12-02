@@ -53,7 +53,7 @@ const WEEKLY_HARD_CEILING = 0.95;
 const WEEKLY_WINDOWS: UsageWindow[] = ['seven_day', 'seven_day_opus'];
 /** Daytime and morning: one coordinator in total for P1–P3 work (overnight is one per repo, enforced by the dispatch guard). */
 const DAYTIME_MAX_ACTIVE_RUNS = 1;
-/** Workbench P0 skips ceilings, warnings, staleness and concurrency, but never a pause. */
+/** Workbench P0 skips ceilings, warnings and concurrency, but never a pause or the stale-usage rule. */
 const P0_PRIORITY = 0;
 /** A rejected window pauses until its reset plus this margin. */
 const PAUSE_MARGIN_S = 120;
@@ -131,7 +131,7 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
 }
 
 /**
- * Pure dispatch verdict. Order: pause (every priority) → P0 allowed → stale usage → concurrency →
+ * Pure dispatch verdict. Order: pause and stale usage (every priority) → P0 allowed → concurrency →
  * allowed_warning → weekly ceilings → five-hour ceiling (reported as `daytime_reserve` in every band).
  */
 export function decide(input: PacerInput): PacerDecision {
@@ -139,10 +139,11 @@ export function decide(input: PacerInput): PacerDecision {
   const readings = input.readings.map((reading) => effectiveReading(reading, input.now));
   const paused = pauseDecision(input, band, readings);
   if (paused !== undefined) return paused;
-  if (input.priority === P0_PRIORITY) return { allow: true, band };
   const fiveHour = readings.find((reading) => reading.window === 'five_hour');
+  const stale = staleDecision(input, band, fiveHour);
+  if (stale !== undefined) return stale;
+  if (input.priority === P0_PRIORITY) return { allow: true, band };
   const refusal =
-    staleDecision(input, band, fiveHour) ??
     concurrencyDecision(input, band) ??
     warningDecision(band, readings) ??
     weeklyDecision(band, readings) ??

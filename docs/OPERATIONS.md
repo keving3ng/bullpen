@@ -189,8 +189,8 @@ otherwise the reason is `daytime_reserve`.
   was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. The
   active probe (Task B4a) is not wired yet, so the pacer is passive. It learns usage only from
   coordinator and Leon `rate_limit_event`s.
-- **Priority:** Workbench P0 tickets skip the ceilings, warnings, stale rule and concurrency
-  limit. They never pass a pause. P1–P3 obey every limit whoever asked, Kevin included. A
+- **Priority:** Workbench P0 tickets skip the ceilings, warnings and concurrency limit. They
+  never pass a pause or the stale-usage rule. P1–P3 obey every limit whoever asked, Kevin included. A
   ticket with no valid priority counts as P2. Whether Kevin or a system turn started the
   dispatch is logged (`dispatch` event `payload.auto`) but never changes the verdict.
 
