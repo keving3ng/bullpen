@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-4"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796183400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.875,"resetsAt":1796183400,"status":"allowed"}}}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796201400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.125,"resetsAt":1796201400,"status":"allowed"}}}}
+{"type":"result","subtype":"success","is_error":false,"result":"All done.","session_id":"sess-fixture-4"}

@@ -13,6 +13,8 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
+import type { Pacer } from '../usage/pacer.js';
+import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
@@ -43,6 +45,16 @@ export interface RunSummary {
   startedAt: string;
 }
 
+/** One dispatch request. `autonomous` (not started by Kevin) is for logging and the B7 cap only, never the pacer. */
+export interface DispatchRequest {
+  project: string;
+  ticket: string;
+  directiveId: number | undefined;
+  /** Workbench priority 0–3 of the ticket. */
+  priority: number;
+  autonomous: boolean;
+}
+
 export interface SupervisorDeps {
   db: DatabaseSync;
   redactor: Redactor;
@@ -64,6 +76,10 @@ export interface SupervisorDeps {
   fsOps?: FsOps;
   /** Runs commands as coord (kill-all, recursive removal); default createCoordExec(config.coordUser). */
   coordExec?: CoordExec;
+  /** Usage pacer: admits each dispatch and is fed every coordinator usage reading. None: no usage gating. */
+  pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
+  /** Called once a run has ended (not on shutdown), after it left the active set. */
+  onRunEnd?: (run: RunSummary) => void;
 }
 
 /** Who a cleanup step belongs to, for its error events. */
@@ -119,6 +135,14 @@ interface ActiveRun {
   leaseLost: boolean;
   messages: string[];
   finished: Promise<void>;
+  /** First and latest five-hour utilization the coordinator reported; their difference is the run's usage_delta. */
+  firstFiveHour: number | undefined;
+  lastFiveHour: number | undefined;
+}
+
+interface RunRequest {
+  priority: number;
+  autonomous: boolean;
 }
 
 interface RunningRow {
@@ -158,6 +182,8 @@ export class Supervisor {
   private readonly finalizeBackoffMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
+  /** Dispatches run one at a time, so a pacer verdict (taken across an await) still holds when the run starts. */
+  private dispatching: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
@@ -169,16 +195,32 @@ export class Supervisor {
   }
 
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
-  async dispatch(input: { project: string; ticket: string; directiveId: number | undefined }): Promise<GuardResult & { runId?: string }> {
+  async dispatch(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     if (!TICKET_ID_PATTERN.test(input.ticket)) throw new Error(`invalid ticket id: ${input.ticket}`);
+    const result = this.dispatching.then(() => this.dispatchNow(input));
+    this.dispatching = result.catch(() => undefined);
+    return result;
+  }
+
+  /** Pacer first (it may await a probe), then the guard and the run start with no await between them. */
+  private async dispatchNow(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
+    const request = { priority: input.priority, auto: input.autonomous };
+    if (this.deps.pacer !== undefined) {
+      const decision = await this.deps.pacer.admit({ priority: input.priority, activeRuns: this.active.size });
+      if (!decision.allow) {
+        const payload = { reason: decision.reason, band: decision.band, retryAt: decision.retryAt ?? null, ...request };
+        this.event('refused', { project: input.project, ticket: input.ticket, payload });
+        return { ok: false, reason: decision.reason };
+      }
+    }
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects });
     if (!guard.ok) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason } });
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
       return guard;
     }
     // R9: no await between checkDispatch and the runs INSERT in startRun.
-    const run = this.startRun(this.projectNamed(input.project), input.ticket, this.directiveFor(guard.directiveId));
+    const run = this.startRun(this.projectNamed(input.project), input.ticket, this.directiveFor(guard.directiveId), input);
     return { ...guard, runId: run.runId };
   }
 
@@ -225,7 +267,7 @@ export class Supervisor {
 
   // ---- lifecycle -------------------------------------------------------------------------------
 
-  private startRun(project: ProjectConfig, ticketId: string, directive: Directive): ActiveRun {
+  private startRun(project: ProjectConfig, ticketId: string, directive: Directive, request: RunRequest): ActiveRun {
     const runId = this.nextRunId();
     const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId);
     const startedAt = this.deps.now().toISOString();
@@ -251,9 +293,12 @@ export class Supervisor {
       leaseLost: false,
       messages: [],
       finished: Promise.resolve(),
+      firstFiveHour: undefined,
+      lastFiveHour: undefined,
     };
     this.active.set(runId, run);
-    this.runEvent(run, 'dispatch', { runId });
+    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap).
+    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous });
     this.runEvent(run, 'run_start', { runId });
     run.finished = this.execute(run);
     return run;
@@ -271,6 +316,22 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
       this.active.delete(run.runId);
+      this.notifyRunEnd(run);
+    }
+  }
+
+  /** Skipped for a shutdown (the row stays 'running' for reconcileOnStartup). A throwing callback is logged. */
+  private notifyRunEnd(run: ActiveRun): void {
+    const onRunEnd = this.deps.onRunEnd;
+    if (onRunEnd === undefined) return;
+    const row = this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(run.runId);
+    const status = row === undefined ? undefined : String(row['status']);
+    if (status === undefined || status === 'running') return;
+    const summary = { runId: run.runId, project: run.project.name, ticket: run.ticketId, directiveId: run.directive.id, status, startedAt: run.startedAt };
+    try {
+      onRunEnd(summary);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `onRunEnd failed: ${errorMessage(error)}` });
     }
   }
 
@@ -332,7 +393,10 @@ export class Supervisor {
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return run.termination;
-      if (outcome.kind === 'limit_hit') return { kind: 'limit_hit', resetsAt: outcome.resetsAt };
+      if (outcome.kind === 'limit_hit') {
+        this.deps.pacer?.onLimitHit(outcome.resetsAt);
+        return { kind: 'limit_hit', resetsAt: outcome.resetsAt };
+      }
       if (outcome.kind === 'ok') return decisionFromResult(readResult(run.paths.resultFile));
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
@@ -433,6 +497,7 @@ export class Supervisor {
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
     for (const event of [...parsed.events, ...inferred]) {
+      if (event.kind === 'usage') this.observeUsage(run, event.payload);
       this.event(event.kind, {
         actor: run.agent,
         project: run.project.name,
@@ -441,6 +506,17 @@ export class Supervisor {
         payload: event.payload,
       });
     }
+  }
+
+  /** Feeds a coordinator usage event to the pacer and tracks the run's five-hour readings for usage_delta. */
+  private observeUsage(run: ActiveRun, payload: Record<string, unknown>): void {
+    const readings = readingsFromRateLimitInfo(payload, 'coordinator', this.deps.now().toISOString());
+    const fiveHour = readings.find((reading) => reading.window === 'five_hour');
+    if (fiveHour !== undefined) {
+      run.firstFiveHour ??= fiveHour.utilization;
+      run.lastFiveHour = fiveHour.utilization;
+    }
+    this.deps.pacer?.observe(readings);
   }
 
   /** Starts one heartbeat unless one is already in flight; the promise is kept so finalize can await it. */
@@ -530,7 +606,15 @@ export class Supervisor {
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.worktreeDir, run.runId);
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
+    this.recordUsageDelta(run);
     this.endRow(run.runId, status, outcome);
+  }
+
+  /** Last minus first five-hour reading; NULL with no readings or a negative delta (the window reset mid-run). */
+  private recordUsageDelta(run: ActiveRun): void {
+    if (run.firstFiveHour === undefined || run.lastFiveHour === undefined) return;
+    const delta = run.lastFiveHour - run.firstFiveHour;
+    this.deps.db.prepare('UPDATE runs SET usage_delta = ? WHERE id = ?').run(delta < 0 ? null : delta, run.runId);
   }
 
   private async reconcileRow(row: RunningRow): Promise<void> {

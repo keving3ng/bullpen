@@ -1,0 +1,361 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+import { decide, Pacer, predictedRunCost } from './pacer.js';
+import type { PacerInput } from './pacer.js';
+import { nowSeconds } from './readings.js';
+import type { UsageWindow, WindowReading } from './readings.js';
+
+const TZ = 'America/Toronto';
+/** Toronto in December is UTC-5. */
+const DAYTIME = new Date('2026-12-01T17:00:00Z');
+const MORNING = new Date('2026-12-01T13:00:00Z');
+const OVERNIGHT = new Date('2026-12-02T05:00:00Z');
+const HOUR_S = 3600;
+const MINUTE_MS = 60_000;
+
+function reading(window: UsageWindow, utilization: number, at: Date, extra: Partial<WindowReading> = {}): WindowReading {
+  return {
+    window,
+    utilization,
+    resetsAt: undefined,
+    status: 'allowed',
+    observedAt: at.toISOString(),
+    source: 'coordinator',
+    ...extra,
+  };
+}
+
+function input(now: Date, overrides: Partial<PacerInput> = {}): PacerInput {
+  return {
+    now,
+    tz: TZ,
+    readings: [reading('five_hour', 0.1, now)],
+    pausedUntil: undefined,
+    predictedCost: 0.1,
+    activeRuns: 0,
+    priority: 2,
+    recentPause: false,
+    ...overrides,
+  };
+}
+
+function pacerAt(db: DatabaseSync, now: Date): Pacer {
+  return new Pacer({
+    db,
+    redactor: new Redactor(),
+    tz: TZ,
+    now: () => now,
+    probe: undefined,
+  });
+}
+
+test('daytime ceiling', () => {
+  const readings = [reading('five_hour', 0.45, DAYTIME)];
+  assert.deepEqual(decide(input(DAYTIME, { readings })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'daytime_reserve',
+    retryAt: undefined,
+  });
+  assert.deepEqual(decide(input(OVERNIGHT, { readings: [reading('five_hour', 0.45, OVERNIGHT)] })), { allow: true, band: 'overnight' });
+  // Exactly at the ceiling is allowed (utilization + cost ≤ ceiling).
+  assert.equal(
+    decide(
+      input(DAYTIME, {
+        readings: [reading('five_hour', 0.375, DAYTIME)],
+        predictedCost: 0.125,
+      }),
+    ).allow,
+    true,
+  );
+  // Morning ceiling is 0.70.
+  assert.equal(decide(input(MORNING, { readings: [reading('five_hour', 0.625, MORNING)] })).allow, false);
+  assert.equal(decide(input(MORNING, { readings: [reading('five_hour', 0.5, MORNING)] })).allow, true);
+});
+
+test('allowed_warning blocks until its resetsAt', () => {
+  const resetsAt = nowSeconds(OVERNIGHT) + HOUR_S;
+  const readings = [
+    reading('five_hour', 0.1, OVERNIGHT),
+    reading('seven_day', 0.5, OVERNIGHT, {
+      status: 'allowed_warning',
+      resetsAt,
+    }),
+  ];
+  assert.deepEqual(decide(input(OVERNIGHT, { readings })), {
+    allow: false,
+    band: 'overnight',
+    reason: 'usage_warning',
+    retryAt: resetsAt,
+  });
+  const after = new Date((resetsAt + 1) * 1000);
+  assert.deepEqual(
+    decide(
+      input(after, {
+        readings: [reading('five_hour', 0.1, after), readings[1] as WindowReading],
+      }),
+    ),
+    { allow: true, band: 'overnight' },
+  );
+});
+
+test('seven_day_opus 0.96 blocks overnight', () => {
+  const resetsAt = nowSeconds(OVERNIGHT) + 2 * HOUR_S;
+  const readings = [reading('five_hour', 0.1, OVERNIGHT), reading('seven_day_opus', 0.96, OVERNIGHT, { resetsAt })];
+  assert.deepEqual(decide(input(OVERNIGHT, { readings })), {
+    allow: false,
+    band: 'overnight',
+    reason: 'weekly_reserve',
+    retryAt: resetsAt,
+  });
+  // 0.85 blocks morning and daytime but not overnight; seven_day_sonnet never blocks.
+  const high = [reading('five_hour', 0.1, OVERNIGHT), reading('seven_day', 0.85, OVERNIGHT)];
+  assert.equal(decide(input(OVERNIGHT, { readings: high })).allow, true);
+  assert.equal(
+    decide(
+      input(DAYTIME, {
+        readings: [reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.85, DAYTIME)],
+      }),
+    ).allow,
+    false,
+  );
+  assert.equal(
+    decide(
+      input(DAYTIME, {
+        readings: [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)],
+      }),
+    ).allow,
+    true,
+  );
+});
+
+test('stale readings: daytime with active run → stale_usage', () => {
+  const stale = [reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))];
+  assert.deepEqual(decide(input(DAYTIME, { readings: stale, activeRuns: 1 })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'stale_usage',
+    retryAt: undefined,
+  });
+  assert.equal(decide(input(DAYTIME, { readings: stale, recentPause: true })).allow, false);
+  assert.equal(decide(input(DAYTIME, { readings: stale })).allow, true);
+  assert.equal(decide(input(DAYTIME, { readings: [] })).allow, true);
+  assert.equal(decide(input(DAYTIME, { readings: [], recentPause: true })).allow, false);
+  const overnightStale = [reading('five_hour', 0.1, new Date(OVERNIGHT.getTime() - HOUR_S * 1000))];
+  assert.equal(
+    decide(
+      input(OVERNIGHT, {
+        readings: overnightStale,
+        activeRuns: 1,
+        recentPause: true,
+      }),
+    ).allow,
+    true,
+  );
+});
+
+test('concurrency: one coordinator in daytime and morning, none enforced overnight', () => {
+  assert.deepEqual(decide(input(DAYTIME, { activeRuns: 1 })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'concurrency',
+    retryAt: undefined,
+  });
+  assert.equal(decide(input(MORNING, { activeRuns: 1 })).allow, false);
+  assert.equal(decide(input(OVERNIGHT, { activeRuns: 3 })).allow, true);
+});
+
+test('p0 bypasses reserve not pause', () => {
+  const full = [
+    reading('five_hour', 0.85, DAYTIME),
+    reading('seven_day', 0.97, DAYTIME, {
+      status: 'allowed_warning',
+      resetsAt: nowSeconds(DAYTIME) + HOUR_S,
+    }),
+  ];
+  assert.deepEqual(decide(input(DAYTIME, { readings: full, activeRuns: 1, priority: 0 })), { allow: true, band: 'daytime' });
+  // Stale usage is part of the reserve logic, so P0 passes it too.
+  assert.equal(
+    decide(
+      input(DAYTIME, {
+        readings: [],
+        activeRuns: 1,
+        recentPause: true,
+        priority: 0,
+      }),
+    ).allow,
+    true,
+  );
+  const pausedUntil = nowSeconds(DAYTIME) + HOUR_S;
+  assert.deepEqual(decide(input(DAYTIME, { pausedUntil, priority: 0 })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'usage_paused',
+    retryAt: pausedUntil,
+  });
+  const rejectedAt = nowSeconds(DAYTIME) + 600;
+  const rejected = [
+    reading('five_hour', 1, DAYTIME, {
+      status: 'rejected',
+      resetsAt: rejectedAt,
+    }),
+  ];
+  assert.deepEqual(decide(input(DAYTIME, { readings: rejected, priority: 0 })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'usage_paused',
+    retryAt: rejectedAt + 120,
+  });
+});
+
+test('pause persists across reopen', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-pacer-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const resetsAt = nowSeconds(OVERNIGHT) + 600;
+    const first = openDatabase(path);
+    pacerAt(first, OVERNIGHT).observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt })]);
+    first.close();
+
+    const db = openDatabase(path);
+    const paused = { allow: false, band: 'overnight', reason: 'usage_paused', retryAt: resetsAt + 120 };
+    const during = new Date(OVERNIGHT.getTime() + MINUTE_MS);
+    assert.deepEqual(await pacerAt(db, during).admit({ priority: 2, activeRuns: 0 }), paused);
+    assert.deepEqual(await pacerAt(db, during).admit({ priority: 0, activeRuns: 0 }), paused);
+    // After resetsAt the window itself reads as reset, but the stored pause runs to resetsAt + 120 s.
+    assert.deepEqual(await pacerAt(db, new Date((resetsAt + 119) * 1000)).admit({ priority: 2, activeRuns: 0 }), paused);
+    assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 0);
+
+    const after = new Date((resetsAt + 121) * 1000);
+    assert.deepEqual(await pacerAt(db, after).admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'overnight' });
+    assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
+    assert.equal(db.prepare('SELECT paused_until FROM pacer_state WHERE id = 1').get()?.['paused_until'] ?? null, null);
+    await pacerAt(db, after).admit({ priority: 2, activeRuns: 0 });
+    assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('missing resetsAt → 30 min pause', async () => {
+  const db = openDatabase(':memory:');
+  const pacer = pacerAt(db, OVERNIGHT);
+  pacer.onLimitHit(undefined);
+  const retryAt = nowSeconds(OVERNIGHT) + 30 * 60;
+  assert.deepEqual(await pacer.admit({ priority: 0, activeRuns: 0 }), { allow: false, band: 'overnight', reason: 'usage_paused', retryAt });
+  // A rejected reading without resetsAt pauses for 30 min too; an earlier pause never shortens a later one.
+  const later = new Date(OVERNIGHT.getTime() + 10 * MINUTE_MS);
+  pacerAt(db, later).observe([reading('five_hour', 1, later, { status: 'rejected' })]);
+  assert.equal(pacerAt(db, later).status().pausedUntil, nowSeconds(later) + 30 * 60);
+  pacerAt(db, OVERNIGHT).onLimitHit(nowSeconds(OVERNIGHT));
+  assert.equal(pacerAt(db, later).status().pausedUntil, nowSeconds(later) + 30 * 60);
+  assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_pause').length, 2);
+});
+
+test('repeated rejected readings set the pause once', () => {
+  const db = openDatabase(':memory:');
+  const resetsAt = nowSeconds(OVERNIGHT) + 600;
+  const pacer = pacerAt(db, OVERNIGHT);
+  for (let line = 0; line < 3; line += 1) pacer.observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt })]);
+  pacer.onLimitHit(resetsAt);
+  assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_pause').length, 1);
+});
+
+test('admit probes stale usage at most every 5 min and records what it returns', async () => {
+  const db = openDatabase(':memory:');
+  let probes = 0;
+  let clock = DAYTIME;
+  const pacer = new Pacer({
+    db,
+    redactor: new Redactor(),
+    tz: TZ,
+    now: () => clock,
+    probe: async () => {
+      probes += 1;
+      return [reading('five_hour', 0.45, clock, { source: 'probe' })];
+    },
+  });
+  assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
+  assert.equal(probes, 1);
+  clock = new Date(DAYTIME.getTime() + 20 * MINUTE_MS);
+  await pacer.admit({ priority: 2, activeRuns: 0 });
+  assert.equal(probes, 2);
+  clock = new Date(DAYTIME.getTime() + 22 * MINUTE_MS);
+  // The 20-min probe's reading is fresh: no probe needed, and none would be allowed yet.
+  await pacer.admit({ priority: 2, activeRuns: 0 });
+  assert.equal(probes, 2);
+});
+
+test('a probe is not repeated within 5 min even when it returns nothing', async () => {
+  const db = openDatabase(':memory:');
+  let probes = 0;
+  let clock = DAYTIME;
+  const pacer = new Pacer({
+    db,
+    redactor: new Redactor(),
+    tz: TZ,
+    now: () => clock,
+    probe: async () => {
+      probes += 1;
+      return undefined;
+    },
+  });
+  await pacer.admit({ priority: 2, activeRuns: 0 });
+  clock = new Date(DAYTIME.getTime() + 4 * MINUTE_MS);
+  await pacer.admit({ priority: 2, activeRuns: 0 });
+  assert.equal(probes, 1);
+  clock = new Date(DAYTIME.getTime() + 6 * MINUTE_MS);
+  await pacer.admit({ priority: 2, activeRuns: 0 });
+  assert.equal(probes, 2);
+});
+
+test('predicted run cost is the median of the last 10 non-null deltas, default 0.10', () => {
+  const db = openDatabase(':memory:');
+  assert.equal(predictedRunCost(db), 0.1);
+  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, usage_delta) VALUES (?, 'p', 't', 0, 'done', ?, ?)");
+  insert.run('old', '2026-11-01T00:00:00Z', 0.9);
+  for (let i = 0; i < 10; i += 1) insert.run(`r${i}`, `2026-11-02T00:00:${String(i).padStart(2, '0')}Z`, i < 5 ? 0.0625 : 0.25);
+  insert.run('null', '2026-11-03T00:00:00Z', null);
+  assert.equal(predictedRunCost(db), (0.0625 + 0.25) / 2);
+  insert.run('newest', '2026-11-04T00:00:00Z', 0.25);
+  assert.equal(predictedRunCost(db), 0.25);
+});
+
+test('status reports band, windows, pause and the last decision', async () => {
+  const db = openDatabase(':memory:');
+  const pacer = pacerAt(db, DAYTIME);
+  pacer.observe([reading('five_hour', 0.45, DAYTIME)]);
+  assert.equal(pacer.status().lastDecision, undefined);
+  await pacer.admit({ priority: 2, activeRuns: 0 });
+  const status = pacer.status();
+  assert.equal(status.band, 'daytime');
+  assert.deepEqual(
+    status.windows.map((w) => [w.window, w.utilization]),
+    [['five_hour', 0.45]],
+  );
+  assert.equal(status.pausedUntil, undefined);
+  assert.deepEqual(status.lastDecision, { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
+});
+
+test('a throwing probe is logged and the stale rule decides', async () => {
+  const db = openDatabase(':memory:');
+  const pacer = new Pacer({
+    db,
+    redactor: new Redactor(),
+    tz: TZ,
+    now: () => DAYTIME,
+    probe: async () => {
+      throw new Error('probe exploded');
+    },
+  });
+  assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 1 }), { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined });
+  assert.equal(listEvents(db, 0, 100).find((e) => e.kind === 'error')?.payload['stage'], 'usage_probe');
+});

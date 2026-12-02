@@ -1,0 +1,279 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { bandAt } from '../scheduler/schedule.js';
+import type { Band } from '../scheduler/schedule.js';
+import { appendEvent } from '../store/events.js';
+import type { EventKind } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { effectiveReading, latestReadings, nowSeconds, recordReadings } from './readings.js';
+import type { UsageWindow, WindowReading } from './readings.js';
+
+export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
+
+/** `retryAt` is Unix epoch seconds, when known. */
+export type PacerDecision = { allow: true; band: Band } | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined };
+
+/**
+ * Everything `decide` looks at. There is deliberately no origin field: whether Kevin or a heartbeat
+ * asked does not change the decision. `pausedUntil` is Unix epoch seconds.
+ */
+export interface PacerInput {
+  now: Date;
+  tz: string;
+  readings: WindowReading[];
+  pausedUntil: number | undefined;
+  predictedCost: number;
+  activeRuns: number;
+  priority: number;
+  recentPause: boolean;
+}
+
+export interface UsageStatus {
+  band: Band;
+  windows: WindowReading[];
+  pausedUntil: number | undefined;
+  pauseReason: string | undefined;
+  lastDecision: PacerDecision | undefined;
+}
+
+export interface PacerDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  tz: string;
+  now: () => Date;
+  /** Active usage read (Task B4a); undefined keeps the pacer passive. */
+  probe: (() => Promise<WindowReading[] | undefined>) | undefined;
+}
+
+/** Five-hour ceiling per band: utilization + predicted run cost must stay at or below it. */
+const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
+/** Weekly windows at or above this block morning and daytime dispatch. */
+const WEEKLY_DAYTIME_CEILING = 0.8;
+/** Weekly windows at or above this block dispatch in every band. */
+const WEEKLY_HARD_CEILING = 0.95;
+const WEEKLY_WINDOWS: UsageWindow[] = ['seven_day', 'seven_day_opus'];
+/** Daytime and morning: one coordinator in total for P1–P3 work (overnight is one per repo, enforced by the dispatch guard). */
+const DAYTIME_MAX_ACTIVE_RUNS = 1;
+/** Workbench P0 skips ceilings, warnings, staleness and concurrency, but never a pause. */
+const P0_PRIORITY = 0;
+/** A rejected window pauses until its reset plus this margin. */
+const PAUSE_MARGIN_S = 120;
+/** A rejected window with no reset time pauses this long. */
+const DEFAULT_PAUSE_S = 30 * 60;
+const STALE_AFTER_MS = 15 * 60_000;
+const PROBE_INTERVAL_MS = 5 * 60_000;
+const RECENT_PAUSE_MS = 5 * 60 * 60_000;
+const PREDICTED_COST_RUNS = 10;
+const DEFAULT_PREDICTED_COST = 0.1;
+const PACER_STATE_ID = 1;
+const PACER_ACTOR = 'bullpen';
+const LIMIT_HIT_REASON = 'coordinator limit_hit';
+
+function deny(band: Band, reason: PacerDenial, retryAt: number | undefined): PacerDecision {
+  return { allow: false, band, reason, retryAt };
+}
+
+/** Rejected readings whose window has not reset yet. */
+function liveRejection(readings: WindowReading[]): WindowReading | undefined {
+  return readings.find((reading) => reading.status === 'rejected');
+}
+
+function pauseEnd(resetsAt: number | undefined, now: Date): number {
+  return resetsAt === undefined ? nowSeconds(now) + DEFAULT_PAUSE_S : resetsAt + PAUSE_MARGIN_S;
+}
+
+function pauseDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
+  if (input.pausedUntil !== undefined && input.pausedUntil > nowSeconds(input.now)) return deny(band, 'usage_paused', input.pausedUntil);
+  const rejected = liveRejection(readings);
+  if (rejected === undefined) return undefined;
+  return deny(band, 'usage_paused', pauseEnd(rejected.resetsAt, input.now));
+}
+
+function isFresh(reading: WindowReading, now: Date): boolean {
+  return now.getTime() - Date.parse(reading.observedAt) <= STALE_AFTER_MS;
+}
+
+/** Unknown usage (no five-hour reading within 15 min): overnight allows; otherwise only an idle, unpaused Bullpen. */
+function staleDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
+  if (fiveHour !== undefined && isFresh(fiveHour, input.now)) return undefined;
+  if (band === 'overnight') return undefined;
+  if (input.activeRuns === 0 && !input.recentPause) return undefined;
+  return deny(band, 'stale_usage', undefined);
+}
+
+function concurrencyDecision(input: PacerInput, band: Band): PacerDecision | undefined {
+  if (band === 'overnight' || input.activeRuns < DAYTIME_MAX_ACTIVE_RUNS) return undefined;
+  return deny(band, 'concurrency', undefined);
+}
+
+function warningDecision(band: Band, readings: WindowReading[]): PacerDecision | undefined {
+  const warning = readings.find((reading) => reading.status === 'allowed_warning');
+  return warning === undefined ? undefined : deny(band, 'usage_warning', warning.resetsAt);
+}
+
+function weeklyDecision(band: Band, readings: WindowReading[]): PacerDecision | undefined {
+  const ceiling = band === 'overnight' ? WEEKLY_HARD_CEILING : WEEKLY_DAYTIME_CEILING;
+  const over = readings.find((reading) => WEEKLY_WINDOWS.includes(reading.window) && reading.utilization >= ceiling);
+  return over === undefined ? undefined : deny(band, 'weekly_reserve', over.resetsAt);
+}
+
+/** Readings are lower bounds until their window resets, so stale ones still count against the ceiling. */
+function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
+  const utilization = fiveHour?.utilization ?? 0;
+  if (utilization + input.predictedCost <= FIVE_HOUR_CEILING[band]) return undefined;
+  return deny(band, 'daytime_reserve', fiveHour?.resetsAt);
+}
+
+/**
+ * Pure dispatch verdict. Order: pause (every priority) → P0 allowed → stale usage → concurrency →
+ * allowed_warning → weekly ceilings → five-hour ceiling (reported as `daytime_reserve` in every band).
+ */
+export function decide(input: PacerInput): PacerDecision {
+  const band = bandAt(input.now, input.tz);
+  const readings = input.readings.map((reading) => effectiveReading(reading, input.now));
+  const paused = pauseDecision(input, band, readings);
+  if (paused !== undefined) return paused;
+  if (input.priority === P0_PRIORITY) return { allow: true, band };
+  const fiveHour = readings.find((reading) => reading.window === 'five_hour');
+  const refusal =
+    staleDecision(input, band, fiveHour) ??
+    concurrencyDecision(input, band) ??
+    warningDecision(band, readings) ??
+    weeklyDecision(band, readings) ??
+    fiveHourDecision(input, band, fiveHour);
+  return refusal ?? { allow: true, band };
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[middle] ?? DEFAULT_PREDICTED_COST;
+  return ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+}
+
+/** Median five-hour delta of the last 10 runs that recorded one; 0.10 when none has. */
+export function predictedRunCost(db: DatabaseSync): number {
+  const rows = db.prepare('SELECT usage_delta FROM runs WHERE usage_delta IS NOT NULL ORDER BY started_at DESC LIMIT ?').all(PREDICTED_COST_RUNS);
+  if (rows.length === 0) return DEFAULT_PREDICTED_COST;
+  return median(rows.map((row) => Number(row['usage_delta'])));
+}
+
+interface PauseState {
+  pausedUntil: number | undefined;
+  reason: string | undefined;
+}
+
+export class Pacer {
+  private lastDecision: PacerDecision | undefined;
+  private lastProbeAtMs: number | undefined;
+
+  constructor(private readonly deps: PacerDeps) {}
+
+  /** Verdict for one dispatch. Clears an expired pause (logging `usage_resume`) and probes stale usage first. */
+  async admit(input: { priority: number; activeRuns: number }): Promise<PacerDecision> {
+    this.resumeIfExpired();
+    await this.probeIfStale();
+    const now = this.deps.now();
+    const decision = decide({
+      now,
+      tz: this.deps.tz,
+      readings: latestReadings(this.deps.db, now),
+      pausedUntil: this.pauseState().pausedUntil,
+      predictedCost: predictedRunCost(this.deps.db),
+      activeRuns: input.activeRuns,
+      priority: input.priority,
+      recentPause: this.hadRecentPause(now),
+    });
+    this.lastDecision = decision;
+    return decision;
+  }
+
+  /** Stores readings; any rejected window pauses dispatch until its reset + 120 s (or 30 min without one). */
+  observe(readings: WindowReading[]): void {
+    if (readings.length === 0) return;
+    recordReadings(this.deps.db, readings);
+    for (const reading of readings) {
+      if (reading.status !== 'rejected') continue;
+      this.extendPause(pauseEnd(reading.resetsAt, this.deps.now()), `${reading.window} rejected`);
+    }
+  }
+
+  /** A coordinator stopped on a usage limit. */
+  onLimitHit(resetsAt: number | undefined): void {
+    this.extendPause(pauseEnd(resetsAt, this.deps.now()), LIMIT_HIT_REASON);
+  }
+
+  status(): UsageStatus {
+    const now = this.deps.now();
+    const pause = this.pauseState();
+    return {
+      band: bandAt(now, this.deps.tz),
+      windows: latestReadings(this.deps.db, now),
+      pausedUntil: pause.pausedUntil,
+      pauseReason: pause.reason,
+      lastDecision: this.lastDecision,
+    };
+  }
+
+  private pauseState(): PauseState {
+    const row = this.deps.db.prepare('SELECT paused_until, reason FROM pacer_state WHERE id = ?').get(PACER_STATE_ID);
+    if (row === undefined || row['paused_until'] === null) return { pausedUntil: undefined, reason: undefined };
+    return { pausedUntil: Number(row['paused_until']), reason: row['reason'] === null ? undefined : String(row['reason']) };
+  }
+
+  private writePause(pausedUntil: number | undefined, reason: string | undefined): void {
+    this.deps.db
+      .prepare(
+        'INSERT INTO pacer_state (id, paused_until, reason) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET paused_until = excluded.paused_until, reason = excluded.reason',
+      )
+      .run(PACER_STATE_ID, pausedUntil ?? null, reason ?? null);
+  }
+
+  /** Keeps the later of the stored and the new pause end, and logs `usage_pause` only when it moves. */
+  private extendPause(until: number, reason: string): void {
+    const current = this.pauseState().pausedUntil;
+    if (current !== undefined && current >= until) return;
+    this.writePause(until, reason);
+    this.event('usage_pause', { pausedUntil: until, reason });
+  }
+
+  private resumeIfExpired(): void {
+    const pause = this.pauseState();
+    if (pause.pausedUntil === undefined || pause.pausedUntil > nowSeconds(this.deps.now())) return;
+    this.writePause(undefined, undefined);
+    this.event('usage_resume', { pausedUntil: pause.pausedUntil, reason: pause.reason ?? null });
+  }
+
+  /** Probes when there is no five-hour reading from the last 15 min, at most once every 5 min. */
+  private async probeIfStale(): Promise<void> {
+    const probe = this.deps.probe;
+    if (probe === undefined) return;
+    const now = this.deps.now();
+    const fiveHour = latestReadings(this.deps.db, now).find((reading) => reading.window === 'five_hour');
+    if (fiveHour !== undefined && isFresh(fiveHour, now)) return;
+    if (this.lastProbeAtMs !== undefined && now.getTime() - this.lastProbeAtMs < PROBE_INTERVAL_MS) return;
+    this.lastProbeAtMs = now.getTime();
+    const readings = await this.runProbe(probe);
+    if (readings !== undefined) this.observe(readings);
+  }
+
+  /** A failing probe leaves usage unknown (the stale rule decides) and is logged. */
+  private async runProbe(probe: () => Promise<WindowReading[] | undefined>): Promise<WindowReading[] | undefined> {
+    try {
+      return await probe();
+    } catch (error) {
+      this.event('error', { stage: 'usage_probe', message: error instanceof Error ? error.message : String(error) });
+      return undefined;
+    }
+  }
+
+  /** A `usage_pause` event in the last 5 h. */
+  private hadRecentPause(now: Date): boolean {
+    const since = new Date(now.getTime() - RECENT_PAUSE_MS).toISOString();
+    const row = this.deps.db.prepare("SELECT 1 AS found FROM events WHERE kind = 'usage_pause' AND ts >= ? LIMIT 1").get(since);
+    return row !== undefined;
+  }
+
+  private event(kind: EventKind, payload: Record<string, unknown>): void {
+    appendEvent(this.deps.db, this.deps.redactor, { actor: PACER_ACTOR, kind, payload });
+  }
+}

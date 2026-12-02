@@ -5,6 +5,8 @@ import { listDirectives, proposeStandingDirective, recordDirectDirective } from 
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
+import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
+import type { WindowReading } from '../usage/readings.js';
 import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
@@ -33,6 +35,8 @@ export const SERVICE_STATUS_SHAPE = {
 export const ASK_KEVIN_SHAPE = {
   question: z.string().min(1),
 };
+
+export const USAGE_STATUS_SHAPE = {};
 
 /** An inactive directive (unapproved proposal or revoked) is not Kevin's authority: its text is fenced. */
 function directiveForLeon(directive: Directive): Directive {
@@ -117,7 +121,38 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** Leon's whole tool set (Plan A). Plan B adds create_job/update_job/list_jobs and usage_status. */
+function readingJson(reading: WindowReading): Record<string, unknown> {
+  return { ...reading, resetsAt: reading.resetsAt ?? null };
+}
+
+function decisionJson(decision: PacerDecision | undefined): Record<string, unknown> | null {
+  if (decision === undefined) return null;
+  if (decision.allow) return decision;
+  return { ...decision, retryAt: decision.retryAt ?? null };
+}
+
+/** Explicit nulls, so Leon sees "no pause" rather than a missing field. Times are Unix seconds. */
+function usageStatusJson(status: UsageStatus): string {
+  return JSON.stringify({
+    band: status.band,
+    windows: status.windows.map(readingJson),
+    pausedUntil: status.pausedUntil ?? null,
+    pauseReason: status.pauseReason ?? null,
+    lastDecision: decisionJson(status.lastDecision),
+  });
+}
+
+function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
+  return defineTool(
+    deps,
+    'usage_status',
+    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, and its last dispatch decision.',
+    USAGE_STATUS_SHAPE,
+    async () => usageStatusJson(deps.pacer.status()),
+  );
+}
+
+/** Leon's whole tool set. Plan B adds usage_status (and later create_job/update_job/list_jobs). */
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),
@@ -125,5 +160,6 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildDirectiveTools(deps),
     buildServiceStatusTool(deps),
     buildAskKevinTool(deps),
+    buildUsageStatusTool(deps),
   ];
 }

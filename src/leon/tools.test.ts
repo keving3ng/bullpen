@@ -8,6 +8,7 @@ import type { KegClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { CreateTicketInput, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
@@ -51,12 +52,21 @@ interface Harness {
   setTicketStatus(status: string): void;
   setTicketProject(projectId: string): void;
   setUpdateFails(fails: boolean): void;
+  setTicketPriority(priority: number): void;
   updated: unknown[][];
 }
 
+const USAGE_STATUS: UsageStatus = {
+  band: 'daytime',
+  windows: [{ window: 'five_hour', utilization: 0.45, resetsAt: 1796183400, status: 'allowed', observedAt: '2026-12-01T17:00:00.000Z', source: 'leon' }],
+  pausedUntil: undefined,
+  pauseReason: undefined,
+  lastDecision: { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined },
+};
+
 function ticket(overrides: Partial<WorkbenchTicket>): WorkbenchTicket {
   return {
-    id: 'T-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], ...overrides,
+    id: 'T-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, ...overrides,
   };
 }
 
@@ -75,13 +85,14 @@ function harness(): Harness {
   let guard: GuardResult & { runId?: string } = { ok: true, directiveId: 0, runId: 'run-1' };
   let ticketStatus = 'ready';
   let ticketProject = 'pour';
+  let ticketPriority = 2;
   let updateFails = false;
   let sendFails = false;
   const updated: unknown[][] = [];
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'NEW-1', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
@@ -117,6 +128,7 @@ function harness(): Harness {
       sent.push(text);
     },
     turn,
+    pacer: { status: () => USAGE_STATUS },
   };
   return {
     deps, db, tools: buildLeonTools(deps), created, dispatched, sent, updated, turn,
@@ -134,6 +146,9 @@ function harness(): Harness {
     },
     setUpdateFails: (fails) => {
       updateFails = fails;
+    },
+    setTicketPriority: (priority) => {
+      ticketPriority = priority;
     },
   };
 }
@@ -171,7 +186,7 @@ test('tool list names match exactly', () => {
     'create_ticket', 'update_ticket', 'list_queue',
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
-    'service_status', 'ask_kevin',
+    'service_status', 'ask_kevin', 'usage_status',
   ]);
 });
 
@@ -222,11 +237,42 @@ test('dispatch tool calls supervisor and returns guard reason on refusal', async
   const h = harness();
   const ok = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
   assert.match(ok.text, /run-1/);
-  assert.deepEqual(h.dispatched[0], { project: 'overpour', ticket: 'T-1', directiveId: 0 });
+  assert.deepEqual(h.dispatched[0], { project: 'overpour', ticket: 'T-1', directiveId: 0, priority: 2, autonomous: true });
   h.setGuard({ ok: false, reason: 'repo_busy' });
   const refused = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-2', directive_id: 0 });
   assert.equal(refused.isError, false);
   assert.equal(refused.text, 'refused: repo_busy');
+  h.setGuard({ ok: false, reason: 'daytime_reserve' });
+  const paced = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-3', directive_id: 0 });
+  assert.equal(paced.text, 'refused: daytime_reserve');
+});
+
+test("dispatch passes the ticket's priority, and autonomous is false only in Kevin's turn", async () => {
+  const h = harness();
+  h.setTicketPriority(0);
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 7, text: 'ship the timer' });
+  h.setTicketPriority(1);
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
+  h.turn.end();
+  h.turn.begin({ kind: 'heartbeat' });
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
+  h.turn.end();
+  assert.deepEqual(h.dispatched.map((input) => [input.priority, input.autonomous]), [[0, true], [1, false], [1, true]]);
+});
+
+test('usage_status returns band, windows, pause and the last decision', async () => {
+  const h = harness();
+  const result = await call(h, 'usage_status', {});
+  assert.equal(result.isError, false, result.text);
+  assert.deepEqual(JSON.parse(result.text), {
+    band: 'daytime',
+    windows: [{ window: 'five_hour', utilization: 0.45, resetsAt: 1796183400, status: 'allowed', observedAt: '2026-12-01T17:00:00.000Z', source: 'leon' }],
+    pausedUntil: null,
+    pauseReason: null,
+    lastDecision: { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: null },
+  });
+  assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__usage_status'));
 });
 
 test('dispatch resolves the directive from the link, else #0 for Ready, else none', async () => {

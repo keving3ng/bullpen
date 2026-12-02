@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Redactor } from './store/redact.js';
+import type { PacerDenial } from './usage/pacer.js';
 
 export interface Directive {
   id: number;
@@ -11,7 +12,7 @@ export interface Directive {
 
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | PacerDenial };
 
 export interface DispatchInput {
   project: string;

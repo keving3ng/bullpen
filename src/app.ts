@@ -26,6 +26,8 @@ import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
+import { Pacer } from './usage/pacer.js';
+import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram } from './telegram.js';
 
 const LEON_AGENT = 'bullpen-leon';
@@ -118,10 +120,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     getToken: (service) => getSecret(`keg-token-${service}`),
     fetch: fetchFor(config.kegConnectIp, deps.fetch),
   });
+  // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
+  const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });
   const supervisor = new Supervisor({
     db,
     redactor,
     config,
+    pacer,
     workbench: workbenchFor,
     getSecret,
     git: createGitRunner(gitRunnerOptions(config)),
@@ -151,11 +156,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram, turn }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram, turn, pacer }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
     cwd: config.dataDir,
+    onRateLimit: (info) => pacer.observe(readingsFromRateLimitInfo(info, 'leon', new Date().toISOString())),
   });
 
   // Kevin's /approve and /revoke are answered by Bullpen and never reach Leon; anything else is a Leon turn.

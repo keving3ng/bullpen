@@ -156,6 +156,55 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   predates Task 12 and none holds a standing rule that was stored active before approvals
   existed. The provenance columns are still added by a guarded `ALTER TABLE` at startup.
 
+## Usage pacer (Claude subscription)
+
+Coordinators and Leon run on Kevin's Claude subscription. Before every dispatch the supervisor
+asks the pacer, which keeps a daytime reserve, spends overnight, and refuses dispatch while a
+usage window is exhausted. A refusal is a `refused` event whose payload has the reason, the
+band and `retryAt` (Unix seconds, when known). Leon sees `refused: <reason>`, and his
+`usage_status` tool shows the band, the latest window readings, any pause, and the last
+decision.
+
+**Bands** (local `BULLPEN_TZ` time) and the **five-hour ceiling** for each. A dispatch is allowed
+only when five-hour utilization plus the predicted run cost is at or below the ceiling;
+otherwise the reason is `daytime_reserve`.
+
+| Band | Hours | Five-hour ceiling | Concurrency (P1–P3) |
+|---|---|---|---|
+| overnight | 23:00–07:00 | 0.90 | one coordinator per repo (dispatch guard) |
+| morning | 07:00–09:00 | 0.70 | 1 coordinator in total |
+| daytime | 09:00–23:00 | 0.50 | 1 coordinator in total |
+
+- **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
+  or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
+  It is NULL when the run reported none, or when the delta is negative because the window
+  reset mid-run.
+- **Weekly ceilings:** a `seven_day` or `seven_day_opus` reading of 0.80 or more blocks morning and
+  daytime dispatch. A reading of 0.95 or more blocks every band. The reason is `weekly_reserve`.
+  `seven_day_sonnet` is recorded but never blocks.
+- **`allowed_warning`** on any window blocks new dispatch until that window's `resetsAt`
+  (reason `usage_warning`).
+- **Stale usage:** the five-hour reading is unknown when there is none from the last 15 min.
+  Overnight allows. Morning and daytime allow only when no coordinator is running and there
+  was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. The
+  active probe (Task B4a) is not wired yet, so the pacer is passive. It learns usage only from
+  coordinator and Leon `rate_limit_event`s.
+- **Priority:** Workbench P0 tickets skip the ceilings, warnings, stale rule and concurrency
+  limit. They never pass a pause. P1–P3 obey every limit whoever asked, Kevin included. A
+  ticket with no valid priority counts as P2. Whether Kevin or a system turn started the
+  dispatch is logged (`dispatch` event `payload.auto`) but never changes the verdict.
+
+**Pause behaviour.** A `rejected` reading on any window, or a coordinator ending on
+`limit_hit`, pauses all dispatch (P0 included, reason `usage_paused`). The pause lasts until
+that window's `resetsAt` + 120 s, or 30 min from now when no reset time is known. The pause is
+stored in `pacer_state`, so a restarted Bullpen keeps refusing until it ends. A later pause can
+only extend it. Bullpen logs `usage_pause` when the pause is set or extended. At the first
+dispatch attempt after the pause ends, it clears the pause and logs `usage_resume`.
+
+Tables: `usage_windows` (the latest reading per window) and `pacer_state` (the single pause
+row). Both are created at startup. `runs.usage_delta` is added to existing volumes by a guarded
+`ALTER TABLE`.
+
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).

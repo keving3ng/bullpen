@@ -95,3 +95,40 @@ test('a fresh db has the directive provenance columns', () => {
   assert.ok(directiveColumns(db).includes('source_message_id'));
   assert.ok(directiveColumns(db).includes('source_text'));
 });
+
+const PLAN_A_RUNS = `CREATE TABLE runs (
+  id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  directive INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  claim_token TEXT,
+  worktree TEXT,
+  pid INTEGER,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  outcome TEXT
+);
+INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('run-a', 'overpour', 'POUR-1', 0, 'done', '2026-11-01T00:00:00Z');`;
+
+test('openDatabase adds runs.usage_delta and the pacer tables to a Plan A db, keeping its runs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const old = new DatabaseSync(path);
+    old.exec(PLAN_A_RUNS);
+    old.close();
+    const db = openDatabase(path);
+    const runColumns = db.prepare('PRAGMA table_info(runs)').all().map((row) => String(row['name']));
+    assert.ok(runColumns.includes('usage_delta'));
+    const row = db.prepare("SELECT status, usage_delta FROM runs WHERE id = 'run-a'").get();
+    assert.equal(row?.['status'], 'done');
+    assert.equal(row?.['usage_delta'], null);
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r['name']));
+    assert.ok(tables.includes('usage_windows'));
+    assert.ok(tables.includes('pacer_state'));
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

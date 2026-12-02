@@ -75,7 +75,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', project: project.name, ticket: ticket.id, payload: { reason: refusal } });
         return `refused: ${refusal}`;
       }
-      const result = await deps.supervisor.dispatch({ project: project.name, ticket: input.ticket, directiveId });
+      // Autonomous means not started by Kevin; it is logged and capped (B7) but never changes the pacer's verdict.
+      const autonomous = deps.turn.current().kind !== 'kevin_telegram';
+      const result = await deps.supervisor.dispatch({ project: project.name, ticket: input.ticket, directiveId, priority: ticket.priority, autonomous });
       if (!result.ok) return `refused: ${result.reason}`;
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${input.ticket} under directive ${result.directiveId}`;
     },

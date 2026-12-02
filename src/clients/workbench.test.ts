@@ -19,6 +19,7 @@ const TASK_JSON = {
   status: 'ready',
   version: 3,
   labels: ['a'],
+  priority: 1,
 };
 
 function makeFake(status: number, payload: unknown): { fetch: typeof fetch; calls: Recorded[] } {
@@ -51,8 +52,15 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'],
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1,
   });
+});
+
+test('ticket priority is the Workbench integer 0–3; anything else reads as 2', async () => {
+  for (const [raw, expected] of [[0, 0], [3, 3], [undefined, 2], [4, 2], [-1, 2], [1.5, 2], ['1', 2]] as const) {
+    const ticket = await clientWith(makeFake(200, { ...TASK_JSON, priority: raw })).getTicket('T-1');
+    assert.equal(ticket.priority, expected, `priority ${String(raw)}`);
+  }
 });
 
 test('getTicket GETs the task by id', async () => {

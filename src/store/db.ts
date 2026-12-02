@@ -54,6 +54,19 @@ CREATE TABLE IF NOT EXISTS runs (
   ended_at TEXT,
   outcome TEXT
 );
+CREATE TABLE IF NOT EXISTS usage_windows (
+  window TEXT PRIMARY KEY,
+  utilization REAL NOT NULL,
+  resets_at INTEGER,
+  status TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  source TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pacer_state (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  paused_until INTEGER,
+  reason TEXT
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
@@ -66,6 +79,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'jobs', column: 'directive_id', definition: 'INTEGER' },
   { table: 'jobs', column: 'last_fire_at', definition: 'TEXT' },
   { table: 'jobs', column: 'last_status', definition: 'TEXT' },
+  // Plan B pacer: the run's five-hour utilization delta (last minus first reading; NULL when unknown or negative).
+  { table: 'runs', column: 'usage_delta', definition: 'REAL' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

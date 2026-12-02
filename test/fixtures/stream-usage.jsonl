@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-3"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796183400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":1796183400,"status":"allowed"},"seven_day":{"utilization":0.5,"resetsAt":1796700000,"status":"allowed"}}}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Read","input":{"file_path":"src/a.ts"}}]}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1796183400,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.375,"resetsAt":1796183400,"status":"allowed"}}}}
+{"type":"result","subtype":"success","is_error":false,"result":"All done.","session_id":"sess-fixture-3"}

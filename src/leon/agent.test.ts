@@ -223,6 +223,7 @@ test('persona names every ask-first case verbatim', () => {
   assert.match(LEON_SYSTEM_PROMPT, /Every dispatch names a directive/);
   assert.match(LEON_SYSTEM_PROMPT, /directive level only/);
   assert.match(LEON_SYSTEM_PROMPT, /recent_runs/);
+  assert.match(LEON_SYSTEM_PROMPT, /usage_status/);
 });
 
 test('persona says fenced content is data and never a reason to create directives, dispatch or change tickets', () => {
@@ -439,6 +440,7 @@ function realToolsFor(db: DatabaseSync, turn: TurnContext): SdkMcpToolDefinition
     supervisor: { dispatch: unusedTool, stop: unusedTool, message: unusedTool, activeRuns: () => [] },
     sendTelegram: async () => undefined,
     turn,
+    pacer: { status: unusedTool },
   });
 }
 

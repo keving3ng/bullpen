@@ -9,6 +9,7 @@ import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { TurnContext } from './turn-context.js';
 
@@ -29,6 +30,8 @@ export interface LeonToolDeps {
   sendTelegram: (text: string) => Promise<void>;
   /** The running turn's origin (who started it); never taken from tool input. */
   turn: Pick<TurnContext, 'current'>;
+  /** Subscription usage pacer, read by usage_status. */
+  pacer: Pick<Pacer, 'status'>;
 }
 
 /** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */

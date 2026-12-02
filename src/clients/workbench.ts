@@ -7,6 +7,8 @@ export interface WorkbenchTicket {
   status: string;
   version: number;
   labels: string[];
+  /** Workbench P0–P3 (0 is most urgent); missing or malformed reads as DEFAULT_PRIORITY. */
+  priority: number;
 }
 
 export interface CreateTicketInput {
@@ -49,6 +51,9 @@ export class WorkbenchError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const MIN_PRIORITY = 0;
+const MAX_PRIORITY = 3;
+const DEFAULT_PRIORITY = 2;
 const STATUS_UNREACHABLE = 0;
 const STATUS_BAD_RESPONSE = 502;
 
@@ -61,6 +66,11 @@ function isRecord(value: unknown): value is JsonRecord {
 function stringField(record: JsonRecord, key: string): string {
   const value = record[key];
   return typeof value === 'string' ? value : '';
+}
+
+function priorityField(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) return DEFAULT_PRIORITY;
+  return value >= MIN_PRIORITY && value <= MAX_PRIORITY ? value : DEFAULT_PRIORITY;
 }
 
 function ticketFromJson(raw: unknown): WorkbenchTicket {
@@ -78,6 +88,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     status: stringField(raw, 'status'),
     version: typeof version === 'number' ? version : 0,
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
+    priority: priorityField(raw['priority']),
   };
 }
 
