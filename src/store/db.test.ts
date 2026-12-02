@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from './db.js';
 
 test('openDatabase twice on same file is idempotent', () => {
@@ -54,4 +55,43 @@ test('openDatabase refuses a symlinked db file instead of chmodding its target',
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const PRE_PROVENANCE_DIRECTIVES = `CREATE TABLE directives (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('direct','standing')),
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+);
+INSERT INTO directives (id, kind, text, created_at, active) VALUES (3, 'direct', 'old rule', '2026-11-01T00:00:00Z', 1);`;
+
+function directiveColumns(db: ReturnType<typeof openDatabase>): string[] {
+  return db.prepare('PRAGMA table_info(directives)').all().map((row) => String(row['name']));
+}
+
+test('openDatabase adds directive provenance columns to an existing db, keeps its rows, and is idempotent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const old = new DatabaseSync(path);
+    old.exec(PRE_PROVENANCE_DIRECTIVES);
+    old.close();
+    const db = openDatabase(path);
+    assert.ok(directiveColumns(db).includes('source_message_id'));
+    assert.ok(directiveColumns(db).includes('source_text'));
+    assert.equal(db.prepare('SELECT text FROM directives WHERE id = 3').get()?.['text'], 'old rule');
+    db.close();
+    const again = openDatabase(path);
+    assert.equal(directiveColumns(again).filter((name) => name === 'source_message_id').length, 1);
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a fresh db has the directive provenance columns', () => {
+  const db = openDatabase(':memory:');
+  assert.ok(directiveColumns(db).includes('source_message_id'));
+  assert.ok(directiveColumns(db).includes('source_text'));
 });

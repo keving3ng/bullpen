@@ -56,6 +56,24 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 `;
 
+/** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
+const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+  // Audit trail of a direct directive: the Telegram message (id, redacted text) of the turn that created it.
+  { table: 'directives', column: 'source_message_id', definition: 'INTEGER' },
+  { table: 'directives', column: 'source_text', definition: 'TEXT' },
+];
+
+function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  return columns.some((row) => row['name'] === column);
+}
+
+function addMissingColumns(db: DatabaseSync): void {
+  for (const { table, column, definition } of ADDED_COLUMNS) {
+    if (!hasColumn(db, table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 /**
  * chmod 0600 the db file and any WAL/SHM file (SQLite gives side files the main file's mode when it
  * creates them). Never follows a symlink: a symlinked db file makes this throw (startup fails closed).
@@ -72,6 +90,7 @@ export function openDatabase(path: string): DatabaseSync {
   if (path !== MEMORY_DB) restrictDbFiles(path);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec(SCHEMA);
+  addMissingColumns(db);
   if (path !== MEMORY_DB) restrictDbFiles(path);
   return db;
 }

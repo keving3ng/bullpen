@@ -10,6 +10,7 @@ import type { Supervisor } from '../coordinator/supervisor.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
+import type { TurnContext } from './turn-context.js';
 
 export const LEON_ACTOR = 'leon';
 
@@ -26,6 +27,8 @@ export interface LeonToolDeps {
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
   /** Telegram `send`; throws on failure. */
   sendTelegram: (text: string) => Promise<void>;
+  /** The running turn's origin (who started it); never taken from tool input. */
+  turn: Pick<TurnContext, 'current'>;
 }
 
 /** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */

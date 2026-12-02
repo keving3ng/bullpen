@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from './store/db.js';
 import {
   seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, directiveLabel, getTicketDirective,
+  getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveActive,
 } from './directives.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
@@ -96,4 +97,37 @@ test('a dispatch under #0 never downgrades an existing non-zero link', () => {
   assert.equal(getTicketDirective(db, 'T1'), 5);
   linkTicket(db, 'T1', 0);
   assert.equal(getTicketDirective(db, 'T1'), 5);
+});
+
+test('recordDirectDirective stores an active direct directive with its source message', () => {
+  const db = freshDb();
+  const directive = recordDirectDirective(db, 'Add CSV export', { messageId: 4242, text: 'please add csv export' });
+  assert.equal(directive.kind, 'direct');
+  assert.equal(directive.active, true);
+  assert.deepEqual(getDirectiveSource(db, directive.id), { messageId: 4242, text: 'please add csv export' });
+});
+
+test('proposeStandingDirective stores an inactive standing directive with no source', () => {
+  const db = freshDb();
+  const directive = proposeStandingDirective(db, 'Keep deps patched');
+  assert.equal(directive.kind, 'standing');
+  assert.equal(directive.active, false);
+  assert.equal(getDirectiveSource(db, directive.id), undefined);
+});
+
+test('setDirectiveActive flips the flag', () => {
+  const db = freshDb();
+  const directive = proposeStandingDirective(db, 'x');
+  setDirectiveActive(db, directive.id, true);
+  assert.equal(getDirective(db, directive.id)?.active, true);
+  setDirectiveActive(db, directive.id, false);
+  assert.equal(getDirective(db, directive.id)?.active, false);
+});
+
+test('dispatch under a proposed (not yet approved) standing directive is refused', () => {
+  const db = freshDb();
+  const proposed = proposeStandingDirective(db, 'Deploy every hour');
+  const result = checkDispatch(db, { project: 'overpour', ticket: 'T1', directiveId: proposed.id, knownProjects: PROJECTS });
+  assert.deepEqual(result, { ok: false, reason: 'inactive_directive' });
+  assert.equal(getTicketDirective(db, 'T1'), undefined);
 });

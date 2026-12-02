@@ -1,6 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { createDirective, listDirectives } from '../directives.js';
+import { listDirectives, proposeStandingDirective, recordDirectDirective } from '../directives.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -12,9 +12,14 @@ import { buildTicketTools } from './tools-tickets.js';
 export type { LeonToolDeps } from './tool-kit.js';
 
 export const CREATE_DIRECTIVE_SHAPE = {
-  kind: z.enum(['direct', 'standing']).describe('direct: a one-off ask from Kevin; standing: a durable rule'),
+  kind: z.enum(['direct', 'standing'])
+    .describe('direct: a one-off ask from Kevin (only while handling his message); standing: a durable rule, proposed for his /approve'),
   text: z.string().min(1),
 };
+
+const DIRECT_NEEDS_KEVIN = 'a direct directive can only be recorded while handling a message from Kevin; this turn was not started by him';
+
+type CreateDirectiveInput = z.output<z.ZodObject<typeof CREATE_DIRECTIVE_SHAPE>>;
 
 export const LIST_DIRECTIVES_SHAPE = {
   active_only: z.boolean().default(true),
@@ -34,13 +39,47 @@ function directiveForLeon(directive: Directive): Directive {
   return { ...directive, text: fenceUntrusted('directive', directive.text) };
 }
 
+export function standingRuleNotice(id: number, text: string): string {
+  return `New standing rule #${id} proposed: "${text}". Reply /approve ${id} to activate.`;
+}
+
+/** Kind direct: active only when the turn's origin (never the tool input) is Kevin's Telegram message. */
+function createDirect(deps: LeonToolDeps, text: string): string {
+  const origin = deps.turn.current();
+  if (origin.kind !== 'kevin_telegram') {
+    appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: DIRECT_NEEDS_KEVIN } });
+    return `refused: ${DIRECT_NEEDS_KEVIN}`;
+  }
+  const source = { messageId: origin.messageId, text: deps.redactor.redact(origin.text) };
+  return JSON.stringify(recordDirectDirective(deps.db, text, source));
+}
+
+/** Kind standing: always stored inactive; Bullpen (not Leon) asks Kevin to /approve it. */
+async function proposeStanding(deps: LeonToolDeps, text: string): Promise<string> {
+  const directive = proposeStandingDirective(deps.db, text);
+  const pending = `Standing rule #${directive.id} is proposed and inactive. It takes effect only when Kevin replies /approve ${directive.id}.`;
+  try {
+    await deps.sendTelegram(deps.redactor.redact(standingRuleNotice(directive.id, text)));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', directive: directive.id, payload: { stage: 'standing_notice', message } });
+    return `${pending} Bullpen could not send Kevin the approval request; tell him to reply /approve ${directive.id}.`;
+  }
+  return `${pending} Bullpen has sent Kevin the approval request.`;
+}
+
+async function createDirectiveForTurn(deps: LeonToolDeps, input: CreateDirectiveInput): Promise<string> {
+  if (input.kind === 'direct') return createDirect(deps, input.text);
+  return proposeStanding(deps, input.text);
+}
+
 function buildDirectiveTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const create = defineTool(
     deps,
     'create_directive',
-    'Record a directive from Kevin (direct ask or standing rule). Returns the new directive.',
+    "Record Kevin's ask as a direct directive (only while handling his message), or propose a standing rule (inactive until Kevin replies /approve <id>).",
     CREATE_DIRECTIVE_SHAPE,
-    async (input) => JSON.stringify(createDirective(deps.db, input.kind, input.text)),
+    async (input) => createDirectiveForTurn(deps, input),
   );
 
   const list = defineTool(

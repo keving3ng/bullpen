@@ -50,17 +50,63 @@ export function getDirective(db: DatabaseSync, id: number): Directive | undefine
   return row === undefined ? undefined : toDirective(row as unknown as DirectiveRow);
 }
 
-export function createDirective(db: DatabaseSync, kind: 'direct' | 'standing', text: string): Directive {
+/** The Telegram message a direct directive was created from (text already redacted). */
+export interface DirectiveSource {
+  messageId: number;
+  text: string;
+}
+
+interface NewDirective {
+  kind: 'direct' | 'standing';
+  text: string;
+  active: boolean;
+  source: DirectiveSource | undefined;
+}
+
+function insertDirective(db: DatabaseSync, directive: NewDirective): Directive {
   // Ids start above zero: id 0 is reserved for the seeded standing directive.
   const nextId = db.prepare('SELECT COALESCE(MAX(id), 0) + 1 AS next FROM directives').get();
   const id = Number(nextId?.['next'] ?? 1);
-  db.prepare('INSERT INTO directives (id, kind, text, created_at, active) VALUES (?, ?, ?, ?, 1)')
-    .run(id, kind, text, new Date().toISOString());
+  db.prepare('INSERT INTO directives (id, kind, text, created_at, active, source_message_id, source_text) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(
+      id,
+      directive.kind,
+      directive.text,
+      new Date().toISOString(),
+      directive.active ? 1 : 0,
+      directive.source?.messageId ?? null,
+      directive.source?.text ?? null,
+    );
   const created = getDirective(db, id);
   if (created === undefined) {
     throw new Error(`Directive ${id} missing after insert`);
   }
   return created;
+}
+
+/** An active directive with no recorded source. Not used by Leon (see recordDirectDirective / proposeStandingDirective). */
+export function createDirective(db: DatabaseSync, kind: 'direct' | 'standing', text: string): Directive {
+  return insertDirective(db, { kind, text, active: true, source: undefined });
+}
+
+/** Kevin's one-off ask, active at once. Callers must have checked the turn was started by Kevin's message `source`. */
+export function recordDirectDirective(db: DatabaseSync, text: string, source: DirectiveSource): Directive {
+  return insertDirective(db, { kind: 'direct', text, active: true, source });
+}
+
+/** A standing rule is only a proposal: stored inactive until Kevin's `/approve <id>`. */
+export function proposeStandingDirective(db: DatabaseSync, text: string): Directive {
+  return insertDirective(db, { kind: 'standing', text, active: false, source: undefined });
+}
+
+export function setDirectiveActive(db: DatabaseSync, id: number, active: boolean): void {
+  db.prepare('UPDATE directives SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
+}
+
+export function getDirectiveSource(db: DatabaseSync, id: number): DirectiveSource | undefined {
+  const row = db.prepare('SELECT source_message_id, source_text FROM directives WHERE id = ?').get(id);
+  if (row === undefined || row['source_message_id'] === null) return undefined;
+  return { messageId: Number(row['source_message_id']), text: String(row['source_text'] ?? '') };
 }
 
 export function listDirectives(db: DatabaseSync, activeOnly: boolean): Directive[] {

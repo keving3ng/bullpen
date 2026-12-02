@@ -17,6 +17,7 @@ import { createLeon } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { TurnContext } from './leon/turn-context.js';
+import { handleOwnerCommand } from './owner-commands.js';
 import { createSecretReader } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
@@ -130,21 +131,27 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram, turn }),
     env: leonEnv,
     cwd: config.dataDir,
   });
 
-  // R14: one Leon turn at a time, in order; onMessage returns at once so polling never stalls.
+  // Kevin's /approve and /revoke are answered by app code and never reach Leon; anything else is a Leon turn.
+  const replyTo = async (message: OwnerMessage): Promise<string> => {
+    const commandReply = handleOwnerCommand(db, redactor, message.text);
+    if (commandReply !== undefined) return commandReply;
+    return leon.handle(message.text, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
+  };
+
+  // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
-  const enqueueTurn = (message: OwnerMessage): void => {
+  const enqueueMessage = (message: OwnerMessage): void => {
     turns = turns.then(async () => {
       try {
-        const origin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text } as const;
-        await sendTelegram(await leon.handle(message.text, origin));
+        await sendTelegram(await replyTo(message));
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message } });
+        const reason = error instanceof Error ? error.message : String(error);
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message: reason } });
       }
     });
   };
@@ -152,7 +159,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     token: telegramToken,
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
-    onMessage: async (message) => enqueueTurn(message),
+    onMessage: async (message) => enqueueMessage(message),
     log: (event) => appendEvent(db, redactor, event),
   });
   late.telegram = telegram;
