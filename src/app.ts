@@ -10,6 +10,7 @@ import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { seedDirectiveZero } from './directives.js';
+import { createConnectFetch } from './http/connect-fetch.js';
 import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
@@ -74,6 +75,12 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
   return Promise.race([work.then(() => undefined, () => undefined), timeout]);
 }
 
+/** Global/injected fetch, or a fetch pinned to `connectIp` (hostname kept for SNI/Host/cert) when one is set. */
+function fetchFor(connectIp: string | undefined, fallback: typeof fetch): typeof fetch {
+  if (connectIp === undefined) return fallback;
+  return createConnectFetch(connectIp);
+}
+
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
@@ -88,7 +95,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     baoAddr: config.baoAddr,
     roleId: config.baoRoleId,
     readSecretId: deps.readSecretId,
-    fetch: deps.fetch,
+    fetch: fetchFor(config.baoConnectIp, deps.fetch),
     redactor,
   });
 
@@ -98,7 +105,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     baseUrl: config.kegUrl,
     agent: LEON_AGENT,
     getToken: (service) => getSecret(`keg-token-${service}`),
-    fetch: deps.fetch,
+    fetch: fetchFor(config.kegConnectIp, deps.fetch),
   });
   const supervisor = new Supervisor({
     db,

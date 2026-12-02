@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const DEFAULT_DATA_DIR = '/data';
@@ -34,6 +35,7 @@ export interface AppConfig {
   kegUrl: string;
   kegConnectIp: string | undefined;
   baoAddr: string;
+  baoConnectIp: string | undefined;
   baoRoleId: string;
   baoSecretIdFile: string;
   telegramOwnerId: number;
@@ -64,6 +66,12 @@ function isPositiveSafeInteger(value: string): boolean {
 }
 
 /** Optional uid/gid: a decimal integer > 0 (never 0: coordinators must not run as root). */
+/** Optional IP address; empty counts as unset. */
+const optionalIpSchema = z.preprocess(
+  emptyToUndefined,
+  z.string().refine((value) => isIP(value) !== 0, 'must be a valid IP address').optional(),
+);
+
 const optionalIdSchema = z.preprocess(
   emptyToUndefined,
   z.string().regex(/^\d+$/, 'must be an integer').refine(isPositiveSafeInteger, 'must be an integer greater than 0').optional(),
@@ -73,8 +81,9 @@ const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
   KEG_URL: requiredString,
-  KEG_CONNECT_IP: z.preprocess(emptyToUndefined, requiredString.optional()),
+  KEG_CONNECT_IP: optionalIpSchema,
   BAO_ADDR: requiredString,
+  BAO_CONNECT_IP: optionalIpSchema,
   BAO_ROLE_ID: requiredString,
   BAO_SECRET_ID_FILE: requiredString,
   TELEGRAM_OWNER_ID: z.string().regex(/^\d+$/, 'must be a numeric Telegram user id'),
@@ -154,6 +163,11 @@ function parseCoordUser(uid: string | undefined, gid: string | undefined, proble
   return { uid: Number(uid), gid: Number(gid) };
 }
 
+function requireHttpsWithConnectIp(urlName: string, url: string, ipName: string, ip: string | undefined, problems: string[]): void {
+  if (ip === undefined) return;
+  if (!url.startsWith('https://')) problems.push(`${urlName}: must be an https URL when ${ipName} is set`);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
   const problems: string[] = [];
   const envResult = envSchema.safeParse(env);
@@ -162,6 +176,12 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
   const coordUser = envResult.success
     ? parseCoordUser(envResult.data.BULLPEN_COORD_UID, envResult.data.BULLPEN_COORD_GID, problems)
     : undefined;
+
+  if (envResult.success) {
+    const { KEG_URL, KEG_CONNECT_IP, BAO_ADDR, BAO_CONNECT_IP } = envResult.data;
+    requireHttpsWithConnectIp('KEG_URL', KEG_URL, 'KEG_CONNECT_IP', KEG_CONNECT_IP, problems);
+    requireHttpsWithConnectIp('BAO_ADDR', BAO_ADDR, 'BAO_CONNECT_IP', BAO_CONNECT_IP, problems);
+  }
 
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
@@ -173,6 +193,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     kegUrl: values.KEG_URL,
     kegConnectIp: values.KEG_CONNECT_IP,
     baoAddr: values.BAO_ADDR,
+    baoConnectIp: values.BAO_CONNECT_IP,
     baoRoleId: values.BAO_ROLE_ID,
     baoSecretIdFile: values.BAO_SECRET_ID_FILE,
     telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),

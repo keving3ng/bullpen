@@ -6,8 +6,9 @@
 |---|---|---|
 | `WORKBENCH_URL` | yes | Workbench base URL |
 | `KEG_URL` | yes | Keg base URL |
-| `KEG_CONNECT_IP` | no | Passed to coordinators for reaching Keg; empty counts as unset |
+| `KEG_CONNECT_IP` | no | IP to connect to for Keg (also passed to coordinators). Bullpen's own Keg client connects to this IP while keeping the `KEG_URL` hostname for SNI/Host/cert verification. Must be a valid IP and `KEG_URL` must be https; empty counts as unset |
 | `BAO_ADDR` | yes | OpenBao address |
+| `BAO_CONNECT_IP` | no | IP to connect to for OpenBao, keeping the `BAO_ADDR` hostname for SNI/Host/cert verification (Keg containers cannot resolve `*.keglab.dev`). Set to `192.168.0.126` on Jonas. Must be a valid IP and `BAO_ADDR` must be https; empty counts as unset |
 | `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
 | `BAO_SECRET_ID_FILE` | yes | Path of the mounted AppRole secret-id file |
 | `TELEGRAM_OWNER_ID` | yes | Kevin's numeric Telegram user id; all other senders are dropped |

@@ -113,3 +113,32 @@ test('BULLPEN_ALLOW_UNISOLATED is true only when set to 1', () => {
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ALLOW_UNISOLATED: '1' }, PROJECTS_JSON).allowUnisolated, true);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ALLOW_UNISOLATED: 'true' }, PROJECTS_JSON).allowUnisolated, false);
 });
+
+test('treats an empty BAO_CONNECT_IP as unset and parses a set one', () => {
+  assert.equal(loadConfig({ ...FULL_ENV, BAO_CONNECT_IP: '' }, PROJECTS_JSON).baoConnectIp, undefined);
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).baoConnectIp, undefined);
+  const config = loadConfig({ ...FULL_ENV, BAO_ADDR: 'https://bao.test', BAO_CONNECT_IP: '192.168.0.126' }, PROJECTS_JSON);
+  assert.equal(config.baoConnectIp, '192.168.0.126');
+});
+
+test('connect IPs must be valid IPs', () => {
+  for (const name of ['KEG_CONNECT_IP', 'BAO_CONNECT_IP']) {
+    assert.throws(
+      () => loadConfig({ ...FULL_ENV, KEG_URL: 'https://keg.test', BAO_ADDR: 'https://bao.test', [name]: 'not-an-ip' }, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && error.message.includes(name),
+    );
+  }
+});
+
+test('a connect IP requires the matching URL to be https', () => {
+  assert.throws(
+    () => loadConfig({ ...FULL_ENV, BAO_CONNECT_IP: '192.168.0.126' }, PROJECTS_JSON),
+    (error: unknown) => error instanceof ConfigError && /BAO_ADDR/.test(error.message),
+  );
+  assert.throws(
+    () => loadConfig({ ...FULL_ENV, KEG_CONNECT_IP: '192.168.0.126' }, PROJECTS_JSON),
+    (error: unknown) => error instanceof ConfigError && /KEG_URL/.test(error.message),
+  );
+  const config = loadConfig({ ...FULL_ENV, KEG_URL: 'https://keg.test', KEG_CONNECT_IP: '192.168.0.126' }, PROJECTS_JSON);
+  assert.equal(config.kegConnectIp, '192.168.0.126');
+});

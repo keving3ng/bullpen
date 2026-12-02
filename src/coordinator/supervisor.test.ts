@@ -264,6 +264,7 @@ function makeHarness(options: FakeOptions): Harness {
     workbenchUrl: 'http://workbench.test',
     kegUrl: 'http://keg.test',
     kegConnectIp: undefined,
+    baoConnectIp: undefined,
     baoAddr: 'http://bao.test',
     baoRoleId: 'role',
     baoSecretIdFile: '/x',
