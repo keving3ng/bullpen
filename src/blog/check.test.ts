@@ -42,6 +42,14 @@ test('checkDraft rejects private hosts and jonas as a word, case-insensitively',
   assert.deepEqual(reasonsFor('a locale and a language, jonasson'), []);
 });
 
+test('underscores (markdown italics, identifiers) do not hide a match', () => {
+  assert.deepEqual(reasonsFor('Thanks, _Jonas_!'), ['private name jonas']);
+  assert.deepEqual(reasonsFor('ran on jonas_box'), ['private name jonas']);
+  assert.deepEqual(reasonsFor('reached _10.0.0.5_ first'), ['ipv4 address']);
+  assert.deepEqual(reasonsFor('host_192.168.0.126'), ['ipv4 address']);
+  assert.deepEqual(reasonsFor('see nas.local_ and r.lan_'), ['private host suffix .local', 'private host suffix .lan']);
+});
+
 test('checkDraft rejects credential prefixes and email addresses', () => {
   assert.deepEqual(reasonsFor('key sk-ant-xyz'), ['token prefix sk-ant-']);
   assert.deepEqual(reasonsFor('ghp_abc'), ['token prefix ghp_']);

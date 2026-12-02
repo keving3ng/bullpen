@@ -16,7 +16,8 @@ export interface PublicPost {
   markdown: string;
 }
 
-const IPV4_PATTERN = /\b(?:\d{1,3}\.){3}\d{1,3}\b/;
+/** Lookarounds, not `\b`: `_` is a word character, so `_10.0.0.5_` (markdown italics) must still match. */
+const IPV4_PATTERN = /(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/;
 /** Candidate IPv6 tokens; `std::vector`-style text is skipped because the token touches letters. */
 const IPV6_CANDIDATE_PATTERN = /(?<![0-9A-Za-z:])[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?![0-9A-Za-z:])/g;
 const TRAILING_DOTS_PATTERN = /\.+$/;
@@ -26,9 +27,10 @@ const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Z
 /** Private hosts and names: each pattern and the category it reports. */
 const PRIVATE_NAME_RULES: { pattern: RegExp; reason: string }[] = [
   { pattern: /keglab\.dev/i, reason: 'private host keglab.dev' },
-  { pattern: /\.local\b/i, reason: 'private host suffix .local' },
-  { pattern: /\.lan\b/i, reason: 'private host suffix .lan' },
-  { pattern: /\bjonas\b/i, reason: 'private name jonas' },
+  { pattern: /\.local(?![A-Za-z0-9])/i, reason: 'private host suffix .local' },
+  { pattern: /\.lan(?![A-Za-z0-9])/i, reason: 'private host suffix .lan' },
+  // Only letters and digits make it another word: `_Jonas_` and `jonas_box` still match.
+  { pattern: /(?<![A-Za-z0-9])jonas(?![A-Za-z0-9])/i, reason: 'private name jonas' },
 ];
 
 /** Credential prefixes, matched anywhere and case-insensitively (fail closed). */
