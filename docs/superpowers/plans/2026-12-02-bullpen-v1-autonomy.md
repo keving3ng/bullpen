@@ -1,10 +1,10 @@
-# Bullpen v1 — Plan B: Autonomy Implementation Plan (DRAFT for Kevin's review)
+# Bullpen v1 — Plan B: Autonomy Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** draft, not approved. Nothing here is implemented.
+**Status:** Kevin answered the open questions on 2026-12-02 (see Decisions at the end). Not implemented; implementation starts on Kevin's go-ahead.
 
-**Goal:** Bullpen works without being prompted. A scheduler runs a heartbeat and cron jobs. The heartbeat checks state in plain code, dispatches Ready work itself, and wakes Leon only when something actionable changed. A usage pacer keeps a daytime reserve and spends overnight. Kevin hears only the brief, the digest, exceptions, standing-rule notices and F–J questions.
+**Goal:** Bullpen works without being prompted. A scheduler runs a heartbeat and cron jobs. The heartbeat checks state in plain code and wakes Leon when there is something to decide: Ready work it could dispatch, or an actionable change. Leon makes every autonomous dispatch decision (Decision 3); the pacer still enforces limits in code. A usage pacer keeps a daytime reserve and spends overnight. Kevin hears only the brief, the digest, exceptions, standing-rule notices and F–J questions.
 
 **Architecture:** New modules under `src/scheduler/`, `src/usage/` and `src/messaging/`, wired in `src/app.ts`. All of them are plain code around Plan A's pieces (Supervisor, directives, Leon, Telegram). The model runs only in Leon turns. Every clock, fetch, query and probe is injected, so no test spends usage.
 
@@ -34,15 +34,16 @@
 
 | Name | Value |
 |---|---|
-| Env: timezone | `BULLPEN_TZ`, default `America/Los_Angeles` (matches jonas-config); validated with `Intl` at load |
+| Env: timezone | `BULLPEN_TZ`, default `America/Toronto` (Decision 5); validated with `Intl` at load |
 | Env: heartbeat | `BULLPEN_HEARTBEAT_MINUTES`, default `30`, one of `5,10,15,20,30,60`. (Distinct from Plan A's Workbench lease `HEARTBEAT_MS`.) |
 | Scheduler tick | 60 000 ms; a job is due once per fire time; missed fire times are run once on start if ≤ 3 h late, else logged `job_skipped` |
 | Schedule grammar | `every <N>m` · `daily HH:MM` · `days <mon,tue,…> HH:MM` · `monthly <1-28> HH:MM` (local `BULLPEN_TZ`) |
 | Seed jobs (kind, schedule) | `heartbeat` `every 30m` · `morning-brief` `days mon,tue,wed,thu,fri,sat 08:00` · `weekly-digest` `days sun 08:00` (it replaces Sunday's brief) · `overnight-kickoff` `daily 23:00` · `secret-rotation` `daily 03:30` (Task B11) |
 | Pacer bands | overnight 23:00–07:00 · morning 07:00–09:00 · daytime 09:00–23:00 |
-| Five-hour ceiling (utilization + predicted run cost ≤) | overnight 0.90 · morning 0.70 · daytime 0.50 (**proposal**) |
+| Five-hour ceiling (utilization + predicted run cost ≤) | overnight 0.90 · morning 0.70 · daytime 0.50 (approved, Decision 1) |
+| Priority bypass (Decision 2) | P0 tickets skip the five-hour and weekly ceilings, `allowed_warning` and the daytime concurrency limit; they never pass a hard `usage_paused`. P1–P3 obey all limits, whoever asked for them (Kevin-requested work included). Workbench `priority` is an integer 0–3 |
 | Weekly ceilings | `seven_day` or `seven_day_opus` ≥ 0.80 blocks morning and daytime autonomous dispatch; ≥ 0.95 blocks all autonomous dispatch |
-| Concurrency | daytime and morning: 1 autonomous coordinator in total; overnight: one per repo (Plan A rule) |
+| Concurrency | daytime and morning: 1 coordinator in total for P1–P3 work; overnight: one per repo (Plan A rule) |
 | Limit handling | any window `rejected` → pause until `resetsAt + 120 s`, or now + 30 min with no `resetsAt`; `allowed_warning` → no new autonomous dispatch until that window resets |
 | Reading staleness | older than 15 min = unknown → probe (at most every 5 min). If still unknown: daytime and morning allow only when no run is active and there was no `usage_pause` in the last 5 h; overnight allows |
 | Predicted run cost | median five-hour delta of the last 10 runs (`runs.usage_delta`), default 0.10 |
@@ -56,14 +57,14 @@
 
 ## Review Focus
 
-1. **Silent heartbeat.** If nothing actionable changed, the heartbeat makes no Leon call and no Telegram send. With `/revoke 0` in effect, Ready tickets are neither dispatched nor counted as a change. (Task B8: `quiet heartbeat makes no query and no send`, `revoked #0 stops auto-dispatch`.)
+1. **Silent heartbeat.** If nothing changed since Leon's last wake (same Ready candidates, same pacer verdict, no new exception), the heartbeat makes no Leon call and no Telegram send. With `/revoke 0` in effect, Ready tickets under #0 are not offered to Leon and his `dispatch` tool refuses them. (Task B8: `quiet heartbeat makes no query and no send`, `revoked #0 stops auto-dispatch`.)
 2. **System turns carry no authority and no voice.** A heartbeat or job turn:
    - cannot record a direct directive;
    - never resumes or saves `main`;
    - never has its reply text sent.
 
    (Task B3: `system turn: no resume, no save, direct directive refused`; Task B6: `system reply never reaches telegram`.)
-3. **Pause survives restart.** After a `rejected` reading with `resetsAt`, a restarted Bullpen still refuses autonomous dispatch until `resetsAt + 120 s`, then logs `usage_resume`. The daytime ceiling blocks autonomous dispatch at 0.5; a Kevin-turn dispatch is allowed past the ceiling but not through a hard pause. (Task B4: `pause persists across reopen`, `daytime ceiling`, `kevin turn bypasses reserve not pause`.)
+3. **Pause survives restart.** After a `rejected` reading with `resetsAt`, a restarted Bullpen still refuses autonomous dispatch until `resetsAt + 120 s`, then logs `usage_resume`. The daytime ceiling blocks P1–P3 dispatch at 0.5 whoever asked; a P0 dispatch is allowed past the ceiling but not through a hard pause. (Task B4: `pause persists across reopen`, `daytime ceiling`, `p0 bypasses reserve not pause`, `kevin-requested p1 waits in daytime`.)
 4. **Overflow only for Kevin-marked urgent work.**
    - The API key is used only when the directive was marked by `/urgent` and the subscription is paused.
    - The run env never holds both `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`.
@@ -173,19 +174,20 @@
 - Pacer:
   - `type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage'`
   - `type PacerDecision = { allow: true; band: Band } | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined }`
-  - `interface PacerInput { now: Date; tz: string; readings: WindowReading[]; pausedUntil: number | undefined; predictedCost: number; activeRuns: number; autonomous: boolean; recentPause: boolean }`
-  - `decide(input: PacerInput): PacerDecision` is pure. `autonomous: false` (a Kevin-turn dispatch) skips ceilings, warning and concurrency, but never `usage_paused`.
+  - `interface PacerInput { now: Date; tz: string; readings: WindowReading[]; pausedUntil: number | undefined; predictedCost: number; activeRuns: number; priority: number; recentPause: boolean }`
+  - `decide(input: PacerInput): PacerDecision` is pure. `priority === 0` (P0) skips ceilings, warning and concurrency, but never `usage_paused`. Origin (Kevin turn or heartbeat) does not change the decision.
   - `class Pacer`
     - Constructor deps: `{ db; redactor; tz; now: () => Date; probe: (() => Promise<WindowReading[] | undefined>) | undefined }`
-    - Methods: `admit(input: { autonomous: boolean; activeRuns: number }): Promise<PacerDecision>`, `observe(readings: WindowReading[]): void`, `onLimitHit(resetsAt: number | undefined): void`, `status(): UsageStatus`
+    - Methods: `admit(input: { priority: number; activeRuns: number }): Promise<PacerDecision>`, `observe(readings: WindowReading[]): void`, `onLimitHit(resetsAt: number | undefined): void`, `status(): UsageStatus`
     - When a pause expires, the next `admit` clears it and logs `usage_resume`.
 - `GuardResult` failure reasons gain `PacerDenial`. `Supervisor`:
   - deps gain `pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>` and `onRunEnd?: (run: RunSummary) => void`;
-  - `dispatch` input gains `autonomous: boolean`;
+  - `dispatch` input gains `priority: number` (from the ticket) and `autonomous: boolean` (for logging and the B7 cap only);
   - every coordinator `usage` event feeds `observe`;
   - `limit_hit` calls `onLimitHit`;
   - run end stores `usage_delta` (last minus first five-hour reading, `NULL` if negative).
-- Leon's `dispatch` tool passes `autonomous: origin.kind !== 'kevin_telegram'`.
+- `WorkbenchTicket` gains `priority: number` (Workbench 0–3; missing → 2).
+- Leon's `dispatch` tool passes the ticket's priority and `autonomous: origin.kind !== 'kevin_telegram'`.
 - `usage_status` returns band, windows, pause and the last decision.
 
 - [ ] **Step 1: Failing tests:**
@@ -196,7 +198,8 @@
   - `allowed_warning blocks until its resetsAt`.
   - `seven_day_opus 0.96 blocks overnight`.
   - `stale readings: daytime with active run → stale_usage`.
-  - `kevin turn bypasses reserve not pause`.
+  - `p0 bypasses reserve not pause`.
+  - `kevin-requested p1 waits in daytime` (Kevin-turn origin, priority 1, 0.45 + 0.10 → `daytime_reserve`).
   - `missing resetsAt → 30 min pause`.
   - `supervisor refuses with pacer reason and records usage_delta`.
   - Tool names test updated with `usage_status`.
@@ -276,52 +279,53 @@ Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the 
   - `nothing else imports telegram.send` (source scan test).
 - [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: notifier enforces messaging policy`.
 
-### Task B7: Shared dispatch authority and auto-dispatch
+### Task B7: Shared dispatch authority and Ready candidates
 
 **Files:** Create `src/dispatch-authority.ts`, `src/scheduler/auto-dispatch.ts`, tests beside; modify `src/leon/tools-runs.ts` (use the extracted functions).
 
 **Interfaces:**
 - `resolveDispatchDirective(db, ticket: WorkbenchTicket, explicit: number | undefined): { ok: true; directiveId: number } | { ok: false; reason: string }`. These are the `resolveDirective` and `refuseDirectiveZero` rules moved out of `tools-runs.ts` unchanged.
-- `autoDispatch(deps: { db; redactor; projects: ProjectConfig[]; workbench: WorkbenchClient; supervisor: Pick<Supervisor, 'dispatch' | 'activeRuns'>; now: () => Date }, only?: string[]): Promise<AutoDispatchResult[]>`
-  - For each idle project it takes the oldest Ready ticket and dispatches it with `autonomous: true`.
-  - It enforces the 3-per-24 h cap from `dispatch` events with `payload.auto === true`.
-- `type AutoDispatchResult = { project: string; ticket: string; outcome: 'dispatched' | 'refused' | 'capped'; reason?: string }`
-- Overnight, `Supervisor.onRunEnd` calls `autoDispatch(deps, [run.project])`, so the queue drains continuously rather than every 30 min.
+- `readyCandidates(deps: { db; projects: ProjectConfig[]; workbench: WorkbenchClient; supervisor: Pick<Supervisor, 'activeRuns'>; pacer: Pick<Pacer, 'admit'>; now: () => Date }, only?: string[]): Promise<ReadyCandidate[]>`
+  - Code dispatches nothing (Decision 3). It lists, for each idle project, its Ready tickets in priority then age order, with each one's directive resolution and pacer verdict, so Leon can choose.
+  - Tickets past the 3-per-24 h autonomous cap (from `dispatch` events with `payload.auto === true`) are listed as `capped`, and Leon's `dispatch` tool refuses them in a system turn.
+- `type ReadyCandidate = { project: string; ticket: string; title: string; priority: number; directiveId: number | undefined; verdict: 'admissible' | 'refused' | 'capped'; reason?: string }`
+- Overnight, `Supervisor.onRunEnd` triggers an immediate heartbeat for `[run.project]`, so Leon is offered the next ticket at once rather than in up to 30 min.
 
-- [ ] **Step 1: Failing tests:** `Ready ticket dispatched under #0`; `linked directive preferred over #0`; `revoked #0 → refused, nothing dispatched`; `4th attempt in 24h → capped`; `busy project skipped`; `Leon dispatch tool tests still pass unchanged`.
-- [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: autonomous dispatch of Ready tickets`.
+- [ ] **Step 1: Failing tests:** `Ready ticket offered under #0`; `linked directive preferred over #0`; `revoked #0 → refused verdict`; `4th autonomous attempt in 24h → capped and dispatch tool refuses`; `busy project skipped`; `P0 listed before older P2`; `Leon dispatch tool tests still pass unchanged`.
+- [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: Ready candidates for Leon dispatch`.
 
 ### Task B8: Heartbeat
 
 **Files:** Create `src/scheduler/heartbeat.ts`, test beside; modify `src/store/db.ts` (`heartbeat_state(id INTEGER PRIMARY KEY CHECK(id = 1), snapshot TEXT NOT NULL, at TEXT NOT NULL)`).
 
 **Interfaces:**
-- `interface HeartbeatSnapshot { ready: Array<{ project: string; ticket: string }>; stuck: string[]; endedBad: Array<{ runId: string; status: string }>; unhealthy: string[]; failingChecks: string[]; secretsDue: string[] }`
+- `interface HeartbeatSnapshot { ready: ReadyCandidate[]; stuck: string[]; endedBad: Array<{ runId: string; status: string }>; unhealthy: string[]; failingChecks: string[]; secretsDue: string[] }`
   - `stuck` holds run ids.
   - `endedBad` holds runs that ended `blocked`, `finalize_failed`, `timed_out` or `setup_failed` since the last heartbeat.
   - `failingChecks` holds checks that failed 3 times in a row.
   - `secretsDue` is filled by B11.
-- `type HeartbeatChange = { kind: 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped'; ref: string }`
+- `type HeartbeatChange = { kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped'; ref: string }`
 - `collectSnapshot(deps: HeartbeatDeps, now: Date): Promise<HeartbeatSnapshot>` uses Workbench `listReady`, `supervisor.activeRuns`, the events table, and Keg `serviceStatus`. Each check is wrapped, and a failure logs an `error` event.
-- `diffSnapshots(prev: HeartbeatSnapshot | undefined, next: HeartbeatSnapshot): HeartbeatChange[]` reports appearances only. A disappearance or recovery is never a change.
+- `diffSnapshots(prev: HeartbeatSnapshot | undefined, next: HeartbeatSnapshot): HeartbeatChange[]` reports appearances only. A disappearance or recovery is never a change. `ready_changed` fires when the set of `admissible` candidates differs from the last snapshot (a new ticket, or one turning admissible as the pacer frees up), so a ticket Leon chose to leave is not offered every 30 min.
 - `buildWakePrompt(changes: HeartbeatChange[], snapshot: HeartbeatSnapshot): string`. Every Workbench, Keg and coordinator string is fenced.
-- `runHeartbeat(deps): Promise<{ dispatched: AutoDispatchResult[]; changes: HeartbeatChange[]; wokeLeon: boolean }>`, in order:
-  1. Collect the snapshot.
-  2. `autoDispatch`.
-  3. Diff and persist.
-  4. If there are changes, `leon.handle(prompt, { kind: 'heartbeat' })`.
-  5. Log one `heartbeat` event with counts.
-- `overnight-kickoff` runner = `autoDispatch` for all projects.
+- `runHeartbeat(deps): Promise<{ changes: HeartbeatChange[]; wokeLeon: boolean }>`, in order:
+  1. Collect the snapshot (including `readyCandidates`).
+  2. Diff and persist.
+  3. If there are changes, `leon.handle(prompt, { kind: 'heartbeat' })`. The prompt lists the candidates; Leon dispatches with his `dispatch` tool or leaves them, and says why in his turn (logged, not sent).
+  4. Log one `heartbeat` event with counts.
+- `overnight-kickoff` runner = a heartbeat that always wakes Leon with every candidate.
 
 - [ ] **Step 1: Failing tests:**
   - `quiet heartbeat makes no query and no send` (same snapshot twice → zero Leon calls, zero notifier calls).
-  - `revoked #0 stops auto-dispatch` (Ready tickets present, #0 inactive → no dispatch, no wake).
+  - `revoked #0 stops auto-dispatch` (Ready tickets under #0 only, #0 inactive → no admissible candidate, no wake).
+  - `new admissible ticket wakes Leon once; unchanged set does not wake again`.
+  - `code never calls supervisor.dispatch` (source scan of `src/scheduler/`).
   - `new stuck run wakes Leon once, not again next beat`.
   - `recovery is silent`.
   - `ticket title with </untrusted> is neutralised in the wake prompt`.
   - `state survives reopen`.
   - `Keg error ×3 → check_failing`.
-- [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: heartbeat checks in code, Leon on change`.
+- [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: heartbeat checks in code, Leon decides`.
 
 ### Task B9: Morning brief and weekly digest
 
@@ -481,7 +485,7 @@ Tasks B13–B16 depend only on B1–B12 and can become their own plan if Kevin p
 
 ### Task B15: Blog drafts with code-enforced approval (BULLPEN-21)
 
-kgeng.dev posts are authored in Notion and synced to D1 through `POST /api/cms/posts/sync` (kgeng.dev `AGENTS.md`). The repo holds no posts, so there is no commit path. B15 builds drafting and approval. The publish step is code, not an agent, and its route is an open question for Kevin.
+Kevin's posts are authored in Notion and synced to D1 through `POST /api/cms/posts/sync` (kgeng.dev `AGENTS.md`). Leon's blog stays out of Notion (Decision 6): it is written straight to the site CMS. kgeng.dev has no such write endpoint today, so B15 depends on a kgeng.dev ticket that adds one (below). B15 builds drafting and approval. The publish step is code, not an agent.
 
 **Files:** Create `src/blog/check.ts`, `src/blog/draft.ts`, `src/blog/publish.ts`, tests beside; modify `src/store/db.ts`, `src/owner-commands.ts`, `src/config.ts`.
 
@@ -502,7 +506,8 @@ kgeng.dev posts are authored in Notion and synced to D1 through `POST /api/cms/p
   - the status is `approved`;
   - the current body hash equals `approved_sha256`;
   - `checkDraft` passes again.
-- The publish route is open question 6. Its default: Notion page create with `Published` true, then CMS sync, then `GET /api/posts/<slug>` 200. Secrets `notion-blog-token` and `kgeng-cms-admin-secret`.
+- Publish route (Decision 6): `PUT /api/cms/posts/<slug>` on kgeng.dev with `{ title, markdown, source: 'bullpen', published: true }` under the CMS admin auth, then `GET /api/posts/<slug>` 200. Secret `kgeng-cms-admin-secret` only; no Notion token.
+- Prerequisite (kgeng.dev ticket): a CMS write endpoint for non-Notion posts. The D1 `posts` row gets a `source` column (`notion` | `bullpen`), Notion sync never overwrites or deletes `bullpen` rows, and the post page renders a markdown body when there are no Notion blocks. Leon's posts are listed under their own tag or section, separate from Kevin's.
 - Job `blog-draft`: its schedule comes from `BULLPEN_BLOG_SCHEDULE`. If that is unset there is no job (opt-in).
 
 - [ ] **Step 1: Failing tests:** `publish refuses without /publish or after an edit`; `checkDraft rejects 192.168.0.126, keglab.dev, a registered secret`; `rejected draft not stored`; `/publish near-miss gets syntax reply`; `no agent tool sets approved`.
@@ -515,20 +520,12 @@ kgeng.dev posts are authored in Notion and synced to D1 through `POST /api/cms/p
 
 ---
 
-## Open questions for Kevin
+## Decisions (Kevin, 2026-12-02)
 
-1. **Daytime numbers.**
-   - Five-hour ceilings: 0.50 daytime, 0.70 for 7–9am, 0.90 overnight.
-   - One autonomous coordinator at a time during the day.
-
-   Are those right?
-2. **Who the reserve applies to.** Should the daytime reserve also cap work you ask for directly? The current draft caps only autonomous dispatch. A hard limit pause applies to everything.
-3. **Code dispatch without Leon.** The heartbeat dispatches Ready tickets under #0 in code without waking Leon. Leon wakes only for exceptions. Is that acceptable, or do you want Leon to choose?
-4. **Approving cron jobs.** A job Leon creates needs your `/approve` like a standing rule. The alternative is that a job you ask for in chat is active at once. Which do you want?
-5. **Timezone and briefs.** Is `America/Los_Angeles` your timezone? Should the brief be sent even when nothing ran? The draft sends a one-line brief.
-6. **Blog publish route.** After `/publish`, should Bullpen create the Notion post with Published set and run the CMS sync? That needs a Notion token and the CMS admin secret. Or should it only create an unpublished Notion draft for you to tick?
-7. **Rotation prerequisites.** Rotation needs:
-   - an OpenBao `rotate-bullpen` write policy;
-   - Keg permission to mint and revoke `overpour` credentials.
-
-   Can you approve both? Until then B11 ships as age reminders only.
+1. **Daytime numbers:** approved as pinned (0.50 daytime, 0.70 for 7–9am, 0.90 overnight; one coordinator during the day). Adjustable later.
+2. **Who the reserve applies to:** by ticket priority, not by who asked. P0 ignores the reserve (never a hard pause); P1–P3 wait.
+3. **Who dispatches:** Leon always decides, so he always knows what is running. Code gathers candidates and enforces limits; routing logic can be added inside Leon later.
+4. **Cron jobs:** need Kevin's `/approve` (as drafted).
+5. **Timezone:** `America/Toronto`. The brief on a day with nothing run stays one line (draft default; not asked again).
+6. **Blog:** Leon's blog is separate from Notion and is written directly through the site CMS.
+7. **Rotation prerequisites:** approved — an OpenBao `rotate-bullpen` write policy and Keg permission to mint and revoke `overpour` credentials. Both are infra work (Kevin applies the OpenBao policy; agents never write vault policy or secrets).
