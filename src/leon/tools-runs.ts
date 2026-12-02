@@ -84,7 +84,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const messageCoordinator = defineTool(
     deps,
     'message_coordinator',
-    'Send a note to a running coordinator (delivered with its next attempt).',
+    'Send a note to a running coordinator (delivered with its next attempt, labelled as from Leon, not Kevin).',
     MESSAGE_COORDINATOR_SHAPE,
     async (input) => {
       await deps.supervisor.message(input.run_id, input.text);
