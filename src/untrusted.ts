@@ -1,11 +1,11 @@
 /**
  * Fences for text Bullpen code did not write (ticket text, coordinator output, Workbench/Keg
- * errors). A fence only helps if the fenced text cannot close it early, so every opener or
+ * errors, memory notes). A fence only helps if the fenced text cannot close it early, so every opener or
  * closer of the fence's tag inside the text is replaced before wrapping.
  */
 
 /** Where fenced text came from. A fixed set: untrusted text never reaches the attribute. */
-export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive';
+export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive' | 'memory';
 
 const UNTRUSTED_TAG = 'untrusted';
 const TAG_NAME_PATTERN = /^[a-z][a-z-]*$/;

@@ -15,6 +15,8 @@ const BASE = {
   resultFile: '/data/run/r1/result.json',
   gitIdentity: IDENTITY,
   coordHome: '/data/coord-home',
+  memoryProjectDir: '/data/memory/projects/overpour',
+  memorySharedDir: '/data/memory/shared',
   processEnv: {
     PATH: '/usr/bin', HOME: '/root', SECRET_THING: 'nope', BAO_SECRET_ID_FILE: '/x', BAO_ROLE_ID: 'role', BAO_ADDR: 'http://bao',
     TELEGRAM_OWNER_ID: '1', WORKBENCH_URL: 'http://wb', KEG_TOKEN: 'keg-token-value', CLAUDE_CONFIG_DIR: '/data/claude-leon',
@@ -25,7 +27,7 @@ const BASE = {
 test('buildRunEnv contains exactly the allowlisted keys', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
-    'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
@@ -82,12 +84,23 @@ test('env holds exactly one claude credential', () => {
   assert.deepEqual(Object.keys(apiKey).filter((key) => credentialKeys.includes(key)), ['ANTHROPIC_API_KEY']);
   assert.equal(apiKey['ANTHROPIC_API_KEY'], 'overflow-key-value');
   assert.deepEqual(Object.keys(apiKey).sort(), [
-    'ANTHROPIC_API_KEY', 'BULLPEN_RESULT_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'ANTHROPIC_API_KEY', 'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
   for (const env of [oauth, apiKey]) {
     assert.ok(!Object.values(env).includes('parent-api-key'));
     assert.ok(!Object.values(env).includes('parent-oauth-token'));
+  }
+});
+
+test('run env allowlist includes the two memory vars only', () => {
+  const env = buildRunEnv(BASE);
+  const memoryKeys = Object.keys(env).filter((key) => /MEMORY/.test(key)).sort();
+  assert.deepEqual(memoryKeys, ['BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED']);
+  assert.equal(env['BULLPEN_MEMORY_PROJECT'], '/data/memory/projects/overpour');
+  assert.equal(env['BULLPEN_MEMORY_SHARED'], '/data/memory/shared');
+  for (const value of Object.values(env)) {
+    assert.ok(!value.includes('/memory/leon'), `Leon's area must not reach a coordinator: ${value}`);
   }
 });

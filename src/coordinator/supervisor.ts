@@ -13,6 +13,7 @@ import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { isMemoryProjectName, projectAreaFor, pruneArea, sharedAreaFor } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
 import {
   isUnderOverflowCap, OVERFLOW_CAP_STAGE, OVERFLOW_MONTHLY_CAP_USD, OVERFLOW_RUN_BUDGET_USD, overflowCapLoggedThisMonth,
@@ -553,6 +554,8 @@ export class Supervisor {
       resultFile: run.paths.resultFile,
       gitIdentity: this.deps.config.gitIdentity,
       coordHome: run.paths.homeDir,
+      memoryProjectDir: projectAreaFor(this.deps.config.dataDir, run.project.name),
+      memorySharedDir: sharedAreaFor(this.deps.config.dataDir),
       processEnv: process.env,
     });
   }
@@ -766,8 +769,31 @@ export class Supervisor {
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.worktreeDir, run.runId);
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
+    await this.pruneMemory(run);
     this.recordUsageDelta(run);
     this.endRow(run.runId, status, outcome);
+  }
+
+  /** Enforces the memory quotas of the run's project area and the shared area, as coord. */
+  private async pruneMemory(run: ActiveRun): Promise<void> {
+    const dataDir = this.deps.config.dataDir;
+    if (isMemoryProjectName(run.project.name)) await this.pruneMemoryArea(run, projectAreaFor(dataDir, run.project.name));
+    await this.pruneMemoryArea(run, sharedAreaFor(dataDir));
+  }
+
+  /**
+   * Prunes one area as coord and logs `memory_pruned` when anything was removed. The area dir is a
+   * top-level entry of a root-owned dir, so root may lstat it; a missing one (a refused layout) is skipped.
+   * A failure is logged, never thrown: the run is already over.
+   */
+  private async pruneMemoryArea(run: ActiveRun, dir: string): Promise<void> {
+    if (this.fs.kind(dir) !== 'directory') return;
+    try {
+      const { removed } = await pruneArea(this.exec, dir);
+      if (removed > 0) this.runEvent(run, 'memory_pruned', { runId: run.runId, area: dir, removed });
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `memory prune failed: ${errorMessage(error)}` });
+    }
   }
 
   /** Last minus first five-hour reading; NULL with no readings or a negative delta (the window reset mid-run). */

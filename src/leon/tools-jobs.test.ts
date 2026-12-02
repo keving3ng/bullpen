@@ -12,6 +12,7 @@ import { Scheduler } from '../scheduler/scheduler.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { listJobs, seedBuiltinJobs } from '../store/jobs.js';
+import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
 import { LeonTurnError } from './agent.js';
 import { buildLeonTools } from './tools.js';
@@ -61,6 +62,7 @@ function harness(): Harness {
     turn,
     pacer: { status: unused },
     tz: TZ,
+    memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: unused },
   };
   return { db, redactor, turn, tools: buildLeonTools(deps), notices };
 }

@@ -23,6 +23,10 @@ export interface RunEnvInput {
   gitIdentity: GitIdentity;
   /** The coordinator's per-run HOME (`${data}/run/<id>/home`, owned by coord); its Claude config lives in `.claude` under it. */
   coordHome: string;
+  /** The run's project memory area (`${data}/memory/projects/<p>`, coord-owned). */
+  memoryProjectDir: string;
+  /** The memory area shared by all projects (`${data}/memory/shared`, coord-owned). Never Leon's area. */
+  memorySharedDir: string;
   processEnv: NodeJS.ProcessEnv;
 }
 
@@ -75,6 +79,8 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     KEG_AGENT: input.agent,
     WORKBENCH_TASK_ID: input.ticketId,
     BULLPEN_RESULT_FILE: input.resultFile,
+    BULLPEN_MEMORY_PROJECT: input.memoryProjectDir,
+    BULLPEN_MEMORY_SHARED: input.memorySharedDir,
   };
   if (input.kegConnectIp !== undefined) env['KEG_CONNECT_IP'] = input.kegConnectIp;
   return env;

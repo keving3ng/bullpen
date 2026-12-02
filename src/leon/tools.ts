@@ -11,6 +11,7 @@ import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
 import { buildJobTools } from './tools-jobs.js';
+import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
 
 export type { LeonToolDeps } from './tool-kit.js';
@@ -160,7 +161,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** Leon's whole tool set. Plan B adds usage_status and the job tools. */
+/** Leon's whole tool set. Plan B adds usage_status, the job tools and the memory tools. */
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),
@@ -171,5 +172,6 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     buildNotifyKevinTool(deps),
     buildUsageStatusTool(deps),
     ...buildJobTools(deps),
+    ...buildMemoryTools(deps),
   ];
 }

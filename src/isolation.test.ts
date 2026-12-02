@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realFsOps } from './fs-ops.js';
@@ -29,7 +29,7 @@ test('with isolation, coord dirs are created and chowned to coord, root-only pat
   writeFileSync(join(dataDir, 'bullpen.db'), '');
   mkdirSync(join(dataDir, 'claude-leon'), { mode: 0o755 });
   const chowns: Chown[] = [];
-  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns));
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns), []);
   assert.deepEqual(problems, []);
   const owner = (path: string): Chown | undefined => chowns.find((c) => c.path === path);
   assert.equal(existsSync(join(dataDir, 'coord-home', '.claude')), false, 'root must not create paths inside coord-owned trees');
@@ -50,7 +50,7 @@ test('with isolation, coord dirs are created and chowned to coord, root-only pat
 test('without isolation, the dirs exist with the same modes and nothing is chowned', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   const chowns: Chown[] = [];
-  assert.deepEqual(prepareDataDirs(dataDir, undefined, fsRecordingChowns(chowns)), []);
+  assert.deepEqual(prepareDataDirs(dataDir, undefined, fsRecordingChowns(chowns), []), []);
   assert.deepEqual(chowns, []);
   assert.equal(mode(join(dataDir, 'run')), 0o711);
   assert.equal(mode(join(dataDir, 'repos')), 0o700);
@@ -72,7 +72,7 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
   };
   for (const [name, target] of Object.entries(planted)) symlinkSync(target, join(dataDir, name));
   const chowns: Chown[] = [];
-  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns));
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns), []);
   for (const name of Object.keys(planted)) {
     const path = join(dataDir, name);
     assert.ok(problems.some((problem) => problem.path === path && problem.message.includes('symlink')), `no problem for ${name}`);
@@ -87,7 +87,7 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
 test('a layout path of the wrong type is refused', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   writeFileSync(join(dataDir, 'repos'), 'not a dir', { mode: 0o644 });
-  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns([]));
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns([]), []);
   assert.ok(problems.some((problem) => problem.path === join(dataDir, 'repos') && problem.message.includes('file')));
   assert.equal(mode(join(dataDir, 'repos')), 0o644);
 });
@@ -123,15 +123,71 @@ test('critical layout problems (data dir, run dir, DB files) fail boot; others d
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
   symlinkSync(outside, join(dataDir, 'repos'));
-  const soft = prepareDataDirs(dataDir, undefined, fsRecordingChowns([]));
+  const soft = prepareDataDirs(dataDir, undefined, fsRecordingChowns([]), []);
   assert.equal(soft.length, 1);
   assert.doesNotThrow(() => assertNoCriticalLayoutProblems(soft));
   for (const name of ['run', 'bullpen.db']) {
     const dir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
     symlinkSync(outside, join(dir, name));
-    const problems = prepareDataDirs(dir, undefined, fsRecordingChowns([]));
+    const problems = prepareDataDirs(dir, undefined, fsRecordingChowns([]), []);
     assert.throws(() => assertNoCriticalLayoutProblems(problems), new RegExp(name));
   }
+});
+
+test('layout creates areas with modes and owners, refuses symlink', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const chowns: Chown[] = [];
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns), ['overpour', 'vivisualizer']);
+  assert.deepEqual(problems, []);
+  const owner = (path: string): Chown | undefined => chowns.find((c) => c.path === path);
+  const expected: Array<[string, number, number]> = [
+    ['memory', 0o711, 0],
+    ['memory/leon', 0o700, 0],
+    ['memory/projects', 0o711, 0],
+    ['memory/projects/overpour', 0o700, 1001],
+    ['memory/projects/vivisualizer', 0o700, 1001],
+    ['memory/shared', 0o700, 1001],
+  ];
+  for (const [relative, expectedMode, uid] of expected) {
+    const path = join(dataDir, relative);
+    assert.equal(mode(path), expectedMode, relative);
+    assert.deepEqual(owner(path), { path, uid, gid: uid === 0 ? 0 : 1002 }, relative);
+  }
+
+  // A symlink planted at `memory` is refused and nothing is created or changed through it.
+  const planted = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
+  symlinkSync(outside, join(planted, 'memory'));
+  const plantedChowns: Chown[] = [];
+  const refused = prepareDataDirs(planted, { uid: 1001, gid: 1002 }, fsRecordingChowns(plantedChowns), ['overpour']);
+  assert.ok(refused.some((problem) => problem.path === join(planted, 'memory') && problem.message.includes('symlink')));
+  assert.ok(refused.every((problem) => !problem.critical));
+  assert.equal(lstatSync(join(planted, 'memory')).isSymbolicLink(), true);
+  assert.deepEqual(readdirSync(outside), [], 'nothing created through the symlink');
+  assert.equal(mode(outside), 0o700);
+  assert.equal(plantedChowns.some((c) => c.path.startsWith(join(planted, 'memory'))), false);
+
+  // A symlinked coord area is refused too; its target is untouched.
+  const areaLink = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  mkdirSync(join(areaLink, 'memory', 'projects'), { recursive: true });
+  const target = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
+  chmodSync(target, 0o755);
+  symlinkSync(target, join(areaLink, 'memory', 'shared'));
+  const areaChowns: Chown[] = [];
+  const areaProblems = prepareDataDirs(areaLink, { uid: 1001, gid: 1002 }, fsRecordingChowns(areaChowns), []);
+  assert.ok(areaProblems.some((problem) => problem.path === join(areaLink, 'memory', 'shared') && problem.message.includes('symlink')));
+  assert.equal(mode(target), 0o755);
+  assert.equal(areaChowns.some((c) => c.path === join(areaLink, 'memory', 'shared')), false);
+});
+
+test('a project name that cannot name a directory gets no memory area', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const problems = prepareDataDirs(dataDir, undefined, fsRecordingChowns([]), ['../escape', 'ok-project']);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]?.message ?? '', /cannot name a directory/);
+  assert.equal(existsSync(join(dataDir, 'memory', 'escape')), false);
+  assert.equal(existsSync(join(dataDir, 'escape')), false);
+  assert.equal(mode(join(dataDir, 'memory', 'projects', 'ok-project')), 0o700);
 });
 
 test('hardenProcess sets a 077 umask', () => {

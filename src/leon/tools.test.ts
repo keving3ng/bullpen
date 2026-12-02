@@ -16,6 +16,7 @@ import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTi
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
+import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
 import { leonAllowedTools } from './agent.js';
 import { buildLeonTools, CREATE_DIRECTIVE_SHAPE } from './tools.js';
@@ -135,6 +136,7 @@ function harness(): Harness {
     turn,
     pacer: { status: () => USAGE_STATUS },
     tz: 'America/Toronto',
+    memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
   };
   return {
     deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, turn,
@@ -194,6 +196,7 @@ test('tool list names match exactly', () => {
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'notify_kevin', 'usage_status',
     'create_job', 'update_job', 'list_jobs',
+    'memory_list', 'memory_read', 'memory_write',
   ]);
 });
 

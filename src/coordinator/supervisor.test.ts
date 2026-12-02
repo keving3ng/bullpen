@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +61,8 @@ const ALLOWED_ENV = new Set([
   'KEG_AGENT',
   'WORKBENCH_TASK_ID',
   'BULLPEN_RESULT_FILE',
+  'BULLPEN_MEMORY_PROJECT',
+  'BULLPEN_MEMORY_SHARED',
   'PATH',
   'HOME',
   'CLAUDE_CONFIG_DIR',
@@ -257,6 +259,9 @@ function recordingFsOps(calls: FsCall[]): FsOps {
       realFsOps.rmdir(path);
     },
     kind: (path) => realFsOps.kind(path),
+    listDir: (path) => realFsOps.listDir(path),
+    readFile: (path, maxBytes) => realFsOps.readFile(path, maxBytes),
+    writeFile: (path, data, mode) => realFsOps.writeFile(path, data, mode),
   };
 }
 
@@ -885,6 +890,37 @@ test('with isolation, the coordinator spawns as coord and its run dir and keg to
   assert.ok(removedAsCoord(h.execCalls, runDir), 'run dir not removed as coord');
   assert.ok(removedAsCoord(h.execCalls, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), 'worktree not removed as coord');
   assert.equal(existsSync(runDir), false, 'run dir left behind');
+});
+
+test('run end prunes the project and shared memory areas as coord and logs memory_pruned', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const projectArea = join(h.dataDir, 'memory', 'projects', 'overpour');
+  const sharedArea = join(h.dataDir, 'memory', 'shared');
+  mkdirSync(projectArea, { recursive: true });
+  mkdirSync(join(sharedArea, 'nested'), { recursive: true });
+  for (let index = 0; index < 202; index += 1) {
+    const path = join(projectArea, `n${String(index).padStart(3, '0')}.md`);
+    writeFileSync(path, 'x');
+    utimesSync(path, 1_700_000_000 + index, 1_700_000_000 + index);
+  }
+  await dispatchAndWait(h);
+  assert.equal(h.spawns[0]?.env['BULLPEN_MEMORY_PROJECT'], projectArea);
+  assert.equal(h.spawns[0]?.env['BULLPEN_MEMORY_SHARED'], sharedArea);
+  const left = readdirSync(projectArea);
+  assert.equal(left.length, 200);
+  assert.equal(left.includes('n000.md') || left.includes('n001.md'), false, 'oldest not pruned first');
+  assert.deepEqual(readdirSync(sharedArea), []);
+  const pruned = h.events().filter((e) => e.kind === 'memory_pruned').map((e) => [e.payload['area'], e.payload['removed']]);
+  assert.deepEqual(pruned, [[projectArea, 2], [sharedArea, 1]]);
+  assert.ok(h.execCalls.some((args) => args[0] === process.execPath && args.includes(projectArea)), 'area not listed through coordExec');
+  assert.equal(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('memory')), false);
+});
+
+test('run end skips a missing memory area without an error', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  assert.equal(h.events().some((e) => e.kind === 'memory_pruned'), false);
+  assert.equal(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('memory')), false);
 });
 
 test('the kill-all waits until no other run is active', async () => {

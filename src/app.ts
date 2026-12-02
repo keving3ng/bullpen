@@ -7,6 +7,7 @@ import { createWorkbenchClient } from './clients/workbench.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
+import { createCoordExec } from './coordinator/coord-exec.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
@@ -120,7 +121,7 @@ interface LateBindings {
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
-  const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps);
+  const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name));
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE));
   seedDirectiveZero(db);
@@ -204,12 +205,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   late.notifier = notifier;
   const turn = new TurnContext();
   const leonWorkbench = workbenchFor(LEON_AGENT);
+  // Leon's memory tools read coord areas only as coord.
+  const leonMemory = { dataDir: config.dataDir, fs: realFsOps, exec: createCoordExec(config.coordUser) };
   const leon = createLeon({
     query,
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, memory: leonMemory }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,

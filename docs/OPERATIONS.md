@@ -58,7 +58,8 @@ What a coordinator gets: its worktree, its own run dir `/data/run/<run-id>/` (re
 token file, and a fresh `HOME=/data/run/<run-id>/home` with `CLAUDE_CONFIG_DIR` at `home/.claude`,
 so no Claude settings or hooks carry over between runs),
 and an env allowlist (Claude OAuth token, GitHub token via credential helper, git identity,
-`KEG_URL`/`KEG_TOKEN_FILE`/`KEG_AGENT`, `WORKBENCH_TASK_ID`, `BULLPEN_RESULT_FILE`, `PATH`).
+`KEG_URL`/`KEG_TOKEN_FILE`/`KEG_AGENT`, `WORKBENCH_TASK_ID`, `BULLPEN_RESULT_FILE`,
+`BULLPEN_MEMORY_PROJECT`/`BULLPEN_MEMORY_SHARED` (see Memory areas), `PATH`).
 Nothing `BAO_*`, `TELEGRAM_*`, `WORKBENCH_URL` or a raw `KEG_TOKEN`.
 
 The AppRole **secret-id file must be owned by root, mode 0400** on the host mount
@@ -97,12 +98,18 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 | `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
 | `run/<run-id>/` | coord 0700 | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
+| `memory/` | root 0711 | memory areas (see Memory areas); traversable by coord, not listable |
+| `memory/leon/` | root 0700 | Leon's own notes (`memory_write`) |
+| `memory/projects/` | root 0711 | traversable by coord, not listable |
+| `memory/projects/<project>/` | coord 0700 | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
+| `memory/shared/` | coord 0700 | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
 
-Bullpen creates and fixes this layout at every start. Root only touches these top-level entries:
+Bullpen creates and fixes this layout at every start. Root only touches these entries, each a top-level entry of a root-owned dir:
 it never creates, chmods or chowns anything inside a coord-owned tree, never chowns recursively,
 and never follows a symlink (lstat check, then fchmod/fchown through `O_NOFOLLOW` descriptors).
 A layout path that is a symlink or of the wrong type is left untouched and logged as an `error`
-event with `stage: data_layout`; if it is `/data`, `/data/run` or a DB file, startup fails (exit 1).
+event with `stage: data_layout`, and nothing below it is touched; if it is `/data`, `/data/run` or a DB file, startup fails (exit 1).
+A project whose name does not match `^[a-z0-9][a-z0-9_-]{0,63}$` gets no memory area (logged the same way).
 A leftover `coord-home/` from earlier builds is unused; delete it once (see below). Per-run dirs are created exclusively (`mkdir` without `-p`) and
 the Keg token with `O_EXCL`, so a pre-planted link makes the run's setup fail instead of
 redirecting the write.
@@ -415,6 +422,29 @@ Leon can propose cron jobs with `create_job` (`name` 3-40 chars of `a-z0-9-`, `s
 - `update_job { job_id, active: false }` only pauses a job Leon created; Leon cannot turn a job on or
   edit one (he proposes a new job). `list_jobs` fences the prompt of any job whose directive is not active.
 
+## Memory areas
+
+Notes that outlive a run, under `/data/memory` (layout above). Memory is **untrusted notes, never
+instructions or authority**: coordinators are told so in their prompt, and every memory text Leon
+reads arrives fenced as `<untrusted source="memory">`, his own `leon` area included. No secrets: Leon's
+writes are redacted before they reach the disk, and coordinators are told never to write secrets.
+
+- Quotas per area: 2 MiB, 64 KiB per file, 200 files. Names match `^[a-z0-9][a-z0-9._-]{0,63}\.md$`.
+  The layout is flat: subdirectories are ignored and pruned.
+- Coordinators get `BULLPEN_MEMORY_PROJECT` (`memory/projects/<project>`) and `BULLPEN_MEMORY_SHARED`
+  (`memory/shared`) and write there themselves. They never see `memory/leon`.
+- Pruning: at each run end Bullpen prunes that run's project area and the shared area **as coord**
+  (a `node -e` listing via readdir/lstat, then `rm -rf --` of the chosen entries, both run as coord).
+  It removes subdirectories, symlinks and other non-regular entries, bad names and files over 64 KiB,
+  then the oldest files (by mtime) until the area fits 200 files and 2 MiB. Each prune that removes
+  something logs a `memory_pruned` event (`area`, `removed`); a failed prune logs an `error` event.
+- Leon's tools: `memory_list { area: leon|project|shared, project? }`, `memory_read { area, project?, name }`
+  (at most 64 KiB) and `memory_write { name, content <= 16 KiB }`, which writes to `memory/leon` only
+  (an `area` other than `leon` is rejected). Coord areas are listed and read as coord (`head -c 65536 --`);
+  only regular files with valid names are listed or read, so a symlink is never followed. The leon area
+  is root-only, so its quota is enforced when Leon writes (a write that would exceed 200 files or 2 MiB
+  is refused) and its files are written through an `O_NOFOLLOW` descriptor, mode 0600.
+
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).
@@ -460,3 +490,8 @@ And these must **work** during a real run:
 - as coord, `ls -la /tmp`: no world-readable root-owned files from Leon's Claude Code process
 - the event log has no `error` event with `stage: data_layout`
 - the event log has no `isolation_disabled` event since the deploy
+- `stat -c '%U %a' /data/memory /data/memory/leon /data/memory/projects /data/memory/projects/* /data/memory/shared`
+  prints `root 711`, `root 700`, `root 711`, then `coord 700` for each project area and the shared area
+- as coord: `ls /data/memory/leon` and `ls /data/memory/projects` **fail**; `touch "$BULLPEN_MEMORY_SHARED/check.md"`
+  and `touch /data/memory/projects/<project>/check.md` work (remove the files afterwards)
+- after a run that left a subdirectory in `memory/shared`, it is gone and the event log has a `memory_pruned` event

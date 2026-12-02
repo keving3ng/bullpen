@@ -1,7 +1,19 @@
-import { closeSync, constants, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, constants, fchmodSync, fchownSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmdirSync, unlinkSync, writeFileSync, writeSync,
+} from 'node:fs';
+import type { Stats } from 'node:fs';
+import { join } from 'node:path';
 
 /** What is at a path, without following a final symlink. */
 export type PathKind = 'missing' | 'directory' | 'file' | 'symlink' | 'other';
+
+/** One directory entry as lstat sees it. */
+export interface DirEntry {
+  name: string;
+  kind: PathKind;
+  bytes: number;
+  mtimeMs: number;
+}
 
 /**
  * The filesystem operations behind coordinator isolation, injected so tests can assert them
@@ -25,30 +37,74 @@ export interface FsOps {
   unlink(path: string): void;
   /** Removes one empty directory; throws on a non-empty dir, a symlink or a missing path. Never recursive. */
   rmdir(path: string): void;
+  /** readdir + lstat of a root-owned directory: symlinks are reported, never followed. */
+  listDir(path: string): DirEntry[];
+  /** Reads at most `maxBytes` through an O_NOFOLLOW descriptor: throws on a symlink. */
+  readFile(path: string, maxBytes: number): string;
+  /** Creates or truncates a file through an O_NOFOLLOW descriptor (throws on a symlink), then sets `mode`. */
+  writeFile(path: string, data: string, mode: number): void;
 }
 
 const CREATE_EXCLUSIVE = 'wx';
 /** O_NONBLOCK so a planted FIFO cannot hang the open. */
 const OPEN_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const OPEN_WRITE_NO_FOLLOW = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
-function kindOf(path: string): PathKind {
-  let stats;
+function lstatOrMissing(path: string): Stats | undefined {
   try {
-    stats = lstatSync(path);
+    return lstatSync(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing';
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
+}
+
+function kindOfStats(stats: Stats | undefined): PathKind {
+  if (stats === undefined) return 'missing';
   if (stats.isSymbolicLink()) return 'symlink';
   if (stats.isDirectory()) return 'directory';
   if (stats.isFile()) return 'file';
   return 'other';
 }
 
+function kindOf(path: string): PathKind {
+  return kindOfStats(lstatOrMissing(path));
+}
+
 function withNoFollowFd(path: string, action: (fd: number) => void): void {
   const fd = openSync(path, OPEN_NO_FOLLOW);
   try {
     action(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** An entry removed between readdir and lstat is skipped. */
+function listDirEntries(path: string): DirEntry[] {
+  const entries: DirEntry[] = [];
+  for (const name of readdirSync(path)) {
+    const stats = lstatOrMissing(join(path, name));
+    if (stats === undefined) continue;
+    entries.push({ name, kind: kindOfStats(stats), bytes: stats.size, mtimeMs: stats.mtimeMs });
+  }
+  return entries;
+}
+
+function readNoFollow(path: string, maxBytes: number): string {
+  const buffer = Buffer.alloc(maxBytes);
+  let length = 0;
+  withNoFollowFd(path, (fd) => {
+    length = readSync(fd, buffer, 0, maxBytes, 0);
+  });
+  return buffer.subarray(0, length).toString('utf8');
+}
+
+function writeNoFollow(path: string, data: string, mode: number): void {
+  const fd = openSync(path, OPEN_WRITE_NO_FOLLOW, mode);
+  try {
+    writeSync(fd, data);
+    fchmodSync(fd, mode);
   } finally {
     closeSync(fd);
   }
@@ -65,4 +121,7 @@ export const realFsOps: FsOps = {
   writeNewFile: (path, data, mode) => writeFileSync(path, data, { mode, flag: CREATE_EXCLUSIVE }),
   unlink: (path) => unlinkSync(path),
   rmdir: (path) => rmdirSync(path),
+  listDir: listDirEntries,
+  readFile: readNoFollow,
+  writeFile: writeNoFollow,
 };

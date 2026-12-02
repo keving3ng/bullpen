@@ -1,8 +1,12 @@
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoordUser } from './config.js';
 import { COORD_DIR_MODE, reposDirFor, RUNS_DIR_MODE, runsDirFor } from './coordinator/paths.js';
 import type { FsOps, PathKind } from './fs-ops.js';
+import {
+  COORD_AREA_MODE, isMemoryProjectName, LEON_AREA_MODE, leonAreaFor, MEMORY_ROOT_MODE, memoryDirFor, PROJECTS_DIR_MODE,
+  projectAreaFor, projectsMemoryDirFor, sharedAreaFor,
+} from './memory/areas.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 
@@ -41,10 +45,32 @@ interface PathRule {
 }
 
 /**
- * The paths root manages at boot. Only top-level entries of `${data}`: root never creates, chmods
+ * Memory areas (Task B13), parents first. Every one is a top-level entry of a root-owned dir, so root
+ * never creates anything inside a coord tree. Project names that cannot name a directory are skipped
+ * (and reported by prepareDataDirs).
+ */
+function memoryRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[]): PathRule[] {
+  const rootOwner = coordUser === undefined ? undefined : ROOT;
+  const rule = (path: string, mode: number, owner: CoordUser | undefined): PathRule => (
+    { path, kind: 'directory', mode, owner, create: true, critical: false }
+  );
+  const rules = [
+    rule(memoryDirFor(dataDir), MEMORY_ROOT_MODE, rootOwner),
+    rule(leonAreaFor(dataDir), LEON_AREA_MODE, rootOwner),
+    rule(projectsMemoryDirFor(dataDir), PROJECTS_DIR_MODE, rootOwner),
+  ];
+  for (const project of projectNames.filter(isMemoryProjectName)) {
+    rules.push(rule(projectAreaFor(dataDir, project), COORD_AREA_MODE, coordUser));
+  }
+  rules.push(rule(sharedAreaFor(dataDir), COORD_AREA_MODE, coordUser));
+  return rules;
+}
+
+/**
+ * The paths root manages at boot. Only top-level entries of root-owned dirs: root never creates, chmods
  * or chowns anything nested inside a coord-owned tree.
  */
-function layoutRules(dataDir: string, coordUser: CoordUser | undefined): PathRule[] {
+function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[]): PathRule[] {
   const isolated = coordUser !== undefined;
   const rootOwner = isolated ? ROOT : undefined;
   const rules: PathRule[] = [
@@ -58,6 +84,7 @@ function layoutRules(dataDir: string, coordUser: CoordUser | undefined): PathRul
   for (const name of DB_FILE_NAMES) {
     rules.push({ path: join(dataDir, name), kind: 'file', mode: DB_FILE_MODE, owner: rootOwner, create: false, critical: true });
   }
+  rules.push(...memoryRules(dataDir, coordUser, projectNames));
   return rules;
 }
 
@@ -88,20 +115,45 @@ function applyRule(rule: PathRule, fs: FsOps): LayoutProblem | undefined {
   }
 }
 
+/** The refused path that `path` lies inside, if any: its rule would resolve through a refused (maybe symlinked) parent. */
+function refusedParentOf(path: string, refused: readonly string[]): string | undefined {
+  return refused.find((parent) => path.startsWith(parent + sep));
+}
+
+function unsafeProjectProblems(dataDir: string, projectNames: readonly string[]): LayoutProblem[] {
+  return projectNames.filter((project) => !isMemoryProjectName(project)).map((project) => ({
+    path: join(projectsMemoryDirFor(dataDir), project),
+    message: `no memory area for project ${JSON.stringify(project)}: the name cannot name a directory`,
+    critical: false,
+  }));
+}
+
 /**
  * Boot-time data layout (Ruling R16). Always: `${data}` 0711, `run` 0711, `repos` 0700,
- * existing `claude-leon` 0700 and DB files 0600. With isolation on: `${data}`, `run`, `claude-leon` and the
- * DB files owned by root; `repos` (top level only) owned by coord. Coordinators get a per-run HOME
+ * existing `claude-leon` 0700 and DB files 0600, and the memory areas (`memory` 0711, `memory/leon` 0700,
+ * `memory/projects` 0711, `memory/projects/<p>` and `memory/shared` 0700). With isolation on: `${data}`, `run`,
+ * `claude-leon`, the DB files, `memory`, `memory/leon` and `memory/projects` owned by root; `repos`, each
+ * project's memory area and `memory/shared` (top level only) owned by coord. Coordinators get a per-run HOME
  * under their run dir, so there is no shared coordinator HOME. A path that is a symlink
- * or of the wrong type is refused and reported, never followed. Existing repo contents are not chowned
+ * or of the wrong type is refused and reported, never followed, and nothing below it is touched.
+ * Existing repo contents are not chowned
  * recursively (walking a coord-writable tree as root is unsafe); OPERATIONS.md documents the migration.
  * Returns the problems found, for the caller to log.
  */
-export function prepareDataDirs(dataDir: string, coordUser: CoordUser | undefined, fs: FsOps): LayoutProblem[] {
-  const problems: LayoutProblem[] = [];
-  for (const rule of layoutRules(dataDir, coordUser)) {
-    const problem = applyRule(rule, fs);
-    if (problem !== undefined) problems.push(problem);
+export function prepareDataDirs(
+  dataDir: string,
+  coordUser: CoordUser | undefined,
+  fs: FsOps,
+  projectNames: readonly string[],
+): LayoutProblem[] {
+  const problems: LayoutProblem[] = unsafeProjectProblems(dataDir, projectNames);
+  const refused: string[] = [];
+  for (const rule of layoutRules(dataDir, coordUser, projectNames)) {
+    const parent = refusedParentOf(rule.path, refused);
+    const problem = parent === undefined ? applyRule(rule, fs) : problemFor(rule, `its parent ${parent} was refused`);
+    if (problem === undefined) continue;
+    problems.push(problem);
+    refused.push(rule.path);
   }
   return problems;
 }

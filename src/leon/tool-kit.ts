@@ -7,6 +7,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
+import type { MemoryAccess } from '../memory/areas.js';
 import type { Notice, NotifyResult } from '../messaging/notifier.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -35,6 +36,8 @@ export interface LeonToolDeps {
   pacer: Pick<Pacer, 'status'>;
   /** BULLPEN_TZ: shown to Kevin in the text of a proposed job, so he sees when it will run. */
   tz: string;
+  /** The memory areas: Leon's own through no-follow fs ops, coord areas only through coordExec as coord. */
+  memory: MemoryAccess;
 }
 
 /** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */
