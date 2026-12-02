@@ -19,7 +19,7 @@ export const LEON_TIMEOUT_REPLY = 'Sorry, that took too long and I stopped. Try 
 export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
 
 const OAUTH_SECRET_NAME = 'claude-oauth-token';
-const AUTH_ERROR_PATTERN = /401|authenticate/i;
+const AUTH_ERROR_PATTERN = /401|authenticate|invalid auth token|oauth_token/i;
 const MCP_SERVER_VERSION = '1.0.0';
 const KEVIN_ACTOR = 'kevin';
 const SYSTEM_ACTOR = 'system';

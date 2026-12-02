@@ -405,3 +405,15 @@ test('non-auth failures do not re-read the secret', async () => {
   assert.equal(await leon.handle('hi', kevin('hi')), LEON_APOLOGY);
   assert.deepEqual(reads, []);
 });
+
+test('invalid auth token error (not a 401) also re-reads the token and retries once', async () => {
+  const headerError =
+    'Claude Code returned an error result: Invalid auth token · Fix external auth token · Invalid Authorization header value from CLAUDE_CODE_OAUTH_TOKEN: it contains a line break at character 80 (110 characters on 2 lines).';
+  const { leon, fake, reads } = authSetup(
+    [[errorResult([headerError])], [successResult('Back.', 's-ok')]],
+    async () => NEW_TOKEN,
+  );
+  assert.equal(await leon.handle('hi', kevin('hi')), 'Back.');
+  assert.deepEqual(reads, ['claude-oauth-token']);
+  assert.equal(fake.calls.length, 2);
+});

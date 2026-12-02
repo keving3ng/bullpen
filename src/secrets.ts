@@ -42,6 +42,15 @@ const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const HTTP_SERVER_ERROR_MIN = 500;
 const VAULT_TIMEOUT_MS = 15_000;
+const WHITESPACE_PATTERN = /\s+/g;
+
+/**
+ * Every SecretName today is a token, and no token contains whitespace. Removing it repairs a value
+ * pasted with a trailing newline or a terminal line wrap (Claude Code rejects such a header outright).
+ */
+function normalizeToken(value: string): string {
+  return value.replace(WHITESPACE_PATTERN, '');
+}
 
 interface VaultResponse {
   status: number;
@@ -135,7 +144,9 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     if (!SECRET_NAME_PATTERN.test(name)) {
       throw new SecretError('vault_secret_missing', name);
     }
-    const value = valueFrom(name, await readWithRelogin(name));
+    const raw = valueFrom(name, await readWithRelogin(name));
+    const value = normalizeToken(raw);
+    options.redactor.register(raw);
     options.redactor.register(value);
     return value;
   }

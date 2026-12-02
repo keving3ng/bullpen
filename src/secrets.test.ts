@@ -253,3 +253,14 @@ test('a read that never answers times out as vault_unavailable', async () => {
   assert.equal(signals.length, 2);
   assert.ok(signals.every((signal) => signal instanceof AbortSignal));
 });
+
+test('token secrets have all whitespace removed, including a line break from a wrapped paste', async () => {
+  const wrapped = 'sk-ant-oat01-abcdefgh\nijklmnop  \r\n';
+  const redactor = new Redactor();
+  const { fetch: fakeFetch } = makeFetch((_request, index) => (index === 0 ? loginOk() : readOk(wrapped)));
+  const reader = makeReader(fakeFetch, redactor);
+  const value = await reader.getSecret('claude-oauth-token');
+  assert.equal(value, 'sk-ant-oat01-abcdefghijklmnop');
+  assert.equal(redactor.redact(`x ${value} y`).includes(value), false);
+  assert.equal(redactor.redact(`log ${wrapped}`).includes('ijklmnop'), false);
+});
