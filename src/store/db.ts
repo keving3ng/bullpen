@@ -81,6 +81,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'jobs', column: 'last_status', definition: 'TEXT' },
   // Plan B pacer: the run's five-hour utilization delta (last minus first reading; NULL when unknown or negative).
   { table: 'runs', column: 'usage_delta', definition: 'REAL' },
+  // Plan B overflow: set only by Kevin's `/urgent <id>`; an urgent directive may use the overflow API key.
+  { table: 'directives', column: 'urgent', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

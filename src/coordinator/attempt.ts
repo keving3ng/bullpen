@@ -23,8 +23,11 @@ export const SIGNAL_EXIT_CODE = -1;
 const CLAUDE_BINARY = 'claude';
 const MAX_STDERR_CHARS = 2_000;
 
-export function buildClaudeArgs(prompt: string): string[] {
-  return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus'];
+/** `maxBudgetUsd` caps what this claude process may spend (overflow API-key runs only). */
+export function buildClaudeArgs(prompt: string, opts?: { maxBudgetUsd?: number }): string[] {
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus'];
+  if (opts?.maxBudgetUsd === undefined) return args;
+  return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }
 
 /**

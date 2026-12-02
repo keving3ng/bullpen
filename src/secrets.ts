@@ -4,6 +4,8 @@ export type SecretName =
   | 'telegram-bot-token'
   | 'claude-oauth-token'
   | 'github-token'
+  /** Pay-as-you-go API key for urgent directives while the subscription is paused (Task B5); may be absent. */
+  | 'anthropic-overflow-key'
   | `keg-token-${string}`;
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing';

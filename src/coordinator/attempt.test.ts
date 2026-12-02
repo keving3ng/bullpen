@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { claudeSpawnOptions } from './attempt.js';
+import { buildClaudeArgs, claudeSpawnOptions } from './attempt.js';
 
 test('claudeSpawnOptions runs the coordinator as the coord uid/gid when configured', () => {
   const options = claudeSpawnOptions({ cwd: '/data/repos/x', env: { PATH: '/usr/bin' }, user: { uid: 1001, gid: 1002 } });
@@ -16,4 +16,18 @@ test('claudeSpawnOptions carries no uid/gid when isolation is off', () => {
   const options = claudeSpawnOptions({ cwd: '/w', env: {}, user: undefined });
   assert.equal('uid' in options, false);
   assert.equal('gid' in options, false);
+});
+
+test('overflow args include --max-budget-usd 10', () => {
+  const args = buildClaudeArgs('do it', { maxBudgetUsd: 10 });
+  const flag = args.indexOf('--max-budget-usd');
+  assert.ok(flag > 0);
+  assert.equal(args[flag + 1], '10');
+  assert.equal(args[0], '-p');
+  assert.equal(args[1], 'do it');
+});
+
+test('subscription runs carry no budget flag', () => {
+  assert.equal(buildClaudeArgs('do it').includes('--max-budget-usd'), false);
+  assert.equal(buildClaudeArgs('do it', {}).includes('--max-budget-usd'), false);
 });

@@ -99,3 +99,12 @@ test('without commands, no test or deploy events are emitted', () => {
   const line = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command: 'npm run build' } }] } });
   assert.deepEqual(kinds(parseStreamLine(line).events), ['tool_use']);
 });
+
+test('a result line carries its total_cost_usd as costUsd (undefined when absent)', () => {
+  const priced = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 2.5 }));
+  assert.deepEqual(priced.result, { isError: false, message: 'ok', costUsd: 2.5 });
+  const unpriced = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+  assert.equal(unpriced.result?.costUsd, undefined);
+  const bogus = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: '9' }));
+  assert.equal(bogus.result?.costUsd, undefined);
+});

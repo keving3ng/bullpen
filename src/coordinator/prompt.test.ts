@@ -25,7 +25,7 @@ const TICKET: WorkbenchTicket = {
   labels: [],
   priority: 2,
 };
-const DIRECTIVE: Directive = { id: 4, kind: 'direct', text: 'Finish the timer feature', createdAt: '2026-12-01T00:00:00Z', active: true };
+const DIRECTIVE: Directive = { id: 4, kind: 'direct', text: 'Finish the timer feature', createdAt: '2026-12-01T00:00:00Z', active: true, urgent: false };
 
 test('prompt states the lifecycle, commands, schema and directive', () => {
   const prompt = buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE);

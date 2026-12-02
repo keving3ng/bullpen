@@ -8,18 +8,24 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { checkDispatch, getDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
+import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
-import type { Pacer } from '../usage/pacer.js';
+import {
+  isUnderOverflowCap, OVERFLOW_CAP_STAGE, OVERFLOW_MONTHLY_CAP_USD, OVERFLOW_RUN_BUDGET_USD, overflowCapLoggedThisMonth,
+  overflowCommittedUsd, overflowSpentThisMonth, remainingRunBudgetUsd,
+} from '../usage/overflow.js';
+import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv } from './env.js';
+import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import {
@@ -138,7 +144,13 @@ interface ActiveRun {
   /** First and latest five-hour utilization the coordinator reported; their difference is the run's usage_delta. */
   firstFiveHour: number | undefined;
   lastFiveHour: number | undefined;
+  /** Set only for an overflow run (urgent directive, usage paused): the API key it runs on instead of the OAuth token. */
+  overflowKey: string | undefined;
+  /** What claude reported spending (`total_cost_usd`), summed over the run's attempts. */
+  costUsd: number;
 }
+
+type PacerRefusal = Extract<PacerDecision, { allow: false }>;
 
 interface RunRequest {
   priority: number;
@@ -202,16 +214,20 @@ export class Supervisor {
     return result;
   }
 
-  /** Pacer first (it may await a probe), then the guard and the run start with no await between them. */
+  /**
+   * Pacer first (it may await a probe), then the overflow key when usage is paused, then the guard
+   * and the run start with no await between them. A `usage_paused` refusal becomes an overflow run
+   * only for an active directive Kevin marked `/urgent`, with the key in the vault and the monthly
+   * cap not reached; every other refusal stands.
+   */
   private async dispatchNow(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     const request = { priority: input.priority, auto: input.autonomous };
-    if (this.deps.pacer !== undefined) {
-      const decision = await this.deps.pacer.admit({ priority: input.priority, activeRuns: this.active.size });
-      if (!decision.allow) {
-        const payload = { reason: decision.reason, band: decision.band, retryAt: decision.retryAt ?? null, ...request };
-        this.event('refused', { project: input.project, ticket: input.ticket, payload });
-        return { ok: false, reason: decision.reason };
-      }
+    const refusal = await this.pacerRefusal(input);
+    let overflowKey: string | undefined;
+    if (refusal !== undefined) {
+      overflowKey = refusal.reason === 'usage_paused' ? await this.fetchOverflowKey(input) : undefined;
+      // After the last await: /urgent off, /revoke and the cap are checked as of the run start.
+      if (overflowKey === undefined || !this.mayOverflow(input)) return this.refusePacer(input, refusal, request);
     }
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects });
@@ -220,8 +236,65 @@ export class Supervisor {
       return guard;
     }
     // R9: no await between checkDispatch and the runs INSERT in startRun.
-    const run = this.startRun(this.projectNamed(input.project), input.ticket, this.directiveFor(guard.directiveId), input);
+    const run = this.startRun(this.projectNamed(input.project), input.ticket, this.directiveFor(guard.directiveId), input, overflowKey);
     return { ...guard, runId: run.runId };
+  }
+
+  /** The pacer's refusal, or undefined when it admits the dispatch (or there is no pacer). */
+  private async pacerRefusal(input: DispatchRequest): Promise<PacerRefusal | undefined> {
+    if (this.deps.pacer === undefined) return undefined;
+    const decision = await this.deps.pacer.admit({ priority: input.priority, activeRuns: this.active.size });
+    return decision.allow ? undefined : decision;
+  }
+
+  private refusePacer(input: DispatchRequest, refusal: PacerRefusal, request: { priority: number; auto: boolean }): GuardResult {
+    const payload = { reason: refusal.reason, band: refusal.band, retryAt: refusal.retryAt ?? null, ...request };
+    this.event('refused', { project: input.project, ticket: input.ticket, payload });
+    return { ok: false, reason: refusal.reason };
+  }
+
+  // ---- overflow (Task B5) ----------------------------------------------------------------------
+
+  private isUrgentAndActive(directiveId: number | undefined): boolean {
+    if (directiveId === undefined) return false;
+    const directive = getDirective(this.deps.db, directiveId);
+    return directive !== undefined && directive.active && directive.urgent;
+  }
+
+  /**
+   * The overflow API key, read only for an urgent active directive. A missing key means overflow is
+   * off; any other vault failure is logged. Either way the dispatch is refused, never crashed.
+   */
+  private async fetchOverflowKey(input: DispatchRequest): Promise<string | undefined> {
+    if (!this.isUrgentAndActive(input.directiveId)) return undefined;
+    try {
+      return await this.secret('anthropic-overflow-key');
+    } catch (error) {
+      if (!(error instanceof SecretError && error.code === 'vault_secret_missing')) {
+        this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'overflow_key', message: errorMessage(error) } });
+      }
+      return undefined;
+    }
+  }
+
+  /** Synchronous: the directive is still urgent and active, and this month's spend plus runs in flight is under the cap. */
+  private mayOverflow(input: DispatchRequest): boolean {
+    if (!this.isUrgentAndActive(input.directiveId)) return false;
+    const now = this.deps.now();
+    const spentUsd = overflowSpentThisMonth(this.deps.db, now, this.deps.config.tz);
+    const inFlight = [...this.active.values()].filter((run) => run.overflowKey !== undefined).length;
+    const committedUsd = overflowCommittedUsd(spentUsd, inFlight);
+    if (isUnderOverflowCap(committedUsd)) return true;
+    this.logOverflowCapOnce(input, now, { spentUsd, inFlight, committedUsd, capUsd: OVERFLOW_MONTHLY_CAP_USD });
+    return false;
+  }
+
+  /** One `overflow_cap` error per local month; B6 turns it into a notice for Kevin. */
+  private logOverflowCapOnce(input: DispatchRequest, now: Date, details: Record<string, unknown>): void {
+    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz)) return;
+    const payload = { stage: OVERFLOW_CAP_STAGE, message: 'monthly overflow cap reached', ...details };
+    const fields = { project: input.project, ticket: input.ticket, payload };
+    this.event('error', input.directiveId === undefined ? fields : { ...fields, directive: input.directiveId });
   }
 
   async stop(runId: string, reason: string): Promise<void> {
@@ -267,7 +340,13 @@ export class Supervisor {
 
   // ---- lifecycle -------------------------------------------------------------------------------
 
-  private startRun(project: ProjectConfig, ticketId: string, directive: Directive, request: RunRequest): ActiveRun {
+  private startRun(
+    project: ProjectConfig,
+    ticketId: string,
+    directive: Directive,
+    request: RunRequest,
+    overflowKey: string | undefined,
+  ): ActiveRun {
     const runId = this.nextRunId();
     const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId);
     const startedAt = this.deps.now().toISOString();
@@ -295,10 +374,12 @@ export class Supervisor {
       finished: Promise.resolve(),
       firstFiveHour: undefined,
       lastFiveHour: undefined,
+      overflowKey,
+      costUsd: 0,
     };
     this.active.set(runId, run);
-    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap).
-    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous });
+    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
+    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, overflow: overflowKey !== undefined });
     this.runEvent(run, 'run_start', { runId });
     run.finished = this.execute(run);
     return run;
@@ -315,6 +396,8 @@ export class Supervisor {
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
+      // Logged once whatever the exit (shutdown included): the monthly cap sums these.
+      if (run.overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, costUsd: run.costUsd });
       this.active.delete(run.runId);
       this.notifyRunEnd(run);
     }
@@ -390,6 +473,9 @@ export class Supervisor {
     let lastError = '';
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       if (run.termination !== undefined) return run.termination;
+      if (this.isOverflowBudgetSpent(run)) {
+        return { kind: 'blocked', reason: `overflow run budget of $${OVERFLOW_RUN_BUDGET_USD} spent: ${lastError}` };
+      }
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return run.termination;
@@ -406,7 +492,7 @@ export class Supervisor {
 
   /** Reads secrets, writes the keg token file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
-    const claudeToken = await this.secret('claude-oauth-token');
+    const claudeAuth = await this.claudeAuthFor(run);
     const githubToken = await this.secret('github-token');
     const kegToken = await this.secret(`keg-token-${run.project.kegService}`);
     this.prepareRunDir(run.paths, kegToken);
@@ -416,7 +502,7 @@ export class Supervisor {
     await ensureToolRepo(this.deps.git, toolRepoDirFor(this.deps.config.dataDir), this.deps.config.kegCliRepo, gitEnv);
     await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv);
     return buildRunEnv({
-      claudeToken,
+      claudeAuth,
       githubToken,
       kegUrl: this.deps.config.kegUrl,
       kegConnectIp: this.deps.config.kegConnectIp,
@@ -428,6 +514,22 @@ export class Supervisor {
       coordHome: run.paths.homeDir,
       processEnv: process.env,
     });
+  }
+
+  /** An overflow run uses the API key it was admitted with and never reads the OAuth token. */
+  private async claudeAuthFor(run: ActiveRun): Promise<ClaudeAuth> {
+    if (run.overflowKey !== undefined) return { kind: 'api_key', key: run.overflowKey };
+    return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
+  }
+
+  /** An overflow run's attempts share one budget: a retry gets only what the earlier attempts left. */
+  private claudeArgsFor(run: ActiveRun, prompt: string): string[] {
+    if (run.overflowKey === undefined) return buildClaudeArgs(prompt);
+    return buildClaudeArgs(prompt, { maxBudgetUsd: remainingRunBudgetUsd(run.costUsd) });
+  }
+
+  private isOverflowBudgetSpent(run: ActiveRun): boolean {
+    return run.overflowKey !== undefined && remainingRunBudgetUsd(run.costUsd) <= 0;
   }
 
   /**
@@ -461,7 +563,7 @@ export class Supervisor {
 
   private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
-    const child = this.deps.spawnClaude(buildClaudeArgs(this.promptFor(run, ticket)), {
+    const child = this.deps.spawnClaude(this.claudeArgsFor(run, this.promptFor(run, ticket)), {
       cwd: run.paths.worktreeDir,
       env,
       user: this.deps.config.coordUser,
@@ -496,6 +598,7 @@ export class Supervisor {
     const safeLine = this.deps.redactor.redact(line);
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
+    if (parsed.result?.costUsd !== undefined) run.costUsd += parsed.result.costUsd;
     for (const event of [...parsed.events, ...inferred]) {
       if (event.kind === 'usage') this.observeUsage(run, event.payload);
       this.event(event.kind, {

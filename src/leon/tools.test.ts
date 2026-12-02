@@ -17,7 +17,7 @@ import { listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { leonAllowedTools } from './agent.js';
-import { buildLeonTools } from './tools.js';
+import { buildLeonTools, CREATE_DIRECTIVE_SHAPE } from './tools.js';
 import type { LeonToolDeps } from './tools.js';
 import { CREATE_TICKET_SHAPE, ticketIdempotencyKey } from './tools-tickets.js';
 import { TurnContext } from './turn-context.js';
@@ -455,6 +455,12 @@ test('a standing proposal whose notice fails is still inactive, and Leon is told
 test('no Leon tool can activate, approve or revoke a directive', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names.filter((name) => /activ|approv|revok|enable/i.test(name)), []);
+});
+
+test('no Leon tool name contains urgent', () => {
+  const names = harness().tools.map((definition) => definition.name);
+  assert.deepEqual(names.filter((name) => /urgent|overflow/i.test(name)), []);
+  assert.deepEqual(Object.keys(CREATE_DIRECTIVE_SHAPE).filter((key) => /urgent|overflow/i.test(key)), []);
 });
 
 test('list_runs returns the active runs compactly', async () => {

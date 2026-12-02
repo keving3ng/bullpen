@@ -8,6 +8,8 @@ export interface Directive {
   text: string;
   createdAt: string;
   active: boolean;
+  /** Set only by Kevin's `/urgent <id>`: the directive may run on the overflow API key while usage is paused. */
+  urgent: boolean;
 }
 
 export type GuardResult =
@@ -31,10 +33,11 @@ interface DirectiveRow {
   text: string;
   created_at: string;
   active: number;
+  urgent: number;
 }
 
 function toDirective(row: DirectiveRow): Directive {
-  return { id: row.id, kind: row.kind, text: row.text, createdAt: row.created_at, active: row.active === 1 };
+  return { id: row.id, kind: row.kind, text: row.text, createdAt: row.created_at, active: row.active === 1, urgent: row.urgent === 1 };
 }
 
 export function directiveLabel(id: number): string {
@@ -48,7 +51,7 @@ export function seedDirectiveZero(db: DatabaseSync): void {
 }
 
 export function getDirective(db: DatabaseSync, id: number): Directive | undefined {
-  const row = db.prepare('SELECT id, kind, text, created_at, active FROM directives WHERE id = ?').get(id);
+  const row = db.prepare('SELECT id, kind, text, created_at, active, urgent FROM directives WHERE id = ?').get(id);
   return row === undefined ? undefined : toDirective(row as unknown as DirectiveRow);
 }
 
@@ -106,6 +109,11 @@ export function setDirectiveActive(db: DatabaseSync, id: number, active: boolean
   db.prepare('UPDATE directives SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
 }
 
+/** Only `owner-commands.ts` calls this, for Kevin's exact `/urgent <id>` and `/urgent <id> off`. */
+export function setDirectiveUrgent(db: DatabaseSync, id: number, urgent: boolean): void {
+  db.prepare('UPDATE directives SET urgent = ? WHERE id = ?').run(urgent ? 1 : 0, id);
+}
+
 export function getDirectiveSource(db: DatabaseSync, id: number): DirectiveSource | undefined {
   const row = db.prepare('SELECT source_message_id, source_text FROM directives WHERE id = ?').get(id);
   if (row === undefined || row['source_message_id'] === null) return undefined;
@@ -114,7 +122,7 @@ export function getDirectiveSource(db: DatabaseSync, id: number): DirectiveSourc
 
 export function listDirectives(db: DatabaseSync, activeOnly: boolean): Directive[] {
   const where = activeOnly ? 'WHERE active = 1' : '';
-  const rows = db.prepare(`SELECT id, kind, text, created_at, active FROM directives ${where} ORDER BY id`).all();
+  const rows = db.prepare(`SELECT id, kind, text, created_at, active, urgent FROM directives ${where} ORDER BY id`).all();
   return (rows as unknown as DirectiveRow[]).map(toDirective);
 }
 

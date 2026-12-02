@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-overflow"}
+{"type":"assistant","message":{"content":[{"type":"text","text":"Working on the urgent ticket."}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"All done.","total_cost_usd":2.5,"session_id":"sess-fixture-overflow"}

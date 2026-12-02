@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkDispatch, createDirective, getDirective, proposeStandingDirective, seedDirectiveZero } from './directives.js';
+import { checkDispatch, createDirective, getDirective, proposeStandingDirective, seedDirectiveZero, setDirectiveActive } from './directives.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import { openDatabase } from './store/db.js';
 import { listEvents } from './store/events.js';
@@ -113,4 +113,60 @@ test('a non-owner /approve never reaches the command handler (existing Telegram 
   await telegram.pollOnce();
   assert.deepEqual(replies, []);
   assert.equal(getDirective(db, proposed.id)?.active, false);
+});
+
+// ---- /urgent (Task B5) -------------------------------------------------------------------------
+
+const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
+
+test('/urgent marks an active directive urgent and /urgent <id> off clears it, each logging an answer', () => {
+  const { db, redactor } = setup();
+  const directive = createDirective(db, redactor, 'direct', 'Fix prod');
+  assert.equal(
+    handleOwnerCommand(db, redactor, `/urgent ${directive.id}`),
+    `Directive #${directive.id} is urgent: it may use the overflow API key when the subscription window is exhausted.`,
+  );
+  assert.equal(getDirective(db, directive.id)?.urgent, true);
+  assert.equal(
+    handleOwnerCommand(db, redactor, `/urgent ${directive.id} off`),
+    `Directive #${directive.id} is no longer urgent: it will not use the overflow API key.`,
+  );
+  assert.equal(getDirective(db, directive.id)?.urgent, false);
+  const answers = listEvents(db, 0, 10).filter((event) => event.kind === 'answer');
+  assert.deepEqual(answers.map((event) => [event.actor, event.directive, event.payload]), [
+    ['kevin', directive.id, { command: 'urgent', directiveId: directive.id }],
+    ['kevin', directive.id, { command: 'urgent_off', directiveId: directive.id }],
+  ]);
+});
+
+test('/urgent needs an active directive; /urgent <id> off works on an inactive one', () => {
+  const { db, redactor } = setup();
+  assert.equal(handleOwnerCommand(db, redactor, '/urgent 99'), 'No directive #99.');
+  assert.equal(handleOwnerCommand(db, redactor, '/urgent 99 off'), 'No directive #99.');
+  const proposed = proposeStandingDirective(db, redactor, 'x');
+  assert.equal(
+    handleOwnerCommand(db, redactor, `/urgent ${proposed.id}`),
+    `Directive #${proposed.id} is not active, so it cannot be urgent. Reply /approve ${proposed.id} first.`,
+  );
+  assert.equal(getDirective(db, proposed.id)?.urgent, false);
+  const revoked = createDirective(db, redactor, 'direct', 'y');
+  handleOwnerCommand(db, redactor, `/urgent ${revoked.id}`);
+  setDirectiveActive(db, revoked.id, false);
+  handleOwnerCommand(db, redactor, `/urgent ${revoked.id} off`);
+  assert.equal(getDirective(db, revoked.id)?.urgent, false, '/urgent <id> off must clear the flag on an inactive directive');
+  assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 2);
+});
+
+test('/urgent near-miss gets syntax reply', () => {
+  const { db, redactor } = setup();
+  const directive = createDirective(db, redactor, 'direct', 'Fix prod');
+  for (const text of [
+    `/urgent${directive.id}`, '/urgent', `/urgent  ${directive.id}`, `/urgent #${directive.id}`, `/URGENT ${directive.id}`,
+    ` /urgent ${directive.id}`, `/urgent ${directive.id} on`, `/urgent ${directive.id} OFF`, `/urgent ${directive.id} off now`,
+    '/urgently 3', `/Urgent ${directive.id}`,
+  ]) {
+    assert.equal(handleOwnerCommand(db, redactor, text), URGENT_SYNTAX_REPLY, text);
+  }
+  assert.equal(getDirective(db, directive.id)?.urgent, false);
+  assert.equal(handleOwnerCommand(db, redactor, 'make #1 /urgent 1'), undefined);
 });

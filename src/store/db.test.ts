@@ -132,3 +132,36 @@ test('openDatabase adds runs.usage_delta and the pacer tables to a Plan A db, ke
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const PLAN_A_DIRECTIVES = `CREATE TABLE directives (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('direct','standing')),
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  source_message_id INTEGER,
+  source_text TEXT
+);
+INSERT INTO directives (id, kind, text, created_at, active, source_message_id, source_text)
+  VALUES (4, 'direct', 'ship it', '2026-11-01T00:00:00Z', 1, 12, 'ship it');`;
+
+test('openDatabase adds directives.urgent (default 0) to a Plan A db, keeping its directives, and is idempotent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const old = new DatabaseSync(path);
+    old.exec(PLAN_A_DIRECTIVES);
+    old.close();
+    const db = openDatabase(path);
+    const row = db.prepare('SELECT text, active, urgent FROM directives WHERE id = 4').get();
+    assert.equal(row?.['text'], 'ship it');
+    assert.equal(row?.['active'], 1);
+    assert.equal(row?.['urgent'], 0);
+    db.close();
+    const again = openDatabase(path);
+    assert.equal(directiveColumns(again).filter((name) => name === 'urgent').length, 1);
+    again.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@ import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 import {
   seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, directiveLabel, getTicketDirective,
-  getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveActive,
+  getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveActive, setDirectiveUrgent,
 } from './directives.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
@@ -30,7 +30,7 @@ test('seedDirectiveZero is idempotent', () => {
   const all = listDirectives(db, false);
   assert.equal(all.length, 1);
   assert.deepEqual(all[0], {
-    id: 0, kind: 'standing', text: 'Work the Ready queue', createdAt: all[0]?.createdAt ?? '', active: true,
+    id: 0, kind: 'standing', text: 'Work the Ready queue', createdAt: all[0]?.createdAt ?? '', active: true, urgent: false,
   });
 });
 
@@ -145,4 +145,15 @@ test('directive text and source text are redacted at insert', () => {
     assert.ok(!(getDirective(db, directive.id)?.text ?? '').includes(SECRET), directive.text);
   }
   assert.ok(!(getDirectiveSource(db, direct.id)?.text ?? '').includes(SECRET));
+});
+
+test('setDirectiveUrgent sets and clears the urgent flag; new directives are not urgent', () => {
+  const db = freshDb();
+  const d = createDirective(db, REDACTOR, 'direct', 'Fix prod');
+  assert.equal(d.urgent, false);
+  setDirectiveUrgent(db, d.id, true);
+  assert.equal(getDirective(db, d.id)?.urgent, true);
+  assert.equal(listDirectives(db, true).find((directive) => directive.id === d.id)?.urgent, true);
+  setDirectiveUrgent(db, d.id, false);
+  assert.equal(getDirective(db, d.id)?.urgent, false);
 });

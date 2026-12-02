@@ -8,8 +8,11 @@ const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
 const INHERITED_KEYS = ['PATH'];
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
 
+/** How the coordinator authenticates to Claude: the subscription OAuth token, or the overflow API key. Never both. */
+export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; key: string };
+
 export interface RunEnvInput {
-  claudeToken: string;
+  claudeAuth: ClaudeAuth;
   githubToken: string;
   kegUrl: string;
   kegConnectIp: string | undefined;
@@ -43,6 +46,12 @@ export function buildGitAuthEnv(githubToken: string): Record<string, string> {
   };
 }
 
+/** Exactly one Claude credential: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. */
+export function buildClaudeAuthEnv(auth: ClaudeAuth): Record<string, string> {
+  if (auth.kind === 'oauth') return { CLAUDE_CODE_OAUTH_TOKEN: auth.token };
+  return { ANTHROPIC_API_KEY: auth.key };
+}
+
 function inheritedEnv(processEnv: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of INHERITED_KEYS) {
@@ -58,7 +67,7 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     ...inheritedEnv(input.processEnv),
     HOME: input.coordHome,
     CLAUDE_CONFIG_DIR: join(input.coordHome, CLAUDE_CONFIG_DIR_NAME),
-    CLAUDE_CODE_OAUTH_TOKEN: input.claudeToken,
+    ...buildClaudeAuthEnv(input.claudeAuth),
     ...buildGitAuthEnv(input.githubToken),
     ...buildGitIdentityEnv(input.gitIdentity),
     KEG_URL: input.kegUrl,

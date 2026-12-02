@@ -33,6 +33,9 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `claude-oauth-token`
 - `github-token`
 - `keg-token-overpour`
+- `anthropic-overflow-key` (optional): a pay-as-you-go Anthropic API key used only by urgent
+  directives while the subscription is paused (see "Overflow API key" below). When it is absent,
+  overflow is off and paused dispatches are refused as usual.
 
 ## Managed projects
 
@@ -144,6 +147,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - Both append an `answer` event.
   - A message that starts with `/approve` or `/revoke` but is not an exact match gets a reply
     with the exact syntax, and Leon never sees it.
+  - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Overflow API key").
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
@@ -204,6 +208,42 @@ dispatch attempt after the pause ends, it clears the pause and logs `usage_resum
 Tables: `usage_windows` (the latest reading per window) and `pacer_state` (the single pause
 row). Both are created at startup. `runs.usage_delta` is added to existing volumes by a guarded
 `ALTER TABLE`.
+
+## Overflow API key (urgent directives)
+
+When the subscription is paused, only work Kevin explicitly marked urgent may run on a
+pay-as-you-go API key (secret `anthropic-overflow-key`).
+
+- **Marking:** Kevin's exact `/urgent <id>` marks an active directive urgent and replies
+  `Directive #<id> is urgent: it may use the overflow API key when the subscription window is exhausted.`
+  `/urgent <id> off` clears it, and also works on an inactive directive. `/revoke` leaves the
+  flag set, so a later `/approve` restores urgent unless Kevin sends `/urgent <id> off` first. Both append an `answer` event (`command`
+  `urgent` / `urgent_off`). A message that starts with `/urgent` but is not an exact match (for
+  example `/urgent3`) gets `Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.`
+  and never reaches Leon. Leon has no tool that sets urgent. The flag is the
+  `directives.urgent` column, added to existing volumes by a guarded `ALTER TABLE` (default 0).
+- **When a run uses the key:** all of these hold, otherwise the dispatch is refused with
+  `usage_paused`:
+  - the pacer's verdict is `usage_paused` (any other refusal, such as `daytime_reserve`, stands);
+  - the ticket's directive is urgent and active (checked again just before the run starts);
+  - the key exists in the vault (a vault error other than "not found" is logged as an `error`
+    event with `stage: 'overflow_key'`);
+  - the monthly cap is not reached.
+- **Credentials:** an overflow run's env holds `ANTHROPIC_API_KEY` and no
+  `CLAUDE_CODE_OAUTH_TOKEN`; every other run holds only `CLAUDE_CODE_OAUTH_TOKEN`. Never both.
+- **Per-run cap:** `claude -p --max-budget-usd 10`. A retry gets only what the first attempt left
+  of the $10 (no retry when nothing is left).
+- **Monthly soft cap: $90** per local month (`BULLPEN_TZ`). Spend is the sum of `costUsd` in this
+  month's `overflow_run` events. Each overflow run logs one `overflow_run` event
+  `{ runId, costUsd }` when it ends (`costUsd` is the result line's `total_cost_usd`, summed over
+  attempts, 0 when missing). A run still in flight counts as $10. A dispatch is allowed only
+  while spend plus in-flight reservations is below $90. The first refusal by the cap in a local
+  month logs one `error` event with `stage: 'overflow_cap'`. The cap is soft: a run can overshoot
+  its `--max-budget-usd` slightly.
+- The `dispatch` event's `payload.overflow` is `true` for an overflow run.
+- **Residual risk:** the uid-1001 coordinator can read the API key during an overflow run, just
+  as it can read the OAuth token today. Exposure is capped by auto-reload being off on the
+  Anthropic billing account: keep it off.
 
 ## First boot
 

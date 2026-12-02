@@ -10,7 +10,8 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { seedDirectiveZero } from '../directives.js';
+import { createDirective, seedDirectiveZero } from '../directives.js';
+import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { AppConfig, CoordUser } from '../config.js';
@@ -38,9 +39,11 @@ const SECRETS: Record<string, string> = {
   'claude-oauth-token': 'claude-oauth-secret-value',
   'github-token': 'github-secret-value-xyz',
   'keg-token-overpour': 'keg-secret-value-overpour',
+  'anthropic-overflow-key': 'overflow-api-key-value-123',
 };
 const ALLOWED_ENV = new Set([
   'CLAUDE_CODE_OAUTH_TOKEN',
+  'ANTHROPIC_API_KEY',
   'GITHUB_TOKEN',
   'GIT_CONFIG_COUNT',
   'GIT_CONFIG_KEY_0',
@@ -751,12 +754,14 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
 });
 
 test('event log has no registered secret after a run', async () => {
-  const echo = `echo ${Object.values(SECRETS).join(' ')}`;
+  // A subscription run never reads the overflow key (the overflow test covers its redaction).
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key').map(([, value]) => value);
+  const echo = `echo ${runSecrets.join(' ')}`;
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
   await dispatchAndWait(h);
   const raw = JSON.stringify(h.events());
   assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
-  for (const secret of [...Object.values(SECRETS), CLAIM_TOKEN]) assert.ok(!raw.includes(secret), `secret leaked: ${secret}`);
+  for (const secret of [...runSecrets, CLAIM_TOKEN]) assert.ok(!raw.includes(secret), `secret leaked: ${secret}`);
 });
 
 test('secret straddling the truncation boundary leaves no fragment in the event log', async () => {
@@ -1143,4 +1148,142 @@ test('usage_delta is NULL when the five-hour window reset during the run', async
   const h = makeHarness({ fixture: 'stream-usage-reset.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['usage_delta'], null);
+});
+
+// ---- overflow key (Task B5) --------------------------------------------------------------------
+
+const OVERFLOW_KEY = SECRETS['anthropic-overflow-key'] ?? '';
+const PAUSED: PacerDecision = { allow: false, band: 'daytime', reason: 'usage_paused', retryAt: 1796200120 };
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function urgentDirective(h: Harness): number {
+  const redactor = new Redactor();
+  const directive = createDirective(h.db, redactor, 'direct', 'Fix the outage');
+  handleOwnerCommand(h.db, redactor, `/urgent ${directive.id}`);
+  return directive.id;
+}
+
+/** An overflow_run event at an explicit time (appendEvent always stamps the real clock). */
+function insertOverflowCost(db: DatabaseSync, at: Date, costUsd: number): void {
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)")
+    .run(at.toISOString(), JSON.stringify({ runId: 'earlier-run', costUsd }));
+}
+
+function budgetArg(spawn: SpawnRecord | undefined): string | undefined {
+  if (spawn === undefined) return undefined;
+  const flag = spawn.args.indexOf('--max-budget-usd');
+  return flag === -1 ? undefined : spawn.args[flag + 1];
+}
+
+const capEvents = (h: Harness): StoredEvent[] => h.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'overflow_cap');
+
+test('overflow requires /urgent and pause', async () => {
+  const paused = recordingPacer(PAUSED);
+  // The fake coordinator echoes the key: it must reach the event log redacted.
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, echo: `echo ${OVERFLOW_KEY}` });
+  const redactor = new Redactor();
+  const directive = createDirective(h.db, redactor, 'direct', 'Fix the outage');
+  const request = { project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, priority: 0, autonomous: false };
+  // Not urgent: a pause refuses even Kevin's P0.
+  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 0);
+
+  handleOwnerCommand(h.db, redactor, `/urgent ${directive.id}`);
+  const guard = await h.sup.dispatch(request);
+  assert.equal(guard.ok, true);
+  const runId = guard.runId ?? '';
+  await h.sup.whenIdle(runId);
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.spawns[0]?.env['ANTHROPIC_API_KEY'], OVERFLOW_KEY);
+  assert.equal(h.spawns[0]?.env['CLAUDE_CODE_OAUTH_TOKEN'], undefined);
+  assert.equal(budgetArg(h.spawns[0]), '10');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['overflow'], true);
+  assert.deepEqual(h.events().filter((e) => e.kind === 'overflow_run').map((e) => e.payload), [{ runId, costUsd: 2.5 }]);
+  const raw = JSON.stringify(h.events());
+  assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
+  assert.ok(!raw.includes(OVERFLOW_KEY), 'overflow key leaked');
+
+  // Revoked: urgent alone is not enough, the directive must be active.
+  handleOwnerCommand(h.db, redactor, `/revoke ${directive.id}`);
+  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 1);
+
+  // Urgent, but the pacer refuses for the daytime reserve (not a pause): no overflow.
+  const reserve = recordingPacer({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
+  const r = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => reserve.pacer });
+  const reserveRequest = { ...request, directiveId: urgentDirective(r) };
+  assert.deepEqual(await r.sup.dispatch(reserveRequest), { ok: false, reason: 'daytime_reserve' });
+  assert.equal(r.spawns.length, 0);
+  assert.equal(r.events().filter((e) => e.kind === 'overflow_run').length, 0);
+
+  // Urgent and the pacer allows: the run stays on the subscription.
+  const open = recordingPacer({ allow: true, band: 'daytime' });
+  const o = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => open.pacer });
+  const openGuard = await o.sup.dispatch({ ...request, directiveId: urgentDirective(o) });
+  await o.sup.whenIdle(openGuard.runId ?? '');
+  assert.equal(o.spawns[0]?.env['CLAUDE_CODE_OAUTH_TOKEN'], SECRETS['claude-oauth-token']);
+  assert.equal(o.spawns[0]?.env['ANTHROPIC_API_KEY'], undefined);
+  assert.equal(budgetArg(o.spawns[0]), undefined);
+  assert.equal(o.events().filter((e) => e.kind === 'overflow_run').length, 0);
+  assert.equal(o.events().find((e) => e.kind === 'dispatch')?.payload['overflow'], false);
+});
+
+test('a missing overflow key refuses with usage_paused and starts nothing', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failSecret: 'anthropic-overflow-key' });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 0, autonomous: false });
+  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'usage_paused');
+  assert.equal(capEvents(h).length, 0);
+});
+
+test('monthly cap reached → refused + one overflow_cap event', async () => {
+  const now = new Date();
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now });
+  const request = { project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 0, autonomous: false };
+  insertOverflowCost(h.db, now, 60);
+  insertOverflowCost(h.db, now, 30);
+  // Last month's spend does not count toward this month's cap.
+  insertOverflowCost(h.db, new Date(now.getTime() - 40 * DAY_MS), 500);
+  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
+  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
+  assert.equal(h.spawns.length, 0);
+  const caps = capEvents(h);
+  assert.equal(caps.length, 1);
+  assert.equal(caps[0]?.payload['spentUsd'], 90);
+  assert.equal(caps[0]?.payload['capUsd'], 90);
+});
+
+test('in-flight overflow runs count as $10 each toward the monthly cap', async () => {
+  const now = new Date();
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300 });
+  const directiveId = urgentDirective(h);
+  insertOverflowCost(h.db, now, 80);
+  const first = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId, priority: 0, autonomous: false });
+  assert.equal(first.ok, true);
+  // 80 spent + 10 reserved for the run in flight = 90: the cap.
+  const second = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId, priority: 0, autonomous: false });
+  assert.deepEqual(second, { ok: false, reason: 'usage_paused' });
+  assert.equal(capEvents(h).length, 1);
+  await h.sup.whenIdle(first.runId ?? '');
+  // The finished run cost 2.5: 82.5 spent, nothing in flight.
+  const third = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId, priority: 0, autonomous: false });
+  assert.equal(third.ok, true);
+  await h.sup.whenIdle(third.runId ?? '');
+  assert.equal(capEvents(h).length, 1);
+});
+
+test('an overflow retry gets only what is left of the $10 run budget', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-error.jsonl', exit: 1, pacer: () => paused.pacer });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: urgentDirective(h), priority: 0, autonomous: false });
+  const runId = guard.runId ?? '';
+  await h.sup.whenIdle(runId);
+  assert.deepEqual(h.spawns.map(budgetArg), ['10', '6']);
+  assert.deepEqual(h.events().filter((e) => e.kind === 'overflow_run').map((e) => e.payload), [{ runId, costUsd: 8 }]);
 });

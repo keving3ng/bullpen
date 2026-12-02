@@ -5,7 +5,7 @@ import { buildGitIdentityEnv, buildRunEnv, GITHUB_CREDENTIAL_HELPER } from './en
 const IDENTITY = { name: 'Test Committer', email: 'committer@example.invalid' };
 
 const BASE = {
-  claudeToken: 'claude-token-value',
+  claudeAuth: { kind: 'oauth', token: 'claude-token-value' } as const,
   githubToken: 'github-token-value',
   kegUrl: 'https://keg.test',
   kegConnectIp: undefined,
@@ -18,6 +18,7 @@ const BASE = {
   processEnv: {
     PATH: '/usr/bin', HOME: '/root', SECRET_THING: 'nope', BAO_SECRET_ID_FILE: '/x', BAO_ROLE_ID: 'role', BAO_ADDR: 'http://bao',
     TELEGRAM_OWNER_ID: '1', WORKBENCH_URL: 'http://wb', KEG_TOKEN: 'keg-token-value', CLAUDE_CONFIG_DIR: '/data/claude-leon',
+    ANTHROPIC_API_KEY: 'parent-api-key', CLAUDE_CODE_OAUTH_TOKEN: 'parent-oauth-token',
   },
 };
 
@@ -68,5 +69,25 @@ test('buildRunEnv carries no BAO_*, TELEGRAM_*, WORKBENCH_* (except WORKBENCH_TA
   }
   for (const value of Object.values(env)) {
     assert.ok(!['role', 'keg-token-value', 'http://wb', 'http://bao'].includes(value), `forbidden value ${value}`);
+  }
+});
+
+test('env holds exactly one claude credential', () => {
+  const credentialKeys = ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN'];
+  const oauth = buildRunEnv(BASE);
+  assert.deepEqual(Object.keys(oauth).filter((key) => credentialKeys.includes(key)), ['CLAUDE_CODE_OAUTH_TOKEN']);
+  assert.equal(oauth['CLAUDE_CODE_OAUTH_TOKEN'], 'claude-token-value');
+
+  const apiKey = buildRunEnv({ ...BASE, claudeAuth: { kind: 'api_key', key: 'overflow-key-value' } });
+  assert.deepEqual(Object.keys(apiKey).filter((key) => credentialKeys.includes(key)), ['ANTHROPIC_API_KEY']);
+  assert.equal(apiKey['ANTHROPIC_API_KEY'], 'overflow-key-value');
+  assert.deepEqual(Object.keys(apiKey).sort(), [
+    'ANTHROPIC_API_KEY', 'BULLPEN_RESULT_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
+    'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
+  ]);
+  for (const env of [oauth, apiKey]) {
+    assert.ok(!Object.values(env).includes('parent-api-key'));
+    assert.ok(!Object.values(env).includes('parent-oauth-token'));
   }
 });

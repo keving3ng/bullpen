@@ -19,7 +19,8 @@ export interface RateLimitSignal {
 export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
-  result?: { isError: boolean; message: string };
+  /** `costUsd` is the line's `total_cost_usd` (what this claude process spent), when present. */
+  result?: { isError: boolean; message: string; costUsd: number | undefined };
   /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
   rateLimitError?: boolean;
   /** tool_use ids of subagent (Task/Agent) starts on this line. */
@@ -141,7 +142,7 @@ function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
 function parseResult(line: JsonObject, parsed: ParsedLine): void {
   const isError = line['is_error'] === true;
   const text = asString(line['result']) ?? asString(line['subtype']) ?? 'unknown error';
-  parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS) };
+  parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS), costUsd: asNumber(line['total_cost_usd']) };
   if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
 }
 
