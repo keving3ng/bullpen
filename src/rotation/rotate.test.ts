@@ -117,15 +117,16 @@ interface FakeKeg extends KegCredentialOps {
   verified: Array<{ service: string; token: string }>;
 }
 
-function fakeKeg(options: { verifyFails?: boolean; tokens?: string[] } = {}): FakeKeg {
+function fakeKeg(options: { verifyFails?: boolean; tokens?: string[]; ids?: string[] } = {}): FakeKeg {
   const tokens = [...(options.tokens ?? [NEW_KEG_TOKEN])];
+  const ids = [...(options.ids ?? [])];
   const keg: FakeKeg = {
     minted: [],
     revoked: [],
     verified: [],
     async mint(service) {
       const token = tokens.shift() ?? 'keg-spare-token-value-9999';
-      const id = `cred-${keg.minted.length + 1}`;
+      const id = ids.shift() ?? `cred-${keg.minted.length + 1}`;
       keg.minted.push(`${service}:${id}`);
       return { id, token };
     },
@@ -233,6 +234,20 @@ test('keg rotation revokes the previous credential once its id is known', async 
   assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'rotated');
   assert.deepEqual(keg.revoked, ['cred-1']);
   assert.equal(t.vault.current('keg-token-overpour').value, 'keg-third-token-value-0003');
+});
+
+test('keg revoke targets the most recently minted credential, not the highest id', async () => {
+  const keg = fakeKeg({
+    ids: ['zz-first', 'mm-second', 'aa-third'],
+    tokens: ['keg-token-value-first-01', 'keg-token-value-second-02', 'keg-token-value-third-03'],
+  });
+  const t = setup({ keg });
+  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
+  for (const round of [0, 1, 2]) {
+    t.clock.now = new Date(NOW.getTime() + round * 80 * DAY_MS);
+    assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'rotated');
+  }
+  assert.deepEqual(keg.revoked, ['zz-first', 'mm-second']);
 });
 
 test('keg secret without keg ops → manual_due, no write', async () => {

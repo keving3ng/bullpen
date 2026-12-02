@@ -158,11 +158,11 @@ function randomProvider(deps: RotationDeps, policy: SecretPolicy): Provider {
 function previousCredentialId(deps: RotationDeps, secret: SecretName): string | undefined {
   const row = deps.db
     .prepare(
-      "SELECT json_extract(payload, '$.credentialId') AS id FROM events WHERE kind = 'rotation' AND actor = ? "
-        + "AND json_extract(payload, '$.secret') = ? AND json_extract(payload, '$.stage') = 'rotated' ORDER BY id DESC LIMIT 1",
+      "SELECT json_extract(payload, '$.credentialId') AS credential_id FROM events WHERE kind = 'rotation' AND actor = ? "
+        + "AND json_extract(payload, '$.secret') = ? AND json_extract(payload, '$.stage') = 'rotated' ORDER BY events.id DESC LIMIT 1",
     )
     .get(ROTATION_ACTOR, secret);
-  const id = row?.['id'];
+  const id = row?.['credential_id'];
   return typeof id === 'string' ? id : undefined;
 }
 
