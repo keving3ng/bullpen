@@ -34,13 +34,13 @@ export interface SecretAgeDeps {
   tz: string;
   now: () => Date;
   secrets: Pick<SecretReader, 'getSecretMetadata'>;
+  /** BULLPEN_ROTATION_WRITES. Off: nothing is minted or written; a due secret is only reported. */
+  writes: boolean;
 }
 
 export interface RotationDeps extends SecretAgeDeps {
   secrets: Pick<SecretReader, 'getSecret' | 'getSecretMetadata' | 'putSecret'>;
   notifier: Pick<Notifier, 'notify'>;
-  /** BULLPEN_ROTATION_WRITES. Off: nothing is minted or written; a due secret is only reported. */
-  writes: boolean;
   keg?: KegCredentialOps;
 }
 
@@ -64,6 +64,8 @@ const METADATA_STAGE = 'secret_metadata';
 const RANDOM_VALUE_BYTES = 32;
 const KEG_TOKEN_PREFIX = 'keg-token-';
 const BAD_METADATA_CODE = 'bad_updated_time';
+/** Stages that end a rotation attempt. Any but `rotated` leaves the secret due (see unresolvedFailureVersion). */
+const OUTCOME_STAGES = ['rotated', 'verify_failed', 'restored', 'restore_failed'];
 
 // ---- events ----------------------------------------------------------------------------------------
 
@@ -108,6 +110,37 @@ async function sendException(deps: RotationDeps, secret: SecretName, text: strin
 
 // ---- age ---------------------------------------------------------------------------------------------
 
+/**
+ * When the last rotation attempt on this secret ended without `rotated`, the KV version it left
+ * behind. A restore writes a new version, which resets `updated_time`, so age alone would hide the
+ * failure for another actAtDays. Undefined when the last attempt succeeded or there was none.
+ */
+function unresolvedFailureVersion(deps: SecretAgeDeps, secret: SecretName): number | undefined {
+  const placeholders = OUTCOME_STAGES.map(() => '?').join(', ');
+  const row = deps.db
+    .prepare(
+      "SELECT json_extract(payload, '$.stage') AS stage, json_extract(payload, '$.version') AS version FROM events "
+        + `WHERE kind = 'rotation' AND actor = ? AND json_extract(payload, '$.secret') = ? `
+        + `AND json_extract(payload, '$.stage') IN (${placeholders}) ORDER BY events.id DESC LIMIT 1`,
+    )
+    .get(ROTATION_ACTOR, secret, ...OUTCOME_STAGES);
+  if (row === undefined || row['stage'] === 'rotated') return undefined;
+  const version = row['version'];
+  return typeof version === 'number' ? version : undefined;
+}
+
+/** A random secret nobody can rotate (writes off) is neither checked nor reported. */
+function isTracked(deps: SecretAgeDeps, policy: SecretPolicy): boolean {
+  return deps.writes || policy.provider !== 'random';
+}
+
+function isDue(deps: SecretAgeDeps, policy: SecretPolicy, metadata: SecretMetadata, age: number): boolean {
+  if (age >= policy.actAtDays) return true;
+  // Still due after a failed attempt, until someone writes a newer version than the one it left.
+  const failedAt = unresolvedFailureVersion(deps, policy.name);
+  return failedAt !== undefined && metadata.version <= failedAt;
+}
+
 /** Undefined when the metadata cannot be read or parsed (logged, and treated as not due). */
 async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueCheck | undefined> {
   let metadata: SecretMetadata;
@@ -122,7 +155,7 @@ async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueC
     logMetadataFailure(deps, policy.name, BAD_METADATA_CODE);
     return undefined;
   }
-  return { due: age >= policy.actAtDays, metadata };
+  return { due: isDue(deps, policy, metadata, age), metadata };
 }
 
 /**
@@ -133,6 +166,7 @@ export function createSecretsDue(deps: SecretAgeDeps): () => Promise<string[]> {
   return async () => {
     const due: string[] = [];
     for (const policy of SECRET_POLICIES) {
+      if (!isTracked(deps, policy)) continue;
       const check = await checkDue(deps, policy);
       if (check?.due === true) due.push(policy.name);
     }
@@ -201,7 +235,7 @@ async function restorePrevious(deps: RotationDeps, policy: SecretPolicy, previou
     logStage(deps, policy.name, 'restored', { version });
     await sendException(deps, policy.name, `Rotation of ${policy.name} failed verification; the previous value was restored as version ${version}.`);
   } catch (error) {
-    logStage(deps, policy.name, 'restore_failed', { error: errorCode(error) });
+    logStage(deps, policy.name, 'restore_failed', { error: errorCode(error), version: failedVersion });
     await sendException(deps, policy.name, `Rotation of ${policy.name} failed verification and restoring the previous value failed too. Check it now.`);
   }
 }
@@ -253,9 +287,11 @@ async function rotateWith(deps: RotationDeps, policy: SecretPolicy, provider: Pr
 
 /**
  * Checks one secret's age and, when due and Bullpen may rotate it, rotates it. A due secret Bullpen
- * cannot rotate (manual, writes off, no Keg ops) is `manual_due`. Never rejects.
+ * cannot rotate (manual, writes off, no Keg ops) is `manual_due`. With writes off a `random` secret is
+ * not checked at all (`not_due`): nobody can act on it. Never rejects.
  */
 export async function rotateSecret(deps: RotationDeps, policy: SecretPolicy): Promise<RotationOutcome> {
+  if (!isTracked(deps, policy)) return 'not_due';
   const check = await checkDue(deps, policy);
   if (check === undefined || !check.due) return 'not_due';
   const provider = providerFor(deps, policy);

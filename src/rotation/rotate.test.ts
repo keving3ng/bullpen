@@ -147,7 +147,7 @@ function setup(options: { writes?: boolean; keg?: KegCredentialOps } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const notices: Notice[] = [];
-  const secrets = createSecretReader({ baoAddr: BAO_ADDR, roleId: 'role-1', readSecretId: async () => 'secret-id-abc', fetch: vault.fetch, redactor });
+  const secrets = createSecretReader({ baoAddr: BAO_ADDR, roleId: 'role-1', readSecretId: async () => 'secret-id-abc', fetch: vault.fetch, redactor, now: () => clock.now.getTime() });
   const deps: RotationDeps = {
     db,
     redactor,
@@ -314,19 +314,37 @@ test('no rotation event contains the value', async () => {
   }
 });
 
-test('writes off: runner reports due secrets and never writes', async () => {
+test('writes off: runner reports due secrets, never writes, and ignores the canary', async () => {
   const keg = fakeKeg();
   const t = setup({ writes: false, keg });
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
   t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
 
-  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'manual_due');
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
+  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'manual_due');
   assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
 
   assert.deepEqual(t.vault.writes(), []);
   assert.deepEqual(keg.minted, []);
-  const due = await createSecretsDue(t.deps)();
-  assert.deepEqual(due.slice(0, 2), ['rotation-canary', 'keg-token-overpour']);
+  assert.deepEqual(await createSecretsDue(t.deps)(), ['keg-token-overpour']);
+  const metadataReads = t.vault.requests.filter((request) => request.path.startsWith('/v1/kv/metadata/'));
+  assert.ok(!metadataReads.some((request) => request.path.endsWith('/rotation-canary')), 'canary metadata is not read');
+});
+
+test('a failed rotation stays due after the restore resets updated_time', async () => {
+  const keg = fakeKeg({ verifyFails: true });
+  const t = setup({ keg });
+  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 5, daysAgo(80));
+  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed');
+
+  t.clock.now = new Date(NOW.getTime() + DAY_MS);
+  assert.ok((await createSecretsDue(t.deps)()).includes('keg-token-overpour'));
+  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed', 'retried the next day');
+
+  // A newer version written by hand clears it: the restored value is now younger than actAtDays.
+  const restored = t.vault.current('keg-token-overpour').version;
+  t.vault.seed('keg-token-overpour', 'keg-hand-written-token-01', restored + 1, t.clock.now.toISOString());
+  assert.ok(!(await createSecretsDue(t.deps)()).includes('keg-token-overpour'));
 });
 
 test('writes on: runner rotates the canary and reports failures as error', async () => {
@@ -350,11 +368,13 @@ test('metadata 403 → one error event per secret per local day, treated as not 
   assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
   assert.deepEqual(t.vault.writes(), []);
   assert.equal(metadataErrors(t.db).length, SECRET_POLICIES.length);
+  assert.equal(loginCount(t.vault), 1, 'a policy 403 on a fresh token does not log in again');
   assert.deepEqual(metadataErrors(t.db)[0], { stage: 'secret_metadata', secret: 'rotation-canary', code: 'vault_auth_failed', day: '2026-12-02' });
 
   t.clock.now = new Date(NOW.getTime() + DAY_MS);
   await secretsDue();
   assert.equal(metadataErrors(t.db).length, 2 * SECRET_POLICIES.length);
+  assert.equal(loginCount(t.vault), 2, 'a stale token gets one fresh login');
 });
 
 test('keg token verifier calls serviceStatus with the new token', async () => {
@@ -371,6 +391,10 @@ test('keg token verifier calls serviceStatus with the new token', async () => {
   await assert.rejects(verify(KEG_SERVICE, 'keg-bad-token-value-0009'));
   assert.deepEqual(seen[0], { url: 'http://keg.test/api/services/overpour', auth: `Bearer ${NEW_KEG_TOKEN}` });
 });
+
+function loginCount(vault: FakeVault): number {
+  return vault.requests.filter((request) => request.path === '/v1/auth/approle/login').length;
+}
 
 function metadataErrors(db: ReturnType<typeof openDatabase>): unknown[] {
   return db

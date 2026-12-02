@@ -32,6 +32,8 @@ export interface SecretReaderOptions {
   redactor: Redactor;
   /** Per-request timeout for login and read; default VAULT_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** Clock for the token's age; default Date.now. */
+  now?: () => number;
 }
 
 /** KV v2 metadata of one secret: when its current version was written, and that version. */
@@ -59,6 +61,12 @@ const HTTP_BAD_REQUEST = 400;
 const CAS_ERROR_PATTERN = /check-and-set/i;
 const HTTP_SERVER_ERROR_MIN = 500;
 const VAULT_TIMEOUT_MS = 15_000;
+/**
+ * Metadata reads and writes get a fresh login on 403 only when the cached token is at least this old.
+ * A 403 there is usually a policy denial (for example before `rotate-bullpen` exists), which a new
+ * login cannot fix; this caps those logins at one per hour instead of one per call.
+ */
+const STALE_TOKEN_MS = 60 * 60 * 1000;
 const WHITESPACE_PATTERN = /\s+/g;
 
 /**
@@ -113,7 +121,9 @@ function extractSecretValue(body: unknown): string | null {
 export function createSecretReader(options: SecretReaderOptions): SecretReader {
   const baoAddr = options.baoAddr.replace(/\/+$/, '');
   const timeoutMs = options.timeoutMs ?? VAULT_TIMEOUT_MS;
+  const now = options.now ?? Date.now;
   let clientToken: string | null = null;
+  let tokenIssuedAt = 0;
 
   async function send(
     name: string,
@@ -149,6 +159,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     const token = extractClientToken(response.body);
     if (response.status !== 200 || token === null) throw new SecretError('vault_auth_failed', name);
     clientToken = token;
+    tokenIssuedAt = now();
     return token;
   }
 
@@ -156,10 +167,20 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     return clientToken ?? login(name);
   }
 
-  /** Sends once with the cached token and, on 403 (an expired token), once more after a fresh login. */
-  async function requestWithRelogin(name: string, path: string, init: { method: string; body?: string }): Promise<VaultResponse> {
+  /**
+   * Sends once with the cached token and, on 403 (an expired token), once more after a fresh login.
+   * With `relogin: 'when_stale'` the second attempt happens only if the token is STALE_TOKEN_MS old.
+   */
+  async function requestWithRelogin(
+    name: string,
+    path: string,
+    init: { method: string; body?: string },
+    relogin: 'always' | 'when_stale',
+  ): Promise<VaultResponse> {
     const first = await send(name, path, { ...init, token: await currentToken(name) });
     if (first.status !== HTTP_FORBIDDEN) return first;
+    const tokenIsFresh = now() - tokenIssuedAt < STALE_TOKEN_MS;
+    if (relogin === 'when_stale' && tokenIsFresh) throw new SecretError('vault_auth_failed', name);
     const second = await send(name, path, { ...init, token: await login(name) });
     if (second.status === HTTP_FORBIDDEN) throw new SecretError('vault_auth_failed', name);
     return second;
@@ -184,7 +205,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
 
   async function getSecret(name: SecretName): Promise<string> {
     requireValidName(name);
-    const raw = valueFrom(name, await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'GET' }));
+    const raw = valueFrom(name, await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'GET' }, 'always'));
     const value = normalizeToken(raw);
     options.redactor.register(raw);
     options.redactor.register(value);
@@ -193,7 +214,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
 
   async function getSecretMetadata(name: SecretName): Promise<SecretMetadata> {
     requireValidName(name);
-    const response = await requestWithRelogin(name, `${METADATA_PREFIX}${name}`, { method: 'GET' });
+    const response = await requestWithRelogin(name, `${METADATA_PREFIX}${name}`, { method: 'GET' }, 'when_stale');
     requireOk(name, response);
     const metadata = extractMetadata(response.body);
     if (metadata === null) throw new SecretError('vault_unavailable', name);
@@ -205,7 +226,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     options.redactor.register(value);
     requireValidName(name);
     const body = JSON.stringify({ options: { cas }, data: { value } });
-    const response = await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'POST', body });
+    const response = await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'POST', body }, 'when_stale');
     if (isCasConflict(response)) throw new SecretError('vault_cas_conflict', name);
     requireOk(name, response);
     const version = extractWrittenVersion(response.body);

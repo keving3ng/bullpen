@@ -325,13 +325,16 @@ with a fixed table (`src/rotation/policy.ts`):
 
 - **Reminders (default).** A secret at or past its act-at age is "due". The heartbeat reports due
   names (from the table, never from the vault) as `secret_due`, which wakes Leon once; the job itself
-  sends nothing. Kevin rotates manual secrets by writing a new version at the same path.
+  sends nothing. Kevin rotates manual secrets by writing a new version at the same path. With
+  writes off the `random` canary is neither checked nor reported, since nobody can act on it.
 - **Writes (`BULLPEN_ROTATION_WRITES=1`).** For a due `random` or `keg` secret the job: reads the
   current value, mints a new one (registered with the redactor at once), writes it with
   check-and-set on the current version, verifies it (canary: read-back; Keg: service status with
   the new token), then revokes the previous Keg credential. If verification fails it writes the
   previous value back as a new version and sends an `exception` (ref `rotation:<name>`). A CAS
-  conflict fails the rotation with nothing revoked. Every step logs a `rotation` event with the
+  conflict fails the rotation with nothing revoked. A failed attempt keeps the secret due (the
+  restore resets `updated_time`, so age alone would hide it), and the job retries it daily, until
+  a rotation succeeds or someone writes a newer version than the one the failure left. Every step logs a `rotation` event with the
   name, versions and Keg credential ids, never a value; the job ends with one `rotation` event
   (`stage: run`) holding each secret's outcome.
 - **Keg credential ids.** The vault holds only the token, so the id to revoke is the one logged by
@@ -339,7 +342,9 @@ with a fixed table (`src/rotation/policy.ts`):
   `revoke_skipped`; Kevin revokes that original credential by hand.
 - **Metadata read failures** (for example 403 before the policy below exists) log one `error`
   event (`stage: secret_metadata`, the secret name and error code) per secret per local day and
-  count as not due. They never stop the job or the heartbeat.
+  count as not due. They never stop the job or the heartbeat. A 403 on a metadata read or a write
+  triggers a fresh AppRole login only when the cached token is at least an hour old, so a missing
+  policy costs at most one login per hour.
 - **Prerequisites (not yet applied).** OpenBao policy `rotate-bullpen` on AppRole `agent-bullpen`:
   `read` on `kv/metadata/projects/bullpen/*`; `create,update` on
   `kv/data/projects/bullpen/rotation-canary` and `kv/data/projects/bullpen/keg-token-*` (INFRA-55).
