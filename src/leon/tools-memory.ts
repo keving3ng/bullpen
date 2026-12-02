@@ -12,8 +12,8 @@ import { defineTool, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 /** leon: Leon's own notes (root-only); project: one project's coordinator notes; shared: notes all coordinators share. */
-const MEMORY_AREAS = ['leon', 'project', 'shared'] as const;
-type MemoryArea = (typeof MEMORY_AREAS)[number];
+export const MEMORY_AREAS = ['leon', 'project', 'shared'] as const;
+export type MemoryArea = (typeof MEMORY_AREAS)[number];
 
 const AREA_FIELD = z.enum(MEMORY_AREAS).describe('leon (your notes), project (one project\'s coordinator notes, needs project) or shared (all coordinators)');
 const PROJECT_FIELD = z.string().min(1).optional().describe('Bullpen project name; only with area project');
@@ -32,14 +32,27 @@ type ListInput = z.output<z.ZodObject<typeof MEMORY_LIST_SHAPE>>;
 type ReadInput = z.output<z.ZodObject<typeof MEMORY_READ_SHAPE>>;
 type WriteInput = z.output<z.ZodObject<typeof MEMORY_WRITE_SHAPE>>;
 
-interface ListedFile {
+export interface ListedFile {
   name: string;
   bytes: number;
   modified: string;
 }
 
+/**
+ * Read-only access to every memory area, shared by Leon's memory tools and the self-audit. Returns raw
+ * text: each caller fences it exactly once.
+ */
+export interface MemoryReader {
+  /** The valid memory files of an area, sorted by name. */
+  list(area: MemoryArea, project: string | undefined): Promise<ListedFile[]>;
+  /** One listed memory file (at most READ_LIMIT_BYTES). Throws when the area does not list it. */
+  read(area: MemoryArea, project: string | undefined, name: string): Promise<string>;
+}
+
+type MemoryReaderDeps = Pick<LeonToolDeps, 'memory' | 'projects'>;
+
 /** The area's directory. Throws on a project that is missing, unknown or given for another area. */
-function areaDirFor(deps: LeonToolDeps, area: MemoryArea, project: string | undefined): string {
+function areaDirFor(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined): string {
   const dataDir = deps.memory.dataDir;
   if (area !== 'project' && project !== undefined) throw new Error(`project is only used with area project, not ${area}`);
   if (area === 'leon') return leonAreaFor(dataDir);
@@ -67,21 +80,35 @@ function listedFiles(entries: ReadonlyArray<DirEntry | AreaEntry>): ListedFile[]
     .map((entry) => ({ name: entry.name, bytes: entry.bytes, modified: new Date(entry.mtimeMs).toISOString() }));
 }
 
-async function listMemory(deps: LeonToolDeps, input: ListInput): Promise<string> {
-  const dir = areaDirFor(deps, input.area, input.project);
-  const files = listedFiles(await areaEntries(deps.memory, input.area, dir));
-  return fenceUntrusted('memory', JSON.stringify(files));
+async function listAreaFiles(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined): Promise<ListedFile[]> {
+  const dir = areaDirFor(deps, area, project);
+  return listedFiles(await areaEntries(deps.memory, area, dir));
 }
 
 /** Reads one file: Leon's area through an O_NOFOLLOW read, a coord area as coord after a listing shows a regular file. */
+async function readAreaFile(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined, name: string): Promise<string> {
+  const dir = areaDirFor(deps, area, project);
+  const files = listedFiles(await areaEntries(deps.memory, area, dir));
+  if (!files.some((file) => file.name === name)) throw new Error(`no memory file ${name} in area ${area}`);
+  const path = join(dir, name);
+  if (area === 'leon') return deps.memory.fs.readFile(path, READ_LIMIT_BYTES);
+  return readCoordMemory(deps.memory.exec, path);
+}
+
+export function createMemoryReader(deps: MemoryReaderDeps): MemoryReader {
+  return {
+    list: (area, project) => listAreaFiles(deps, area, project),
+    read: (area, project, name) => readAreaFile(deps, area, project, name),
+  };
+}
+
+async function listMemory(deps: LeonToolDeps, input: ListInput): Promise<string> {
+  const files = await createMemoryReader(deps).list(input.area, input.project);
+  return fenceUntrusted('memory', JSON.stringify(files));
+}
+
 async function readMemoryFile(deps: LeonToolDeps, input: ReadInput): Promise<string> {
-  const dir = areaDirFor(deps, input.area, input.project);
-  const files = listedFiles(await areaEntries(deps.memory, input.area, dir));
-  if (!files.some((file) => file.name === input.name)) throw new Error(`no memory file ${input.name} in area ${input.area}`);
-  const path = join(dir, input.name);
-  const content = input.area === 'leon'
-    ? deps.memory.fs.readFile(path, READ_LIMIT_BYTES)
-    : await readCoordMemory(deps.memory.exec, path);
+  const content = await createMemoryReader(deps).read(input.area, input.project, input.name);
   return fenceUntrusted('memory', content);
 }
 

@@ -21,6 +21,20 @@ export interface CreateTicketInput {
   idempotencyKey: string;
 }
 
+export interface CreateDocumentInput {
+  projectId: string;
+  kind: 'proposal';
+  title: string;
+  content: string;
+}
+
+/** A stored Workbench document version; `version` and `revision` are what a review action must name. */
+export interface WorkbenchDocumentRef {
+  id: string;
+  version: number;
+  revision: number;
+}
+
 export interface WorkbenchClientOptions {
   baseUrl: string;
   agent: string;
@@ -36,6 +50,10 @@ export interface WorkbenchClient {
   heartbeat(id: string, claimToken: string): Promise<void>;
   release(id: string, claimToken: string, reason: string): Promise<void>;
   comment(id: string, body: string): Promise<void>;
+  /** POST /api/documents. */
+  createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
+  /** Submits a document version for Kevin's review (POST /api/documents/{id}/reviews, action submit). */
+  submitDocument(id: string, version: number, revision: number): Promise<void>;
 }
 
 export class WorkbenchError extends Error {
@@ -104,6 +122,15 @@ function createTicketBody(input: CreateTicketInput): JsonRecord {
   };
 }
 
+function documentRefFromJson(raw: unknown): WorkbenchDocumentRef {
+  if (!isRecord(raw)) throw new WorkbenchError('workbench returned a non-object document', STATUS_BAD_RESPONSE);
+  const { id, version, revision } = raw;
+  if (typeof id !== 'string' || id === '' || typeof version !== 'number' || typeof revision !== 'number') {
+    throw new WorkbenchError('workbench document response had no id, version or revision', STATUS_BAD_RESPONSE);
+  }
+  return { id, version, revision };
+}
+
 function errorFromResponse(status: number, payload: unknown): WorkbenchError {
   const message = isRecord(payload) && typeof payload['error'] === 'string' ? payload['error'] : `workbench HTTP ${status}`;
   const code = isRecord(payload) && typeof payload['code'] === 'string' ? payload['code'] : undefined;
@@ -134,6 +161,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
   }
 
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
+  const documentPath = (id: string): string => `/api/documents/${encodeURIComponent(id)}`;
 
   return {
     async listReady(projectId) {
@@ -170,6 +198,13 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     },
     async comment(id, body) {
       await request('POST', `${taskPath(id)}/comments`, { body });
+    },
+    async createDocument(input) {
+      const body = { project_id: input.projectId, kind: input.kind, title: input.title, content: input.content };
+      return documentRefFromJson(await request('POST', '/api/documents', body));
+    },
+    async submitDocument(id, version, revision) {
+      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision });
     },
   };
 }

@@ -81,6 +81,8 @@ interface WbCall {
 
 interface FakeOptions {
   failToolClone?: boolean;
+  /** Tee the coordinator stream into `${dataDir}/transcripts`. */
+  transcripts?: boolean;
   fixture?: string;
   result?: unknown;
   exit?: number;
@@ -201,6 +203,12 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
       },
       async comment(id, body) {
         record('comment', id, body);
+      },
+      async createDocument() {
+        throw new Error('not used');
+      },
+      async submitDocument() {
+        throw new Error('not used');
       },
     };
   };
@@ -373,6 +381,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
+    ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
   });
   return {
     sup,
@@ -773,6 +782,19 @@ test('event log has no registered secret after a run', async () => {
   const raw = JSON.stringify(h.events());
   assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
   for (const secret of [...runSecrets, CLAIM_TOKEN]) assert.ok(!raw.includes(secret), `secret leaked: ${secret}`);
+});
+
+test('coordinator stream is teed to a redacted 0600 transcript', async () => {
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key').map(([, value]) => value);
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${runSecrets.join(' ')}`, transcripts: true });
+  const runId = await dispatchAndWait(h);
+  const path = join(h.dataDir, 'transcripts', `${runId}.jsonl`);
+  assert.equal(statSync(join(h.dataDir, 'transcripts')).mode & 0o777, 0o700);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  const text = readFileSync(path, 'utf8');
+  assert.ok(text.split('\n').length > 3, 'transcript has the stream lines');
+  assert.ok(text.includes('[redacted]'), 'echo line was not teed');
+  for (const secret of runSecrets) assert.ok(!text.includes(secret), 'secret reached the transcript');
 });
 
 test('secret straddling the truncation boundary leaves no fragment in the event log', async () => {

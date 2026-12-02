@@ -2,6 +2,9 @@ import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { createAuditRunner, runAudit } from './audit/agent.js';
+import { latestAuditLine } from './audit/report.js';
+import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createKegClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
 import type { WorkbenchClient } from './clients/workbench.js';
@@ -17,8 +20,10 @@ import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
 import { createLeon } from './leon/agent.js';
+import type { QueryFn } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
+import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier } from './messaging/notifier.js';
@@ -43,6 +48,8 @@ import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram } from './telegram.js';
 
 const LEON_AGENT = 'bullpen-leon';
+/** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
+const AUDIT_AGENT = 'bullpen-audit';
 const DB_FILE = 'bullpen.db';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
@@ -112,6 +119,38 @@ async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promi
   }
 }
 
+/** Creates the root-only transcripts dir and prunes it (boot). A failure is logged: coordinators then run without a tee. */
+function prepareTranscripts(db: DatabaseSync, redactor: Redactor, dir: string): void {
+  try {
+    ensureTranscriptsDir(dir);
+    pruneTranscripts(dir, new Date());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'transcripts', message } });
+  }
+}
+
+interface AuditQueryDeps {
+  getSecret: (name: 'claude-oauth-token') => Promise<string>;
+  buildEnv: (oauthToken: string) => Record<string, string>;
+  cwd: string;
+  pacer: Pick<Pacer, 'observe'>;
+}
+
+/**
+ * The audit's SDK query: its own process on a freshly read OAuth token in Leon's env shape (never the
+ * overflow key), cwd the data dir. Its usage readings feed the pacer like Leon's.
+ */
+function auditQuery(deps: AuditQueryDeps): QueryFn {
+  return (params) => (async function* () {
+    const env = deps.buildEnv(await deps.getSecret('claude-oauth-token'));
+    for await (const message of query({ ...params, options: { ...params.options, env, cwd: deps.cwd } })) {
+      if (message.type === 'rate_limit_event') deps.pacer.observe(readingsFromRateLimitInfo(message.rate_limit_info, 'leon', new Date().toISOString()));
+      yield message;
+    }
+  })();
+}
+
 interface LateBindings {
   telegram: Telegram | undefined;
   notifier: Notifier | undefined;
@@ -128,6 +167,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   seedBuiltinJobs(db, config.heartbeatMinutes);
   const redactor = new Redactor();
   logLayoutProblems(db, redactor, layoutProblems);
+  const transcriptsDir = transcriptsDirFor(config.dataDir);
+  prepareTranscripts(db, redactor, transcriptsDir);
   warnIfIsolationDisabled(db, redactor, config.coordUser);
   const secrets = createSecretReader({
     baoAddr: config.baoAddr,
@@ -163,6 +204,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     spawnClaude: spawnClaudeFromPath,
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,
+    transcriptsDir,
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {
       const heartbeat = late.heartbeat;
@@ -244,7 +286,26 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
+    auditLine: () => latestAuditLine(db, now()),
   };
+  // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.
+  const audit = createAuditRunner({
+    db,
+    redactor,
+    tz: config.tz,
+    now,
+    pacer,
+    activeRuns: () => supervisor.activeRuns().length,
+    audit: () => runAudit({
+      query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
+      db,
+      redactor,
+      workbench: workbenchFor(AUDIT_AGENT),
+      transcriptsDir,
+      memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
+      now,
+    }),
+  });
   // Keg credential ops are not wired until Keg offers them (INFRA-56): Keg tokens stay reminder-only.
   const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier });
   const scheduler = new Scheduler({
@@ -259,6 +320,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       digest: createDigestRunner(briefDeps),
       rotation,
       prompt: createPromptRunner({ leon, notifier, db }),
+      audit,
     },
   });
 

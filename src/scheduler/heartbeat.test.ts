@@ -74,6 +74,8 @@ function fakeWorkbench(world: World): WorkbenchClient {
     heartbeat: async () => { throw new Error('not used'); },
     release: async () => { throw new Error('not used'); },
     comment: async () => { throw new Error('not used'); },
+    createDocument: async () => { throw new Error('not used'); },
+    submitDocument: async () => { throw new Error('not used'); },
   };
 }
 

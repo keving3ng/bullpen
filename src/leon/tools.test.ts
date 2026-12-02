@@ -110,6 +110,8 @@ function harness(): Harness {
     heartbeat: notUsed,
     release: notUsed,
     comment: notUsed,
+    createDocument: notUsed,
+    submitDocument: notUsed,
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
   const deps: LeonToolDeps = {

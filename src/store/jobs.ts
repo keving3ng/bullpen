@@ -31,6 +31,9 @@ const SEED_JOBS: SeedJob[] = [
   { name: 'weekly-digest', kind: 'digest', schedule: 'days sun 08:00', delivery: 'telegram' },
   { name: 'overnight-kickoff', kind: 'overnight_kickoff', schedule: 'daily 23:00', delivery: 'none' },
   { name: 'secret-rotation', kind: 'rotation', schedule: 'daily 03:30', delivery: 'none' },
+  // Task B14: the weekly audit, and its nightly retries (until Monday 07:00) after a pacer denial.
+  { name: 'self-audit', kind: 'audit', schedule: 'days sat 01:00', delivery: 'none' },
+  { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 

@@ -103,6 +103,7 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 | `memory/projects/` | root 0711 | traversable by coord, not listable |
 | `memory/projects/<project>/` | coord 0700 | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
 | `memory/shared/` | coord 0700 | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
+| `transcripts/` | root 0700 | `<run-id>.jsonl` (root 0600): each coordinator run's redacted stream lines, for the self-audit (see Self-audit) |
 
 Bullpen creates and fixes this layout at every start. Root only touches these entries, each a top-level entry of a root-owned dir:
 it never creates, chmods or chowns anything inside a coord-owned tree, never chowns recursively,
@@ -312,6 +313,8 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `weekly-digest` | `digest` | `days sun 08:00` | Weekly digest (replaces Sunday's brief) |
 | `overnight-kickoff` | `overnight_kickoff` | `daily 23:00` | Heartbeat that always wakes Leon |
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
+| `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
+| `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
 
@@ -444,6 +447,30 @@ writes are redacted before they reach the disk, and coordinators are told never 
   only regular files with valid names are listed or read, so a symlink is never followed. The leon area
   is root-only, so its quota is enforced when Leon writes (a write that would exceed 200 files or 2 MiB
   is refused) and its files are written through an `O_NOFOLLOW` descriptor, mode 0600.
+
+## Self-audit
+
+A weekly read-only review of Bullpen itself. It files a Workbench **proposal document** in project
+`bullpen` (agent `bullpen-audit`) and submits it for Kevin's review. It never creates tickets,
+directives, jobs or messages.
+
+- Transcripts: every coordinator stream line is redacted and appended to `/data/transcripts/<run-id>.jsonl`
+  (dir root 0700, files root 0600, opened with `O_NOFOLLOW`). A run's transcript stops at 5 MiB with a
+  `{"truncated":true}` line. A failed write logs one `error` event and stops that run's tee; the run goes on.
+  Retention, at every start and at each audit: files older than 30 days are deleted, then the oldest until
+  the total is under 500 MiB.
+- The audit is its own SDK query (`claude-opus-5-5`, at most 40 turns, 20 min), never Leon's conversation:
+  no resume, no saved session, no built-in tools, on a freshly read `claude-oauth-token` (never the
+  overflow key). Its MCP server `bullpen-audit` has exactly `audit_events`, `audit_runs` (last 7 days;
+  no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read` and
+  `submit_findings`. All read output is fenced (`events`, `transcript`, `memory`) and redacted.
+- `submit_findings`: at most 20 findings `{ title, category, evidence: [{ kind: event|run, ref }], recommendation }`.
+  Code drops a finding if any evidence id does not exist. No valid finding: no document.
+- Pacing: `self-audit` fires Saturday 01:00 and asks the pacer as a P2 autonomous job. On a denial it
+  logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
+  A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
+  (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
+- The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` for a document filed in the last 7 days.
 
 ## First boot
 

@@ -159,3 +159,25 @@ test('ticket ids are URL-encoded in paths', async () => {
   await clientWith(fake).getTicket('a/b');
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/a%2Fb');
 });
+
+test('createDocument posts a proposal and returns id, version and revision; submitDocument submits that version', async () => {
+  const fake = makeFake(201, { id: 'DOC-9', version: 1, revision: 2, title: 'x' });
+  const client = createWorkbenchClient({ baseUrl: 'http://wb.test/', agent: 'bullpen-audit', fetch: fake.fetch });
+  const doc = await client.createDocument({ projectId: 'bullpen', kind: 'proposal', title: 'Audit', content: '# Audit' });
+  assert.deepEqual(doc, { id: 'DOC-9', version: 1, revision: 2 });
+  await client.submitDocument('DOC-9', 1, 2);
+  assert.deepEqual(fake.calls.map((call) => [call.method, call.url, call.body]), [
+    ['POST', 'http://wb.test/api/documents', { project_id: 'bullpen', kind: 'proposal', title: 'Audit', content: '# Audit' }],
+    ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2 }],
+  ]);
+  assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
+});
+
+test('createDocument rejects a response without id, version or revision', async () => {
+  const fake = makeFake(201, { id: 'DOC-9', version: 1 });
+  const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fake.fetch });
+  await assert.rejects(
+    client.createDocument({ projectId: 'bullpen', kind: 'proposal', title: 'Audit', content: 'x' }),
+    (error: unknown) => error instanceof WorkbenchError && error.status === 502,
+  );
+});

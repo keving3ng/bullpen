@@ -6,6 +6,7 @@ import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { checkDispatch, getDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
 import { SecretError } from '../secrets.js';
@@ -89,6 +90,8 @@ export interface SupervisorDeps {
   onRunEnd?: (run: RunSummary) => void;
   /** Called once per local month, when the monthly overflow cap first refuses a dispatch (the same moment as the `overflow_cap` event). */
   onOverflowCap?: (info: OverflowCapInfo) => void;
+  /** Where each run's redacted stream lines are teed (`<run-id>.jsonl`, root-only) for the self-audit. None: no tee. */
+  transcriptsDir?: string;
 }
 
 export interface OverflowCapInfo {
@@ -163,6 +166,10 @@ interface ActiveRun {
   /** The current attempt's first result line was seen; later result lines in the attempt are ignored for cost. */
   attemptResultSeen: boolean;
   attemptCostUsd: number | undefined;
+  /** The run's transcript tee, opened at its first line; shared by both attempts so the 5 MiB cap is per run. */
+  transcript: TranscriptWriter | undefined;
+  /** Set after a transcript write failed (logged once): the tee stops, the run goes on. */
+  transcriptFailed: boolean;
 }
 
 type PacerRefusal = Extract<PacerDecision, { allow: false }>;
@@ -416,6 +423,8 @@ export class Supervisor {
       costUsd: 0,
       attemptResultSeen: false,
       attemptCostUsd: undefined,
+      transcript: undefined,
+      transcriptFailed: false,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
@@ -440,6 +449,7 @@ export class Supervisor {
     } finally {
       // The final cost replaces the start reservation in the monthly sum; logged whatever the exit (shutdown included).
       if (run.overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, costUsd: run.costUsd });
+      this.closeTranscript(run);
       this.active.delete(run.runId);
       this.notifyRunEnd(run);
     }
@@ -653,6 +663,7 @@ export class Supervisor {
     const commands = { testCommand: run.project.testCommand, deployCommand: run.project.deployCommand };
     // Redact before parsing: the parser truncates, and a truncated secret could no longer be matched by appendEvent.
     const safeLine = this.deps.redactor.redact(line);
+    this.teeTranscript(run, safeLine);
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
     if (parsed.result !== undefined && !run.attemptResultSeen) {
@@ -668,6 +679,33 @@ export class Supervisor {
         directive: run.directive.id,
         payload: event.payload,
       });
+    }
+  }
+
+  /** Best effort: a transcript failure is logged once and stops the tee for this run; the run itself goes on. */
+  private teeTranscript(run: ActiveRun, safeLine: string): void {
+    const dir = this.deps.transcriptsDir;
+    if (dir === undefined || run.transcriptFailed) return;
+    try {
+      if (run.transcript === undefined) {
+        ensureTranscriptsDir(dir);
+        run.transcript = new TranscriptWriter(transcriptPathFor(dir, run.runId), this.deps.redactor);
+      }
+      run.transcript.append(safeLine);
+    } catch (error) {
+      run.transcriptFailed = true;
+      this.closeTranscript(run);
+      this.runEvent(run, 'error', { runId: run.runId, message: `transcript write failed: ${errorMessage(error)}` });
+    }
+  }
+
+  private closeTranscript(run: ActiveRun): void {
+    const transcript = run.transcript;
+    run.transcript = undefined;
+    try {
+      transcript?.close();
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `transcript close failed: ${errorMessage(error)}` });
     }
   }
 
