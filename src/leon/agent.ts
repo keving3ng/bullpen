@@ -3,6 +3,7 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, query, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { clearConversationSession, getConversationSession, saveConversationSession } from '../store/conversations.js';
 import { appendEvent } from '../store/events.js';
+import { fenceUntrusted } from '../untrusted.js';
 import type { Redactor } from '../store/redact.js';
 import { LEON_SYSTEM_PROMPT } from './persona.js';
 import { LEON_ACTOR } from './tool-kit.js';
@@ -17,6 +18,8 @@ export const LEON_AUTH_REPLY =
 export const LEON_TIMEOUT_REPLY = 'Sorry, that took too long and I stopped. Try again or ask for less at once.';
 /** Wall-clock limit for one Leon turn, including a fresh retry. */
 export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
+/** Wall-clock limit for a system (heartbeat/job) turn. */
+export const SYSTEM_TURN_TIMEOUT_MS = 5 * 60_000;
 
 const OAUTH_SECRET_NAME = 'claude-oauth-token';
 const AUTH_ERROR_PATTERN = /401|authenticate|invalid auth token|oauth_token/i;
@@ -50,6 +53,10 @@ export interface LeonDeps {
   pathToClaudeCodeExecutable?: string;
   /** Default LEON_TURN_TIMEOUT_MS. */
   turnTimeoutMs?: number;
+  /** Default SYSTEM_TURN_TIMEOUT_MS; applies to every non-Kevin turn. */
+  systemTurnTimeoutMs?: number;
+  /** Called with every SDK `rate_limit_event` message seen during a turn. */
+  onRateLimit?: (info: unknown) => void;
   /** Shared with Leon's tools: holds the running turn's origin. */
   turn: TurnContext;
 }
@@ -129,6 +136,7 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
   let outcome: TurnOutcome | undefined;
   try {
     for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation) })) {
+      if (message.type === 'rate_limit_event') deps.onRateLimit?.(message.rate_limit_info);
       outcome = outcomeFromResult(message) ?? outcome;
     }
   } catch (error) {
@@ -137,6 +145,21 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
   }
   if (outcome === undefined && abort.signal.aborted) return { ok: false, error: TIMEOUT_ERROR, timedOut: true };
   return outcome ?? { ok: false, error: NO_RESULT_ERROR, timedOut: false };
+}
+
+/**
+ * Lists the questions Leon asked Kevin (ask events) since Kevin's last message, fenced as `leon` text,
+ * so his answer to a question asked in a heartbeat turn has its context. Undefined when there are none.
+ * `now` is unused: the preface has no age limit.
+ */
+export function pendingAsksPreface(db: DatabaseSync, _now: Date): string | undefined {
+  const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
+  const afterId = Number(lastKevin?.['id'] ?? 0);
+  const rows = db.prepare("SELECT payload FROM events WHERE kind = 'ask' AND id > ? ORDER BY id ASC").all(afterId);
+  const questions = rows.map((row) => String(JSON.parse(String(row['payload']))['question'] ?? '')).filter((question) => question !== '');
+  if (questions.length === 0) return undefined;
+  const list = questions.map((question) => `- ${question}`).join('\n');
+  return `Questions you asked Kevin since his last message (his message may answer one):\n${fenceUntrusted('leon', list)}`;
 }
 
 export function createLeon(deps: LeonDeps): Leon {
@@ -152,7 +175,9 @@ export function createLeon(deps: LeonDeps): Leon {
    * if that also fails the stored session is cleared so the next turn starts fresh. A timed-out
    * turn is not retried (the deadline covers the whole turn).
    */
-  async function attemptTurn(text: string, abort: AbortController, generation: number): Promise<TurnOutcome> {
+  async function attemptTurn(text: string, abort: AbortController, generation: number, isKevinTurn: boolean): Promise<TurnOutcome> {
+    // System turns never resume (or later clear) Kevin's conversation.
+    if (!isKevinTurn) return runQuery(deps, currentEnv(), text, undefined, abort, generation);
     const resume = getConversationSession(deps.db, MAIN_CONVERSATION);
     const first = await runQuery(deps, currentEnv(), text, resume, abort, generation);
     // An auth failure says nothing about the session, so keep it for the retry with a fresh token.
@@ -176,19 +201,21 @@ export function createLeon(deps: LeonDeps): Leon {
   }
 
   /** On an authentication failure, re-reads the token and retries the whole turn once. */
-  async function attemptTurnWithAuthRetry(text: string, abort: AbortController, generation: number): Promise<TurnOutcome> {
-    const first = await attemptTurn(text, abort, generation);
+  async function attemptTurnWithAuthRetry(text: string, abort: AbortController, generation: number, isKevinTurn: boolean): Promise<TurnOutcome> {
+    const first = await attemptTurn(text, abort, generation, isKevinTurn);
     if (!isAuthFailure(first) || !(await reloadEnv())) return first;
-    return attemptTurn(text, abort, generation);
+    return attemptTurn(text, abort, generation, isKevinTurn);
   }
 
   /** The origin is set for exactly the duration of the turn, so tools read it from deps.turn. */
   async function runTurn(text: string, origin: TurnOrigin): Promise<TurnOutcome> {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS);
+    const isKevinTurn = origin.kind === 'kevin_telegram';
+    const timeoutMs = isKevinTurn ? (deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS) : (deps.systemTurnTimeoutMs ?? SYSTEM_TURN_TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(), timeoutMs);
     const generation = deps.turn.begin(origin);
     try {
-      return await attemptTurnWithAuthRetry(text, abort, generation);
+      return await attemptTurnWithAuthRetry(text, abort, generation, isKevinTurn);
     } finally {
       deps.turn.end();
       clearTimeout(timer);
@@ -200,12 +227,14 @@ export function createLeon(deps: LeonDeps): Leon {
       log(KEVIN_ACTOR, 'message', { text, source: origin.kind, messageId: origin.messageId });
       return;
     }
-    log(SYSTEM_ACTOR, 'message', { text, source: origin.kind });
+    log(SYSTEM_ACTOR, 'message', { text, source: origin.kind, trigger: origin.kind });
   }
 
   async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
+    // Computed before logging so Kevin's own message does not hide the asks it answers.
+    const preface = origin.kind === 'kevin_telegram' ? pendingAsksPreface(deps.db, new Date()) : undefined;
     logIncoming(text, origin);
-    const outcome = await runTurn(text, origin);
+    const outcome = await runTurn(preface === undefined ? text : `${preface}\n\n${text}`, origin);
     if (!outcome.ok && isAuthFailure(outcome)) {
       // The event carries no error text: the token is never logged, even redacted.
       log(LEON_ACTOR, 'error', { stage: 'claude_auth', message: 'Claude rejected the OAuth token' });
@@ -215,7 +244,7 @@ export function createLeon(deps: LeonDeps): Leon {
       log(LEON_ACTOR, 'error', { stage: outcome.timedOut ? 'timeout' : 'turn', message: outcome.error });
       return outcome.timedOut ? LEON_TIMEOUT_REPLY : LEON_APOLOGY;
     }
-    saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
+    if (origin.kind === 'kevin_telegram') saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
     const reply = deps.redactor.redact(outcome.reply);
     log(LEON_ACTOR, 'message', { text: reply });
     return reply;

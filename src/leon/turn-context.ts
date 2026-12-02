@@ -4,7 +4,9 @@
  */
 export type TurnOrigin =
   | { kind: 'kevin_telegram'; messageId: number; text: string }
-  | { kind: 'system' };
+  | { kind: 'system' }
+  | { kind: 'heartbeat' }
+  | { kind: 'job'; jobId: number; directiveId: number | undefined };
 
 const SYSTEM_ORIGIN: TurnOrigin = { kind: 'system' };
 
