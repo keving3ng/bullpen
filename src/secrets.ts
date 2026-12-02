@@ -26,6 +26,8 @@ export interface SecretReaderOptions {
   readSecretId: () => Promise<string>;
   fetch: typeof fetch;
   redactor: Redactor;
+  /** Per-request timeout for login and read; default VAULT_TIMEOUT_MS. */
+  timeoutMs?: number;
 }
 
 export interface SecretReader {
@@ -39,6 +41,7 @@ const HTTP_FORBIDDEN = 403;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const HTTP_SERVER_ERROR_MIN = 500;
+const VAULT_TIMEOUT_MS = 15_000;
 
 interface VaultResponse {
   status: number;
@@ -63,6 +66,7 @@ function extractSecretValue(body: unknown): string | null {
 
 export function createSecretReader(options: SecretReaderOptions): SecretReader {
   const baoAddr = options.baoAddr.replace(/\/+$/, '');
+  const timeoutMs = options.timeoutMs ?? VAULT_TIMEOUT_MS;
   let clientToken: string | null = null;
 
   async function send(
@@ -77,6 +81,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
         method: init.method,
         headers,
         ...(init.body !== undefined ? { body: init.body } : {}),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const body: unknown = await response.json().catch(() => null);
       return { status: response.status, body };

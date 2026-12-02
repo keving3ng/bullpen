@@ -209,3 +209,47 @@ test('rejects secret names that could escape the kv prefix', async () => {
   assert.equal(error.code, 'vault_secret_missing');
   assert.equal(requests.length, 0);
 });
+
+/** A fetch that never answers; it rejects only when the request's signal aborts. */
+function hangingFetch(signals: (AbortSignal | undefined)[], answerLogin: boolean): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const signal = init?.signal ?? undefined;
+    signals.push(signal);
+    if (answerLogin && String(input).endsWith('/v1/auth/approle/login')) return loginOk();
+    return new Promise<Response>((_resolve, reject) => {
+      // AbortSignal.timeout's timer does not keep the event loop alive; this one does, until the abort.
+      const keepAlive = setInterval(() => undefined, 1_000);
+      signal?.addEventListener('abort', () => {
+        clearInterval(keepAlive);
+        reject(signal.reason);
+      });
+    });
+  }) as typeof fetch;
+}
+
+function makeTimedReader(fakeFetch: typeof fetch): ReturnType<typeof createSecretReader> {
+  return createSecretReader({
+    baoAddr: BAO_ADDR,
+    roleId: 'role-1',
+    readSecretId: async () => SECRET_ID,
+    fetch: fakeFetch,
+    redactor: new Redactor(),
+    timeoutMs: 20,
+  });
+}
+
+test('a login that never answers times out as vault_unavailable', async () => {
+  const signals: (AbortSignal | undefined)[] = [];
+  const error = await rejection(makeTimedReader(hangingFetch(signals, false)).getSecret('github-token'));
+  assert.equal(error.code, 'vault_unavailable');
+  assert.equal(signals.length, 1);
+  assert.ok(signals[0] instanceof AbortSignal);
+});
+
+test('a read that never answers times out as vault_unavailable', async () => {
+  const signals: (AbortSignal | undefined)[] = [];
+  const error = await rejection(makeTimedReader(hangingFetch(signals, true)).getSecret('github-token'));
+  assert.equal(error.code, 'vault_unavailable');
+  assert.equal(signals.length, 2);
+  assert.ok(signals.every((signal) => signal instanceof AbortSignal));
+});
