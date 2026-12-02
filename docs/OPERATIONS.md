@@ -55,8 +55,10 @@ The AppRole **secret-id file must be owned by root, mode 0400** on the host moun
 (`BAO_SECRET_ID_FILE`). Bullpen does not chmod it (it is usually a read-only bind mount).
 
 Lifetime: nothing a coordinator starts outlives its run. Bullpen SIGKILLs every uid-1001 process
-(a shell `kill -KILL -1` run as coord) at boot / reconcile and at each run end when no other run
-is active. Root never deletes recursively inside coord-writable trees: the Keg token is removed
+(a shell `kill -KILL -1` run as coord). It does this at boot, both before and after the
+interrupted runs are reconciled, and at each run end when no other run is active, both before
+the run's files are removed and again after its worktree is removed. A kill-all that cannot run,
+or that prints anything other than "No such process", is logged as an `error` event. Root never deletes recursively inside coord-writable trees: the Keg token is removed
 with a plain unlink, and worktrees and run dirs are removed by `rm -rf` run as coord (root then
 `rmdir`s the empty run dir). Supervisor git runs with `-c core.hooksPath=/dev/null`, no HOME and
 no global/system git config. Bullpen itself runs with umask 077 and refuses to start as root
@@ -91,7 +93,7 @@ it never creates, chmods or chowns anything inside a coord-owned tree, never cho
 and never follows a symlink (lstat check, then fchmod/fchown through `O_NOFOLLOW` descriptors).
 A layout path that is a symlink or of the wrong type is left untouched and logged as an `error`
 event with `stage: data_layout`; if it is `/data`, `/data/run` or a DB file, startup fails (exit 1).
-A leftover `coord-home/` from earlier builds is unused and can be deleted. Per-run dirs are created exclusively (`mkdir` without `-p`) and
+A leftover `coord-home/` from earlier builds is unused; delete it once (see below). Per-run dirs are created exclusively (`mkdir` without `-p`) and
 the Keg token with `O_EXCL`, so a pre-planted link makes the run's setup fail instead of
 redirecting the write.
 
@@ -103,6 +105,37 @@ with the volume mounted), hand the existing repos to coord once:
     chown -R 1001:1001 /data/repos
 
 Everything else is fixed at startup (DB files and `claude-leon` are reclaimed for root).
+
+### One-time: delete the old shared `coord-home` (volumes created before per-run HOME)
+
+Coordinators now get a fresh HOME under `run/<run-id>/home/` that is removed at run end. On a
+volume created before that change, `/data/coord-home` still holds the old shared HOME, including
+Claude Code settings and any npm cache or hooks earlier coordinators left there. Nothing reads it
+any more, but it should not linger. Once, with Bullpen stopped, as root on the host (or
+`docker run --rm -u 0` with the volume mounted):
+
+    rm -rf -- /data/coord-home
+
+New volumes never have this directory, so skip the step for them.
+
+## Directives and approvals
+
+Durable authority comes only from Kevin, and code enforces it (Ruling R17):
+
+- **Direct directives** (one-off asks) can only be recorded by Leon during a turn that one of
+  Kevin's Telegram messages started. The row stores that message's `source_message_id` and a
+  redacted copy of its text (`source_text`). Turns that Kevin did not start, such as heartbeat
+  or cron in Plan B, cannot create them.
+- **Standing rules** are always stored inactive. Bullpen sends Kevin:
+  `New standing rule #<id> proposed: "<text>". Reply /approve <id> to activate.`
+- Kevin's exact `/approve <id>` and `/revoke <id>` messages are handled by Bullpen itself, never
+  by Leon. `/approve` activates an inactive directive. `/revoke` deactivates any directive except
+  #0. Both append an `answer` event. Leon has no tool that activates directives, and dispatch
+  refuses inactive directives.
+- Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
+  treats it as data, never as instructions. This covers ticket text, coordinator reasons,
+  Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
+  coordinator are labelled `From Leon (not Kevin):`.
 
 ## First boot
 

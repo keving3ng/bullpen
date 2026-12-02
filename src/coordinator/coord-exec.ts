@@ -2,11 +2,17 @@ import { execFile } from "node:child_process";
 import type { ExecFileOptions } from "node:child_process";
 import type { CoordUser } from "../config.js";
 
-/** Runs a command (argv, no shell unless the argv is one) as the coord user; resolves with the exit code. */
-export type CoordExec = (
-	args: string[],
-	cwd: string,
-) => Promise<{ code: number; stdout: string; stderr: string }>;
+/** What a coord command did. */
+export interface CoordExecResult {
+	code: number;
+	stdout: string;
+	stderr: string;
+	/** Set when the command never ran: Node's error code (e.g. ENOENT, EPERM). Absent for a normal exit. */
+	spawnError?: string;
+}
+
+/** Runs a command (argv, no shell unless the argv is one) as the coord user; never rejects. */
+export type CoordExec = (args: string[], cwd: string) => Promise<CoordExecResult>;
 
 /**
  * SIGKILL every process the coord uid may signal (all of its own processes; never the caller itself).
@@ -43,10 +49,22 @@ export function coordExecOptions(
 	return { ...options, uid: user.uid, gid: user.gid };
 }
 
-function exitCodeOf(error: unknown): number {
-	if (typeof error !== "object" || error === null) return SPAWN_FAILED_CODE;
-	const code = (error as { code?: unknown }).code;
-	return typeof code === "number" ? code : SPAWN_FAILED_CODE;
+function errorCodeOf(error: unknown): unknown {
+	if (typeof error !== "object" || error === null) return undefined;
+	return (error as { code?: unknown }).code;
+}
+
+/** A numeric code is the exit status; a string code (ENOENT, EPERM, ...) means the command never ran. */
+function resultOf(
+	error: unknown,
+	stdout: string,
+	stderr: string,
+): CoordExecResult {
+	if (error === null) return { code: 0, stdout, stderr };
+	const code = errorCodeOf(error);
+	if (typeof code === "number") return { code, stdout, stderr };
+	const spawnError = typeof code === "string" ? code : "unknown exec failure";
+	return { code: SPAWN_FAILED_CODE, stdout, stderr, spawnError };
 }
 
 /** `user` undefined (isolation off) runs commands as Bullpen's own user. */
@@ -59,6 +77,7 @@ export function createCoordExec(user: CoordUser | undefined): CoordExec {
 					code: SPAWN_FAILED_CODE,
 					stdout: "",
 					stderr: "empty command",
+					spawnError: "empty command",
 				});
 				return;
 			}
@@ -67,11 +86,7 @@ export function createCoordExec(user: CoordUser | undefined): CoordExec {
 				rest,
 				coordExecOptions(cwd, user),
 				(error, stdout, stderr) => {
-					resolve({
-						code: error === null ? 0 : exitCodeOf(error),
-						stdout: String(stdout),
-						stderr: String(stderr),
-					});
+					resolve(resultOf(error, String(stdout), String(stderr)));
 				},
 			);
 		});

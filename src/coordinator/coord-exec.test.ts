@@ -30,3 +30,12 @@ test('createCoordExec runs a command and reports its exit code', async () => {
   assert.equal(existsSync(dir), false);
   assert.notEqual((await exec(['false'], '/')).code, 0);
 });
+
+test('createCoordExec reports a spawn failure separately from a non-zero exit', async () => {
+  const exec = createCoordExec(undefined);
+  const missing = await exec(['/nonexistent/bullpen-no-such-binary'], '/');
+  assert.notEqual(missing.code, 0);
+  assert.equal(missing.spawnError, 'ENOENT');
+  const failed = await exec(['false'], '/');
+  assert.equal(failed.spawnError, undefined);
+});

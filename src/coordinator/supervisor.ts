@@ -15,7 +15,7 @@ import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
-import type { CoordExec } from './coord-exec.js';
+import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
@@ -93,6 +93,8 @@ const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
 const WRONG_PROJECT_STATUS = 'wrong_project';
 const FINALIZE_FAILED_STATUS = 'finalize_failed';
+/** kill's stderr when a process exited between listing and signalling: nothing left to kill. */
+const NO_SUCH_PROCESS = 'No such process';
 /** cwd for coord commands: always traversable by coord. */
 const ROOT_DIR = '/';
 
@@ -133,6 +135,13 @@ function errorMessage(error: unknown): string {
 
 function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+/** Why a kill-all failed, or undefined when it ran and found nothing (or only gone processes) to kill. */
+function killFailure(result: CoordExecResult): string | undefined {
+  if (result.spawnError !== undefined) return `could not run kill: ${result.spawnError}`;
+  const unexpected = result.stderr.split('\n').filter((line) => line.trim() !== '' && !line.includes(NO_SUCH_PROCESS));
+  return unexpected.length === 0 ? undefined : unexpected.join('; ');
 }
 
 function formatDuration(ms: number): string {
@@ -194,6 +203,8 @@ export class Supervisor {
     // Boot: no run is active yet, so any coord process is a leftover from before the restart.
     await this.killCoordProcesses();
     for (const row of rows) await this.reconcileRow(row);
+    // Again after the worktree removals, which run coord processes (git, rm).
+    await this.killCoordProcesses();
   }
 
   activeRuns(): RunSummary[] {
@@ -507,7 +518,8 @@ export class Supervisor {
     const context = this.contextOf(run);
     this.unlinkIfPresent(run.paths.kegTokenFile, context);
     // I1: nothing the coordinator started may outlive its run (other runs' processes share the uid).
-    if (this.isOnlyActiveRun(run.runId)) await this.killCoordProcesses();
+    // Killed first so stragglers cannot write while their files are removed...
+    await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.removeRunDir(run.paths.runDir, context);
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
@@ -515,6 +527,8 @@ export class Supervisor {
     const outcome = finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind;
     this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.worktreeDir, run.runId);
+    // ...and again after the worktree removal, which itself runs coord processes (git, rm).
+    await this.killCoordProcessesIfOnlyRun(run.runId);
     this.endRow(run.runId, status, outcome);
   }
 
@@ -549,11 +563,21 @@ export class Supervisor {
     }
   }
 
-  /** I1: SIGKILL every coord-uid process. Only with isolation on: as Bullpen's own user it would kill Bullpen. */
+  /**
+   * I1: SIGKILL every coord-uid process. Only with isolation on: as Bullpen's own user it would kill Bullpen.
+   * A non-zero exit with nothing (or "No such process") on stderr means nothing was left to kill: the
+   * normal case. A spawn failure or any other stderr is logged.
+   */
   private async killCoordProcesses(): Promise<void> {
     if (this.deps.config.coordUser === undefined) return;
-    // Exit status is non-zero when there was nothing to kill; that is the normal case.
-    await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR);
+    const result = await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR);
+    const failure = killFailure(result);
+    if (failure !== undefined) this.event('error', { payload: { message: `coord kill-all failed: ${failure}` } });
+  }
+
+  /** Checked at call time: another run may have started during an await in cleanup. */
+  private async killCoordProcessesIfOnlyRun(runId: string): Promise<void> {
+    if (this.isOnlyActiveRun(runId)) await this.killCoordProcesses();
   }
 
   private isOnlyActiveRun(runId: string): boolean {

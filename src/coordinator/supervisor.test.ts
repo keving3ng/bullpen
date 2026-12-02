@@ -86,6 +86,8 @@ interface FakeOptions {
   runId?: string;
   /** The fake coordinator replaces its keg-token file with a directory. */
   plantDirAtToken?: boolean;
+  /** What the recorded kill-all returns (default: code 0, no output). */
+  killResult?: Awaited<ReturnType<CoordExec>>;
 }
 
 interface GitCall {
@@ -241,11 +243,11 @@ const KILL_COMMAND = KILL_ALL_COORD_PROCESSES.join(' ');
 const asCommand = (args: string[]): string => args.join(' ');
 
 /** Runs commands as the test user, except the kill-all, which is only recorded (it would kill the test runner). */
-function recordingCoordExec(calls: string[][]): CoordExec {
+function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<CoordExec>>): CoordExec {
   const real = createCoordExec(undefined);
   return async (args, cwd) => {
     calls.push(args);
-    if (asCommand(args) === KILL_COMMAND) return { code: 0, stdout: '', stderr: '' };
+    if (asCommand(args) === KILL_COMMAND) return killResult ?? { code: 0, stdout: '', stderr: '' };
     return real(args, cwd);
   };
 }
@@ -333,7 +335,7 @@ function makeHarness(options: FakeOptions): Harness {
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
     fsOps: recordingFsOps(fsCalls),
-    coordExec: recordingCoordExec(execCalls),
+    coordExec: recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
   });
   return {
@@ -815,7 +817,7 @@ test('with isolation, the coordinator spawns as coord and its run dir and keg to
   assert.ok(chowns.some((c) => c.path === join(h.dataDir, 'repos') && c.uid === 1001), 'repos dir not chowned');
   assert.ok(h.fsCalls.some((c) => c.op === 'unlink' && c.path === tokenFile));
   assert.equal(existsSync(tokenFile), false);
-  assert.equal(kills(h.execCalls), 1, 'stray coord processes not killed at run end');
+  assert.equal(kills(h.execCalls), 2, 'stray coord processes not killed before and after cleanup');
   assert.ok(removedAsCoord(h.execCalls, runDir), 'run dir not removed as coord');
   assert.ok(removedAsCoord(h.execCalls, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), 'worktree not removed as coord');
   assert.equal(existsSync(runDir), false, 'run dir left behind');
@@ -829,7 +831,7 @@ test('the kill-all waits until no other run is active', async () => {
   await h.sup.stop(b.runId ?? '', 'stop b');
   assert.equal(kills(h.execCalls), 0, 'killed coord processes while another run was active');
   await h.sup.stop(a.runId ?? '', 'stop a');
-  assert.equal(kills(h.execCalls), 1);
+  assert.equal(kills(h.execCalls), 2);
 });
 
 test('without isolation the kill-all never runs, and the run dir is still removed', async () => {
@@ -857,9 +859,74 @@ test('reconcileOnStartup with isolation kills stray coord processes and removes 
     )
     .run(CLAIM_TOKEN);
   await h.sup.reconcileOnStartup();
-  assert.equal(kills(h.execCalls), 1);
+  assert.equal(kills(h.execCalls), 2, 'boot kill before the rows and a final kill after them');
   assert.ok(removedAsCoord(h.execCalls, runDir));
   assert.equal(existsSync(runDir), false);
+});
+
+const killIndexes = (calls: string[][]): number[] =>
+  calls.flatMap((args, index) => (asCommand(args) === KILL_COMMAND ? [index] : []));
+const removalIndex = (calls: string[][], path: string): number =>
+  calls.findIndex((args) => asCommand(args) === asCommand(removeTreeCommand(path)));
+
+test('run cleanup runs the coord kill-all again after the worktree is removed', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER });
+  await dispatchAndWait(h);
+  const worktreeRemoval = removalIndex(h.execCalls, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`));
+  assert.ok(worktreeRemoval >= 0, 'worktree not removed as coord');
+  const lastKill = killIndexes(h.execCalls).at(-1) ?? -1;
+  assert.ok(lastKill > worktreeRemoval, `last kill ${lastKill} must follow worktree removal ${worktreeRemoval}`);
+});
+
+test('a shutdown stop still kills coord processes although the worktree is kept', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, coordUser: COORD_USER });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  await waitFor(() => h.spawns.length === 1);
+  await h.sup.stop(guard.runId ?? '', 'shutdown');
+  assert.ok(kills(h.execCalls) >= 1);
+  assert.equal(removalIndex(h.execCalls, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), -1);
+});
+
+test('reconcileOnStartup kills before the rows loop and again after the worktrees are removed', async () => {
+  const h = makeHarness({ coordUser: COORD_USER });
+  const worktree = join(h.dataDir, 'repos', 'overpour--POUR-3');
+  mkdirSync(worktree, { recursive: true });
+  h.db
+    .prepare(
+      "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')",
+    )
+    .run(CLAIM_TOKEN, worktree);
+  await h.sup.reconcileOnStartup();
+  const removal = removalIndex(h.execCalls, worktree);
+  const indexes = killIndexes(h.execCalls);
+  assert.ok(removal >= 0, 'worktree not removed as coord');
+  assert.equal(indexes.length, 2);
+  assert.ok((indexes[0] ?? Infinity) < removal && (indexes[1] ?? -1) > removal, JSON.stringify({ indexes, removal }));
+});
+
+function killErrors(h: Harness): StoredEvent[] {
+  return h.events().filter((e) => e.kind === 'error' && String(e.payload['message']).includes('kill-all'));
+}
+
+test('a kill-all that fails to spawn or reports a real error is logged', async () => {
+  const spawnFailed = makeHarness({ coordUser: COORD_USER, killResult: { code: 1, stdout: '', stderr: '', spawnError: 'EPERM' } });
+  await spawnFailed.sup.reconcileOnStartup();
+  assert.ok(killErrors(spawnFailed).length >= 1);
+  assert.match(String(killErrors(spawnFailed)[0]?.payload['message']), /EPERM/);
+  const refused = makeHarness({ coordUser: COORD_USER, killResult: { code: 1, stdout: '', stderr: 'sh: 1: kill: Operation not permitted\n' } });
+  await refused.sup.reconcileOnStartup();
+  assert.match(String(killErrors(refused)[0]?.payload['message']), /Operation not permitted/);
+  const mixed = makeHarness({ coordUser: COORD_USER, killResult: { code: 1, stdout: '', stderr: 'kill: No such process\nkill: Operation not permitted\n' } });
+  await mixed.sup.reconcileOnStartup();
+  assert.ok(killErrors(mixed).length >= 1, 'a real error next to No such process must still be logged');
+});
+
+test('a kill-all with nothing to kill (empty stderr or No such process) is not an error', async () => {
+  for (const stderr of ['', 'sh: 1: kill: No such process\n']) {
+    const h = makeHarness({ coordUser: COORD_USER, killResult: { code: 1, stdout: '', stderr } });
+    await h.sup.reconcileOnStartup();
+    assert.deepEqual(killErrors(h), [], stderr);
+  }
 });
 
 test('a symlink pre-planted at the run dir is refused: no token written through it, ticket blocked', async () => {
