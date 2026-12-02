@@ -18,6 +18,15 @@ export interface GitIdentity {
   email: string;
 }
 
+/**
+ * The unprivileged uid/gid coordinators and the supervisor's git run as (BULLPEN_COORD_UID/GID).
+ * Undefined in local dev and tests: no uid switch and no chown.
+ */
+export interface CoordUser {
+  uid: number;
+  gid: number;
+}
+
 export interface AppConfig {
   dataDir: string;
   workbenchUrl: string;
@@ -28,6 +37,7 @@ export interface AppConfig {
   baoSecretIdFile: string;
   telegramOwnerId: number;
   gitIdentity: GitIdentity;
+  coordUser: CoordUser | undefined;
   projects: ProjectConfig[];
 }
 
@@ -45,6 +55,17 @@ function emptyToUndefined(value: unknown): unknown {
   return value === '' ? undefined : value;
 }
 
+function isPositiveSafeInteger(value: string): boolean {
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number > 0;
+}
+
+/** Optional uid/gid: a decimal integer > 0 (never 0: coordinators must not run as root). */
+const optionalIdSchema = z.preprocess(
+  emptyToUndefined,
+  z.string().regex(/^\d+$/, 'must be an integer').refine(isPositiveSafeInteger, 'must be an integer greater than 0').optional(),
+);
+
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
@@ -56,6 +77,8 @@ const envSchema = z.object({
   TELEGRAM_OWNER_ID: z.string().regex(/^\d+$/, 'must be a numeric Telegram user id'),
   BULLPEN_GIT_NAME: requiredString,
   BULLPEN_GIT_EMAIL: requiredString,
+  BULLPEN_COORD_UID: optionalIdSchema,
+  BULLPEN_COORD_GID: optionalIdSchema,
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -118,11 +141,23 @@ function parseProjectsJson(projectsJson: string, problems: string[]): ProjectCon
   }));
 }
 
+function parseCoordUser(uid: string | undefined, gid: string | undefined, problems: string[]): CoordUser | undefined {
+  if (uid === undefined && gid === undefined) return undefined;
+  if (uid === undefined || gid === undefined) {
+    problems.push('BULLPEN_COORD_UID and BULLPEN_COORD_GID must be set together');
+    return undefined;
+  }
+  return { uid: Number(uid), gid: Number(gid) };
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
   const problems: string[] = [];
   const envResult = envSchema.safeParse(env);
   if (!envResult.success) problems.push(...formatIssues('', envResult.error));
   const projects = parseProjectsJson(projectsJson, problems);
+  const coordUser = envResult.success
+    ? parseCoordUser(envResult.data.BULLPEN_COORD_UID, envResult.data.BULLPEN_COORD_GID, problems)
+    : undefined;
 
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
@@ -138,6 +173,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     baoSecretIdFile: values.BAO_SECRET_ID_FILE,
     telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),
     gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
+    coordUser,
     projects,
   };
 }

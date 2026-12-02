@@ -73,3 +73,37 @@ test('treats an empty KEG_CONNECT_IP as unset', () => {
   const config = loadConfig({ ...FULL_ENV, KEG_CONNECT_IP: '' }, PROJECTS_JSON);
   assert.equal(config.kegConnectIp, undefined);
 });
+
+test('coordinator isolation is off when BULLPEN_COORD_UID/GID are both unset (or empty)', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).coordUser, undefined);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_COORD_UID: '', BULLPEN_COORD_GID: '' }, PROJECTS_JSON).coordUser, undefined);
+});
+
+test('BULLPEN_COORD_UID/GID parse to the coordinator uid/gid', () => {
+  const config = loadConfig({ ...FULL_ENV, BULLPEN_COORD_UID: '1001', BULLPEN_COORD_GID: '1002' }, PROJECTS_JSON);
+  assert.deepEqual(config.coordUser, { uid: 1001, gid: 1002 });
+});
+
+test('BULLPEN_COORD_UID/GID must be set together', () => {
+  for (const env of [{ ...FULL_ENV, BULLPEN_COORD_UID: '1001' }, { ...FULL_ENV, BULLPEN_COORD_GID: '1001' }]) {
+    assert.throws(
+      () => loadConfig(env, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && /BULLPEN_COORD_UID and BULLPEN_COORD_GID must be set together/.test(error.message),
+    );
+  }
+});
+
+test('BULLPEN_COORD_UID/GID must be integers greater than zero', () => {
+  for (const bad of ['0', '-1', '1.5', 'coord', '99999999999999999999']) {
+    assert.throws(
+      () => loadConfig({ ...FULL_ENV, BULLPEN_COORD_UID: bad, BULLPEN_COORD_GID: '1001' }, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && /BULLPEN_COORD_UID/.test(error.message),
+      `accepted ${bad}`,
+    );
+    assert.throws(
+      () => loadConfig({ ...FULL_ENV, BULLPEN_COORD_UID: '1001', BULLPEN_COORD_GID: bad }, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && /BULLPEN_COORD_GID/.test(error.message),
+      `accepted ${bad}`,
+    );
+  }
+});

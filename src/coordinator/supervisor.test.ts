@@ -197,6 +197,7 @@ function makeHarness(options: FakeOptions): Harness {
     baoSecretIdFile: '/x',
     telegramOwnerId: 1,
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
+    coordUser: undefined,
     projects: [
       {
         name: 'overpour',
