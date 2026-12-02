@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, openSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 export const CoordinatorResult = z.object({
@@ -17,11 +17,18 @@ export const CoordinatorResult = z.object({
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;
 
+/** Bullpen (root) reads a file in a coord-owned dir: O_NOFOLLOW so a planted symlink cannot point it at a root-only file. */
+const READ_NO_FOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW;
+
 function readJson(path: string): unknown {
+  let fd: number | undefined;
   try {
-    return JSON.parse(readFileSync(path, 'utf8'));
+    fd = openSync(path, READ_NO_FOLLOW);
+    return JSON.parse(readFileSync(fd, 'utf8'));
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

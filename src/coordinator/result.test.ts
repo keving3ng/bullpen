@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readResult } from './result.js';
@@ -38,4 +38,12 @@ test('done without release_id or health is invalid', () => {
   const noHealth = { ...DONE, evidence: { release_id: 'rel-1' } };
   assert.equal(readResult(writeTemp(JSON.stringify(noRelease))), undefined);
   assert.equal(readResult(writeTemp(JSON.stringify(noHealth))), undefined);
+});
+
+test('a result file that is a symlink is refused (root must not follow a coordinator-planted link)', () => {
+  const target = writeTemp(JSON.stringify(DONE));
+  const link = join(mkdtempSync(join(tmpdir(), 'bullpen-result-')), 'result.json');
+  symlinkSync(target, link);
+  assert.notEqual(readResult(target), undefined);
+  assert.equal(readResult(link), undefined);
 });
