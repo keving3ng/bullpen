@@ -26,6 +26,8 @@ export interface Telegram {
 
 const API_BASE = 'https://api.telegram.org';
 const LONG_POLL_SECONDS = 50;
+// The first poll after startup must not block, so lastPollOkAt() is set (and /readyz goes ready) immediately.
+const INITIAL_POLL_TIMEOUT_S = 0;
 const LONG_POLL_TIMEOUT_MS = 60_000;
 const SEND_TIMEOUT_MS = 15_000;
 const MAX_MESSAGE_LENGTH = 4096;
@@ -126,6 +128,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   const now = opts.now ?? Date.now;
   let nextOffset = 0;
   let lastOkAt: number | undefined;
+  let isFirstPoll = true;
 
   function logError(message: string): void {
     opts.log({ actor: ACTOR, kind: 'error', payload: { message } });
@@ -159,7 +162,9 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   async function fetchUpdates(signal: AbortSignal | undefined): Promise<TelegramUpdate[]> {
     const timeout = AbortSignal.timeout(LONG_POLL_TIMEOUT_MS);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const query = `timeout=${LONG_POLL_SECONDS}&offset=${nextOffset}`;
+    const timeoutSeconds = isFirstPoll ? INITIAL_POLL_TIMEOUT_S : LONG_POLL_SECONDS;
+    isFirstPoll = false;
+    const query = `timeout=${timeoutSeconds}&offset=${nextOffset}`;
     const payload = await callApi('getUpdates', `?${query}`, { method: 'GET', signal: combined });
     return parseUpdates(payload);
   }

@@ -54,7 +54,7 @@ test('owner message calls onMessage', async () => {
   const t = setup(() => updatesResponse([msg(1, OWNER, 'hello')]));
   await t.telegram.pollOnce();
   assert.deepEqual(t.received, ['hello']);
-  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=50&offset=0$/);
+  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0$/);
 });
 
 test('non-owner message dropped and logged telegram_rejected with sender id only', async () => {
@@ -114,6 +114,17 @@ test('http error logs method and status only', async () => {
   await t.telegram.pollOnce();
   assert.deepEqual(t.events[0]?.payload, { message: 'getUpdates failed: HTTP 502' });
   assert.ok(!JSON.stringify(t.events).includes('SECRET'));
+});
+
+test('first poll is quick (timeout=0), later polls long-poll (timeout=50) and keep offset handling', async () => {
+  const t = setup((_call, index) => updatesResponse(index === 0 ? [msg(7, OWNER, 'hi')] : []));
+  await t.telegram.pollOnce();
+  assert.equal(typeof t.telegram.lastPollOkAt(), 'number');
+  await t.telegram.pollOnce();
+  await t.telegram.pollOnce();
+  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0$/);
+  assert.match(t.calls[1]?.url ?? '', /getUpdates\?timeout=50&offset=8$/);
+  assert.match(t.calls[2]?.url ?? '', /getUpdates\?timeout=50&offset=8$/);
 });
 
 test('successful poll sets lastPollOkAt', async () => {
