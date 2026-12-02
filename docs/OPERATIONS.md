@@ -7,6 +7,7 @@
 | `WORKBENCH_URL` | yes | Workbench base URL |
 | `KEG_URL` | yes | Keg base URL |
 | `KEG_CONNECT_IP` | no | IP to connect to for Keg (also passed to coordinators). Bullpen's own Keg client connects to this IP while keeping the `KEG_URL` hostname for SNI/Host/cert verification. Must be a valid IP and `KEG_URL` must be https; empty counts as unset |
+| `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen clones it to `repos/jonas-config` and resets it to `origin/main` before each coordinator run (tool-only, never edited). Non-https values are a config error |
 | `BAO_ADDR` | yes | OpenBao address |
 | `BAO_CONNECT_IP` | no | IP to connect to for OpenBao, keeping the `BAO_ADDR` hostname for SNI/Host/cert verification (Keg containers cannot resolve `*.keglab.dev`). Set to `192.168.0.126` on Jonas. Must be a valid IP and `BAO_ADDR` must be https; empty counts as unset |
 | `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
@@ -84,7 +85,7 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 | `bullpen.db` (+ `-wal`, `-shm`) | root 0600 | SQLite database (events, runs, directives, conversations) |
 | `claude-leon/` | root 0700 | Leon's `CLAUDE_CONFIG_DIR` (resumable sessions) |
 | `repos/` | coord 0700 | one clone per project plus worktrees `repos/<project>--<ticket-id>` |
-| `repos/jonas-config` | coord | required sibling clone, so a project's `../jonas-config/scripts/keg` resolves |
+| `repos/jonas-config` | coord | maintained automatically by Bullpen (tool-only, never edited): sibling clone so a project's `../jonas-config/scripts/keg` resolves |
 | `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
 | `run/<run-id>/` | coord 0700 | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
@@ -156,8 +157,9 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).
-2. Clone `jonas-config` into the volume: `git clone <jonas-config repo URL> /data/repos/jonas-config`
-   (as uid 1001 / coord, or chown it `1001:1001` afterwards, with read access to the repo).
+2. No manual `jonas-config` clone: Bullpen maintains `/data/repos/jonas-config` itself (clone if
+   missing, else fetch and reset hard to `origin/main`) before every coordinator run, using the
+   same coord-uid git and GitHub token auth as project clones. A failure blocks the ticket as a setup failure.
 3. Start the container. `GET /healthz` is 200 once the DB opens; `GET /readyz` is 200 after
    a successful Telegram poll within the last 120 s.
 4. Directive #0 ("work the Ready queue") is seeded automatically at first start.

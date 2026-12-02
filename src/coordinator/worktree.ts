@@ -39,6 +39,20 @@ export async function prepareWorktree(
 }
 
 /**
+ * Keeps the tool-only checkout (jonas-config) current: clones it if missing, otherwise fetches and resets
+ * hard to origin/main. It is never edited, so a hard reset is safe.
+ */
+export async function ensureToolRepo(git: GitRunner, toolRepoDir: string, repoUrl: string, env?: Record<string, string>): Promise<void> {
+  if (!existsSync(join(toolRepoDir, '.git'))) {
+    mkdirSync(dirname(toolRepoDir), { recursive: true });
+    await runGit(git, ['clone', repoUrl, toolRepoDir], dirname(toolRepoDir), env);
+    return;
+  }
+  await runGit(git, ['fetch', 'origin'], toolRepoDir, env);
+  await runGit(git, ['reset', '--hard', BASE_REF], toolRepoDir, env);
+}
+
+/**
  * Best-effort removal: tolerates a missing repo or worktree, and always deletes the directory through
  * `removeTree` (which runs as coord under isolation: root never deletes recursively in a coord-writable tree).
  */

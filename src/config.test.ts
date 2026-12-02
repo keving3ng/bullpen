@@ -142,3 +142,13 @@ test('a connect IP requires the matching URL to be https', () => {
   const config = loadConfig({ ...FULL_ENV, KEG_URL: 'https://keg.test', KEG_CONNECT_IP: '192.168.0.126' }, PROJECTS_JSON);
   assert.equal(config.kegConnectIp, '192.168.0.126');
 });
+
+test('BULLPEN_KEG_CLI_REPO defaults to the jonas-config repo and must be an https URL', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).kegCliRepo, 'https://github.com/keving3ng/jonas-config.git');
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_KEG_CLI_REPO: '' }, PROJECTS_JSON).kegCliRepo, 'https://github.com/keving3ng/jonas-config.git');
+  const custom = 'https://example.test/jonas-config.git';
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_KEG_CLI_REPO: custom }, PROJECTS_JSON).kegCliRepo, custom);
+  for (const bad of ['http://example.test/x.git', 'git@github.com:a/b.git', 'not a url']) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_KEG_CLI_REPO: bad }, PROJECTS_JSON), ConfigError, bad);
+  }
+});

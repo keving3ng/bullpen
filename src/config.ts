@@ -34,6 +34,8 @@ export interface AppConfig {
   workbenchUrl: string;
   kegUrl: string;
   kegConnectIp: string | undefined;
+  /** https URL of the jonas-config repo Bullpen keeps checked out at `${dataDir}/repos/jonas-config` (tool-only). */
+  kegCliRepo: string;
   baoAddr: string;
   baoConnectIp: string | undefined;
   baoRoleId: string;
@@ -77,11 +79,22 @@ const optionalIdSchema = z.preprocess(
   z.string().regex(/^\d+$/, 'must be an integer').refine(isPositiveSafeInteger, 'must be an integer greater than 0').optional(),
 );
 
+const DEFAULT_KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
   KEG_URL: requiredString,
   KEG_CONNECT_IP: optionalIpSchema,
+  BULLPEN_KEG_CLI_REPO: z.preprocess(emptyToUndefined, z.string().refine(isHttpsUrl, 'must be an https URL').default(DEFAULT_KEG_CLI_REPO)),
   BAO_ADDR: requiredString,
   BAO_CONNECT_IP: optionalIpSchema,
   BAO_ROLE_ID: requiredString,
@@ -192,6 +205,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     workbenchUrl: values.WORKBENCH_URL,
     kegUrl: values.KEG_URL,
     kegConnectIp: values.KEG_CONNECT_IP,
+    kegCliRepo: values.BULLPEN_KEG_CLI_REPO,
     baoAddr: values.BAO_ADDR,
     baoConnectIp: values.BAO_CONNECT_IP,
     baoRoleId: values.BAO_ROLE_ID,

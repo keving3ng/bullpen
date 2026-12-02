@@ -29,6 +29,13 @@ export function reposDirFor(dataDir: string): string {
   return join(dataDir, REPOS_DIR_NAME);
 }
 
+const TOOL_REPO_NAME = 'jonas-config';
+
+/** The tool-only jonas-config checkout, sibling of every project clone so `../jonas-config/scripts/keg` resolves. */
+export function toolRepoDirFor(dataDir: string): string {
+  return join(reposDirFor(dataDir), TOOL_REPO_NAME);
+}
+
 export function runsDirFor(dataDir: string): string {
   return join(dataDir, RUN_DIR_NAME);
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { prepareWorktree, removeWorktree } from './worktree.js';
+import { ensureToolRepo, prepareWorktree, removeWorktree } from './worktree.js';
 import { rmSync } from 'node:fs';
 import type { GitRunner } from './worktree.js';
 
@@ -99,4 +99,33 @@ test('removeWorktree tolerates a missing repo', async () => {
   const calls: GitCall[] = [];
   await removeWorktree(recordingGit(calls), join(root, 'nope'), join(root, 'nope--T'), 'T', async () => undefined);
   assert.equal(calls.length, 0);
+});
+
+test('ensureToolRepo clones when missing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
+  const toolDir = join(root, 'repos', 'jonas-config');
+  const calls: GitCall[] = [];
+  await ensureToolRepo(recordingGit(calls), toolDir, URL, { GITHUB_TOKEN: 'tok-value-123' });
+  assert.deepEqual(calls.map((c) => c.args), [['clone', URL, toolDir]]);
+  assert.equal(calls[0]?.cwd, dirname(toolDir));
+  assert.equal(calls[0]?.env?.['GITHUB_TOKEN'], 'tok-value-123');
+  assert.ok(!calls[0]?.args.join(' ').includes('tok-value-123'));
+});
+
+test('ensureToolRepo fetches and resets hard to origin/main when present', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
+  const toolDir = join(root, 'jonas-config');
+  mkdirSync(join(toolDir, '.git'), { recursive: true });
+  const calls: GitCall[] = [];
+  await ensureToolRepo(recordingGit(calls), toolDir, URL, { GITHUB_TOKEN: 'tok-value-123' });
+  assert.deepEqual(calls.map((c) => c.args), [['fetch', 'origin'], ['reset', '--hard', 'origin/main']]);
+  for (const call of calls) {
+    assert.equal(call.cwd, toolDir);
+    assert.ok(!call.args.join(' ').includes('tok-value-123'));
+  }
+});
+
+test('ensureToolRepo throws when git fails', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
+  await assert.rejects(ensureToolRepo(recordingGit([], 'clone'), join(root, 'jonas-config'), URL), /git clone failed/);
 });

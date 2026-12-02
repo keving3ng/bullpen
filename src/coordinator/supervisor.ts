@@ -22,14 +22,14 @@ import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEven
 import type { Decision, Termination } from './finalize.js';
 import {
   COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, RUN_DIR_MODE, runDirFor, runPaths,
-  RUNS_DIR_MODE,
+  RUNS_DIR_MODE, toolRepoDirFor,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
 import { readResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
-import { prepareWorktree, removeWorktree } from './worktree.js';
+import { ensureToolRepo, prepareWorktree, removeWorktree } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
 export type { ChildProcessLike } from './attempt.js';
@@ -349,6 +349,7 @@ export class Supervisor {
     this.ensureReposDir();
     const { repoDir, worktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
+    await ensureToolRepo(this.deps.git, toolRepoDirFor(this.deps.config.dataDir), this.deps.config.kegCliRepo, gitEnv);
     await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv);
     return buildRunEnv({
       claudeToken,

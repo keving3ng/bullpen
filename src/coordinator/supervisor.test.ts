@@ -66,6 +66,7 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  failToolClone?: boolean;
   fixture?: string;
   result?: unknown;
   exit?: number;
@@ -184,9 +185,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
   };
 }
 
-function makeFakeGit(calls: GitCall[]): GitRunner {
+function makeFakeGit(calls: GitCall[], failToolClone: boolean): GitRunner {
   return async (args, cwd, env) => {
     calls.push({ args, cwd, env });
+    if (failToolClone && args[0] === 'clone' && args[1] === KEG_CLI_REPO) return { code: 128, stdout: '', stderr: 'fatal: repository not found' };
     if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'add' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'remove' && args[3] !== undefined) rmSync(args[3], { recursive: true, force: true });
@@ -255,6 +257,8 @@ function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<C
 const kills = (calls: string[][]): number => calls.filter((args) => asCommand(args) === KILL_COMMAND).length;
 const removedAsCoord = (calls: string[][], path: string): boolean => calls.some((args) => asCommand(args) === asCommand(removeTreeCommand(path)));
 
+const KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
+
 function makeHarness(options: FakeOptions): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sup-'));
   const db = openDatabase(':memory:');
@@ -264,6 +268,7 @@ function makeHarness(options: FakeOptions): Harness {
     workbenchUrl: 'http://workbench.test',
     kegUrl: 'http://keg.test',
     kegConnectIp: undefined,
+    kegCliRepo: KEG_CLI_REPO,
     baoConnectIp: undefined,
     baoAddr: 'http://bao.test',
     baoRoleId: 'role',
@@ -328,7 +333,7 @@ function makeHarness(options: FakeOptions): Harness {
       if (name === options.failSecret) throw new Error(`secret ${name}: vault_unavailable`);
       return SECRETS[name] ?? 'unknown-secret-value';
     },
-    git: makeFakeGit(gitCalls),
+    git: makeFakeGit(gitCalls, options.failToolClone === true),
     spawnClaude,
     now: () => new Date('2026-12-01T12:00:00Z'),
     heartbeatMs: options.heartbeatMs ?? 60_000,
@@ -776,7 +781,7 @@ test('supervisor git operations authenticate via the credential helper env, neve
   await dispatchAndWait(h);
   const token = SECRETS['github-token'] ?? '';
   const networked = h.gitCalls.filter((c) => ['clone', 'fetch'].includes(c.args[0] ?? '') || c.args[1] === 'add');
-  assert.equal(networked.length, 3);
+  assert.equal(networked.length, 4);
   for (const call of networked) {
     assert.equal(call.env?.['GITHUB_TOKEN'], token);
     assert.equal(call.env?.['GIT_CONFIG_COUNT'], '1');
@@ -790,6 +795,37 @@ test('supervisor git operations authenticate via the credential helper env, neve
   for (const call of h.gitCalls) {
     for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(token), `token in git argument: ${call.args.join(' ')}`);
   }
+});
+
+test('jonas-config is cloned (token-free args) before the coordinator spawns, and it uses the same git auth env', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
+  const first = h.gitCalls[0];
+  assert.deepEqual(first?.args, ['clone', KEG_CLI_REPO, toolDir]);
+  assert.equal(first?.env?.['GITHUB_TOKEN'], SECRETS['github-token']);
+  assert.equal(first?.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+  assert.equal(h.spawns.length, 1);
+  assert.ok(existsSync(join(toolDir, '.git')));
+});
+
+test('an existing jonas-config checkout is fetched and reset hard to origin/main', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
+  mkdirSync(join(toolDir, '.git'), { recursive: true });
+  await dispatchAndWait(h);
+  assert.deepEqual(h.gitCalls[0]?.args, ['fetch', 'origin']);
+  assert.equal(h.gitCalls[0]?.cwd, toolDir);
+  assert.deepEqual(h.gitCalls[1]?.args, ['reset', '--hard', 'origin/main']);
+  assert.equal(h.gitCalls[1]?.cwd, toolDir);
+});
+
+test('a jonas-config setup failure blocks the ticket as setup_failed without spawning', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed');
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
 const COORD_USER: CoordUser = { uid: 1001, gid: 1001 };
