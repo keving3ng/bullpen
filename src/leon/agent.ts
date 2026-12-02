@@ -6,6 +6,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { LEON_SYSTEM_PROMPT } from './persona.js';
 import { LEON_ACTOR } from './tool-kit.js';
+import type { TurnContext, TurnOrigin } from './turn-context.js';
 
 export const LEON_MODEL = 'claude-opus-5-5';
 export const LEON_MCP_SERVER = 'bullpen';
@@ -17,6 +18,7 @@ export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
 
 const MCP_SERVER_VERSION = '1.0.0';
 const KEVIN_ACTOR = 'kevin';
+const SYSTEM_ACTOR = 'system';
 const NO_RESULT_ERROR = 'query ended without a result message';
 const TIMEOUT_ERROR = 'turn timed out';
 
@@ -39,10 +41,16 @@ export interface LeonDeps {
   pathToClaudeCodeExecutable?: string;
   /** Default LEON_TURN_TIMEOUT_MS. */
   turnTimeoutMs?: number;
+  /** Shared with Leon's tools: holds the running turn's origin. */
+  turn: TurnContext;
 }
 
 export interface Leon {
-  handle(text: string, source: 'telegram'): Promise<string>;
+  /**
+   * Runs one turn. `origin` says who started it: Kevin's Telegram message (its id and text) or the
+   * system (heartbeat/cron). Calls are serialised: a call made during a turn waits for it to end.
+   */
+  handle(text: string, origin: TurnOrigin): Promise<string>;
 }
 
 type TurnOutcome =
@@ -120,28 +128,47 @@ export function createLeon(deps: LeonDeps): Leon {
     return fresh;
   }
 
-  async function runTurn(text: string): Promise<TurnOutcome> {
+  /** The origin is set for exactly the duration of the turn, so tools read it from deps.turn. */
+  async function runTurn(text: string, origin: TurnOrigin): Promise<TurnOutcome> {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS);
+    deps.turn.begin(origin);
     try {
       return await attemptTurn(text, abort);
     } finally {
+      deps.turn.end();
       clearTimeout(timer);
     }
   }
 
+  function logIncoming(text: string, origin: TurnOrigin): void {
+    if (origin.kind === 'kevin_telegram') {
+      log(KEVIN_ACTOR, 'message', { text, source: origin.kind, messageId: origin.messageId });
+      return;
+    }
+    log(SYSTEM_ACTOR, 'message', { text, source: origin.kind });
+  }
+
+  async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
+    logIncoming(text, origin);
+    const outcome = await runTurn(text, origin);
+    if (!outcome.ok) {
+      log(LEON_ACTOR, 'error', { stage: outcome.timedOut ? 'timeout' : 'turn', message: outcome.error });
+      return outcome.timedOut ? LEON_TIMEOUT_REPLY : LEON_APOLOGY;
+    }
+    saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
+    const reply = deps.redactor.redact(outcome.reply);
+    log(LEON_ACTOR, 'message', { text: reply });
+    return reply;
+  }
+
+  // One turn at a time: the turn origin lives in a single slot (deps.turn).
+  let previous: Promise<unknown> = Promise.resolve();
   return {
-    async handle(text, source) {
-      log(KEVIN_ACTOR, 'message', { text, source });
-      const outcome = await runTurn(text);
-      if (!outcome.ok) {
-        log(LEON_ACTOR, 'error', { stage: outcome.timedOut ? 'timeout' : 'turn', message: outcome.error });
-        return outcome.timedOut ? LEON_TIMEOUT_REPLY : LEON_APOLOGY;
-      }
-      saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
-      const reply = deps.redactor.redact(outcome.reply);
-      log(LEON_ACTOR, 'message', { text: reply });
-      return reply;
+    handle(text, origin) {
+      const next = previous.then(() => handleNow(text, origin));
+      previous = next.catch(() => undefined);
+      return next;
     },
   };
 }

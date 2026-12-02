@@ -1,10 +1,17 @@
 import type { NewEvent } from './store/events.js';
 
+/** A text message from Kevin (already past the owner gate). */
+export interface OwnerMessage {
+  text: string;
+  /** Telegram's message_id, kept for the audit trail of directives created from this message. */
+  messageId: number;
+}
+
 export interface TelegramOptions {
   token: string;
   ownerId: number;
   fetch: typeof fetch;
-  onMessage: (text: string) => Promise<void>;
+  onMessage: (message: OwnerMessage) => Promise<void>;
   log: (e: NewEvent) => void;
   backoffMs?: number;
   now?: () => number;
@@ -31,6 +38,7 @@ interface TelegramUpdate {
   senderId: number | undefined;
   chatType: string | undefined;
   text: string | undefined;
+  messageId: number | undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -42,13 +50,14 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const updateId = raw['update_id'];
   if (typeof updateId !== 'number') return undefined;
   const message = raw['message'];
-  if (!isRecord(message)) return { updateId, senderId: undefined, chatType: undefined, text: undefined };
+  if (!isRecord(message)) return { updateId, senderId: undefined, chatType: undefined, text: undefined, messageId: undefined };
   const from = message['from'];
   const chat = message['chat'];
   const senderId = isRecord(from) && typeof from['id'] === 'number' ? from['id'] : undefined;
   const chatType = isRecord(chat) && typeof chat['type'] === 'string' ? chat['type'] : undefined;
   const text = typeof message['text'] === 'string' ? message['text'] : undefined;
-  return { updateId, senderId, chatType, text };
+  const messageId = typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
+  return { updateId, senderId, chatType, text, messageId };
 }
 
 function parseUpdates(payload: unknown): TelegramUpdate[] {
@@ -136,8 +145,12 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     if (update.text === undefined) return;
+    if (update.messageId === undefined) {
+      logError('owner message without a numeric message_id; skipped');
+      return;
+    }
     try {
-      await opts.onMessage(update.text);
+      await opts.onMessage({ text: update.text, messageId: update.messageId });
     } catch (cause) {
       logError(`onMessage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

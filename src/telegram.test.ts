@@ -26,23 +26,28 @@ function updatesResponse(result: unknown[]): Response {
   return new Response(JSON.stringify({ ok: true, result }));
 }
 
+/** Message ids are update id + 1000, so tests can tell them apart. */
+const MESSAGE_ID_OFFSET = 1000;
+
 function msg(updateId: number, fromId: number, text?: string, chatType = 'private'): unknown {
-  return { update_id: updateId, message: { from: { id: fromId }, chat: { type: chatType }, ...(text === undefined ? {} : { text }) } };
+  const message = { message_id: updateId + MESSAGE_ID_OFFSET, from: { id: fromId }, chat: { type: chatType }, ...(text === undefined ? {} : { text }) };
+  return { update_id: updateId, message };
 }
 
 function setup(responder: Responder, onMessage: (t: string) => Promise<void> = async () => {}) {
   const fake = makeFetch(responder);
   const events: NewEvent[] = [];
   const received: string[] = [];
+  const receivedIds: number[] = [];
   const telegram = createTelegram({
     token: TOKEN,
     ownerId: OWNER,
     fetch: fake.fetch,
-    onMessage: async (t) => { received.push(t); await onMessage(t); },
+    onMessage: async (m) => { received.push(m.text); receivedIds.push(m.messageId); await onMessage(m.text); },
     log: (e) => events.push(e),
     backoffMs: 1,
   });
-  return { telegram, events, received, calls: fake.calls };
+  return { telegram, events, received, receivedIds, calls: fake.calls };
 }
 
 test('owner message calls onMessage', async () => {
@@ -153,4 +158,19 @@ test('run backs off after an error, keeps polling, stops on abort', async () => 
   await t.telegram.run(controller.signal);
   assert.deepEqual(t.received, ['again']);
   assert.equal(t.events.length, 1);
+});
+
+test('onMessage receives the Telegram message_id with the text', async () => {
+  const t = setup(() => updatesResponse([msg(7, OWNER, 'ship it')]));
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.received, ['ship it']);
+  assert.deepEqual(t.receivedIds, [7 + MESSAGE_ID_OFFSET]);
+});
+
+test('an owner message without a numeric message_id is skipped and logged', async () => {
+  const update = { update_id: 3, message: { from: { id: OWNER }, chat: { type: 'private' }, text: 'no id' } };
+  const t = setup(() => updatesResponse([update]));
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.received, []);
+  assert.ok(t.events.some((e) => e.kind === 'error' && String(e.payload['message']).includes('message_id')));
 });

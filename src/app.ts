@@ -16,12 +16,13 @@ import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, war
 import { createLeon } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
+import { TurnContext } from './leon/turn-context.js';
 import { createSecretReader } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
-import type { Telegram } from './telegram.js';
+import type { OwnerMessage, Telegram } from './telegram.js';
 
 const LEON_AGENT = 'bullpen-leon';
 const DB_FILE = 'bullpen.db';
@@ -123,8 +124,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     if (late.telegram === undefined) throw new Error('telegram is not started');
     await late.telegram.send(text);
   };
+  const turn = new TurnContext();
   const leon = createLeon({
     query,
+    turn,
     db,
     redactor,
     tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, sendTelegram }),
@@ -134,10 +137,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 
   // R14: one Leon turn at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
-  const enqueueTurn = (text: string): void => {
+  const enqueueTurn = (message: OwnerMessage): void => {
     turns = turns.then(async () => {
       try {
-        await sendTelegram(await leon.handle(text, 'telegram'));
+        const origin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text } as const;
+        await sendTelegram(await leon.handle(message.text, origin));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message } });
@@ -148,7 +152,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     token: telegramToken,
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
-    onMessage: async (text) => enqueueTurn(text),
+    onMessage: async (message) => enqueueTurn(message),
     log: (event) => appendEvent(db, redactor, event),
   });
   late.telegram = telegram;
