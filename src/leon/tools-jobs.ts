@@ -10,8 +10,8 @@ import { announceStandingRule } from './standing-proposal.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/** Control and format characters (newlines, zero-width, bidi, tag block) can hide text from Kevin. */
-const HIDDEN_CHARACTERS = /[\p{Cc}\p{Cf}]/u;
+/** Printable ASCII only: any other character (invisible marks, blank-looking letters, bidi) can hide text from Kevin. */
+const PRINTABLE_ASCII_ONLY = /^[\x20-\x7E]*$/;
 const JOB_NAME_PATTERN = /^[a-z0-9-]{3,40}$/;
 
 export const CREATE_JOB_SHAPE = {
@@ -53,7 +53,7 @@ function scheduleProblem(schedule: string): string | undefined {
 
 /** The prompt must already be the exact one-line text Kevin sees, so what he approves is what runs. */
 function promptFormProblem(prompt: string): string | undefined {
-  if (HIDDEN_CHARACTERS.test(prompt)) return 'the prompt contains control or invisible characters (newlines, zero-width, direction marks); use plain visible text on one line';
+  if (!PRINTABLE_ASCII_ONLY.test(prompt)) return 'the prompt must be plain ASCII on one line (printable characters 0x20-0x7E only: no newlines, accents, emoji or invisible characters)';
   if (flattenDirectiveText(prompt) !== prompt) return 'the prompt must be one line with single spaces, no double quotes and no leading or trailing space, exactly as Kevin will read it';
   return undefined;
 }

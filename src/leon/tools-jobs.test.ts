@@ -250,7 +250,7 @@ test('job prompt is redacted in storage', async () => {
 
 test('prompts Kevin could not see in full are refused', async () => {
   const h = harness();
-  for (const prompt of ['line one\nline two', 'zero\u200bwidth', 'flip\u202eed', 'tag\u{E0041}', 'two  spaces', 'say "hi"', ' padded']) {
+  for (const prompt of ['line one\nline two', 'zero\u200bwidth', 'flip\u202eed', 'tag\u{E0041}', 'vs\ufe0f', 'blank\u3164', 'braille\u2800', 'caf\u00e9', 'two  spaces', 'say "hi"', ' padded']) {
     const result = await call(h, 'create_job', { ...VALID_JOB, prompt });
     assert.match(result.text, /^refused: /, JSON.stringify(prompt));
   }
