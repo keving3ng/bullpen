@@ -21,6 +21,7 @@ const KEVIN_ACTOR = 'kevin';
 const SYSTEM_ACTOR = 'system';
 const NO_RESULT_ERROR = 'query ended without a result message';
 const TIMEOUT_ERROR = 'turn timed out';
+const STALE_TOOL_CALL_ERROR = 'error: this tool call belongs to a turn that has ended; nothing was done';
 
 /**
  * The slice of the SDK's `query` that Leon uses: same parameters, consumed only as an
@@ -65,13 +66,31 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function buildOptions(deps: LeonDeps, resume: string | undefined, abortController: AbortController): Options {
+type ToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
+
+/**
+ * The tools for one turn: each handler runs only while turn `generation` is still open. A call that
+ * arrives after its turn ended (e.g. from a timed-out query) is refused, so it can never act under a
+ * later turn's origin.
+ */
+export function bindToolsToTurn(tools: SdkMcpToolDefinition[], turn: TurnContext, generation: number): SdkMcpToolDefinition[] {
+  return tools.map((definition) => ({
+    ...definition,
+    handler: async (...params: Parameters<SdkMcpToolDefinition['handler']>): Promise<ToolResult> => {
+      if (!turn.isCurrent(generation)) return { content: [{ type: 'text', text: STALE_TOOL_CALL_ERROR }], isError: true };
+      return definition.handler(...params);
+    },
+  }));
+}
+
+function buildOptions(deps: LeonDeps, resume: string | undefined, abortController: AbortController, generation: number): Options {
+  const tools = bindToolsToTurn(deps.tools, deps.turn, generation);
   const options: Options = {
     abortController,
     systemPrompt: LEON_SYSTEM_PROMPT,
     model: deps.model ?? LEON_MODEL,
-    // A fresh server instance per turn: an in-process MCP server binds to one transport.
-    mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools: deps.tools }) },
+    // A fresh server instance per turn (an in-process MCP server binds to one transport), with tools bound to this turn.
+    mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools }) },
     allowedTools: leonAllowedTools(deps.tools),
     tools: [],
     permissionMode: 'dontAsk',
@@ -94,10 +113,10 @@ function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
 }
 
 /** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
-async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefined, abort: AbortController): Promise<TurnOutcome> {
+async function runQuery(deps: LeonDeps, prompt: string, resume: string | undefined, abort: AbortController, generation: number): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
   try {
-    for await (const message of deps.query({ prompt, options: buildOptions(deps, resume, abort) })) {
+    for await (const message of deps.query({ prompt, options: buildOptions(deps, resume, abort, generation) })) {
       outcome = outcomeFromResult(message) ?? outcome;
     }
   } catch (error) {
@@ -118,12 +137,12 @@ export function createLeon(deps: LeonDeps): Leon {
    * if that also fails the stored session is cleared so the next turn starts fresh. A timed-out
    * turn is not retried (the deadline covers the whole turn).
    */
-  async function attemptTurn(text: string, abort: AbortController): Promise<TurnOutcome> {
+  async function attemptTurn(text: string, abort: AbortController, generation: number): Promise<TurnOutcome> {
     const resume = getConversationSession(deps.db, MAIN_CONVERSATION);
-    const first = await runQuery(deps, text, resume, abort);
+    const first = await runQuery(deps, text, resume, abort, generation);
     if (first.ok || first.timedOut || resume === undefined) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
-    const fresh = await runQuery(deps, text, undefined, abort);
+    const fresh = await runQuery(deps, text, undefined, abort, generation);
     if (!fresh.ok) clearConversationSession(deps.db, MAIN_CONVERSATION);
     return fresh;
   }
@@ -132,9 +151,9 @@ export function createLeon(deps: LeonDeps): Leon {
   async function runTurn(text: string, origin: TurnOrigin): Promise<TurnOutcome> {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS);
-    deps.turn.begin(origin);
+    const generation = deps.turn.begin(origin);
     try {
-      return await attemptTurn(text, abort);
+      return await attemptTurn(text, abort, generation);
     } finally {
       deps.turn.end();
       clearTimeout(timer);

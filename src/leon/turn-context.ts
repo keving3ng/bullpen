@@ -15,14 +15,24 @@ const SYSTEM_ORIGIN: TurnOrigin = { kind: 'system' };
  */
 export class TurnContext {
   private origin: TurnOrigin | undefined;
+  /** Increases at every begin(); identifies the open turn so stale tool calls can be refused. */
+  private generation = 0;
 
-  begin(origin: TurnOrigin): void {
+  /** Opens a turn and returns its generation. */
+  begin(origin: TurnOrigin): number {
     if (this.origin !== undefined) throw new Error('a Leon turn is already in progress');
+    this.generation += 1;
     this.origin = origin;
+    return this.generation;
   }
 
   end(): void {
     this.origin = undefined;
+  }
+
+  /** True only while the turn that begin() numbered `generation` is still open. */
+  isCurrent(generation: number): boolean {
+    return this.origin !== undefined && this.generation === generation;
   }
 
   current(): TurnOrigin {

@@ -16,3 +16,15 @@ test('begin refuses to overlap an open turn', () => {
   turn.begin({ kind: 'system' });
   assert.throws(() => turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'x' }));
 });
+
+test('each turn gets a new generation, current only while that turn is open', () => {
+  const turn = new TurnContext();
+  const first = turn.begin({ kind: 'system' });
+  assert.equal(turn.isCurrent(first), true);
+  turn.end();
+  assert.equal(turn.isCurrent(first), false);
+  const second = turn.begin({ kind: 'system' });
+  assert.notEqual(second, first);
+  assert.equal(turn.isCurrent(first), false);
+  assert.equal(turn.isCurrent(second), true);
+});

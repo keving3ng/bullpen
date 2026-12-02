@@ -8,7 +8,7 @@ import { getConversationSession, saveConversationSession } from '../store/conver
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { createLeon, LEON_APOLOGY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
+import { bindToolsToTurn, createLeon, LEON_APOLOGY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
 import type { QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -286,4 +286,39 @@ test('system turns are logged with actor system, Kevin turns with actor kevin an
     ['kevin', 'kevin_telegram', 9],
     ['system', 'system', undefined],
   ]);
+});
+
+async function callFirst(tools: SdkMcpToolDefinition[]): Promise<{ text: string; isError: boolean }> {
+  const tool = tools[0];
+  assert.ok(tool);
+  const result = await tool.handler({ project: 'overpour' }, {});
+  const first = result.content[0];
+  return { text: first !== undefined && first.type === 'text' ? first.text : '', isError: result.isError === true };
+}
+
+test('a tool bound to turn N works during turn N and is refused once turn N+1 has begun', async () => {
+  const turn = new TurnContext();
+  const generationN = turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'a' });
+  const boundToN = bindToolsToTurn([PING_TOOL], turn, generationN);
+  assert.deepEqual(await callFirst(boundToN), { text: 'ok', isError: false });
+  turn.end();
+  turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'b' });
+  const stale = await callFirst(boundToN);
+  assert.equal(stale.isError, true);
+  assert.match(stale.text, /turn that has ended/);
+});
+
+test('a tool bound to a turn is refused after the turn ends with no new turn', async () => {
+  const turn = new TurnContext();
+  const generation = turn.begin({ kind: 'system' });
+  const bound = bindToolsToTurn([PING_TOOL], turn, generation);
+  turn.end();
+  assert.equal((await callFirst(bound)).isError, true);
+});
+
+test('bound tools keep their names and schemas', () => {
+  const turn = new TurnContext();
+  const [bound] = bindToolsToTurn([PING_TOOL], turn, turn.begin({ kind: 'system' }));
+  assert.equal(bound?.name, PING_TOOL.name);
+  assert.equal(bound?.inputSchema, PING_TOOL.inputSchema);
 });
