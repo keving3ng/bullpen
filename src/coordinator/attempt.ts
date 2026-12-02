@@ -31,10 +31,11 @@ function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void):
   return new Promise((resolve) => lines.on('close', () => resolve()));
 }
 
-function collectStderr(child: ChildProcessLike): () => string {
+function collectStderr(child: ChildProcessLike, redact: (text: string) => string): () => string {
   let tail = '';
   child.stderr?.on('data', (chunk: Buffer) => {
-    tail = (tail + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS);
+    // Redact before slicing so the cut can never leave an unmatchable fragment of a secret.
+    tail = redact(tail + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS);
   });
   return () => tail;
 }
@@ -53,8 +54,12 @@ function waitForClose(child: ChildProcessLike): Promise<{ code: number; spawnErr
 }
 
 /** Streams stdout line by line to `onLine` and resolves once the child has closed and stdout is drained. */
-export async function streamChild(child: ChildProcessLike, onLine: (line: string) => void): Promise<ChildExit> {
-  const stderrTail = collectStderr(child);
+export async function streamChild(
+  child: ChildProcessLike,
+  onLine: (line: string) => void,
+  redact: (text: string) => string,
+): Promise<ChildExit> {
+  const stderrTail = collectStderr(child, redact);
   const closed = waitForClose(child);
   const drained = waitForStdout(child, onLine);
   const exit = await closed;

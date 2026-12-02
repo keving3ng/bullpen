@@ -258,6 +258,7 @@ test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench 
   const started = Date.now();
   const runId = await dispatchAndWait(h);
   assert.ok(Date.now() - started < 5_000, 'child was not killed');
+  assert.equal(h.spawns.length, 1);
   assert.deepEqual(writes(h.wbCalls), []);
   const row = h.runRow(runId);
   assert.equal(row?.['status'], 'lost_claim');
@@ -361,6 +362,15 @@ test('event log has no registered secret after a run', async () => {
   const raw = JSON.stringify(h.events());
   assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
   for (const secret of [...Object.values(SECRETS), CLAIM_TOKEN]) assert.ok(!raw.includes(secret), `secret leaked: ${secret}`);
+});
+
+test('secret straddling the truncation boundary leaves no fragment in the event log', async () => {
+  const secret = SECRETS['claude-oauth-token'] ?? '';
+  const echo = `echo ${'x'.repeat(180)} ${secret}`;
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
+  await dispatchAndWait(h);
+  const raw = JSON.stringify(h.events());
+  assert.ok(!raw.includes(secret.slice(0, 10)), 'secret fragment leaked');
 });
 
 async function waitFor(condition: () => boolean): Promise<void> {

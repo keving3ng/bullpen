@@ -321,7 +321,11 @@ export class Supervisor {
     run.child = child;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
     const tracker = new OutcomeTracker();
-    const exit = await streamChild(child, (line) => this.recordLine(run, tracker, line));
+    const exit = await streamChild(
+      child,
+      (line) => this.recordLine(run, tracker, line),
+      (text) => this.deps.redactor.redact(text),
+    );
     run.child = undefined;
     if (exit.spawnError !== undefined)
       return {
@@ -351,8 +355,10 @@ export class Supervisor {
       testCommand: run.project.testCommand,
       deployCommand: run.project.deployCommand,
     };
-    const parsed = parseStreamLine(line, commands);
-    const inferred = tracker.observe(parsed, line);
+    // Redact before parsing: the parser truncates, and a truncated secret could no longer be matched by appendEvent.
+    const safeLine = this.deps.redactor.redact(line);
+    const parsed = parseStreamLine(safeLine, commands);
+    const inferred = tracker.observe(parsed, safeLine);
     for (const event of [...parsed.events, ...inferred]) {
       this.event(event.kind, {
         actor: run.agent,
