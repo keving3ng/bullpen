@@ -260,6 +260,21 @@ test('missing resetsAt → 30 min pause', async () => {
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_pause').length, 2);
 });
 
+test('a rejected reading without resetsAt expires 30 min after it was observed', async () => {
+  const rejected = reading('five_hour', 1, OVERNIGHT, { status: 'rejected' });
+  const end = nowSeconds(OVERNIGHT) + 30 * 60;
+  const at29 = new Date(OVERNIGHT.getTime() + 29 * MINUTE_MS);
+  const at31 = new Date(OVERNIGHT.getTime() + 31 * MINUTE_MS);
+  assert.deepEqual(decide(input(at29, { readings: [rejected] })), { allow: false, band: 'overnight', reason: 'usage_paused', retryAt: end });
+  assert.deepEqual(decide(input(at31, { readings: [rejected] })), { allow: true, band: 'overnight' });
+
+  const db = openDatabase(':memory:');
+  pacerAt(db, OVERNIGHT).observe([rejected]);
+  assert.deepEqual(await pacerAt(db, at29).admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'overnight', reason: 'usage_paused', retryAt: end });
+  assert.deepEqual(await pacerAt(db, at31).admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'overnight' });
+  assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
+});
+
 test('repeated rejected readings set the pause once', () => {
   const db = openDatabase(':memory:');
   const resetsAt = nowSeconds(OVERNIGHT) + 600;

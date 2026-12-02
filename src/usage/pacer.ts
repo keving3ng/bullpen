@@ -4,7 +4,7 @@ import type { Band } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { effectiveReading, latestReadings, nowSeconds, recordReadings } from './readings.js';
+import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
 
 export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
@@ -77,15 +77,22 @@ function liveRejection(readings: WindowReading[]): WindowReading | undefined {
   return readings.find((reading) => reading.status === 'rejected');
 }
 
+/** A limit hit pauses until resetsAt + 120 s, or 30 min from now without one. */
 function pauseEnd(resetsAt: number | undefined, now: Date): number {
   return resetsAt === undefined ? nowSeconds(now) + DEFAULT_PAUSE_S : resetsAt + PAUSE_MARGIN_S;
+}
+
+/** A rejected reading pauses until resetsAt + 120 s, or 30 min after it was observed (a fixed end, not a moving one). */
+function readingPauseEnd(reading: WindowReading): number {
+  if (reading.resetsAt !== undefined) return reading.resetsAt + PAUSE_MARGIN_S;
+  return readingResetAt(reading) ?? nowSeconds(new Date(reading.observedAt)) + DEFAULT_PAUSE_S;
 }
 
 function pauseDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
   if (input.pausedUntil !== undefined && input.pausedUntil > nowSeconds(input.now)) return deny(band, 'usage_paused', input.pausedUntil);
   const rejected = liveRejection(readings);
   if (rejected === undefined) return undefined;
-  return deny(band, 'usage_paused', pauseEnd(rejected.resetsAt, input.now));
+  return deny(band, 'usage_paused', readingPauseEnd(rejected));
 }
 
 function isFresh(reading: WindowReading, now: Date): boolean {
@@ -193,7 +200,7 @@ export class Pacer {
     recordReadings(this.deps.db, readings);
     for (const reading of readings) {
       if (reading.status !== 'rejected') continue;
-      this.extendPause(pauseEnd(reading.resetsAt, this.deps.now()), `${reading.window} rejected`);
+      this.extendPause(readingPauseEnd(reading), `${reading.window} rejected`);
     }
   }
 

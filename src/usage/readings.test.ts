@@ -35,6 +35,10 @@ test('rate-limit info is read defensively', () => {
   assert.deepEqual(readingsFromRateLimitInfo({ status: 'allowed', rateLimitType: 'overage', utilization: 0.5 }, 'leon', AT), []);
   // No utilization anywhere for an allowed window: nothing to record.
   assert.deepEqual(readingsFromRateLimitInfo({ status: 'allowed', rateLimitType: 'five_hour' }, 'leon', AT), []);
+  // A warning without utilization uses surpassedThreshold as a lower bound.
+  assert.deepEqual(readingsFromRateLimitInfo({ status: 'allowed_warning', rateLimitType: 'seven_day', surpassedThreshold: 0.75 }, 'leon', AT), [
+    { window: 'seven_day', utilization: 0.75, resetsAt: undefined, status: 'allowed_warning', observedAt: AT, source: 'leon' },
+  ]);
   // A rejected window with no utilization is recorded as fully used, so the pause is not lost.
   assert.deepEqual(readingsFromRateLimitInfo({ status: 'rejected', resetsAt: RESETS_AT, rateLimitType: 'five_hour' }, 'coordinator', AT), [
     { window: 'five_hour', utilization: 1, resetsAt: RESETS_AT, status: 'rejected', observedAt: AT, source: 'coordinator' },

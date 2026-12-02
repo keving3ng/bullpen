@@ -22,6 +22,8 @@ const RATE_LIMIT_STATUSES: RateLimitStatus[] = ['allowed', 'allowed_warning', 'r
 const READING_SOURCES: WindowReading['source'][] = ['coordinator', 'leon', 'probe'];
 /** A rejected window reported without a utilization is treated as fully used. */
 const REJECTED_UTILIZATION = 1;
+/** Limit handling: a rejected window with no reset time is assumed to reset 30 min after it was observed. */
+const UNKNOWN_REJECTION_RESET_S = 30 * 60;
 const PERCENT = 100;
 const MS_PER_SECOND = 1_000;
 
@@ -91,7 +93,8 @@ function topLevelReading(info: JsonObject, unified: WindowReading | undefined, b
   const status = asStatus(info['status']);
   if (window === undefined || status === undefined) return undefined;
   const fallback = status === 'rejected' ? REJECTED_UTILIZATION : undefined;
-  const utilization = asUtilization(info['utilization']) ?? unified?.utilization ?? fallback;
+  // surpassedThreshold (the warning threshold crossed) is a lower bound when no utilization is sent.
+  const utilization = asUtilization(info['utilization']) ?? unified?.utilization ?? asUtilization(info['surpassedThreshold']) ?? fallback;
   if (utilization === undefined) return undefined;
   const resetsAt = asNumber(info['resetsAt']) ?? unified?.resetsAt;
   return { window, utilization, resetsAt, status, ...base };
@@ -156,8 +159,19 @@ export function recordReadings(db: DatabaseSync, readings: WindowReading[]): voi
 }
 
 /** A window whose reset time has passed is back to 0 and allowed. */
+/**
+ * When the window is known (or, for a rejection, assumed) to reset: its `resetsAt`, else 30 min after
+ * a rejected reading was observed, else undefined (an allowed reading without one never expires).
+ */
+export function readingResetAt(reading: WindowReading): number | undefined {
+  if (reading.resetsAt !== undefined) return reading.resetsAt;
+  if (reading.status !== 'rejected') return undefined;
+  return nowSeconds(new Date(reading.observedAt)) + UNKNOWN_REJECTION_RESET_S;
+}
+
 export function effectiveReading(reading: WindowReading, now: Date): WindowReading {
-  if (reading.resetsAt === undefined || reading.resetsAt > nowSeconds(now)) return reading;
+  const resetAt = readingResetAt(reading);
+  if (resetAt === undefined || resetAt > nowSeconds(now)) return reading;
   return { ...reading, utilization: 0, status: 'allowed' };
 }
 
