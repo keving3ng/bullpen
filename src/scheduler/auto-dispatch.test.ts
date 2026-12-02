@@ -1,0 +1,134 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import type { RunSummary } from '../coordinator/supervisor.js';
+import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
+import { openDatabase } from '../store/db.js';
+import { appendEvent } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+import type { PacerDecision } from '../usage/pacer.js';
+import { readyCandidates } from './auto-dispatch.js';
+import type { ReadyCandidate } from './auto-dispatch.js';
+
+const NOW = new Date();
+const PROJECTS: ProjectConfig[] = [
+  { name: 'overpour', workbenchProject: 'pour', repo: 'r', kegService: 's', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
+  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', kegService: 's', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
+];
+const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
+
+function ticket(id: string, projectId: string, priority: number): WorkbenchTicket {
+  return { id, projectId, title: `title ${id}`, description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority };
+}
+
+interface Setup {
+  db: DatabaseSync;
+  redactor: Redactor;
+  admitted: number[];
+  run(options?: { ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[] }): Promise<ReadyCandidate[]>;
+}
+
+function setup(): Setup {
+  const db = openDatabase(':memory:');
+  seedDirectiveZero(db);
+  const redactor = new Redactor();
+  const admitted: number[] = [];
+  return {
+    db,
+    redactor,
+    admitted,
+    run: async (options = {}) => {
+      const ready = options.ready ?? { pour: [ticket('P-1', 'pour', 2)] };
+      const workbench: WorkbenchClient = {
+        listReady: async (projectId) => ready[projectId] ?? [],
+        getTicket: async () => { throw new Error('not used'); },
+        createTicket: async () => { throw new Error('not used'); },
+        updateTicket: async () => { throw new Error('not used'); },
+        claim: async () => { throw new Error('not used'); },
+        heartbeat: async () => { throw new Error('not used'); },
+        release: async () => { throw new Error('not used'); },
+        comment: async () => { throw new Error('not used'); },
+      };
+      const decision = options.decision ?? (() => ALLOW);
+      return readyCandidates({
+        db,
+        projects: PROJECTS,
+        workbench,
+        supervisor: { activeRuns: () => options.active ?? [] },
+        pacer: { admit: async (input) => { admitted.push(input.priority); return decision(input.priority); } },
+        now: () => NOW,
+      }, options.only);
+    },
+  };
+}
+
+function recordAutoDispatches(s: Setup, ticketId: string, count: number): void {
+  for (let i = 0; i < count; i += 1) {
+    appendEvent(s.db, s.redactor, { actor: 'supervisor', kind: 'dispatch', project: 'overpour', ticket: ticketId, directive: 0, payload: { auto: true } });
+  }
+}
+
+test('Ready ticket offered under #0', async () => {
+  const s = setup();
+  const [candidate] = await s.run();
+  assert.deepEqual(candidate, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, directiveId: 0, verdict: 'admissible' });
+});
+
+test('linked directive preferred over #0', async () => {
+  const s = setup();
+  const rule = createDirective(s.db, s.redactor, 'standing', 'Keep deps current');
+  linkTicket(s.db, 'P-1', rule.id);
+  const [candidate] = await s.run();
+  assert.equal(candidate?.directiveId, rule.id);
+  assert.equal(candidate?.verdict, 'admissible');
+});
+
+test('revoked #0 → refused verdict', async () => {
+  const s = setup();
+  setDirectiveActive(s.db, 0, false);
+  const [candidate] = await s.run();
+  assert.equal(candidate?.verdict, 'refused');
+  assert.equal(candidate?.reason, 'inactive_directive');
+  assert.equal(s.admitted.length, 0);
+});
+
+test('pacer refusal is listed as refused with its reason', async () => {
+  const s = setup();
+  const [candidate] = await s.run({ decision: () => ({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined }) });
+  assert.equal(candidate?.verdict, 'refused');
+  assert.equal(candidate?.reason, 'daytime_reserve');
+});
+
+test('4th autonomous attempt in 24h → capped', async () => {
+  const s = setup();
+  recordAutoDispatches(s, 'P-1', 2);
+  assert.equal((await s.run())[0]?.verdict, 'admissible');
+  recordAutoDispatches(s, 'P-1', 1);
+  const [candidate] = await s.run();
+  assert.equal(candidate?.verdict, 'capped');
+  assert.match(candidate?.reason ?? '', /cap/);
+});
+
+test('busy project skipped', async () => {
+  const s = setup();
+  const active: RunSummary[] = [{ runId: 'r1', project: 'overpour', ticket: 'X-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }];
+  const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
+  const candidates = await s.run({ ready, active });
+  assert.deepEqual(candidates.map((c) => c.ticket), ['V-1']);
+});
+
+test('P0 listed before older P2, and the pacer is asked once per priority', async () => {
+  const s = setup();
+  const ready = { pour: [ticket('P-OLD', 'pour', 2), ticket('P-2', 'pour', 2), ticket('P-URGENT', 'pour', 0)] };
+  const candidates = await s.run({ ready });
+  assert.deepEqual(candidates.map((c) => c.ticket), ['P-URGENT', 'P-OLD', 'P-2']);
+  assert.deepEqual(s.admitted, [0, 2]);
+});
+
+test('only limits the projects listed', async () => {
+  const s = setup();
+  const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
+  assert.deepEqual((await s.run({ ready, only: ['vivisualizer'] })).map((c) => c.ticket), ['V-1']);
+});

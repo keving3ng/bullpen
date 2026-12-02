@@ -14,7 +14,7 @@ import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
-import { listEvents } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { leonAllowedTools } from './agent.js';
@@ -264,6 +264,23 @@ test("dispatch passes the ticket's priority, and autonomous is false only in Kev
   await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
   h.turn.end();
   assert.deepEqual(h.dispatched.map((input) => [input.priority, input.autonomous]), [[0, true], [1, false], [1, true]]);
+});
+
+test('4th autonomous dispatch in 24h is refused in a system turn but not in Kevin\'s turn', async () => {
+  const h = harness();
+  for (let i = 0; i < 3; i += 1) {
+    appendEvent(h.db, h.deps.redactor, { actor: 'supervisor', kind: 'dispatch', project: 'overpour', ticket: 'T-1', directive: 0, payload: { auto: true } });
+  }
+  h.turn.begin({ kind: 'heartbeat' });
+  const refused = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
+  h.turn.end();
+  assert.match(refused.text, /^refused: autonomous dispatch cap reached/);
+  assert.equal(h.dispatched.length, 0);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'do T-1 again' });
+  const allowed = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
+  h.turn.end();
+  assert.match(allowed.text, /^dispatched:/);
+  assert.equal(h.dispatched.length, 1);
 });
 
 test('usage_status returns band, windows, pause and the last decision', async () => {

@@ -1,0 +1,61 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkbenchTicket } from './clients/workbench.js';
+import { getTicketDirective } from './directives.js';
+import { fenceUntrusted } from './untrusted.js';
+
+/** Spec §5.3: directive #0 is "Work the Ready queue", so a Ready ticket is covered by it. */
+export const READY_QUEUE_DIRECTIVE_ID = 0;
+const READY_STATUS = 'ready';
+
+/** Auto-dispatch cap: 3 autonomous dispatches per ticket per 24 h; a 4th is reported as stuck. */
+export const AUTO_DISPATCH_CAP = 3;
+const AUTO_DISPATCH_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export const NO_DIRECTIVE_REASON = 'no_directive';
+export const AUTO_CAP_REASON = `autonomous dispatch cap reached (${AUTO_DISPATCH_CAP} per ticket per 24h); Kevin must dispatch it or say so`;
+
+export type DirectiveResolution = { ok: true; directiveId: number } | { ok: false; reason: string };
+
+/** Explicit directive, else the ticket's link, else #0 for a Ready ticket, else none (the dispatcher refuses). */
+function pickDirective(db: DatabaseSync, ticket: WorkbenchTicket, explicit: number | undefined): number | undefined {
+  if (explicit !== undefined) return explicit;
+  const linked = getTicketDirective(db, ticket.id);
+  if (linked !== undefined) return linked;
+  return ticket.status === READY_STATUS ? READY_QUEUE_DIRECTIVE_ID : undefined;
+}
+
+/**
+ * Directive #0 is Kevin's own authorization (he moved the ticket to Ready), so Leon may not use it
+ * to self-authorize: refused unless the ticket is Ready, and an explicit #0 is refused when the
+ * ticket is already linked to another directive. Returns the refusal reason, or undefined.
+ */
+function refuseDirectiveZero(db: DatabaseSync, ticket: WorkbenchTicket, explicit: number | undefined, resolved: number | undefined): string | undefined {
+  if (resolved !== READY_QUEUE_DIRECTIVE_ID) return undefined;
+  if (ticket.status !== READY_STATUS) return `directive #0 covers only Ready tickets (ticket is ${fenceUntrusted('workbench', ticket.status)})`;
+  if (explicit !== READY_QUEUE_DIRECTIVE_ID) return undefined;
+  const linked = getTicketDirective(db, ticket.id);
+  if (linked !== undefined && linked !== READY_QUEUE_DIRECTIVE_ID) return `ticket is linked to directive ${linked}; dispatch it under that directive`;
+  return undefined;
+}
+
+/**
+ * The directive a dispatch of this ticket would run under, or why it cannot be dispatched.
+ * Shared by Leon's dispatch tool and the Ready candidate list so both apply the same authority.
+ * Whether that directive exists and is still active is the dispatch guard's call (checkDispatch).
+ */
+export function resolveDispatchDirective(db: DatabaseSync, ticket: WorkbenchTicket, explicit: number | undefined): DirectiveResolution {
+  const directiveId = pickDirective(db, ticket, explicit);
+  const refusal = refuseDirectiveZero(db, ticket, explicit, directiveId);
+  if (refusal !== undefined) return { ok: false, reason: refusal };
+  if (directiveId === undefined) return { ok: false, reason: NO_DIRECTIVE_REASON };
+  return { ok: true, directiveId };
+}
+
+/** True once the ticket has had AUTO_DISPATCH_CAP autonomous dispatches (`dispatch` events with `payload.auto`) in the last 24 h. */
+export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date): boolean {
+  const since = new Date(now.getTime() - AUTO_DISPATCH_WINDOW_MS).toISOString();
+  const row = db
+    .prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch' AND ticket = ? AND ts >= ? AND json_extract(payload, '$.auto') = 1")
+    .get(ticket, since);
+  return Number(row?.['n'] ?? 0) >= AUTO_DISPATCH_CAP;
+}

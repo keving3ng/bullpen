@@ -1,7 +1,8 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { getDirective, getTicketDirective } from '../directives.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, resolveDispatchDirective } from '../dispatch-authority.js';
+import { getDirective } from '../directives.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
@@ -9,9 +10,6 @@ import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
-/** Spec §5.3: directive #0 is "Work the Ready queue", so a Ready ticket is covered by it. */
-const READY_QUEUE_DIRECTIVE_ID = 0;
-const READY_STATUS = 'ready';
 const DEFAULT_RECENT_RUNS = 10;
 const MAX_RECENT_RUNS = 50;
 
@@ -39,28 +37,6 @@ export const RECENT_RUNS_SHAPE = {
   limit: z.number().int().min(1).max(MAX_RECENT_RUNS).default(DEFAULT_RECENT_RUNS),
 };
 
-/** Explicit directive, else the ticket's link, else #0 for a Ready ticket, else none (the dispatcher refuses). */
-function resolveDirective(deps: LeonToolDeps, ticket: WorkbenchTicket, explicit: number | undefined): number | undefined {
-  if (explicit !== undefined) return explicit;
-  const linked = getTicketDirective(deps.db, ticket.id);
-  if (linked !== undefined) return linked;
-  return ticket.status === READY_STATUS ? READY_QUEUE_DIRECTIVE_ID : undefined;
-}
-
-/**
- * Directive #0 is Kevin's own authorization (he moved the ticket to Ready), so Leon may not use it
- * to self-authorize: refused unless the ticket is Ready, and an explicit #0 is refused when the
- * ticket is already linked to another directive. Returns the refusal reason, or undefined.
- */
-function refuseDirectiveZero(deps: LeonToolDeps, ticket: WorkbenchTicket, explicit: number | undefined, resolved: number | undefined): string | undefined {
-  if (resolved !== READY_QUEUE_DIRECTIVE_ID) return undefined;
-  if (ticket.status !== READY_STATUS) return `directive #0 covers only Ready tickets (ticket is ${fenceUntrusted('workbench', ticket.status)})`;
-  if (explicit !== READY_QUEUE_DIRECTIVE_ID) return undefined;
-  const linked = getTicketDirective(deps.db, ticket.id);
-  if (linked !== undefined && linked !== READY_QUEUE_DIRECTIVE_ID) return `ticket is linked to directive ${linked}; dispatch it under that directive`;
-  return undefined;
-}
-
 /**
  * Sent by code, not Leon: the first dispatch of a ticket under a standing directive other than #0
  * tells Kevin the rule acted. The notifier dedupes on `<directive>:<ticket>` forever. A failed send is
@@ -78,6 +54,11 @@ async function announceRuleFired(deps: LeonToolDeps, project: string, ticket: Wo
   }
 }
 
+function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, reason: string): string {
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', project, ticket, payload: { reason } });
+  return `refused: ${reason}`;
+}
+
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
@@ -87,14 +68,13 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
       const ticket = await requireManagedTicket(deps, input.ticket);
-      const directiveId = resolveDirective(deps, ticket, input.directive_id);
-      const refusal = refuseDirectiveZero(deps, ticket, input.directive_id, directiveId);
-      if (refusal !== undefined) {
-        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', project: project.name, ticket: ticket.id, payload: { reason: refusal } });
-        return `refused: ${refusal}`;
-      }
-      // Autonomous means not started by Kevin; it is logged and capped (B7) but never changes the pacer's verdict.
+      const resolution = resolveDispatchDirective(deps.db, ticket, input.directive_id);
+      // With no directive at all the supervisor's guard gives the refusal (and logs it), as before.
+      if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);
+      const directiveId = resolution.ok ? resolution.directiveId : undefined;
+      // Autonomous means not started by Kevin; it is logged and capped but never changes the pacer's verdict.
       const autonomous = deps.turn.current().kind !== 'kevin_telegram';
+      if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date())) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
       const result = await deps.supervisor.dispatch({ project: project.name, ticket: input.ticket, directiveId, priority: ticket.priority, autonomous });
       if (!result.ok) return `refused: ${result.reason}`;
       await announceRuleFired(deps, project.name, ticket, result.directiveId);

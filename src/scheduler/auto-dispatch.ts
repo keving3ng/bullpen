@@ -1,0 +1,85 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import type { Supervisor } from '../coordinator/supervisor.js';
+import { getDirective } from '../directives.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, resolveDispatchDirective } from '../dispatch-authority.js';
+import type { Pacer, PacerDecision } from '../usage/pacer.js';
+
+const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
+
+export type CandidateVerdict = 'admissible' | 'refused' | 'capped';
+
+export interface ReadyCandidate {
+  project: string;
+  ticket: string;
+  title: string;
+  priority: number;
+  directiveId: number | undefined;
+  verdict: CandidateVerdict;
+  reason?: string;
+}
+
+export interface ReadyCandidateDeps {
+  db: DatabaseSync;
+  projects: ProjectConfig[];
+  workbench: WorkbenchClient;
+  supervisor: Pick<Supervisor, 'activeRuns'>;
+  pacer: Pick<Pacer, 'admit'>;
+  now: () => Date;
+}
+
+/** Lowest number first; Array.sort is stable, so Workbench's own order (oldest first) holds within a priority. */
+function byPriority(a: WorkbenchTicket, b: WorkbenchTicket): number {
+  return a.priority - b.priority;
+}
+
+function pacerReason(decision: PacerDecision): string {
+  return decision.allow ? '' : decision.reason;
+}
+
+/**
+ * Ready tickets of each idle project, most urgent first, each with its directive resolution and the
+ * pacer's verdict. Code dispatches nothing: Leon reads this list and chooses (Decision 3).
+ * The pacer is asked once per priority per call (its answer depends on priority and the active-run
+ * count, not the ticket), which also keeps `usage_resume` logging to one per call.
+ */
+export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[]): Promise<ReadyCandidate[]> {
+  const busy = new Set(deps.supervisor.activeRuns().map((run) => run.project));
+  const verdicts = new Map<number, PacerDecision>();
+  const admitOnce = async (priority: number): Promise<PacerDecision> => {
+    const cached = verdicts.get(priority);
+    if (cached !== undefined) return cached;
+    const decision = await deps.pacer.admit({ priority, activeRuns: deps.supervisor.activeRuns().length });
+    verdicts.set(priority, decision);
+    return decision;
+  };
+
+  const candidates: ReadyCandidate[] = [];
+  for (const project of deps.projects) {
+    if (only !== undefined && !only.includes(project.name)) continue;
+    if (busy.has(project.name)) continue;
+    const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
+    for (const ticket of tickets) {
+      const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };
+      const directive = resolveDispatchDirective(deps.db, ticket, undefined);
+      if (!directive.ok) {
+        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: directive.reason });
+        continue;
+      }
+      // The same check the dispatch guard makes, so a revoked #0 or revoked standing rule is never offered.
+      if (getDirective(deps.db, directive.directiveId)?.active !== true) {
+        candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: INACTIVE_DIRECTIVE_REASON });
+        continue;
+      }
+      if (isAutoDispatchCapped(deps.db, ticket.id, deps.now())) {
+        candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'capped', reason: AUTO_CAP_REASON });
+        continue;
+      }
+      const decision = await admitOnce(ticket.priority);
+      if (decision.allow) candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'admissible' });
+      else candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: pacerReason(decision) });
+    }
+  }
+  return candidates.sort((a, b) => a.priority - b.priority);
+}
