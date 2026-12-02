@@ -196,6 +196,7 @@ function makeHarness(options: FakeOptions): Harness {
     baoRoleId: 'role',
     baoSecretIdFile: '/x',
     telegramOwnerId: 1,
+    gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     projects: [
       {
         name: 'overpour',
@@ -600,6 +601,8 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
   assert.equal(spawned.env['GITHUB_TOKEN'], SECRETS['github-token']);
   assert.equal(spawned.env['KEG_AGENT'], `bullpen-coord-overpour-${TICKET_ID}`);
   assert.equal(spawned.env['WORKBENCH_TASK_ID'], TICKET_ID);
+  assert.equal(spawned.env['GIT_AUTHOR_NAME'], 'Test Committer');
+  assert.equal(spawned.env['GIT_COMMITTER_EMAIL'], 'committer@example.invalid');
   assert.equal(spawned.env['KEG_TOKEN_FILE'], join(h.dataDir, 'run', runId, 'keg-token'));
   assert.equal(spawned.env['BULLPEN_RESULT_FILE'], join(h.dataDir, 'run', runId, 'result.json'));
   assert.equal(spawned.kegTokenMode, 0o600);
@@ -663,6 +666,10 @@ test('supervisor git operations authenticate via the credential helper env, neve
     assert.equal(call.env?.['GIT_CONFIG_COUNT'], '1');
     assert.equal(call.env?.['GIT_CONFIG_KEY_0'], 'credential.https://github.com.helper');
     assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+    assert.equal(call.env?.['GIT_AUTHOR_NAME'], 'Test Committer');
+    assert.equal(call.env?.['GIT_COMMITTER_NAME'], 'Test Committer');
+    assert.equal(call.env?.['GIT_AUTHOR_EMAIL'], 'committer@example.invalid');
+    assert.equal(call.env?.['GIT_COMMITTER_EMAIL'], 'committer@example.invalid');
   }
   for (const call of h.gitCalls) {
     for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(token), `token in git argument: ${call.args.join(' ')}`);

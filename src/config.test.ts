@@ -12,6 +12,8 @@ const FULL_ENV: NodeJS.ProcessEnv = {
   BAO_ROLE_ID: 'role-id',
   BAO_SECRET_ID_FILE: '/run/secrets/bao-secret-id',
   TELEGRAM_OWNER_ID: '123',
+  BULLPEN_GIT_NAME: 'Test Committer',
+  BULLPEN_GIT_EMAIL: 'committer@example.invalid',
 };
 
 test('loads a full env', () => {
@@ -21,7 +23,22 @@ test('loads a full env', () => {
   assert.equal(config.kegConnectIp, undefined);
   assert.equal(config.projects[0]?.kegService, 'overpour');
   assert.equal(config.projects[0]?.workbenchProject, 'pour');
-  assert.deepEqual(config.projects[1]?.testCommand, ['npm', 'test']);
+  assert.deepEqual(config.projects[0]?.testCommand, ['npm', 'run', 'build']);
+  assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
+});
+
+test('day-one projects are overpour only', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).projects.map((project) => project.name), ['overpour']);
+});
+
+test('BULLPEN_GIT_NAME and BULLPEN_GIT_EMAIL are required and non-empty', () => {
+  const { BULLPEN_GIT_NAME: _name, ...withoutName } = FULL_ENV;
+  for (const env of [withoutName, { ...FULL_ENV, BULLPEN_GIT_EMAIL: '' }]) {
+    assert.throws(
+      () => loadConfig(env, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && /BULLPEN_GIT_(NAME|EMAIL)/.test(error.message),
+    );
+  }
 });
 
 test('reports every missing variable at once', () => {
@@ -29,7 +46,7 @@ test('reports every missing variable at once', () => {
     () => loadConfig({}, PROJECTS_JSON),
     (error: unknown) => {
       assert.ok(error instanceof ConfigError);
-      for (const name of ['WORKBENCH_URL', 'BAO_ADDR', 'TELEGRAM_OWNER_ID']) {
+      for (const name of ['WORKBENCH_URL', 'BAO_ADDR', 'TELEGRAM_OWNER_ID', 'BULLPEN_GIT_NAME', 'BULLPEN_GIT_EMAIL']) {
         assert.match(error.message, new RegExp(name));
       }
       return true;

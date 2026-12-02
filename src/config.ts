@@ -12,6 +12,12 @@ export interface ProjectConfig {
   healthUrl: string;
 }
 
+/** Whose name coordinator commits carry (Kevin's; supplied by env, never committed to the repo). */
+export interface GitIdentity {
+  name: string;
+  email: string;
+}
+
 export interface AppConfig {
   dataDir: string;
   workbenchUrl: string;
@@ -21,6 +27,7 @@ export interface AppConfig {
   baoRoleId: string;
   baoSecretIdFile: string;
   telegramOwnerId: number;
+  gitIdentity: GitIdentity;
   projects: ProjectConfig[];
 }
 
@@ -47,6 +54,8 @@ const envSchema = z.object({
   BAO_ROLE_ID: requiredString,
   BAO_SECRET_ID_FILE: requiredString,
   TELEGRAM_OWNER_ID: z.string().regex(/^\d+$/, 'must be a numeric Telegram user id'),
+  BULLPEN_GIT_NAME: requiredString,
+  BULLPEN_GIT_EMAIL: requiredString,
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -128,6 +137,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     baoRoleId: values.BAO_ROLE_ID,
     baoSecretIdFile: values.BAO_SECRET_ID_FILE,
     telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),
+    gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
     projects,
   };
 }

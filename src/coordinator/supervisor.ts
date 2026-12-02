@@ -12,7 +12,7 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
-import { buildGitAuthEnv, buildRunEnv } from './env.js';
+import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { coordinatorAgent, kegTokenFileFor, repoDirFor, runPaths } from './paths.js';
@@ -297,7 +297,8 @@ export class Supervisor {
     writeFileSync(run.paths.kegTokenFile, kegToken, { mode: TOKEN_FILE_MODE });
     chmodSync(run.paths.kegTokenFile, TOKEN_FILE_MODE);
     const { repoDir, worktreeDir } = run.paths;
-    await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, buildGitAuthEnv(githubToken));
+    const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
+    await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv);
     return buildRunEnv({
       claudeToken,
       githubToken,
@@ -307,6 +308,7 @@ export class Supervisor {
       agent: run.agent,
       ticketId: run.ticketId,
       resultFile: run.paths.resultFile,
+      gitIdentity: this.deps.config.gitIdentity,
       processEnv: process.env,
     });
   }
