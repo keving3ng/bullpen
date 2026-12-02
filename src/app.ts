@@ -187,7 +187,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
   });
   const getSecret = (name: SecretName): Promise<string> => secrets.getSecret(name);
-  const { resolveKegToken, hasKegToken } = createKegTokenResolver(getSecret);
+  const { resolveKegToken, hasServiceKegToken: hasKegToken } = createKegTokenResolver(getSecret);
 
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });

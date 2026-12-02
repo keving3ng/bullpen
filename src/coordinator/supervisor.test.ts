@@ -43,6 +43,7 @@ const SECRETS: Record<string, string> = {
   'claude-oauth-token': 'claude-oauth-secret-value',
   'github-token': 'github-secret-value-xyz',
   'keg-token-overpour': 'keg-secret-value-overpour',
+  'keg-token-fleet': 'keg-fleet-secret-value-never-to-coordinators',
   'anthropic-overflow-key': 'overflow-api-key-value-123',
 };
 const ALLOWED_ENV = new Set([
@@ -791,8 +792,8 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
 });
 
 test('event log has no registered secret after a run', async () => {
-  // A subscription run never reads the overflow key (the overflow test covers its redaction).
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key').map(([, value]) => value);
+  // A subscription run never reads the overflow key (the overflow test covers its redaction) or the fleet token (no coordinator gets it).
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-token-fleet').map(([, value]) => value);
   const echo = `echo ${runSecrets.join(' ')}`;
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
   await dispatchAndWait(h);
@@ -802,7 +803,7 @@ test('event log has no registered secret after a run', async () => {
 });
 
 test('coordinator stream is teed to a redacted 0600 transcript', async () => {
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key').map(([, value]) => value);
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-token-fleet').map(([, value]) => value);
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${runSecrets.join(' ')}`, transcripts: true });
   const runId = await dispatchAndWait(h);
   const path = join(h.dataDir, 'transcripts', `${runId}.jsonl`);
@@ -1479,7 +1480,7 @@ test('a throwing memory area check is logged and the run row still ends', async 
 });
 
 test('missing Keg token refuses the dispatch before any claim, with a refused event', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-token-fleet'] });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour'] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
   assert.equal(h.wbCalls.length, 0);
@@ -1504,13 +1505,20 @@ test('a vault outage during the Keg token check refuses, logs an error and never
 });
 
 test('an unknown project is still refused by the guard, not by the token check', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-token-fleet'] });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour'] });
   const guard = await h.sup.dispatch({ project: 'nope', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'unknown_project' });
 });
 
-test('the fleet token stands in when the per-service token is missing', async () => {
+test('a fleet token alone never starts a run: refused before any claim, and its value appears nowhere', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour'] });
-  const runId = await dispatchAndWait(h);
-  assert.equal(h.runRow(runId)?.['outcome'], 'done');
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
+  assert.equal(h.wbCalls.length, 0);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(existsSync(join(h.dataDir, 'run')) ? readdirSync(join(h.dataDir, 'run')).length : 0, 0);
+  const fleetValue = SECRETS['keg-token-fleet'] ?? '';
+  assert.notEqual(fleetValue, '');
+  assert.ok(!JSON.stringify(h.events()).includes(fleetValue));
+  assert.ok(!JSON.stringify(h.spawns).includes(fleetValue));
 });

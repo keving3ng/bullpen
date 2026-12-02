@@ -278,7 +278,7 @@ export class Supervisor {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return undefined;
     try {
-      const present = await this.kegTokens().hasKegToken(project.kegService);
+      const present = await this.kegTokens().hasServiceKegToken(project.kegService);
       return present ? undefined : 'keg_token_missing';
     } catch (error) {
       this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_token_check', message: errorMessage(error) } });
@@ -570,7 +570,7 @@ export class Supervisor {
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeAuth = await this.claudeAuthFor(run);
     const githubToken = await this.secret('github-token');
-    const kegToken = await this.kegTokens().resolveKegToken(run.project.kegService);
+    const kegToken = await this.kegTokens().readServiceKegToken(run.project.kegService);
     if (kegToken === undefined) throw new SecretError('vault_secret_missing', `keg-token-${run.project.kegService}`);
     this.prepareRunDir(run.paths, kegToken);
     this.ensureReposDir();
@@ -955,6 +955,7 @@ export class Supervisor {
     this.event('error', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message } });
   }
 
+  /** Per-service reads only: the fleet token never reaches a coordinator (see KegTokenResolver). */
   private kegTokens(): ReturnType<typeof createKegTokenResolver> {
     return createKegTokenResolver((name) => this.secret(name));
   }

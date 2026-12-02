@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { KEG_FLEET_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
+import { KEG_SERVICE_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
 import { pendingAskQuestions } from '../leon/agent.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -201,7 +201,7 @@ function briefProjectLine(project: string, stats: ProjectStats): string {
 function missingTokenLines(services: string[]): string[] {
   if (services.length === 0) return [];
   const named = services.map((service) => flatten(service, MAX_REASON_LENGTH)).join(', ');
-  return [`Skipped (no Keg token): ${named} — needs ${KEG_FLEET_TOKEN_VAULT_PATH} (or a per-service keg-token-<service>)`];
+  return [`Skipped (no Keg token): ${named} — needs ${KEG_SERVICE_TOKEN_VAULT_PATH}`];
 }
 
 function compact(lines: Array<string | undefined>): string[] {

@@ -5,8 +5,8 @@ const KEG_TOKEN_VAULT_PREFIX = 'kv/projects/bullpen/keg-token-';
 
 export type HasKegToken = (service: string) => Promise<boolean>;
 
-/** Where Kevin creates the fleet Keg token by hand (a per-service `keg-token-<service>` beside it wins). */
-export const KEG_FLEET_TOKEN_VAULT_PATH = `${KEG_TOKEN_VAULT_PREFIX}fleet`;
+/** Where Kevin creates a project's Keg token by hand (`<service>` stands for its keg_service). */
+export const KEG_SERVICE_TOKEN_VAULT_PATH = `${KEG_TOKEN_VAULT_PREFIX}<service>`;
 
 const FLEET_SECRET: SecretName = 'keg-token-fleet';
 
@@ -15,10 +15,18 @@ function isMissing(error: unknown): boolean {
 }
 
 export interface KegTokenResolver {
-  /** Per-service token, else the fleet token; undefined only when both are missing. Other errors reject. */
+  /**
+   * Per-service token, else the fleet token; undefined only when both are missing. Other errors reject.
+   * For Bullpen's own in-process Keg client (status reads) ONLY: never for anything a coordinator sees.
+   */
   resolveKegToken: (service: string) => Promise<string | undefined>;
-  /** Whether a token resolves. The value is discarded; nothing is cached. */
-  hasKegToken: HasKegToken;
+  /**
+   * The per-service token only; undefined when it is missing. This is the coordinator path: the fleet
+   * token is shared across services, so a coordinator holding it could deploy other projects' services.
+   */
+  readServiceKegToken: (service: string) => Promise<string | undefined>;
+  /** Whether the per-service token exists, i.e. whether a dispatch for the service can start. Value discarded. */
+  hasServiceKegToken: HasKegToken;
 }
 
 async function readIfPresent(getSecret: (name: SecretName) => Promise<string>, name: SecretName): Promise<string | undefined> {
@@ -37,12 +45,17 @@ async function readIfPresent(getSecret: (name: SecretName) => Promise<string>, n
  * created counts on the next check.
  */
 export function createKegTokenResolver(getSecret: (name: SecretName) => Promise<string>): KegTokenResolver {
+  const readServiceKegToken = (service: string): Promise<string | undefined> => readIfPresent(getSecret, `keg-token-${service}`);
   const resolveKegToken = async (service: string): Promise<string | undefined> => {
-    const perService = await readIfPresent(getSecret, `keg-token-${service}`);
+    const perService = await readServiceKegToken(service);
     if (perService !== undefined) return perService;
     return readIfPresent(getSecret, FLEET_SECRET);
   };
-  return { resolveKegToken, hasKegToken: async (service) => (await resolveKegToken(service)) !== undefined };
+  return {
+    resolveKegToken,
+    readServiceKegToken,
+    hasServiceKegToken: async (service) => (await readServiceKegToken(service)) !== undefined,
+  };
 }
 
 /** The services (deduplicated, in the given order) whose Keg token is missing. A check failure rejects. */

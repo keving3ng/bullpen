@@ -187,7 +187,7 @@ test('first brief looks back 24 h and the digest runner sends a digest with over
   assert.ok((h.sent[1] ?? '').includes('Overflow spend: $4.25'));
 });
 
-const MISSING_LINE = 'Skipped (no Keg token): vivisualizer, overpour — needs kv/projects/bullpen/keg-token-fleet (or a per-service keg-token-<service>)';
+const MISSING_LINE = 'Skipped (no Keg token): vivisualizer, overpour — needs kv/projects/bullpen/keg-token-<service>';
 
 test('brief names projects skipped for a missing Keg token, in both shapes', () => {
   const base = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: ['vivisualizer', 'overpour'] };
