@@ -4,6 +4,7 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import { getTicketDirective } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
+import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -118,7 +119,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const project = input.project === undefined ? undefined : resolveProject(deps.projects, input.project).name;
       const query = project === undefined ? { limit: input.limit } : { project, limit: input.limit };
-      return JSON.stringify(listRecentRuns(deps.db, query));
+      // Reasons are coordinator blocker text or error messages: fenced.
+      return fenceUntrusted('coordinator', JSON.stringify(listRecentRuns(deps.db, query)));
     },
   );
 

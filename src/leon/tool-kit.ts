@@ -1,12 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { KegError } from '../clients/keg.js';
 import type { KegClient } from '../clients/keg.js';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { fenceUntrusted } from '../untrusted.js';
 
 export const LEON_ACTOR = 'leon';
 
@@ -36,7 +39,10 @@ function errorResult(text: string): CallToolResult {
   return { content: [{ type: 'text', text: `error: ${text}` }], isError: true };
 }
 
+/** Workbench and Keg errors can carry server-supplied text, so Leon sees them fenced. */
 function messageOf(error: unknown): string {
+  if (error instanceof WorkbenchError) return fenceUntrusted('workbench', error.message);
+  if (error instanceof KegError) return fenceUntrusted('keg', error.message);
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -75,7 +81,7 @@ export function defineTool<S extends z.ZodRawShape>(
 export async function requireManagedTicket(deps: LeonToolDeps, id: string): Promise<WorkbenchTicket> {
   const ticket = await deps.workbench.getTicket(id);
   const managed = deps.projects.some((project) => project.workbenchProject === ticket.projectId);
-  if (!managed) throw new Error(`ticket ${id} is not in a managed project (Workbench project "${ticket.projectId}")`);
+  if (!managed) throw new Error(`ticket ${id} is not in a managed project (Workbench project ${fenceUntrusted('workbench', ticket.projectId)})`);
   return ticket;
 }
 

@@ -3,6 +3,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
+import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -42,8 +43,10 @@ export function ticketIdempotencyKey(project: string, title: string, directiveId
   return `${IDEMPOTENCY_PREFIX}${digest}`;
 }
 
-function summarize(ticket: WorkbenchTicket): Record<string, unknown> {
-  return { id: ticket.id, title: ticket.title, status: ticket.status, version: ticket.version, labels: ticket.labels };
+/** The ticket as Leon sees it: fenced, since title, status and labels come from Workbench. */
+function summarize(ticket: WorkbenchTicket): string {
+  const summary = { id: ticket.id, title: ticket.title, status: ticket.status, version: ticket.version, labels: ticket.labels };
+  return fenceUntrusted('workbench', JSON.stringify(summary));
 }
 
 function requireActiveDirective(deps: LeonToolDeps, directiveId: number): void {
@@ -81,7 +84,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         idempotencyKey: ticketIdempotencyKey(input.project, input.title, input.directive_id),
       });
       linkTicket(deps.db, ticket.id, input.directive_id);
-      return JSON.stringify(summarize(ticket));
+      return summarize(ticket);
     },
   );
 
@@ -93,7 +96,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       await requireManagedTicket(deps, input.id);
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
-      return JSON.stringify(summarize(ticket));
+      return summarize(ticket);
     },
   );
 
@@ -106,7 +109,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const project = resolveProject(deps.projects, input.project);
       const tickets = await deps.workbench.listReady(project.workbenchProject);
       const compact = tickets.map((ticket) => ({ id: ticket.id, title: ticket.title, version: ticket.version, labels: ticket.labels }));
-      return JSON.stringify(compact);
+      return fenceUntrusted('workbench', JSON.stringify(compact));
     },
   );
 

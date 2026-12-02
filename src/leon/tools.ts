@@ -1,7 +1,9 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { createDirective, listDirectives } from '../directives.js';
+import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
+import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
@@ -26,6 +28,12 @@ export const ASK_KEVIN_SHAPE = {
   question: z.string().min(1),
 };
 
+/** An inactive directive (unapproved proposal or revoked) is not Kevin's authority: its text is fenced. */
+function directiveForLeon(directive: Directive): Directive {
+  if (directive.active) return directive;
+  return { ...directive, text: fenceUntrusted('directive', directive.text) };
+}
+
 function buildDirectiveTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const create = defineTool(
     deps,
@@ -40,7 +48,7 @@ function buildDirectiveTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     'list_directives',
     'List directives (active only by default).',
     LIST_DIRECTIVES_SHAPE,
-    async (input) => JSON.stringify(listDirectives(deps.db, input.active_only)),
+    async (input) => JSON.stringify(listDirectives(deps.db, input.active_only).map(directiveForLeon)),
   );
 
   return [create, list];
@@ -54,7 +62,7 @@ function buildServiceStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     SERVICE_STATUS_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
-      return JSON.stringify(await deps.keg.serviceStatus(project.kegService));
+      return fenceUntrusted('keg', JSON.stringify(await deps.keg.serviceStatus(project.kegService)));
     },
   );
 }
