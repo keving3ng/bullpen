@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-fixture-4"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1796300000,"rateLimitType":"five_hour"}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"API Error: rate limit"}]},"error":"rate_limit"}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"API Error: 429 rate limit","session_id":"sess-fixture-4"}

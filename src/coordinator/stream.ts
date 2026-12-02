@@ -20,6 +20,8 @@ export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
   result?: { isError: boolean; message: string };
+  /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
+  rateLimitError?: boolean;
   /** tool_use ids of subagent (Task/Agent) starts on this line. */
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
@@ -35,6 +37,8 @@ const MAX_COMMAND_CHARS = 200;
 const MAX_MESSAGE_CHARS = 500;
 const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
 const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
+const RATE_LIMIT_ERROR = 'rate_limit';
+const HTTP_TOO_MANY_REQUESTS = 429;
 
 type JsonObject = Record<string, unknown>;
 
@@ -93,6 +97,7 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
 }
 
 function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
+  if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   for (const block of contentBlocks(line)) {
     if (block['type'] === 'tool_use') toolUseEvents(block, commands, parsed);
   }
@@ -137,6 +142,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
   const isError = line['is_error'] === true;
   const text = asString(line['result']) ?? asString(line['subtype']) ?? 'unknown error';
   parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS) };
+  if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
@@ -162,7 +168,8 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
 
 export class OutcomeTracker {
   private limitHit = false;
-  private lastRejectedResetsAt: number | undefined;
+  /** resetsAt from the most recent rate_limit_event that carried one, whatever its status. */
+  private lastResetsAt: number | undefined;
   private resultError: string | undefined;
   private readonly openSubagents = new Set<string>();
 
@@ -172,10 +179,9 @@ export class OutcomeTracker {
    * answers a previously seen subagent tool_use.
    */
   observe(p: ParsedLine, _rawLine: string): ParsedEvent[] {
-    if (p.rateLimit?.status === 'rejected') {
-      this.limitHit = true;
-      this.lastRejectedResetsAt = p.rateLimit.resetsAt;
-    }
+    if (p.rateLimit?.resetsAt !== undefined) this.lastResetsAt = p.rateLimit.resetsAt;
+    if (p.rateLimit?.status === 'rejected') this.limitHit = true;
+    if (p.rateLimitError === true) this.limitHit = true;
     if (p.result?.isError === true) this.resultError = p.result.message;
     for (const id of p.subagentIds) this.openSubagents.add(id);
     const stops: ParsedEvent[] = [];
@@ -186,7 +192,7 @@ export class OutcomeTracker {
   }
 
   outcome(exitCode: number): RunOutcome {
-    if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastRejectedResetsAt };
+    if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastResetsAt };
     if (this.resultError !== undefined) return { kind: 'error', message: this.resultError };
     if (exitCode !== 0) return { kind: 'error', message: `claude exited with code ${exitCode}` };
     return { kind: 'ok' };

@@ -38,6 +38,32 @@ test('limit fixture yields limit_hit with resetsAt and usage events', () => {
   assert.ok(kinds(events).includes('usage'));
 });
 
+test('a usage limit reported only as an error yields limit_hit with the last known resetsAt', () => {
+  const { outcome } = replay('stream-limit-error.jsonl', 1);
+  assert.deepEqual(outcome, { kind: 'limit_hit', resetsAt: 1796300000 });
+});
+
+test('a result with api_error_status 429 alone is limit_hit', () => {
+  const tracker = new OutcomeTracker();
+  const line = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'API Error' });
+  tracker.observe(parseStreamLine(line), line);
+  assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined });
+});
+
+test('an assistant rate_limit error alone is limit_hit', () => {
+  const tracker = new OutcomeTracker();
+  const line = JSON.stringify({ type: 'assistant', message: { content: [] }, error: 'rate_limit' });
+  tracker.observe(parseStreamLine(line), line);
+  assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined });
+});
+
+test('a result error of rate_limit is limit_hit', () => {
+  const tracker = new OutcomeTracker();
+  const line = JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, error: 'rate_limit' });
+  tracker.observe(parseStreamLine(line), line);
+  assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined });
+});
+
 test('error fixture yields error outcome from the result message', () => {
   const { outcome } = replay('stream-error.jsonl', 0);
   assert.deepEqual(outcome, { kind: 'error', message: 'Reached max turns' });
