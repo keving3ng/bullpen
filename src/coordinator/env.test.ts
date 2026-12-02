@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRunEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
+import { buildRunEnv, COORDINATOR_GIT_EMAIL, COORDINATOR_GIT_NAME, GITHUB_CREDENTIAL_HELPER } from './env.js';
 
 const BASE = {
   claudeToken: 'claude-token-value',
@@ -17,7 +17,8 @@ const BASE = {
 test('buildRunEnv contains exactly the allowlisted keys', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
-    'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'GITHUB_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
+    'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
   assert.equal(env['GIT_CONFIG_COUNT'], '1');
@@ -25,6 +26,16 @@ test('buildRunEnv contains exactly the allowlisted keys', () => {
   assert.equal(env['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
   assert.ok(!GITHUB_CREDENTIAL_HELPER.includes('github-token-value'));
   assert.equal(env['WORKBENCH_TASK_ID'], 'POUR-7');
+});
+
+test('buildRunEnv gives coordinators a git commit identity', () => {
+  const env = buildRunEnv(BASE);
+  assert.equal(COORDINATOR_GIT_NAME, 'Bullpen coordinator');
+  assert.equal(COORDINATOR_GIT_EMAIL, 'bullpen@keglab.dev');
+  assert.equal(env['GIT_AUTHOR_NAME'], COORDINATOR_GIT_NAME);
+  assert.equal(env['GIT_COMMITTER_NAME'], COORDINATOR_GIT_NAME);
+  assert.equal(env['GIT_AUTHOR_EMAIL'], COORDINATOR_GIT_EMAIL);
+  assert.equal(env['GIT_COMMITTER_EMAIL'], COORDINATOR_GIT_EMAIL);
 });
 
 test('buildRunEnv includes KEG_CONNECT_IP only when configured', () => {

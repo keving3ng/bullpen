@@ -20,9 +20,25 @@ export function buildClaudeArgs(prompt: string): string[] {
   return ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus'];
 }
 
-/** Real coordinator spawner: `claude` from PATH, stdin closed so `-p` never waits on it. */
+/**
+ * Real coordinator spawner: `claude` from PATH, stdin closed so `-p` never waits on it.
+ * Detached so the coordinator leads its own process group and killProcessGroup reaches its subprocesses.
+ */
 export const spawnClaudeFromPath: SpawnClaude = (args, opts) =>
-  spawn(CLAUDE_BINARY, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  spawn(CLAUDE_BINARY, args, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+
+/** Signals the child's whole process group; falls back to the child alone when it leads no group. */
+export function killProcessGroup(child: ChildProcessLike, signal: NodeJS.Signals): void {
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // No such group (not spawned detached, or already gone): signal the child directly.
+    }
+  }
+  child.kill(signal);
+}
 
 function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void): Promise<void> {
   if (child.stdout === null) return Promise.resolve();

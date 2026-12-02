@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { prepareWorktree, removeWorktree } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
@@ -40,6 +40,19 @@ test('prepareWorktree clones when the repo is missing, then fetches and adds the
   );
   assert.equal(calls[0]?.cwd, root);
   assert.equal(calls[1]?.cwd, repoDir);
+});
+
+test('prepareWorktree creates a missing repos directory before cloning', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-wt-'));
+  const repoDir = join(root, 'data', 'repos', 'overpour');
+  const parents: boolean[] = [];
+  const git: GitRunner = async (args, cwd) => {
+    if (args[0] === 'clone') parents.push(existsSync(cwd));
+    return { code: 0, stdout: '', stderr: '' };
+  };
+  await prepareWorktree(git, repoDir, join(root, 'data', 'repos', 'overpour--T'), 'T', URL);
+  assert.deepEqual(parents, [true]);
+  assert.equal(existsSync(dirname(repoDir)), true);
 });
 
 test('prepareWorktree skips clone when the repo exists', async () => {

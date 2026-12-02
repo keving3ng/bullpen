@@ -35,6 +35,10 @@ const ALLOWED_ENV = new Set([
   'GIT_CONFIG_COUNT',
   'GIT_CONFIG_KEY_0',
   'GIT_CONFIG_VALUE_0',
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
   'KEG_URL',
   'KEG_CONNECT_IP',
   'KEG_TOKEN_FILE',
@@ -66,6 +70,13 @@ interface FakeOptions {
   claimFails?: boolean;
   heartbeatMs?: number;
   failSecret?: SecretName;
+  ignoreSigterm?: boolean;
+  claimProjectId?: string;
+  /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
+  updateErrors?: number[];
+  heartbeatDelayMs?: number;
+  maxRunMs?: number;
+  killGraceMs?: number;
 }
 
 interface GitCall {
@@ -126,15 +137,19 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
       },
       async updateTicket(id, version, patch, claimToken) {
         record('updateTicket', id, version, patch, claimToken);
+        const status = options.updateErrors?.shift();
+        if (status !== undefined) throw new WorkbenchError(`update failed ${status}`, status);
         return makeTicket();
       },
       async claim(id, leaseSeconds) {
         record('claim', id, leaseSeconds);
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
-        return { claimToken: CLAIM_TOKEN, ticket: makeTicket() };
+        return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), projectId: options.claimProjectId ?? 'pour' } };
       },
       async heartbeat(id, claimToken) {
         record('heartbeat', id, claimToken);
+        if (options.heartbeatDelayMs !== undefined) await new Promise((resolve) => setTimeout(resolve, options.heartbeatDelayMs));
+        record('heartbeat_done', id);
         if (options.heartbeatError !== undefined) throw new WorkbenchError('lease lost', options.heartbeatError);
       },
       async release(id, claimToken, reason) {
@@ -164,6 +179,7 @@ function fixtureEnv(options: FakeOptions): Record<string, string> {
   if (options.exit !== undefined) env['FAKE_CLAUDE_EXIT'] = String(options.exit);
   if (options.delayMs !== undefined) env['FAKE_CLAUDE_DELAY_MS'] = String(options.delayMs);
   if (options.echo !== undefined) env['FAKE_CLAUDE_ECHO'] = options.echo;
+  if (options.ignoreSigterm === true) env['FAKE_CLAUDE_IGNORE_SIGTERM'] = '1';
   return env;
 }
 
@@ -204,7 +220,12 @@ function makeHarness(options: FakeOptions): Harness {
       kegTokenMode: statSync(tokenFile).mode & 0o777,
       kegTokenValue: readFileSync(tokenFile, 'utf8'),
     });
-    return spawn(process.execPath, [FAKE_CLAUDE], { cwd: opts.cwd, env: { ...opts.env, ...fixtureEnv(options) }, stdio: ['ignore', 'pipe', 'pipe'] });
+    return spawn(process.execPath, [FAKE_CLAUDE], {
+      cwd: opts.cwd,
+      env: { ...opts.env, ...fixtureEnv(options) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    });
   };
   const sup = new Supervisor({
     db,
@@ -219,6 +240,9 @@ function makeHarness(options: FakeOptions): Harness {
     spawnClaude,
     now: () => new Date('2026-12-01T12:00:00Z'),
     heartbeatMs: options.heartbeatMs ?? 60_000,
+    maxRunMs: options.maxRunMs ?? 60_000,
+    killGraceMs: options.killGraceMs ?? 2_000,
+    finalizeBackoffMs: 1,
   });
   return {
     sup,
@@ -387,21 +411,131 @@ test('other heartbeat errors are logged and the run continues', async () => {
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 
-test('stop releases the claim with the reason and marks the run stopped', async () => {
+test('stop moves the ticket to backlog (not Ready) and marks the run stopped', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
   const runId = guard.runId ?? '';
   await waitFor(() => h.spawns.length === 1);
   await h.sup.stop(runId, 'Kevin asked to stop');
+  const updates = h.wbCalls.filter((c) => c.method === 'updateTicket');
+  assert.equal(updates.length, 1);
+  assert.deepEqual(updates[0]?.args.slice(1), [5, { status: 'backlog' }, CLAIM_TOKEN]);
+  assert.equal(
+    h.wbCalls.some((c) => c.method === 'release'),
+    false,
+  );
+  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+});
+
+test('stop falls back to releasing the claim when the backlog move fails', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, updateErrors: [400] });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  await h.sup.stop(runId, 'Kevin asked to stop');
+  assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1);
   assert.deepEqual(
-    h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args[2]),
-    ['Kevin asked to stop'],
+    h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args.slice(1)),
+    [[CLAIM_TOKEN, 'Kevin asked to stop']],
+  );
+  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+});
+
+test('stop escalates to SIGKILL on the process group when SIGTERM is ignored', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, ignoreSigterm: true, killGraceMs: 100 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const started = Date.now();
+  await h.sup.stop(runId, 'Kevin asked to stop');
+  assert.ok(Date.now() - started < 3_000, 'stop was not bounded by the kill escalation');
+  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+});
+
+test('a run past the wall-clock limit is killed and blocked as timed out', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, maxRunMs: 300 });
+  const started = Date.now();
+  const runId = await dispatchAndWait(h);
+  assert.ok(Date.now() - started < 5_000, 'run was not cut off');
+  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.equal(patch['status'], 'blocked');
+  const blocker = patch['blocker'] as Record<string, unknown>;
+  assert.equal(blocker['cause'], 'resource');
+  assert.match(String(blocker['reason']), /^timed out after /);
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'blocked');
+  assert.equal(row?.['outcome'], 'timed_out');
+  assert.equal(h.events().find((e) => e.kind === 'blocked')?.payload['reason'], blocker['reason']);
+});
+
+test('a claimed ticket from another Workbench project is released and refused without a worktree', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimProjectId: 'kwant' });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.gitCalls.length, 0);
+  assert.deepEqual(
+    h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args.slice(1)),
+    [[CLAIM_TOKEN, 'ticket belongs to another project']],
   );
   assert.equal(
     h.wbCalls.some((c) => c.method === 'updateTicket'),
     false,
   );
-  assert.equal(h.runRow(runId)?.['status'], 'stopped');
+  assert.ok(h.events().some((e) => e.kind === 'refused' && e.payload['reason'] === 'ticket belongs to another project'));
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'wrong_project');
+  assert.equal(row?.['outcome'], 'wrong_project');
+  assert.equal(h.events().at(-1)?.kind, 'run_end');
+});
+
+test('finalize re-reads the version and retries after a 409', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, updateErrors: [409] });
+  const runId = await dispatchAndWait(h);
+  const finalizeCalls = h.wbCalls.filter((c) => ['getTicket', 'updateTicket'].includes(c.method)).map((c) => c.method);
+  assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket']);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
+test('finalize that keeps failing marks the run finalize_failed with an error event', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, updateErrors: [503, 0, 503, 503] });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 3);
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'finalize_failed');
+  assert.equal(row?.['outcome'], 'finalize_failed');
+  const k = kinds(h.events());
+  assert.equal(k.at(-2), 'error');
+  assert.match(String(h.events().at(-2)?.payload['message']), /workbench finalize failed/);
+  assert.equal(k.at(-1), 'run_end');
+});
+
+test('finalize waits for an in-flight heartbeat before writing to Workbench', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 60, heartbeatMs: 20, heartbeatDelayMs: 300 });
+  await dispatchAndWait(h);
+  const methods = h.wbCalls.map((c) => c.method);
+  const lastBeatDone = methods.lastIndexOf('heartbeat_done');
+  assert.ok(lastBeatDone >= 0, 'no heartbeat happened');
+  assert.equal(methods.lastIndexOf('heartbeat'), methods.indexOf('heartbeat'), 'heartbeat kept running');
+  assert.ok(lastBeatDone < methods.indexOf('updateTicket'), 'updateTicket ran while a heartbeat was in flight');
+});
+
+test('Workbench finalize text is redacted', async () => {
+  const secret = SECRETS['github-token'] ?? '';
+  const result = { ...DONE_RESULT, summary: `pushed with ${secret}`, evidence: { ...DONE_RESULT.evidence, health: secret } };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result });
+  await dispatchAndWait(h);
+  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.ok(String(patch['result']).includes('[redacted]'));
+  assert.ok(!JSON.stringify(patch).includes(secret), 'secret sent to Workbench');
+});
+
+test('a blocked reason containing a secret is redacted before Workbench', async () => {
+  const secret = SECRETS['keg-token-overpour'] ?? '';
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 's', evidence: {}, blocker_reason: `bad ${secret}` } });
+  await dispatchAndWait(h);
+  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.ok(!JSON.stringify(patch).includes(secret), 'secret sent to Workbench');
 });
 
 test('stop with reason shutdown leaves the row running and does not touch Workbench', async () => {

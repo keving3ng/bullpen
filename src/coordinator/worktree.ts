@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -29,6 +29,8 @@ export async function prepareWorktree(
   env?: Record<string, string>,
 ): Promise<void> {
   if (!existsSync(join(repoDir, '.git'))) {
+    // The repos directory may not exist yet on a fresh volume; git clone needs its cwd.
+    mkdirSync(dirname(repoDir), { recursive: true });
     await runGit(git, ['clone', repoUrl, repoDir], dirname(repoDir), env);
   }
   await runGit(git, ['fetch', 'origin'], repoDir, env);

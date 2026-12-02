@@ -1,9 +1,14 @@
+import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
 import type { CoordinatorResult } from './result.js';
 
-/** Why a run was ended from outside the run loop (stop(), lost lease). */
-export type Termination = { kind: 'lost_claim' } | { kind: 'stopped'; reason: string } | { kind: 'shutdown' };
+/** Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). */
+export type Termination =
+  | { kind: 'lost_claim' }
+  | { kind: 'stopped'; reason: string }
+  | { kind: 'shutdown' }
+  | { kind: 'timed_out'; reason: string };
 
 /** What finalize must do with the ticket. `setup_failed.message` must already be redacted. */
 export type Decision =
@@ -17,11 +22,21 @@ export interface FinalizeTarget {
   wb: WorkbenchClient;
   ticketId: string;
   claimToken: string;
+  /** Applied to every string sent to Workbench. */
+  redact: (text: string) => string;
+  /** Base backoff between updateTicket attempts; attempt n waits n × this. */
+  retryDelayMs: number;
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
+/** Total updateTicket attempts before finalize gives up. */
+export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
+const STOPPED_STATUS = 'backlog';
+const HTTP_CONFLICT = 409;
+const HTTP_SERVER_ERROR_MIN = 500;
+const STATUS_UNREACHABLE = 0;
 
 export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string> = {
   done: 'done',
@@ -30,6 +45,7 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
   setup_failed: 'blocked',
   lost_claim: 'lost_claim',
   stopped: 'stopped',
+  timed_out: 'blocked',
 };
 
 export function decisionFromResult(result: CoordinatorResult | undefined): Decision {
@@ -46,33 +62,74 @@ function formatDoneResult(result: CoordinatorResult): string {
   return `${result.summary}\n\nEvidence: ${JSON.stringify(result.evidence)}`;
 }
 
+function blockedPatch(cause: string, reason: string): Record<string, unknown> {
+  return { status: 'blocked', blocker: { cause, reason, resolution: REVIEW_RESOLUTION } };
+}
+
 /** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing. */
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', result: formatDoneResult(decision.result) };
-  if (decision.kind === 'blocked') {
-    return { status: 'blocked', blocker: { cause: 'verification', reason: decision.reason, resolution: REVIEW_RESOLUTION } };
-  }
-  if (decision.kind === 'setup_failed') {
-    return {
-      status: 'blocked',
-      blocker: { cause: 'access_environment', reason: setupFailureReason(decision.message), resolution: REVIEW_RESOLUTION },
-    };
-  }
+  if (decision.kind === 'blocked') return blockedPatch('verification', decision.reason);
+  if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message));
+  if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   return undefined;
 }
 
-/** Writes the decision to Workbench. lost_claim and shutdown never touch Workbench. */
-export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
+/** Redacts every string leaf of a JSON-like value (objects, arrays, strings); other values pass through. */
+export function redactDeep(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, redact));
+  if (typeof value !== 'object' || value === null) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) out[key] = redactDeep(item, redact);
+  return out;
+}
+
+/** 409 (version moved) and transient failures (unreachable, 5xx) are worth another attempt. */
+function isRetryable(error: unknown): boolean {
+  if (!(error instanceof WorkbenchError)) return false;
+  return error.status === HTTP_CONFLICT || error.status === STATUS_UNREACHABLE || error.status >= HTTP_SERVER_ERROR_MIN;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Re-reads the version and PATCHes, up to FINALIZE_ATTEMPTS times on retryable errors; throws the last error. */
+async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unknown>): Promise<void> {
   const { wb, ticketId, claimToken } = target;
+  const safePatch = redactDeep(patch, target.redact) as Record<string, unknown>;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      // Re-read the version every time: heartbeats or humans may have bumped it.
+      const version = (await wb.getTicket(ticketId)).version;
+      await wb.updateTicket(ticketId, version, safePatch, claimToken);
+      return;
+    } catch (error) {
+      if (attempt >= FINALIZE_ATTEMPTS || !isRetryable(error)) throw error;
+      await sleep(target.retryDelayMs * attempt);
+    }
+  }
+}
+
+/** A stopped run goes to backlog so it is not picked up again; if that fails, the claim is released instead. */
+async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Promise<void> {
+  try {
+    await updateWithRetry(target, { status: STOPPED_STATUS });
+  } catch {
+    await target.wb.release(target.ticketId, target.claimToken, target.redact(reason));
+  }
+}
+
+/** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */
+export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   const patch = ticketPatchFor(decision);
   if (patch !== undefined) {
-    // Re-read the version: heartbeats or humans may have bumped it since the claim.
-    const version = (await wb.getTicket(ticketId)).version;
-    await wb.updateTicket(ticketId, version, patch, claimToken);
+    await updateWithRetry(target, patch);
     return;
   }
-  if (decision.kind === 'limit_hit') await wb.release(ticketId, claimToken, LIMIT_RELEASE_REASON);
-  if (decision.kind === 'stopped') await wb.release(ticketId, claimToken, decision.reason);
+  if (decision.kind === 'limit_hit') await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
+  if (decision.kind === 'stopped') await moveStoppedToBacklog(target, decision.reason);
 }
 
 /** The event that records the decision in the log, if any. */
@@ -80,6 +137,7 @@ export function outcomeEventFor(decision: Decision): { kind: EventKind; payload:
   if (decision.kind === 'done') return { kind: 'done', payload: { summary: decision.result.summary, evidence: decision.result.evidence } };
   if (decision.kind === 'blocked') return { kind: 'blocked', payload: { reason: decision.reason } };
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message) } };
+  if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };
   if (decision.kind === 'limit_hit') return { kind: 'usage_pause', payload: { resetsAt: decision.resetsAt ?? null } };
   if (decision.kind === 'lost_claim') return { kind: 'error', payload: { message: 'Workbench lease lost; coordinator killed' } };
   return undefined;

@@ -2,6 +2,9 @@
 export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
 const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
 const INHERITED_KEYS = ['PATH', 'HOME'];
+/** Commit identity for coordinator commits (the container has no git config). */
+export const COORDINATOR_GIT_NAME = 'Bullpen coordinator';
+export const COORDINATOR_GIT_EMAIL = 'bullpen@keglab.dev';
 
 export interface RunEnvInput {
   claudeToken: string;
@@ -40,6 +43,10 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     ...inheritedEnv(input.processEnv),
     CLAUDE_CODE_OAUTH_TOKEN: input.claudeToken,
     ...buildGitAuthEnv(input.githubToken),
+    GIT_AUTHOR_NAME: COORDINATOR_GIT_NAME,
+    GIT_AUTHOR_EMAIL: COORDINATOR_GIT_EMAIL,
+    GIT_COMMITTER_NAME: COORDINATOR_GIT_NAME,
+    GIT_COMMITTER_EMAIL: COORDINATOR_GIT_EMAIL,
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,
     KEG_AGENT: input.agent,

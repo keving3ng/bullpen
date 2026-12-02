@@ -10,7 +10,7 @@ import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { buildClaudeArgs, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
+import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitAuthEnv, buildRunEnv } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
@@ -46,6 +46,12 @@ export interface SupervisorDeps {
   now: () => Date;
   heartbeatMs: number;
   runId?: () => string;
+  /** Wall-clock limit per run (prepare + attempts); default MAX_RUN_MS. */
+  maxRunMs?: number;
+  /** Wait between SIGTERM and SIGKILL to the coordinator's process group; default KILL_GRACE_MS. */
+  killGraceMs?: number;
+  /** Base backoff between Workbench finalize attempts; default FINALIZE_BACKOFF_MS. */
+  finalizeBackoffMs?: number;
 }
 
 const LEASE_SECONDS = 1800;
@@ -56,6 +62,14 @@ const INTERRUPTED_RELEASE_REASON = 'Bullpen restarted; coordinator run interrupt
 const HTTP_CONFLICT = 409;
 const TOKEN_FILE_MODE = 0o600;
 const TICKET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+export const MAX_RUN_MS = 2 * HOUR_MS;
+export const KILL_GRACE_MS = 10_000;
+const FINALIZE_BACKOFF_MS = 1_000;
+const WRONG_PROJECT_REASON = 'ticket belongs to another project';
+const WRONG_PROJECT_STATUS = 'wrong_project';
+const FINALIZE_FAILED_STATUS = 'finalize_failed';
 
 interface ActiveRun {
   runId: string;
@@ -69,7 +83,10 @@ interface ActiveRun {
   claimToken: string;
   ticket: WorkbenchTicket | undefined;
   child: ChildProcessLike | undefined;
-  heartbeatInFlight: boolean;
+  /** SIGKILL escalation pending after a SIGTERM; cleared once the child closes. */
+  killTimer: NodeJS.Timeout | undefined;
+  /** The heartbeat request in flight, if any; finalize awaits it. */
+  heartbeatInFlight: Promise<void> | undefined;
   termination: Termination | undefined;
   messages: string[];
   finished: Promise<void>;
@@ -87,12 +104,24 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function formatDuration(ms: number): string {
+  if (ms % HOUR_MS === 0) return `${ms / HOUR_MS}h`;
+  if (ms % MINUTE_MS === 0) return `${ms / MINUTE_MS}m`;
+  return `${ms}ms`;
+}
+
 export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly nextRunId: () => string;
+  private readonly maxRunMs: number;
+  private readonly killGraceMs: number;
+  private readonly finalizeBackoffMs: number;
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
+    this.maxRunMs = deps.maxRunMs ?? MAX_RUN_MS;
+    this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
+    this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
   }
 
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
@@ -166,7 +195,8 @@ export class Supervisor {
       claimToken: '',
       ticket: undefined,
       child: undefined,
-      heartbeatInFlight: false,
+      killTimer: undefined,
+      heartbeatInFlight: undefined,
       termination: undefined,
       messages: [],
       finished: Promise.resolve(),
@@ -180,7 +210,12 @@ export class Supervisor {
 
   private async execute(run: ActiveRun): Promise<void> {
     try {
-      if (await this.claim(run)) await this.workClaimed(run);
+      if (!(await this.claim(run))) return;
+      if (run.ticket !== undefined && run.ticket.projectId !== run.project.workbenchProject) {
+        await this.refuseWrongProject(run);
+        return;
+      }
+      await this.workClaimed(run);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
@@ -203,9 +238,24 @@ export class Supervisor {
     }
   }
 
+  /** I-6: a claimed ticket from another Workbench project is handed back untouched. */
+  private async refuseWrongProject(run: ActiveRun): Promise<void> {
+    this.runEvent(run, 'refused', { runId: run.runId, reason: WRONG_PROJECT_REASON, ticketProject: run.ticket?.projectId ?? null });
+    try {
+      await run.wb.release(run.ticketId, run.claimToken, WRONG_PROJECT_REASON);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `release after wrong project failed: ${errorMessage(error)}` });
+    }
+    this.endRow(run.runId, WRONG_PROJECT_STATUS, WRONG_PROJECT_STATUS);
+    this.runEvent(run, 'run_end', { runId: run.runId, status: WRONG_PROJECT_STATUS, outcome: WRONG_PROJECT_STATUS });
+  }
+
   private async workClaimed(run: ActiveRun): Promise<void> {
-    const heartbeat = setInterval(() => void this.beat(run), this.deps.heartbeatMs);
+    const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
     heartbeat.unref();
+    const reason = `timed out after ${formatDuration(this.maxRunMs)}`;
+    const deadline = setTimeout(() => this.terminate(run, { kind: 'timed_out', reason }), this.maxRunMs);
+    deadline.unref();
     let decision: Decision;
     try {
       decision = await this.runCoordinator(run);
@@ -214,7 +264,11 @@ export class Supervisor {
       decision = run.termination ?? { kind: 'setup_failed', message: this.deps.redactor.redact(errorMessage(error)) };
     } finally {
       clearInterval(heartbeat);
+      clearTimeout(deadline);
     }
+    // I-10: a heartbeat still in flight could bump the version or report a lost lease; let it land first.
+    await run.heartbeatInFlight;
+    if (run.termination?.kind === 'lost_claim') decision = run.termination;
     await this.finish(run, decision);
   }
 
@@ -266,6 +320,8 @@ export class Supervisor {
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLine(run, tracker, line), redact);
     run.child = undefined;
+    clearTimeout(run.killTimer);
+    run.killTimer = undefined;
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
@@ -297,9 +353,16 @@ export class Supervisor {
     }
   }
 
-  private async beat(run: ActiveRun): Promise<void> {
-    if (run.heartbeatInFlight || run.termination !== undefined) return;
-    run.heartbeatInFlight = true;
+  /** Starts one heartbeat unless one is already in flight; the promise is kept so finalize can await it. */
+  private beat(run: ActiveRun): void {
+    if (run.heartbeatInFlight !== undefined || run.termination !== undefined) return;
+    run.heartbeatInFlight = this.sendHeartbeat(run).finally(() => {
+      run.heartbeatInFlight = undefined;
+    });
+  }
+
+  /** Never throws: a 409 terminates the run as lost_claim, anything else is logged. */
+  private async sendHeartbeat(run: ActiveRun): Promise<void> {
     try {
       await run.wb.heartbeat(run.ticketId, run.claimToken);
     } catch (error) {
@@ -308,47 +371,68 @@ export class Supervisor {
         return;
       }
       this.runEvent(run, 'error', { runId: run.runId, message: `heartbeat failed: ${errorMessage(error)}` });
-    } finally {
-      run.heartbeatInFlight = false;
     }
   }
 
-  /** Records why a run must end and kills the child; finish() does every Workbench/status write. */
+  /**
+   * Records why a run must end and kills the child's process group: SIGTERM now, SIGKILL after
+   * the grace period if it has not closed. finish() does every Workbench/status write.
+   */
   private terminate(run: ActiveRun, termination: Termination): void {
     if (run.termination !== undefined) return;
     run.termination = termination;
-    run.child?.kill('SIGTERM');
+    const child = run.child;
+    if (child === undefined) return;
+    killProcessGroup(child, 'SIGTERM');
+    run.killTimer = setTimeout(() => killProcessGroup(child, 'SIGKILL'), this.killGraceMs);
+    run.killTimer.unref();
   }
 
   // ---- finalize --------------------------------------------------------------------------------
 
   /** Order: Workbench write → outcome event → run_end → token file → worktree → final status. */
   private async finish(run: ActiveRun, decision: Decision): Promise<void> {
+    let finalizeFailed = false;
     try {
-      await this.writeWorkbench(run, decision);
+      const failure = await this.writeWorkbench(run, decision);
       const outcome = outcomeEventFor(decision);
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...outcome.payload });
+      // Logged after the outcome so the run's latest error-ish event is the finalize failure.
+      if (failure !== undefined) {
+        finalizeFailed = true;
+        this.runEvent(run, 'error', { runId: run.runId, message: `workbench finalize failed: ${failure}` });
+      }
     } finally {
-      await this.cleanup(run, decision);
+      await this.cleanup(run, decision, finalizeFailed);
     }
   }
 
-  private async writeWorkbench(run: ActiveRun, decision: Decision): Promise<void> {
+  /** Returns the failure message when the Workbench write ultimately failed, else undefined. */
+  private async writeWorkbench(run: ActiveRun, decision: Decision): Promise<string | undefined> {
+    const target = {
+      wb: run.wb,
+      ticketId: run.ticketId,
+      claimToken: run.claimToken,
+      redact: (text: string): string => this.deps.redactor.redact(text),
+      retryDelayMs: this.finalizeBackoffMs,
+    };
     try {
-      await applyDecisionToWorkbench(run, decision);
+      await applyDecisionToWorkbench(target, decision);
+      return undefined;
     } catch (error) {
-      this.runEvent(run, 'error', { runId: run.runId, message: `workbench finalize failed: ${errorMessage(error)}` });
+      return errorMessage(error);
     }
   }
 
-  private async cleanup(run: ActiveRun, decision: Decision): Promise<void> {
+  private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean): Promise<void> {
     rmSync(run.paths.kegTokenFile, { force: true });
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
-    const status = FINAL_STATUS[decision.kind];
-    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome: decision.kind });
+    const status = finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind];
+    const outcome = finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind;
+    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.worktreeDir, run.runId);
-    this.endRow(run.runId, status, decision.kind);
+    this.endRow(run.runId, status, outcome);
   }
 
   private async reconcileRow(row: RunningRow): Promise<void> {
