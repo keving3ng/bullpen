@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,6 +81,7 @@ interface FakeOptions {
   maxRunMs?: number;
   killGraceMs?: number;
   coordUser?: CoordUser;
+  runId?: string;
 }
 
 interface GitCall {
@@ -215,11 +216,15 @@ function recordingFsOps(calls: FsCall[]): FsOps {
       calls.push({ op: 'writeNewFile', path, mode });
       realFsOps.writeNewFile(path, data, mode);
     },
+    mkdirNew: (path, mode) => {
+      calls.push({ op: 'mkdirNew', path, mode });
+      realFsOps.mkdirNew(path, mode);
+    },
     remove: (path) => {
       calls.push({ op: 'remove', path });
       realFsOps.remove(path);
     },
-    exists: (path) => realFsOps.exists(path),
+    kind: (path) => realFsOps.kind(path),
   };
 }
 
@@ -288,6 +293,7 @@ function makeHarness(options: FakeOptions): Harness {
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
     fsOps: recordingFsOps(fsCalls),
+    ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
   });
   return {
     sup,
@@ -742,7 +748,7 @@ test('with isolation, the coordinator spawns as coord and its run dir and keg to
   const tokenFile = join(runDir, 'keg-token');
   assert.deepEqual(h.spawns[0]?.user, COORD_USER);
   assert.equal(h.spawns[0]?.kegTokenMode, 0o600);
-  assert.ok(h.fsCalls.some((c) => c.op === 'mkdir' && c.path === runDir && c.mode === 0o700));
+  assert.ok(h.fsCalls.some((c) => c.op === 'mkdirNew' && c.path === runDir && c.mode === 0o700));
   assert.ok(h.fsCalls.some((c) => c.op === 'chmod' && c.path === runDir && c.mode === 0o700));
   assert.ok(h.fsCalls.some((c) => c.op === 'writeNewFile' && c.path === tokenFile && c.mode === 0o600));
   const chowns = h.fsCalls.filter((c) => c.op === 'chown');
@@ -753,6 +759,19 @@ test('with isolation, the coordinator spawns as coord and its run dir and keg to
   assert.ok(chowns.some((c) => c.path === join(h.dataDir, 'repos') && c.uid === 1001), 'repos dir not chowned');
   assert.ok(h.fsCalls.some((c) => c.op === 'remove' && c.path === tokenFile));
   assert.equal(existsSync(tokenFile), false);
+});
+
+test('a symlink pre-planted at the run dir is refused: no token written through it, ticket blocked', async () => {
+  const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
+  const runId = 'planted-run';
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER, runId });
+  mkdirSync(join(h.dataDir, 'run'), { recursive: true });
+  symlinkSync(outside, join(h.dataDir, 'run', runId));
+  await dispatchAndWait(h);
+  assert.equal(existsSync(join(outside, 'keg-token')), false, 'token written through the symlink');
+  assert.equal(h.spawns.length, 0);
+  assert.deepEqual(h.fsCalls.filter((c) => c.op === 'chown'), []);
+  assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed');
 });
 
 test('without isolation, nothing is chowned and spawn carries no user', async () => {

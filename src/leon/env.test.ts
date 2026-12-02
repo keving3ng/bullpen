@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareLeonEnv } from './env.js';
@@ -35,4 +35,13 @@ test('prepareLeonEnv enforces mode 0700 on the config dir, even when it already 
   const freshDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
   prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin', HOME: '/root' }, dataDir: freshDir });
   assert.equal(statSync(join(freshDir, 'claude-leon')).mode & 0o777, 0o700);
+});
+
+test('prepareLeonEnv refuses a symlinked config dir and leaves the target mode alone', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
+  const target = mkdtempSync(join(tmpdir(), 'bullpen-leon-target-'));
+  chmodSync(target, 0o755);
+  symlinkSync(target, join(dataDir, 'claude-leon'));
+  assert.throws(() => prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin', HOME: '/root' }, dataDir }));
+  assert.equal(statSync(target).mode & 0o777, 0o755);
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './db.js';
@@ -37,6 +37,20 @@ test('openDatabase leaves the db and its WAL/SHM files at mode 0600', () => {
     }
     assert.equal(existsSync(`${path}-wal`), true, 'WAL file expected in WAL mode');
     db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('openDatabase refuses a symlinked db file instead of chmodding its target', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const target = join(dir, 'elsewhere.db');
+    writeFileSync(target, '', { mode: 0o644 });
+    chmodSync(target, 0o644);
+    symlinkSync(target, join(dir, 'bullpen.db'));
+    assert.throws(() => openDatabase(join(dir, 'bullpen.db')));
+    assert.equal(statSync(target).mode & 0o777, 0o644);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,5 +1,5 @@
-import { chmodSync, existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { realFsOps } from '../fs-ops.js';
 
 const MEMORY_DB = ':memory:';
 /** Root-only: coordinators (uid coord) must not read or write Bullpen's database. */
@@ -56,11 +56,14 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 `;
 
-/** chmod 0600 the db file and any WAL/SHM file (SQLite gives side files the main file's mode when it creates them). */
+/**
+ * chmod 0600 the db file and any WAL/SHM file (SQLite gives side files the main file's mode when it
+ * creates them). Never follows a symlink: a symlinked db file makes this throw (startup fails closed).
+ */
 function restrictDbFiles(path: string): void {
   for (const suffix of DB_SIDE_FILE_SUFFIXES) {
     const file = `${path}${suffix}`;
-    if (existsSync(file)) chmodSync(file, DB_FILE_MODE);
+    if (realFsOps.kind(file) !== 'missing') realFsOps.chmod(file, DB_FILE_MODE);
   }
 }
 

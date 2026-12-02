@@ -1,5 +1,6 @@
-import { chmodSync, mkdirSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { realFsOps } from '../fs-ops.js';
 
 const LEON_CONFIG_DIR_NAME = 'claude-leon';
 /** Root-only: Leon's sessions and credentials must be unreadable by coordinators (uid coord). */
@@ -26,7 +27,8 @@ function requireEnvString(env: NodeJS.ProcessEnv, name: string): string {
 export function prepareLeonEnv(input: LeonEnvInput): Record<string, string> {
   const configDir = join(input.dataDir, LEON_CONFIG_DIR_NAME);
   mkdirSync(configDir, { recursive: true, mode: LEON_CONFIG_DIR_MODE });
-  chmodSync(configDir, LEON_CONFIG_DIR_MODE);
+  // O_NOFOLLOW chmod: a symlink at the config dir path throws instead of changing its target.
+  realFsOps.chmod(configDir, LEON_CONFIG_DIR_MODE);
   return {
     CLAUDE_CODE_OAUTH_TOKEN: input.oauthToken,
     PATH: requireEnvString(input.processEnv, 'PATH'),

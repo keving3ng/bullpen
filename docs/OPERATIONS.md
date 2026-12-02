@@ -66,12 +66,17 @@ at most one coordinator runs at a time. Per-run uids would close this.
 | `claude-leon/` | root 0700 | Leon's `CLAUDE_CONFIG_DIR` (resumable sessions) |
 | `repos/` | coord 0700 | one clone per project plus worktrees `repos/<project>--<ticket-id>` |
 | `repos/jonas-config` | coord | required sibling clone, so a project's `../jonas-config/scripts/keg` resolves |
-| `coord-home/` (+ `.claude/`) | coord 0700 | coordinator HOME and Claude config (npm cache etc.) |
+| `coord-home/` | coord 0700 | coordinator HOME; Claude Code creates its config dir `.claude/` inside it (npm cache etc. too) |
 | `run/` | root 0711 | traversable, not listable |
 | `run/<run-id>/` | coord 0700 | per-run result file; `keg-token` (coord 0600) is deleted at run end |
 
-Bullpen creates and fixes this layout at every start (top-level ownership only; it never chowns
-a tree recursively, because walking a coord-writable tree as root is unsafe).
+Bullpen creates and fixes this layout at every start. Root only touches these top-level entries:
+it never creates, chmods or chowns anything inside a coord-owned tree, never chowns recursively,
+and never follows a symlink (lstat check, then fchmod/fchown through `O_NOFOLLOW` descriptors).
+A layout path that is a symlink or of the wrong type is left untouched and logged as an `error`
+event with `stage: data_layout`. Per-run dirs are created exclusively (`mkdir` without `-p`) and
+the Keg token with `O_EXCL`, so a pre-planted link makes the run's setup fail instead of
+redirecting the write.
 
 ### Migrating a volume from the uid-1000 image
 
@@ -118,4 +123,7 @@ And these must **work** during a real run:
 - the coordinator commits and pushes to `main`, runs the test command, deploys through Keg, and writes its result file
 - `ls -l /data/run/<run-id>/` shows `keg-token` owned 1001 mode 0600 during the run, gone afterwards
 - `stat -c '%U %a' /data /data/bullpen.db /data/claude-leon /data/run /data/repos /data/coord-home` matches the table above
+- `/data/coord-home/.claude` exists after the first run, owned by coord (Claude Code created it)
+- as coord, `ls -la /tmp`: no world-readable root-owned files from Leon's Claude Code process
+- the event log has no `error` event with `stage: data_layout`
 - the event log has no `isolation_disabled` event since the deploy

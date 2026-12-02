@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realFsOps } from './fs-ops.js';
@@ -27,9 +27,11 @@ test('with isolation, coord dirs are created and chowned to coord, root-only pat
   writeFileSync(join(dataDir, 'bullpen.db'), '');
   mkdirSync(join(dataDir, 'claude-leon'), { mode: 0o755 });
   const chowns: Chown[] = [];
-  prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns));
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns));
+  assert.deepEqual(problems, []);
   const owner = (path: string): Chown | undefined => chowns.find((c) => c.path === path);
-  for (const dir of ['repos', 'coord-home', join('coord-home', '.claude')]) {
+  assert.equal(existsSync(join(dataDir, 'coord-home', '.claude')), false, 'root must not create paths inside coord-owned trees');
+  for (const dir of ['repos', 'coord-home']) {
     assert.deepEqual(owner(join(dataDir, dir)), { path: join(dataDir, dir), uid: 1001, gid: 1002 }, dir);
     assert.equal(mode(join(dataDir, dir)), 0o700, dir);
   }
@@ -45,10 +47,47 @@ test('with isolation, coord dirs are created and chowned to coord, root-only pat
 test('without isolation, the dirs exist with the same modes and nothing is chowned', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   const chowns: Chown[] = [];
-  prepareDataDirs(dataDir, undefined, fsRecordingChowns(chowns));
+  assert.deepEqual(prepareDataDirs(dataDir, undefined, fsRecordingChowns(chowns)), []);
   assert.deepEqual(chowns, []);
   assert.equal(mode(join(dataDir, 'run')), 0o711);
-  assert.equal(mode(join(dataDir, 'coord-home', '.claude')), 0o700);
+  assert.equal(mode(join(dataDir, 'coord-home')), 0o700);
+});
+
+test('a symlink planted at any layout path is refused: target mode and owner untouched, problem reported', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
+  const fileTarget = join(outside, 'precious-file');
+  writeFileSync(fileTarget, 'x', { mode: 0o644 });
+  const dirTarget = join(outside, 'precious-dir');
+  mkdirSync(dirTarget, { mode: 0o755 });
+  const planted = {
+    repos: fileTarget,
+    'coord-home': dirTarget,
+    run: dirTarget,
+    'claude-leon': dirTarget,
+    'bullpen.db': fileTarget,
+    'bullpen.db-wal': fileTarget,
+  };
+  for (const [name, target] of Object.entries(planted)) symlinkSync(target, join(dataDir, name));
+  const chowns: Chown[] = [];
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns(chowns));
+  for (const name of Object.keys(planted)) {
+    const path = join(dataDir, name);
+    assert.ok(problems.some((problem) => problem.includes(path) && problem.includes('symlink')), `no problem for ${name}`);
+    assert.equal(lstatSync(path).isSymbolicLink(), true, `${name} was replaced`);
+    assert.equal(chowns.some((c) => c.path === path), false, `${name} was chowned`);
+  }
+  assert.equal(mode(fileTarget), 0o644);
+  assert.equal(mode(dirTarget), 0o755);
+  assert.equal(existsSync(join(dirTarget, '.claude')), false);
+});
+
+test('a layout path of the wrong type is refused', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  writeFileSync(join(dataDir, 'repos'), 'not a dir', { mode: 0o644 });
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns([]));
+  assert.ok(problems.some((problem) => problem.includes(join(dataDir, 'repos')) && problem.includes('file')));
+  assert.equal(mode(join(dataDir, 'repos')), 0o644);
 });
 
 test('warnIfIsolationDisabled logs one isolation_disabled event only when no coord user is configured', () => {

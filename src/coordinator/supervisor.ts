@@ -332,7 +332,8 @@ export class Supervisor {
   private prepareRunDir(paths: RunPaths, kegToken: string): void {
     const user = this.deps.config.coordUser;
     this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
-    this.fs.mkdir(paths.runDir, RUN_DIR_MODE);
+    // Exclusive create in the root-owned `${data}/run`: a pre-planted symlink or dir makes setup fail.
+    this.fs.mkdirNew(paths.runDir, RUN_DIR_MODE);
     this.fs.chmod(paths.runDir, RUN_DIR_MODE);
     this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
     this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
