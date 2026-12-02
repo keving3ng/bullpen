@@ -18,6 +18,7 @@ import type { SecretName } from '../secrets.js';
 import { Supervisor } from './supervisor.js';
 import type { ChildProcessLike } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
+import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
 const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
@@ -29,8 +30,19 @@ const SECRETS: Record<string, string> = {
   'keg-token-overpour': 'keg-secret-value-overpour',
 };
 const ALLOWED_ENV = new Set([
-  'CLAUDE_CODE_OAUTH_TOKEN', 'GITHUB_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0',
-  'KEG_URL', 'KEG_CONNECT_IP', 'KEG_TOKEN_FILE', 'KEG_AGENT', 'WORKBENCH_TASK_ID', 'BULLPEN_RESULT_FILE', 'PATH', 'HOME',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'GITHUB_TOKEN',
+  'GIT_CONFIG_COUNT',
+  'GIT_CONFIG_KEY_0',
+  'GIT_CONFIG_VALUE_0',
+  'KEG_URL',
+  'KEG_CONNECT_IP',
+  'KEG_TOKEN_FILE',
+  'KEG_AGENT',
+  'WORKBENCH_TASK_ID',
+  'BULLPEN_RESULT_FILE',
+  'PATH',
+  'HOME',
 ]);
 const DONE_RESULT = {
   status: 'done',
@@ -38,7 +50,11 @@ const DONE_RESULT = {
   evidence: { commit: 'abc123', release_id: 'rel-42', image: 'img@sha256:1', job_id: 'job-9', url: 'https://overpour.keglab.dev/', health: '200 OK' },
 };
 
-interface WbCall { agent: string; method: string; args: unknown[] }
+interface WbCall {
+  agent: string;
+  method: string;
+  args: unknown[];
+}
 
 interface FakeOptions {
   fixture?: string;
@@ -49,9 +65,22 @@ interface FakeOptions {
   heartbeatError?: number;
   claimFails?: boolean;
   heartbeatMs?: number;
+  failSecret?: SecretName;
 }
 
-interface SpawnRecord { args: string[]; cwd: string; env: Record<string, string>; kegTokenMode: number; kegTokenValue: string }
+interface GitCall {
+  args: string[];
+  cwd: string;
+  env: Record<string, string> | undefined;
+}
+
+interface SpawnRecord {
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  kegTokenMode: number;
+  kegTokenValue: string;
+}
 
 interface Harness {
   sup: Supervisor;
@@ -59,22 +88,46 @@ interface Harness {
   dataDir: string;
   wbCalls: WbCall[];
   spawns: SpawnRecord[];
+  gitCalls: GitCall[];
   events: () => StoredEvent[];
   runRow: (runId: string) => Record<string, unknown> | undefined;
 }
 
 function makeTicket(): WorkbenchTicket {
-  return { id: TICKET_ID, projectId: 'pour', title: 'Add pour timer', description: 'Timer', acceptance: 'Counts', status: 'ready', version: 3, labels: [] };
+  return {
+    id: TICKET_ID,
+    projectId: 'pour',
+    title: 'Add pour timer',
+    description: 'Timer',
+    acceptance: 'Counts',
+    status: 'ready',
+    version: 3,
+    labels: [],
+  };
 }
 
 function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) => WorkbenchClient {
   return (agent) => {
-    const record = (method: string, ...args: unknown[]): void => { calls.push({ agent, method, args }); };
+    const record = (method: string, ...args: unknown[]): void => {
+      calls.push({ agent, method, args });
+    };
     return {
-      async listReady() { record('listReady'); return []; },
-      async getTicket(id) { record('getTicket', id); return { ...makeTicket(), status: 'in_progress', version: 5 }; },
-      async createTicket() { record('createTicket'); return makeTicket(); },
-      async updateTicket(id, version, patch, claimToken) { record('updateTicket', id, version, patch, claimToken); return makeTicket(); },
+      async listReady() {
+        record('listReady');
+        return [];
+      },
+      async getTicket(id) {
+        record('getTicket', id);
+        return { ...makeTicket(), status: 'in_progress', version: 5 };
+      },
+      async createTicket() {
+        record('createTicket');
+        return makeTicket();
+      },
+      async updateTicket(id, version, patch, claimToken) {
+        record('updateTicket', id, version, patch, claimToken);
+        return makeTicket();
+      },
       async claim(id, leaseSeconds) {
         record('claim', id, leaseSeconds);
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
@@ -84,18 +137,25 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
         record('heartbeat', id, claimToken);
         if (options.heartbeatError !== undefined) throw new WorkbenchError('lease lost', options.heartbeatError);
       },
-      async release(id, claimToken, reason) { record('release', id, claimToken, reason); },
-      async comment(id, body) { record('comment', id, body); },
+      async release(id, claimToken, reason) {
+        record('release', id, claimToken, reason);
+      },
+      async comment(id, body) {
+        record('comment', id, body);
+      },
     };
   };
 }
 
-const fakeGit: GitRunner = async (args, _cwd) => {
-  if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
-  if (args[0] === 'worktree' && args[1] === 'add' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
-  if (args[0] === 'worktree' && args[1] === 'remove' && args[3] !== undefined) rmSync(args[3], { recursive: true, force: true });
-  return { code: 0, stdout: '', stderr: '' };
-};
+function makeFakeGit(calls: GitCall[]): GitRunner {
+  return async (args, cwd, env) => {
+    calls.push({ args, cwd, env });
+    if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
+    if (args[0] === 'worktree' && args[1] === 'add' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
+    if (args[0] === 'worktree' && args[1] === 'remove' && args[3] !== undefined) rmSync(args[3], { recursive: true, force: true });
+    return { code: 0, stdout: '', stderr: '' };
+  };
+}
 
 function fixtureEnv(options: FakeOptions): Record<string, string> {
   const env: Record<string, string> = {};
@@ -112,30 +172,61 @@ function makeHarness(options: FakeOptions): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const config: AppConfig = {
-    dataDir, workbenchUrl: 'http://workbench.test', kegUrl: 'http://keg.test', kegConnectIp: undefined,
-    baoAddr: 'http://bao.test', baoRoleId: 'role', baoSecretIdFile: '/x', telegramOwnerId: 1,
-    projects: [{
-      name: 'overpour', workbenchProject: 'pour', repo: 'https://github.com/keving3ng/overpour.git', kegService: 'overpour',
-      testCommand: ['npm', 'run', 'build'], deployCommand: ['npm', 'run', 'homelab:deploy'], healthUrl: 'https://overpour.keglab.dev/',
-    }],
+    dataDir,
+    workbenchUrl: 'http://workbench.test',
+    kegUrl: 'http://keg.test',
+    kegConnectIp: undefined,
+    baoAddr: 'http://bao.test',
+    baoRoleId: 'role',
+    baoSecretIdFile: '/x',
+    telegramOwnerId: 1,
+    projects: [
+      {
+        name: 'overpour',
+        workbenchProject: 'pour',
+        repo: 'https://github.com/keving3ng/overpour.git',
+        kegService: 'overpour',
+        testCommand: ['npm', 'run', 'build'],
+        deployCommand: ['npm', 'run', 'homelab:deploy'],
+        healthUrl: 'https://overpour.keglab.dev/',
+      },
+    ],
   };
   const wbCalls: WbCall[] = [];
   const spawns: SpawnRecord[] = [];
+  const gitCalls: GitCall[] = [];
   const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string> }): ChildProcessLike => {
     const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
     spawns.push({
-      args, cwd: opts.cwd, env: opts.env,
-      kegTokenMode: statSync(tokenFile).mode & 0o777, kegTokenValue: readFileSync(tokenFile, 'utf8'),
+      args,
+      cwd: opts.cwd,
+      env: opts.env,
+      kegTokenMode: statSync(tokenFile).mode & 0o777,
+      kegTokenValue: readFileSync(tokenFile, 'utf8'),
     });
     return spawn(process.execPath, [FAKE_CLAUDE], { cwd: opts.cwd, env: { ...opts.env, ...fixtureEnv(options) }, stdio: ['ignore', 'pipe', 'pipe'] });
   };
   const sup = new Supervisor({
-    db, redactor: new Redactor(), config, workbench: fakeWorkbench(wbCalls, options),
-    getSecret: async (name: SecretName) => SECRETS[name] ?? 'unknown-secret-value',
-    git: fakeGit, spawnClaude, now: () => new Date('2026-12-01T12:00:00Z'), heartbeatMs: options.heartbeatMs ?? 60_000,
+    db,
+    redactor: new Redactor(),
+    config,
+    workbench: fakeWorkbench(wbCalls, options),
+    getSecret: async (name: SecretName) => {
+      if (name === options.failSecret) throw new Error(`secret ${name}: vault_unavailable`);
+      return SECRETS[name] ?? 'unknown-secret-value';
+    },
+    git: makeFakeGit(gitCalls),
+    spawnClaude,
+    now: () => new Date('2026-12-01T12:00:00Z'),
+    heartbeatMs: options.heartbeatMs ?? 60_000,
   });
   return {
-    sup, db, dataDir, wbCalls, spawns,
+    sup,
+    db,
+    dataDir,
+    wbCalls,
+    spawns,
+    gitCalls,
     events: () => listEvents(db, 0, 1000),
     runRow: (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Record<string, unknown> | undefined,
   };
@@ -170,7 +261,10 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
   assert.equal(patch['status'], 'done');
   assert.ok(String(patch['result']).includes('Added the pour timer'));
   assert.ok(String(patch['result']).includes('rel-42'));
-  assert.equal(h.wbCalls.every((c) => c.agent === `bullpen-coord-overpour-${TICKET_ID}`), true);
+  assert.equal(
+    h.wbCalls.every((c) => c.agent === `bullpen-coord-overpour-${TICKET_ID}`),
+    true,
+  );
   assert.deepEqual(h.wbCalls.find((c) => c.method === 'claim')?.args, [TICKET_ID, 1800]);
   const row = h.runRow(runId);
   assert.equal(row?.['status'], 'done');
@@ -180,7 +274,15 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
   assert.ok(spawned);
   assert.equal(spawned.cwd, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`));
   assert.deepEqual(spawned.args.slice(0, 1), ['-p']);
-  assert.deepEqual(spawned.args.slice(2), ['--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus']);
+  assert.deepEqual(spawned.args.slice(2), [
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    '--permission-mode',
+    'bypassPermissions',
+    '--model',
+    'opus',
+  ]);
   assert.deepEqual(h.sup.activeRuns(), []);
 });
 
@@ -215,15 +317,23 @@ test('missing result file → blocked "coordinator produced no valid result"', a
   const patch = update?.args[2] as Record<string, unknown>;
   assert.equal(patch['status'], 'blocked');
   assert.deepEqual(patch['blocker'], {
-    cause: 'verification', reason: 'coordinator produced no valid result', resolution: { owner: 'agent', action: 'Leon reviews' },
+    cause: 'verification',
+    reason: 'coordinator produced no valid result',
+    resolution: { owner: 'agent', action: 'Leon reviews' },
   });
-  assert.equal(h.wbCalls.some((c) => c.method === 'release'), false);
+  assert.equal(
+    h.wbCalls.some((c) => c.method === 'release'),
+    false,
+  );
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
   assert.equal(h.events().find((e) => e.kind === 'blocked')?.payload['reason'], 'coordinator produced no valid result');
 });
 
 test('blocked result → ticket blocked with the coordinator reason', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' } });
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl',
+    result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' },
+  });
   const runId = await dispatchAndWait(h);
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((patch['blocker'] as Record<string, unknown>)['reason'], 'tests fail on main');
@@ -235,7 +345,10 @@ test('limit fixture → released, usage_pause with resetsAt', async () => {
   const runId = await dispatchAndWait(h);
   const release = h.wbCalls.find((c) => c.method === 'release');
   assert.equal(release?.args[1], CLAIM_TOKEN);
-  assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
+  assert.equal(
+    h.wbCalls.some((c) => c.method === 'updateTicket'),
+    false,
+  );
   assert.equal(h.spawns.length, 1);
   assert.equal(h.events().find((e) => e.kind === 'usage_pause')?.payload['resetsAt'], 1796200000);
   assert.equal(h.runRow(runId)?.['status'], 'released');
@@ -280,8 +393,14 @@ test('stop releases the claim with the reason and marks the run stopped', async 
   const runId = guard.runId ?? '';
   await waitFor(() => h.spawns.length === 1);
   await h.sup.stop(runId, 'Kevin asked to stop');
-  assert.deepEqual(h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args[2]), ['Kevin asked to stop']);
-  assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
+  assert.deepEqual(
+    h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args[2]),
+    ['Kevin asked to stop'],
+  );
+  assert.equal(
+    h.wbCalls.some((c) => c.method === 'updateTicket'),
+    false,
+  );
   assert.equal(h.runRow(runId)?.['status'], 'stopped');
 });
 
@@ -322,9 +441,11 @@ test('reconcileOnStartup marks running rows interrupted, releases claim, removes
   const h = makeHarness({});
   const worktree = join(h.dataDir, 'repos', 'overpour--POUR-3');
   mkdirSync(worktree, { recursive: true });
-  h.db.prepare(
-    "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')",
-  ).run(CLAIM_TOKEN, worktree);
+  h.db
+    .prepare(
+      "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')",
+    )
+    .run(CLAIM_TOKEN, worktree);
   await h.sup.reconcileOnStartup();
   const row = h.runRow('old-run');
   assert.equal(row?.['status'], 'interrupted');
@@ -371,6 +492,47 @@ test('secret straddling the truncation boundary leaves no fragment in the event 
   await dispatchAndWait(h);
   const raw = JSON.stringify(h.events());
   assert.ok(!raw.includes(secret.slice(0, 10)), 'secret fragment leaked');
+});
+
+test('setup failure after claim (secret unavailable) → ticket blocked, not released', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-token-overpour' });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(
+    h.wbCalls.some((c) => c.method === 'release'),
+    false,
+  );
+  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.equal(patch['status'], 'blocked');
+  const blocker = patch['blocker'] as Record<string, unknown>;
+  assert.equal(blocker['cause'], 'access_environment');
+  assert.deepEqual(blocker['resolution'], { owner: 'agent', action: 'Leon reviews' });
+  assert.match(String(blocker['reason']), /keg-token-overpour: vault_unavailable/);
+  const k = kinds(h.events());
+  assert.ok(k.includes('blocked'));
+  assert.equal(k.at(-1), 'run_end');
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'blocked');
+  assert.equal(row?.['outcome'], 'setup_failed');
+  assert.equal(existsSync(join(h.dataDir, 'run', runId, 'keg-token')), false);
+  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
+});
+
+test('supervisor git operations authenticate via the credential helper env, never via arguments', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  const token = SECRETS['github-token'] ?? '';
+  const networked = h.gitCalls.filter((c) => ['clone', 'fetch'].includes(c.args[0] ?? '') || c.args[1] === 'add');
+  assert.equal(networked.length, 3);
+  for (const call of networked) {
+    assert.equal(call.env?.['GITHUB_TOKEN'], token);
+    assert.equal(call.env?.['GIT_CONFIG_COUNT'], '1');
+    assert.equal(call.env?.['GIT_CONFIG_KEY_0'], 'credential.https://github.com.helper');
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+  }
+  for (const call of h.gitCalls) {
+    for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(token), `token in git argument: ${call.args.join(' ')}`);
+  }
 });
 
 async function waitFor(condition: () => boolean): Promise<void> {

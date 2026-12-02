@@ -17,11 +17,12 @@ function exitCodeOf(error: unknown): number {
   return typeof code === 'number' ? code : 1;
 }
 
-/** Runs `git` with a minimal env; resolves with the exit code instead of rejecting on failure. */
+/** Runs `git` with a minimal env (plus any per-call `env`); resolves with the exit code instead of rejecting on failure. */
 export function createGitRunner(): GitRunner {
-  return (args, cwd) => new Promise((resolve) => {
-    execFile('git', args, { cwd, env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES }, (error, stdout, stderr) => {
-      resolve({ code: error === null ? 0 : exitCodeOf(error), stdout, stderr });
+  return (args, cwd, env) =>
+    new Promise((resolve) => {
+      execFile('git', args, { cwd, env: { ...gitEnv(), ...env }, timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES }, (error, stdout, stderr) => {
+        resolve({ code: error === null ? 0 : exitCodeOf(error), stdout, stderr });
+      });
     });
-  });
 }

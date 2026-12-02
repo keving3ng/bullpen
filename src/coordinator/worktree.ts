@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-export type GitRunner = (args: string[], cwd: string) => Promise<{ code: number; stdout: string; stderr: string }>;
+/** `env` is merged over the runner's base env (used for the GitHub credential helper). */
+export type GitRunner = (args: string[], cwd: string, env?: Record<string, string>) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 const BASE_REF = 'origin/main';
 const MAX_STDERR_CHARS = 500;
@@ -11,8 +12,8 @@ export function branchName(ticketId: string): string {
   return `bullpen/${ticketId}`;
 }
 
-async function runGit(git: GitRunner, args: string[], cwd: string): Promise<void> {
-  const result = await git(args, cwd);
+async function runGit(git: GitRunner, args: string[], cwd: string, env: Record<string, string> | undefined): Promise<void> {
+  const result = await git(args, cwd, env);
   if (result.code === 0) return;
   const subcommand = args[0] ?? '';
   throw new Error(`git ${subcommand} failed (exit ${result.code}): ${result.stderr.slice(0, MAX_STDERR_CHARS)}`);
@@ -25,13 +26,14 @@ export async function prepareWorktree(
   worktreeDir: string,
   ticketId: string,
   repoUrl: string,
+  env?: Record<string, string>,
 ): Promise<void> {
   if (!existsSync(join(repoDir, '.git'))) {
-    await runGit(git, ['clone', repoUrl, repoDir], dirname(repoDir));
+    await runGit(git, ['clone', repoUrl, repoDir], dirname(repoDir), env);
   }
-  await runGit(git, ['fetch', 'origin'], repoDir);
-  await runGit(git, ['worktree', 'prune'], repoDir);
-  await runGit(git, ['worktree', 'add', '-B', branchName(ticketId), worktreeDir, BASE_REF], repoDir);
+  await runGit(git, ['fetch', 'origin'], repoDir, env);
+  await runGit(git, ['worktree', 'prune'], repoDir, env);
+  await runGit(git, ['worktree', 'add', '-B', branchName(ticketId), worktreeDir, BASE_REF], repoDir, env);
 }
 
 /** Best-effort removal: tolerates a missing repo or worktree, and always deletes the directory. */

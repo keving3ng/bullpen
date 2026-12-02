@@ -6,11 +6,15 @@ import { join } from 'node:path';
 import { prepareWorktree, removeWorktree } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
-interface GitCall { args: string[]; cwd: string }
+interface GitCall {
+  args: string[];
+  cwd: string;
+  env: Record<string, string> | undefined;
+}
 
 function recordingGit(calls: GitCall[], failOn?: string): GitRunner {
-  return async (args, cwd) => {
-    calls.push({ args, cwd });
+  return async (args, cwd, env) => {
+    calls.push({ args, cwd, env });
     if (failOn !== undefined && args[0] === failOn) return { code: 1, stdout: '', stderr: 'boom' };
     return { code: 0, stdout: '', stderr: '' };
   };
@@ -23,13 +27,17 @@ test('prepareWorktree clones when the repo is missing, then fetches and adds the
   const repoDir = join(root, 'overpour');
   const worktreeDir = join(root, 'overpour--POUR-7');
   const calls: GitCall[] = [];
-  await prepareWorktree(recordingGit(calls), repoDir, worktreeDir, 'POUR-7', URL);
-  assert.deepEqual(calls.map((c) => c.args), [
-    ['clone', URL, repoDir],
-    ['fetch', 'origin'],
-    ['worktree', 'prune'],
-    ['worktree', 'add', '-B', 'bullpen/POUR-7', worktreeDir, 'origin/main'],
-  ]);
+  await prepareWorktree(recordingGit(calls), repoDir, worktreeDir, 'POUR-7', URL, { GITHUB_TOKEN: 'tok-value-123' });
+  for (const call of calls) assert.equal(call.env?.['GITHUB_TOKEN'], 'tok-value-123');
+  assert.deepEqual(
+    calls.map((c) => c.args),
+    [
+      ['clone', URL, repoDir],
+      ['fetch', 'origin'],
+      ['worktree', 'prune'],
+      ['worktree', 'add', '-B', 'bullpen/POUR-7', worktreeDir, 'origin/main'],
+    ],
+  );
   assert.equal(calls[0]?.cwd, root);
   assert.equal(calls[1]?.cwd, repoDir);
 });
@@ -45,10 +53,7 @@ test('prepareWorktree skips clone when the repo exists', async () => {
 
 test('prepareWorktree throws when git fails', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-wt-'));
-  await assert.rejects(
-    prepareWorktree(recordingGit([], 'fetch'), join(root, 'r'), join(root, 'r--T'), 'T', URL),
-    /git fetch failed/,
-  );
+  await assert.rejects(prepareWorktree(recordingGit([], 'fetch'), join(root, 'r'), join(root, 'r--T'), 'T', URL), /git fetch failed/);
 });
 
 test('removeWorktree removes the worktree and branch and deletes a leftover directory', async () => {
@@ -59,10 +64,13 @@ test('removeWorktree removes the worktree and branch and deletes a leftover dire
   mkdirSync(repoDir, { recursive: true });
   const calls: GitCall[] = [];
   await removeWorktree(recordingGit(calls, 'worktree'), repoDir, worktreeDir, 'T');
-  assert.deepEqual(calls.map((c) => c.args), [
-    ['worktree', 'remove', '--force', worktreeDir],
-    ['branch', '-D', 'bullpen/T'],
-  ]);
+  assert.deepEqual(
+    calls.map((c) => c.args),
+    [
+      ['worktree', 'remove', '--force', worktreeDir],
+      ['branch', '-D', 'bullpen/T'],
+    ],
+  );
   assert.equal(existsSync(worktreeDir), false);
 });
 

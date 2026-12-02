@@ -15,6 +15,16 @@ export interface RunEnvInput {
   processEnv: NodeJS.ProcessEnv;
 }
 
+/** Git auth env: the token travels only in GITHUB_TOKEN; git reads it through the credential helper. */
+export function buildGitAuthEnv(githubToken: string): Record<string, string> {
+  return {
+    GITHUB_TOKEN: githubToken,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: GITHUB_HELPER_KEY,
+    GIT_CONFIG_VALUE_0: GITHUB_CREDENTIAL_HELPER,
+  };
+}
+
 function inheritedEnv(processEnv: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
   for (const key of INHERITED_KEYS) {
@@ -29,10 +39,7 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
   const env: Record<string, string> = {
     ...inheritedEnv(input.processEnv),
     CLAUDE_CODE_OAUTH_TOKEN: input.claudeToken,
-    GITHUB_TOKEN: input.githubToken,
-    GIT_CONFIG_COUNT: '1',
-    GIT_CONFIG_KEY_0: GITHUB_HELPER_KEY,
-    GIT_CONFIG_VALUE_0: GITHUB_CREDENTIAL_HELPER,
+    ...buildGitAuthEnv(input.githubToken),
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,
     KEG_AGENT: input.agent,

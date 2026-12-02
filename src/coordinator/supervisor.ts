@@ -12,12 +12,13 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { buildClaudeArgs, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
-import { buildRunEnv } from './env.js';
+import { buildGitAuthEnv, buildRunEnv } from './env.js';
+import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
+import type { Decision, Termination } from './finalize.js';
 import { coordinatorAgent, kegTokenFileFor, repoDirFor, runPaths } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
 import { readResult } from './result.js';
-import type { CoordinatorResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
 import { prepareWorktree, removeWorktree } from './worktree.js';
@@ -51,21 +52,10 @@ const LEASE_SECONDS = 1800;
 const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
 const SHUTDOWN_REASON = 'shutdown';
-const NO_RESULT_REASON = 'coordinator produced no valid result';
-const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const INTERRUPTED_RELEASE_REASON = 'Bullpen restarted; coordinator run interrupted';
 const HTTP_CONFLICT = 409;
 const TOKEN_FILE_MODE = 0o600;
 const TICKET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
-
-type Termination = { kind: 'lost_claim' } | { kind: 'stopped'; reason: string } | { kind: 'shutdown' };
-
-type Decision =
-  | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string }
-  | { kind: 'limit_hit'; resetsAt: number | undefined }
-  | { kind: 'setup_failed'; message: string }
-  | Termination;
 
 interface ActiveRun {
   runId: string;
@@ -93,35 +83,8 @@ interface RunningRow {
   worktree: string | null;
 }
 
-const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string> = {
-  done: 'done',
-  blocked: 'blocked',
-  limit_hit: 'released',
-  setup_failed: 'released',
-  lost_claim: 'lost_claim',
-  stopped: 'stopped',
-};
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function formatDoneResult(result: CoordinatorResult): string {
-  return `${result.summary}\n\nEvidence: ${JSON.stringify(result.evidence)}`;
-}
-
-function blockerFor(reason: string): Record<string, unknown> {
-  return {
-    cause: 'verification',
-    reason,
-    resolution: { owner: 'agent', action: 'Leon reviews' },
-  };
-}
-
-function decisionFromResult(result: CoordinatorResult | undefined): Decision {
-  if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
-  if (result.status === 'done') return { kind: 'done', result };
-  return { kind: 'blocked', reason: result.blocker_reason ?? result.summary };
 }
 
 export class Supervisor {
@@ -132,16 +95,13 @@ export class Supervisor {
     this.nextRunId = deps.runId ?? randomUUID;
   }
 
+  /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
   async dispatch(input: { project: string; ticket: string; directiveId: number | undefined }): Promise<GuardResult & { runId?: string }> {
     if (!TICKET_ID_PATTERN.test(input.ticket)) throw new Error(`invalid ticket id: ${input.ticket}`);
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects });
     if (!guard.ok) {
-      this.event('refused', {
-        project: input.project,
-        ticket: input.ticket,
-        payload: { reason: guard.reason },
-      });
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason } });
       return guard;
     }
     // R9: no await between checkDispatch and the runs INSERT in startRun.
@@ -179,7 +139,7 @@ export class Supervisor {
     }));
   }
 
-  /** Resolves when the run has fully finished (or immediately for unknown runs). For tests and shutdown. */
+  /** Resolves when the run has fully finished (immediately for unknown or finished runs). For tests and shutdown. */
   async whenIdle(runId: string): Promise<void> {
     await this.active.get(runId)?.finished;
   }
@@ -222,10 +182,7 @@ export class Supervisor {
     try {
       if (await this.claim(run)) await this.workClaimed(run);
     } catch (error) {
-      this.runEvent(run, 'error', {
-        runId: run.runId,
-        message: `supervisor failure: ${errorMessage(error)}`,
-      });
+      this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
       this.active.delete(run.runId);
     }
@@ -239,16 +196,9 @@ export class Supervisor {
       this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(claimed.claimToken, run.runId);
       return true;
     } catch (error) {
-      this.runEvent(run, 'error', {
-        runId: run.runId,
-        message: `claim failed: ${errorMessage(error)}`,
-      });
+      this.runEvent(run, 'error', { runId: run.runId, message: `claim failed: ${errorMessage(error)}` });
       this.endRow(run.runId, 'ended', 'claim_failed');
-      this.runEvent(run, 'run_end', {
-        runId: run.runId,
-        status: 'ended',
-        outcome: 'claim_failed',
-      });
+      this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: 'claim_failed' });
       return false;
     }
   }
@@ -260,10 +210,8 @@ export class Supervisor {
     try {
       decision = await this.runCoordinator(run);
     } catch (error) {
-      decision = run.termination ?? {
-        kind: 'setup_failed',
-        message: errorMessage(error),
-      };
+      // R11: setup failures (secrets, token file, git, spawn) block the ticket. Redact: the reason goes to Workbench.
+      decision = run.termination ?? { kind: 'setup_failed', message: this.deps.redactor.redact(errorMessage(error)) };
     } finally {
       clearInterval(heartbeat);
     }
@@ -281,19 +229,12 @@ export class Supervisor {
       if (outcome.kind === 'limit_hit') return { kind: 'limit_hit', resetsAt: outcome.resetsAt };
       if (outcome.kind === 'ok') return decisionFromResult(readResult(run.paths.resultFile));
       lastError = outcome.message;
-      this.runEvent(run, 'error', {
-        runId: run.runId,
-        attempt,
-        message: outcome.message,
-      });
+      this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
     }
-    return {
-      kind: 'blocked',
-      reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}`,
-    };
+    return { kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` };
   }
 
-  /** Reads secrets, writes the keg token file, prepares the worktree; returns the coordinator env. */
+  /** Reads secrets, writes the keg token file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeToken = await this.secret('claude-oauth-token');
     const githubToken = await this.secret('github-token');
@@ -301,7 +242,8 @@ export class Supervisor {
     mkdirSync(run.paths.runDir, { recursive: true });
     writeFileSync(run.paths.kegTokenFile, kegToken, { mode: TOKEN_FILE_MODE });
     chmodSync(run.paths.kegTokenFile, TOKEN_FILE_MODE);
-    await prepareWorktree(this.deps.git, run.paths.repoDir, run.paths.worktreeDir, run.ticketId, run.project.repo);
+    const { repoDir, worktreeDir } = run.paths;
+    await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, buildGitAuthEnv(githubToken));
     return buildRunEnv({
       claudeToken,
       githubToken,
@@ -321,26 +263,14 @@ export class Supervisor {
     run.child = child;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
     const tracker = new OutcomeTracker();
-    const exit = await streamChild(
-      child,
-      (line) => this.recordLine(run, tracker, line),
-      (text) => this.deps.redactor.redact(text),
-    );
+    const redact = (text: string): string => this.deps.redactor.redact(text);
+    const exit = await streamChild(child, (line) => this.recordLine(run, tracker, line), redact);
     run.child = undefined;
-    if (exit.spawnError !== undefined)
-      return {
-        kind: 'error',
-        message: `could not start claude: ${exit.spawnError}`,
-      };
-    const outcome = tracker.outcome(exit.code);
+    if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
-      this.runEvent(run, 'error', {
-        runId: run.runId,
-        message: 'claude stderr',
-        stderr: exit.stderrTail,
-      });
+      this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
     }
-    return outcome;
+    return tracker.outcome(exit.code);
   }
 
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
@@ -351,10 +281,7 @@ export class Supervisor {
 
   private recordLine(run: ActiveRun, tracker: OutcomeTracker, line: string): void {
     if (line.trim() === '') return;
-    const commands = {
-      testCommand: run.project.testCommand,
-      deployCommand: run.project.deployCommand,
-    };
+    const commands = { testCommand: run.project.testCommand, deployCommand: run.project.deployCommand };
     // Redact before parsing: the parser truncates, and a truncated secret could no longer be matched by appendEvent.
     const safeLine = this.deps.redactor.redact(line);
     const parsed = parseStreamLine(safeLine, commands);
@@ -380,16 +307,13 @@ export class Supervisor {
         this.terminate(run, { kind: 'lost_claim' });
         return;
       }
-      this.runEvent(run, 'error', {
-        runId: run.runId,
-        message: `heartbeat failed: ${errorMessage(error)}`,
-      });
+      this.runEvent(run, 'error', { runId: run.runId, message: `heartbeat failed: ${errorMessage(error)}` });
     } finally {
       run.heartbeatInFlight = false;
     }
   }
 
-  /** The only path besides finish() that affects a run: records why it ends and kills the child. */
+  /** Records why a run must end and kills the child; finish() does every Workbench/status write. */
   private terminate(run: ActiveRun, termination: Termination): void {
     if (run.termination !== undefined) return;
     run.termination = termination;
@@ -402,7 +326,8 @@ export class Supervisor {
   private async finish(run: ActiveRun, decision: Decision): Promise<void> {
     try {
       await this.writeWorkbench(run, decision);
-      this.outcomeEvent(run, decision);
+      const outcome = outcomeEventFor(decision);
+      if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...outcome.payload });
     } finally {
       await this.cleanup(run, decision);
     }
@@ -410,55 +335,10 @@ export class Supervisor {
 
   private async writeWorkbench(run: ActiveRun, decision: Decision): Promise<void> {
     try {
-      await this.applyToWorkbench(run, decision);
+      await applyDecisionToWorkbench(run, decision);
     } catch (error) {
-      this.runEvent(run, 'error', {
-        runId: run.runId,
-        message: `workbench finalize failed: ${errorMessage(error)}`,
-      });
+      this.runEvent(run, 'error', { runId: run.runId, message: `workbench finalize failed: ${errorMessage(error)}` });
     }
-  }
-
-  private async applyToWorkbench(run: ActiveRun, decision: Decision): Promise<void> {
-    const { wb, ticketId, claimToken } = run;
-    if (decision.kind === 'done' || decision.kind === 'blocked') {
-      const version = (await wb.getTicket(ticketId)).version;
-      const patch =
-        decision.kind === 'done'
-          ? { status: 'done', result: formatDoneResult(decision.result) }
-          : { status: 'blocked', blocker: blockerFor(decision.reason) };
-      await wb.updateTicket(ticketId, version, patch, claimToken);
-      return;
-    }
-    if (decision.kind === 'limit_hit') await wb.release(ticketId, claimToken, LIMIT_RELEASE_REASON);
-    if (decision.kind === 'setup_failed') await wb.release(ticketId, claimToken, `Bullpen could not start the coordinator: ${decision.message}`);
-    if (decision.kind === 'stopped') await wb.release(ticketId, claimToken, decision.reason);
-  }
-
-  private outcomeEvent(run: ActiveRun, decision: Decision): void {
-    const runId = run.runId;
-    if (decision.kind === 'done')
-      this.runEvent(run, 'done', {
-        runId,
-        summary: decision.result.summary,
-        evidence: decision.result.evidence,
-      });
-    if (decision.kind === 'blocked') this.runEvent(run, 'blocked', { runId, reason: decision.reason });
-    if (decision.kind === 'limit_hit')
-      this.runEvent(run, 'usage_pause', {
-        runId,
-        resetsAt: decision.resetsAt ?? null,
-      });
-    if (decision.kind === 'setup_failed')
-      this.runEvent(run, 'error', {
-        runId,
-        message: `setup failed: ${decision.message}`,
-      });
-    if (decision.kind === 'lost_claim')
-      this.runEvent(run, 'error', {
-        runId,
-        message: 'Workbench lease lost; coordinator killed',
-      });
   }
 
   private async cleanup(run: ActiveRun, decision: Decision): Promise<void> {
@@ -466,11 +346,7 @@ export class Supervisor {
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
     const status = FINAL_STATUS[decision.kind];
-    this.runEvent(run, 'run_end', {
-      runId: run.runId,
-      status,
-      outcome: decision.kind,
-    });
+    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome: decision.kind });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.worktreeDir, run.runId);
     this.endRow(run.runId, status, decision.kind);
   }
@@ -483,21 +359,12 @@ export class Supervisor {
       try {
         await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).release(row.ticket, row.claim_token, INTERRUPTED_RELEASE_REASON);
       } catch (error) {
-        this.event('error', {
-          ...context,
-          payload: {
-            runId,
-            message: `release after restart failed: ${errorMessage(error)}`,
-          },
-        });
+        this.event('error', { ...context, payload: { runId, message: `release after restart failed: ${errorMessage(error)}` } });
       }
     }
     rmSync(kegTokenFileFor(this.deps.config.dataDir, runId), { force: true });
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId);
-    this.event('run_end', {
-      ...context,
-      payload: { runId, status: 'interrupted', outcome: 'interrupted' },
-    });
+    this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
   }
 
   // ---- helpers ---------------------------------------------------------------------------------
@@ -506,14 +373,7 @@ export class Supervisor {
     try {
       await removeWorktree(this.deps.git, repoDirFor(this.deps.config.dataDir, project), worktreeDir, ticketId);
     } catch (error) {
-      this.event('error', {
-        project,
-        ticket: ticketId,
-        payload: {
-          runId,
-          message: `worktree removal failed: ${errorMessage(error)}`,
-        },
-      });
+      this.event('error', { project, ticket: ticketId, payload: { runId, message: `worktree removal failed: ${errorMessage(error)}` } });
     }
   }
 
@@ -530,29 +390,14 @@ export class Supervisor {
   }
 
   private runEvent(run: ActiveRun, kind: EventKind, payload: Record<string, unknown>): void {
-    this.event(kind, {
-      project: run.project.name,
-      ticket: run.ticketId,
-      directive: run.directive.id,
-      payload,
-    });
+    this.event(kind, { project: run.project.name, ticket: run.ticketId, directive: run.directive.id, payload });
   }
 
   private event(
     kind: EventKind,
-    fields: {
-      actor?: string;
-      project?: string;
-      ticket?: string;
-      directive?: number;
-      payload: Record<string, unknown>;
-    },
+    fields: { actor?: string; project?: string; ticket?: string; directive?: number; payload: Record<string, unknown> },
   ): void {
-    appendEvent(this.deps.db, this.deps.redactor, {
-      actor: fields.actor ?? SUPERVISOR_ACTOR,
-      kind,
-      ...fields,
-    });
+    appendEvent(this.deps.db, this.deps.redactor, { ...fields, actor: fields.actor ?? SUPERVISOR_ACTOR, kind });
   }
 
   private requireRun(runId: string): ActiveRun {
