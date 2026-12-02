@@ -1,0 +1,153 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createWorkbenchClient, WorkbenchError } from './workbench.js';
+
+interface Recorded {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: unknown;
+  hasSignal: boolean;
+}
+
+const TASK_JSON = {
+  id: 'T-1',
+  project_id: 'pour',
+  title: 'Title',
+  description: 'Desc',
+  acceptance: 'Accept',
+  status: 'ready',
+  version: 3,
+  labels: ['a'],
+};
+
+function makeFake(status: number, payload: unknown): { fetch: typeof fetch; calls: Recorded[] } {
+  const calls: Recorded[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const raw = typeof init?.body === 'string' ? init.body : undefined;
+    calls.push({
+      url: String(input),
+      method: init?.method ?? 'GET',
+      headers: { ...(init?.headers as Record<string, string>) },
+      body: raw === undefined ? undefined : JSON.parse(raw),
+      hasSignal: init?.signal instanceof AbortSignal,
+    });
+    return new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  return { fetch: fakeFetch, calls };
+}
+
+function clientWith(fake: { fetch: typeof fetch }): ReturnType<typeof createWorkbenchClient> {
+  return createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch });
+}
+
+test('listReady requests ready tasks for the project and maps fields', async () => {
+  const fake = makeFake(200, { items: [TASK_JSON] });
+  const tickets = await clientWith(fake).listReady('pour');
+  const call = fake.calls[0];
+  assert.equal(call?.method, 'GET');
+  assert.equal(call?.url, 'http://wb.test/api/tasks?project_id=pour&status=ready');
+  assert.equal(call?.headers['X-Agent'], 'bullpen-leon');
+  assert.equal(call?.headers['Authorization'], undefined);
+  assert.equal(call?.hasSignal, true);
+  assert.deepEqual(tickets[0], {
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'],
+  });
+});
+
+test('getTicket GETs the task by id', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  const ticket = await clientWith(fake).getTicket('T-1');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1');
+  assert.equal(ticket.projectId, 'pour');
+});
+
+test('createTicket POSTs snake_case body with idempotency_key', async () => {
+  const fake = makeFake(201, TASK_JSON);
+  await clientWith(fake).createTicket({
+    projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', labels: ['a'], status: 'backlog', idempotencyKey: 'key-1',
+  });
+  const call = fake.calls[0];
+  assert.equal(call?.method, 'POST');
+  assert.equal(call?.url, 'http://wb.test/api/tasks');
+  assert.equal(call?.headers['Content-Type'], 'application/json');
+  assert.deepEqual(call?.body, {
+    project_id: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', labels: ['a'], status: 'backlog', idempotency_key: 'key-1',
+  });
+});
+
+test('updateTicket PATCHes with version and claim token header', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  await clientWith(fake).updateTicket('T-1', 3, { status: 'review' }, 'tok');
+  const call = fake.calls[0];
+  assert.equal(call?.method, 'PATCH');
+  assert.equal(call?.url, 'http://wb.test/api/tasks/T-1');
+  assert.equal(call?.headers['X-Claim-Token'], 'tok');
+  assert.deepEqual(call?.body, { status: 'review', version: 3 });
+});
+
+test('updateTicket omits claim token header when not given', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  await clientWith(fake).updateTicket('T-1', 3, { status: 'review' });
+  assert.equal(fake.calls[0]?.headers['X-Claim-Token'], undefined);
+});
+
+test('claim returns claimToken from claim_token and the ticket', async () => {
+  const fake = makeFake(200, { ...TASK_JSON, claim_token: 'secret-claim' });
+  const result = await clientWith(fake).claim('T-1', 1800);
+  assert.equal(result.claimToken, 'secret-claim');
+  assert.equal(result.ticket.id, 'T-1');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1/claim');
+  assert.deepEqual(fake.calls[0]?.body, { lease_seconds: 1800 });
+});
+
+test('claim without a claim_token in the response throws', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  await assert.rejects(clientWith(fake).claim('T-1', 1800), WorkbenchError);
+});
+
+test('heartbeat sends claim token header', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  await clientWith(fake).heartbeat('T-1', 'tok');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1/heartbeat');
+  assert.equal(fake.calls[0]?.method, 'POST');
+  assert.equal(fake.calls[0]?.headers['X-Claim-Token'], 'tok');
+});
+
+test('heartbeat 409 surfaces as WorkbenchError with status 409 and code', async () => {
+  const fake = makeFake(409, { error: 'claim lost', code: 'claim_lost' });
+  await assert.rejects(clientWith(fake).heartbeat('T-1', 'tok'), (error: unknown) => {
+    assert.ok(error instanceof WorkbenchError);
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'claim_lost');
+    assert.ok(error.message.includes('claim lost'));
+    return true;
+  });
+});
+
+test('release posts reason with claim token', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  await clientWith(fake).release('T-1', 'tok', 'done here');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1/release');
+  assert.equal(fake.calls[0]?.headers['X-Claim-Token'], 'tok');
+  assert.deepEqual(fake.calls[0]?.body, { reason: 'done here' });
+});
+
+test('comment posts body', async () => {
+  const fake = makeFake(201, {});
+  await clientWith(fake).comment('T-1', 'hello');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1/comments');
+  assert.deepEqual(fake.calls[0]?.body, { body: 'hello' });
+});
+
+test('network failure maps to WorkbenchError status 0', async () => {
+  const failing = (async (): Promise<Response> => { throw new TypeError('fetch failed'); }) as typeof fetch;
+  const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: failing });
+  await assert.rejects(client.getTicket('T-1'), (error: unknown) => error instanceof WorkbenchError && error.status === 0);
+});
+
+test('ticket ids are URL-encoded in paths', async () => {
+  const fake = makeFake(200, TASK_JSON);
+  await clientWith(fake).getTicket('a/b');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/a%2Fb');
+});

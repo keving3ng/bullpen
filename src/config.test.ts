@@ -20,7 +20,7 @@ test('loads a full env', () => {
   assert.equal(config.telegramOwnerId, 123);
   assert.equal(config.kegConnectIp, undefined);
   assert.equal(config.projects[0]?.kegService, 'overpour');
-  assert.equal(config.projects[0]?.workbenchProject, 'overpour');
+  assert.equal(config.projects[0]?.workbenchProject, 'pour');
   assert.deepEqual(config.projects[1]?.testCommand, ['npm', 'test']);
 });
 
