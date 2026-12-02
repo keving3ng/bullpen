@@ -88,3 +88,12 @@ test('getTicketDirective returns the linked directive or undefined', () => {
   linkTicket(db, 'T-1', 0);
   assert.equal(getTicketDirective(db, 'T-1'), 0);
 });
+
+test('a dispatch under #0 never downgrades an existing non-zero link', () => {
+  const db = freshDb();
+  linkTicket(db, 'T1', 5);
+  assert.deepEqual(checkDispatch(db, { project: 'overpour', ticket: 'T1', directiveId: 0, knownProjects: PROJECTS }), { ok: true, directiveId: 0 });
+  assert.equal(getTicketDirective(db, 'T1'), 5);
+  linkTicket(db, 'T1', 0);
+  assert.equal(getTicketDirective(db, 'T1'), 5);
+});

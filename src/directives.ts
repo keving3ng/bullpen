@@ -69,9 +69,11 @@ export function listDirectives(db: DatabaseSync, activeOnly: boolean): Directive
   return (rows as unknown as DirectiveRow[]).map(toDirective);
 }
 
+/** Links a ticket to a directive. A non-zero link is never downgraded to #0: the stronger link is kept. */
 export function linkTicket(db: DatabaseSync, ticket: string, directiveId: number): void {
   db.prepare(
-    'INSERT INTO ticket_directive (ticket, directive) VALUES (?, ?) ON CONFLICT(ticket) DO UPDATE SET directive = excluded.directive',
+    `INSERT INTO ticket_directive (ticket, directive) VALUES (?, ?)
+     ON CONFLICT(ticket) DO UPDATE SET directive = excluded.directive WHERE excluded.directive <> ${DIRECTIVE_ZERO_ID}`,
   ).run(ticket, directiveId);
 }
 

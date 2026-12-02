@@ -1,7 +1,9 @@
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const LEON_CONFIG_DIR_NAME = 'claude-leon';
+/** Root-only: Leon's sessions and credentials must be unreadable by coordinators (uid coord). */
+const LEON_CONFIG_DIR_MODE = 0o700;
 
 export interface LeonEnvInput {
   oauthToken: string;
@@ -18,11 +20,13 @@ function requireEnvString(env: NodeJS.ProcessEnv, name: string): string {
 
 /**
  * Leon's complete Claude Code environment. CLAUDE_CONFIG_DIR lives on the data volume so
- * resumable sessions survive container restarts; the directory is created here.
+ * resumable sessions survive container restarts; the directory is created here and forced to
+ * mode 0700 (also when it already exists with a looser mode).
  */
 export function prepareLeonEnv(input: LeonEnvInput): Record<string, string> {
   const configDir = join(input.dataDir, LEON_CONFIG_DIR_NAME);
-  mkdirSync(configDir, { recursive: true });
+  mkdirSync(configDir, { recursive: true, mode: LEON_CONFIG_DIR_MODE });
+  chmodSync(configDir, LEON_CONFIG_DIR_MODE);
   return {
     CLAUDE_CODE_OAUTH_TOKEN: input.oauthToken,
     PATH: requireEnvString(input.processEnv, 'PATH'),

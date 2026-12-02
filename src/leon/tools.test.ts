@@ -173,7 +173,7 @@ test('create_ticket labels the directive, maps the project, links the ticket', a
   assert.ok(input);
   assert.equal(input.projectId, 'pour');
   assert.deepEqual(input.labels, [`directive:${directive.id}`]);
-  assert.equal(input.status, 'ready');
+  assert.equal(input.status, 'backlog');
   assert.equal(input.idempotencyKey, ticketIdempotencyKey('overpour', 'CSV export', directive.id));
   assert.match(input.idempotencyKey, /^leon-[0-9a-f]{64}$/);
   assert.equal(getTicketDirective(h.db, 'NEW-1'), directive.id);
@@ -217,6 +217,31 @@ test('dispatch resolves the directive from the link, else #0 for Ready, else non
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'B-1' });
   assert.deepEqual(h.dispatched.map((input) => input.directiveId), [directive.id, 0, undefined]);
   assert.equal(h.dispatched[0]?.project, 'vivisualizer');
+});
+
+test('dispatch refuses explicit directive #0 for a ticket Leon created under another directive', async () => {
+  const h = harness();
+  const directive = createDirective(h.db, 'direct', 'Add CSV export');
+  const created = await call(h, 'create_ticket', {
+    project: 'overpour', title: 'CSV export', description: 'd', acceptance: 'a', directive_id: directive.id, status: 'ready',
+  });
+  assert.equal(created.isError, false, created.text);
+  const result = await call(h, 'dispatch', { project: 'overpour', ticket: 'NEW-1', directive_id: 0 });
+  assert.match(result.text, /^refused: /);
+  assert.deepEqual(h.dispatched, []);
+  assert.equal(getTicketDirective(h.db, 'NEW-1'), directive.id);
+  assert.ok(events(h.db).some((e) => e.kind === 'refused'));
+});
+
+test('dispatch refuses directive #0 unless the ticket is Ready', async () => {
+  const h = harness();
+  h.setTicketStatus('backlog');
+  const explicit = await call(h, 'dispatch', { project: 'overpour', ticket: 'B-1', directive_id: 0 });
+  assert.match(explicit.text, /^refused: /);
+  linkTicket(h.db, 'B-2', 0);
+  const linked = await call(h, 'dispatch', { project: 'overpour', ticket: 'B-2' });
+  assert.match(linked.text, /^refused: /);
+  assert.deepEqual(h.dispatched, []);
 });
 
 test('create_ticket refuses directive #0, which is reserved for tickets Kevin moved to Ready', async () => {

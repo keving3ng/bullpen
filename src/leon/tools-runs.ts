@@ -2,8 +2,9 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { getTicketDirective } from '../directives.js';
+import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
-import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
+import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 /** Spec §5.3: directive #0 is "Work the Ready queue", so a Ready ticket is covered by it. */
@@ -16,7 +17,7 @@ export const DISPATCH_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
   ticket: z.string().min(1).describe('Workbench ticket id'),
   directive_id: z.number().int().min(0).optional()
-    .describe("Defaults to the ticket's linked directive, else #0 when the ticket is Ready"),
+    .describe("Defaults to the ticket's linked directive, else #0 when the ticket is Ready. #0 only covers Ready tickets with no other directive"),
 };
 
 export const MESSAGE_COORDINATOR_SHAPE = {
@@ -44,6 +45,20 @@ function resolveDirective(deps: LeonToolDeps, ticket: WorkbenchTicket, explicit:
   return ticket.status === READY_STATUS ? READY_QUEUE_DIRECTIVE_ID : undefined;
 }
 
+/**
+ * Directive #0 is Kevin's own authorization (he moved the ticket to Ready), so Leon may not use it
+ * to self-authorize: refused unless the ticket is Ready, and an explicit #0 is refused when the
+ * ticket is already linked to another directive. Returns the refusal reason, or undefined.
+ */
+function refuseDirectiveZero(deps: LeonToolDeps, ticket: WorkbenchTicket, explicit: number | undefined, resolved: number | undefined): string | undefined {
+  if (resolved !== READY_QUEUE_DIRECTIVE_ID) return undefined;
+  if (ticket.status !== READY_STATUS) return `directive #0 covers only Ready tickets (ticket is ${ticket.status})`;
+  if (explicit !== READY_QUEUE_DIRECTIVE_ID) return undefined;
+  const linked = getTicketDirective(deps.db, ticket.id);
+  if (linked !== undefined && linked !== READY_QUEUE_DIRECTIVE_ID) return `ticket is linked to directive ${linked}; dispatch it under that directive`;
+  return undefined;
+}
+
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
@@ -54,6 +69,11 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const project = resolveProject(deps.projects, input.project);
       const ticket = await requireManagedTicket(deps, input.ticket);
       const directiveId = resolveDirective(deps, ticket, input.directive_id);
+      const refusal = refuseDirectiveZero(deps, ticket, input.directive_id, directiveId);
+      if (refusal !== undefined) {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', project: project.name, ticket: ticket.id, payload: { reason: refusal } });
+        return `refused: ${refusal}`;
+      }
       const result = await deps.supervisor.dispatch({ project: project.name, ticket: input.ticket, directiveId });
       if (!result.ok) return `refused: ${result.reason}`;
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${input.ticket} under directive ${result.directiveId}`;

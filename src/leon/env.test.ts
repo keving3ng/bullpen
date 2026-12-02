@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareLeonEnv } from './env.js';
@@ -24,4 +24,15 @@ test('prepareLeonEnv passes the token, PATH, HOME and a persistent CLAUDE_CONFIG
 test('prepareLeonEnv requires PATH and HOME', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
   assert.throws(() => prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin' }, dataDir }), /HOME is not set/);
+});
+
+test('prepareLeonEnv enforces mode 0700 on the config dir, even when it already exists', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
+  const configDir = join(dataDir, 'claude-leon');
+  mkdirSync(configDir, { mode: 0o755 });
+  prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin', HOME: '/root' }, dataDir });
+  assert.equal(statSync(configDir).mode & 0o777, 0o700);
+  const freshDir = mkdtempSync(join(tmpdir(), 'bullpen-leon-'));
+  prepareLeonEnv({ oauthToken: 't', processEnv: { PATH: '/usr/bin', HOME: '/root' }, dataDir: freshDir });
+  assert.equal(statSync(join(freshDir, 'claude-leon')).mode & 0o777, 0o700);
 });

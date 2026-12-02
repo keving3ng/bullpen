@@ -7,7 +7,7 @@ import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js'
 import type { LeonToolDeps } from './tool-kit.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
-const DEFAULT_NEW_STATUS = 'ready';
+const DEFAULT_NEW_STATUS = 'backlog';
 /** Directive #0 ("work the Ready queue") covers only tickets Kevin himself moved to Ready. */
 const READY_QUEUE_DIRECTIVE_ID = 0;
 const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets Kevin moved to Ready';
