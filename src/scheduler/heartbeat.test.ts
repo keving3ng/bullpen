@@ -44,6 +44,8 @@ interface World {
   unhealthy: Set<string>;
   failingKeg: Set<string>;
   missingTokens: Set<string>;
+  /** Dispatchable through the Keg minter only: no per-service token. */
+  mintOnly: Set<string>;
   failingTokenCheck: boolean;
   statusCalls: string[];
   active: RunSummary[];
@@ -61,7 +63,7 @@ interface Harness {
 }
 
 function emptyWorld(now: Date): World {
-  return { ready: {}, failingWorkbench: new Set(), unhealthy: new Set(), failingKeg: new Set(), missingTokens: new Set(), failingTokenCheck: false, statusCalls: [], active: [], now };
+  return { ready: {}, failingWorkbench: new Set(), unhealthy: new Set(), failingKeg: new Set(), missingTokens: new Set(), mintOnly: new Set(), failingTokenCheck: false, statusCalls: [], active: [], now };
 }
 
 function fakeWorkbench(world: World): WorkbenchClient {
@@ -109,6 +111,10 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     hasKegToken: async (service) => {
       if (world.failingTokenCheck) throw new Error('vault unavailable');
       return !world.missingTokens.has(service);
+    },
+    hasServiceKegToken: async (service) => {
+      if (world.failingTokenCheck) throw new Error('vault unavailable');
+      return !world.missingTokens.has(service) && !world.mintOnly.has(service);
     },
     keg: { serviceStatus: (service) => fakeServiceStatus(world, service) },
     leon: {
@@ -375,6 +381,17 @@ test('a service with no Keg token is not checked, not unhealthy and not a failur
   assert.ok(!h.world.statusCalls.includes('pour-svc'));
   assert.ok(h.world.statusCalls.includes('vivi-svc'));
   assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
+  assert.equal(errorEventCount(h.db), 0);
+});
+
+test('a service dispatchable only through the minter is offered but never health-checked (no minting for status reads)', async () => {
+  const h = harness();
+  h.world.mintOnly.add('pour-svc');
+  h.world.unhealthy.add('pour-svc');
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  const result = await runHeartbeat(h.deps);
+  assert.ok(!h.world.statusCalls.includes('pour-svc'));
+  assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'overpour:P-1' }]);
   assert.equal(errorEventCount(h.db), 0);
 });
 

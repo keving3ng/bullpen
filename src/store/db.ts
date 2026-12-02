@@ -111,6 +111,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'usage_delta', definition: 'REAL' },
   // Plan B overflow: set only by Kevin's `/urgent <id>`; an urgent directive may use the overflow API key.
   { table: 'directives', column: 'urgent', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // INFRA-57: the id (never the token) of the Keg credential minted for the run; NULL once revoked or when none was minted.
+  { table: 'runs', column: 'keg_credential_id', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

@@ -7,7 +7,7 @@ import { latestAuditLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
-import { createKegClient } from './clients/keg.js';
+import { createKegClient, createKegMinterClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import type { AppConfig, ProjectConfig } from './config.js';
@@ -54,6 +54,8 @@ import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram } from './telegram.js';
 
 const LEON_AGENT = 'bullpen-leon';
+/** X-Agent label of the supervisor's Keg minter calls (mint, revoke, catalog). */
+const KEG_MINTER_AGENT = 'bullpen-supervisor';
 /** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
 const AUDIT_AGENT = 'bullpen-audit';
 /** The blog drafter's Workbench identity: it only creates and submits review documents. */
@@ -187,19 +189,26 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
   });
   const getSecret = (name: SecretName): Promise<string> => secrets.getSecret(name);
-  const { resolveKegToken, hasServiceKegToken: hasKegToken } = createKegTokenResolver(getSecret);
+  const kegFetch = fetchFor(config.kegConnectIp, deps.fetch);
+  // Mint-only: the supervisor mints per-run credentials with it; presence reads the catalog with it.
+  const kegMinter = createKegMinterClient({ baseUrl: config.kegUrl, agent: KEG_MINTER_AGENT, fetch: kegFetch });
+  // getSecret registers every value it reads (the minter token included) with the redactor.
+  const { readServiceKegToken, hasServiceKegToken, hasDispatchKegToken } = createKegTokenResolver(getSecret, {
+    catalog: (minterToken) => kegMinter.serviceCatalog(minterToken),
+  });
 
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
+  // Leon's status reads use the per-service token only: nothing is minted for a read.
   const keg = createKegClient({
     baseUrl: config.kegUrl,
     agent: LEON_AGENT,
     getToken: async (service) => {
-      const token = await resolveKegToken(service);
+      const token = await readServiceKegToken(service);
       if (token === undefined) throw new SecretError('vault_secret_missing', `keg-token-${service}`);
       return token;
     },
-    fetch: fetchFor(config.kegConnectIp, deps.fetch),
+    fetch: kegFetch,
   });
   // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
   const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });
@@ -219,6 +228,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,
     transcriptsDir,
+    kegMinter,
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {
       const heartbeat = late.heartbeat;
@@ -287,7 +297,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     workbench: leonWorkbench,
     supervisor,
     pacer,
-    hasKegToken,
+    hasKegToken: hasDispatchKegToken,
+    hasServiceKegToken,
     keg,
     leon,
     now,
@@ -301,7 +312,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
-    missingKegTokens: () => missingKegServices(config.projects.map((project) => project.kegService), hasKegToken),
+    missingKegTokens: () => missingKegServices(config.projects.map((project) => project.kegService), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.

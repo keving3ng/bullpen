@@ -4,12 +4,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
+import { classifyMintFailure, isAlreadyRevoked } from '../clients/keg.js';
+import type { KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { checkDispatch, getDirective } from '../directives.js';
 import type { Directive, GuardResult } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
+import type { KegTokenResolver } from '../keg-token-presence.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
@@ -93,6 +96,11 @@ export interface SupervisorDeps {
   onOverflowCap?: (info: OverflowCapInfo) => void;
   /** Where each run's redacted stream lines are teed (`<run-id>.jsonl`, root-only) for the self-audit. None: no tee. */
   transcriptsDir?: string;
+  /**
+   * Mints a per-run Keg credential for a project without a per-service token, and revokes it at run
+   * end. Called with the minter token, which only this supervisor reads. None: no minting.
+   */
+  kegMinter?: Pick<KegMinterClient, 'mintCredential' | 'revokeCredential'>;
 }
 
 export interface OverflowCapInfo {
@@ -122,6 +130,10 @@ const TICKET_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 export const MAX_RUN_MS = 2 * HOUR_MS;
+/** Margin past the longest run before a minted Keg credential expires (revocation normally ends it sooner). */
+const KEG_CREDENTIAL_GRACE_MS = 15 * MINUTE_MS;
+/** TTL of a minted Keg credential: 8100 s, inside Keg's 60..10800 s range. */
+export const KEG_CREDENTIAL_TTL_SECONDS = (MAX_RUN_MS + KEG_CREDENTIAL_GRACE_MS) / 1000;
 export const KILL_GRACE_MS = 10_000;
 const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
@@ -171,6 +183,28 @@ interface ActiveRun {
   transcript: TranscriptWriter | undefined;
   /** Set after a transcript write failed (logged once): the tee stops, the run goes on. */
   transcriptFailed: boolean;
+  /** The Keg token written to the run's token file: the per-service token or the one minted for this run. */
+  kegToken: string;
+  /** Id of the credential minted for this run, until it is revoked; undefined for a per-service token. */
+  kegCredentialId: string | undefined;
+}
+
+/** The Keg credential a dispatch obtained: the per-service token, or one minted for the run (`mintedId` set). */
+interface RunKegCredential {
+  token: string;
+  mintedId: string | undefined;
+}
+
+type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable';
+
+/** A refusal, or the credential (undefined only for an unknown project, which checkDispatch refuses). */
+type KegCredentialStep = { refusal: KegTokenRefusal } | { credential: RunKegCredential | undefined };
+
+interface CredentialRow {
+  id: string;
+  project: string;
+  ticket: string;
+  keg_credential_id: string;
 }
 
 type PacerRefusal = Extract<PacerDecision, { allow: false }>;
@@ -178,6 +212,13 @@ type PacerRefusal = Extract<PacerDecision, { allow: false }>;
 interface RunRequest {
   priority: number;
   autonomous: boolean;
+}
+
+/** What a run works on, as resolved by the dispatch guard. */
+interface RunTarget {
+  project: ProjectConfig;
+  ticketId: string;
+  directive: Directive;
 }
 
 interface RunningRow {
@@ -219,6 +260,8 @@ export class Supervisor {
   private readonly exec: CoordExec;
   /** Dispatches run one at a time, so a pacer verdict (taken across an await) still holds when the run starts. */
   private dispatching: Promise<unknown> = Promise.resolve();
+  /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
+  private readonly kegTokens: KegTokenResolver;
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
@@ -227,6 +270,7 @@ export class Supervisor {
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
+    this.kegTokens = createKegTokenResolver((name) => this.secret(name));
   }
 
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
@@ -252,37 +296,111 @@ export class Supervisor {
       // After the last await: /urgent off, /revoke and the cap are checked as of the run start.
       if (overflowKey === undefined || !this.mayOverflow(input)) return this.refusePacer(input, refusal, request);
     }
-    // Awaited here, not after checkDispatch (R9). A project without a Keg token fails at setup and blocks the ticket.
-    const tokenRefusal = await this.kegTokenRefusal(input);
-    if (tokenRefusal !== undefined) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: tokenRefusal, ...request } });
-      return { ok: false, reason: tokenRefusal };
+    // Awaited here, not after checkDispatch (R9): the Keg credential (read or minted) before any claim.
+    const runId = this.nextRunId();
+    const step = await this.kegCredentialFor(input, runId);
+    if ('refusal' in step) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: step.refusal, ...request } });
+      return { ok: false, reason: step.refusal };
     }
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     const guard = checkDispatch(this.deps.db, { ...input, knownProjects });
     if (!guard.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
+      await this.revokeUnused(input, runId, step.credential);
       return guard;
     }
+    const credential = step.credential;
+    // Unreachable: the guard refuses an unknown project, the only case without a credential.
+    if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
     // R9: no await between checkDispatch and the runs INSERT in startRun.
-    const run = this.startRun(this.projectNamed(input.project), input.ticket, this.directiveFor(guard.directiveId), input, overflowKey);
+    const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
+    const run = this.startRun(runId, target, input, overflowKey, credential);
     return { ...guard, runId: run.runId };
   }
 
   /**
-   * `keg_token_missing` when the project's Keg token is absent from the vault, `keg_token_unavailable`
-   * when the vault cannot say, undefined when it is present or the project is unknown (checkDispatch
-   * refuses that). Reads no further than the secret's presence and never claims.
+   * The project's per-service Keg token when the vault has one; otherwise a credential minted for
+   * this run with the minter token. Refusals: `keg_token_missing` (no per-service token, and no
+   * minter token or the service has not opted Bullpen in), `keg_token_unavailable` (vault or Keg
+   * cannot say). A per-service read failure never falls through to minting. Never claims.
    */
-  private async kegTokenRefusal(input: DispatchRequest): Promise<'keg_token_missing' | 'keg_token_unavailable' | undefined> {
+  private async kegCredentialFor(input: DispatchRequest, runId: string): Promise<KegCredentialStep> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
-    if (project === undefined) return undefined;
+    if (project === undefined) return { credential: undefined };
+    let perService: string | undefined;
     try {
-      const present = await this.kegTokens().hasServiceKegToken(project.kegService);
-      return present ? undefined : 'keg_token_missing';
+      perService = await this.kegTokens.readServiceKegToken(project.kegService);
     } catch (error) {
       this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_token_check', message: errorMessage(error) } });
-      return 'keg_token_unavailable';
+      return { refusal: 'keg_token_unavailable' };
+    }
+    if (perService !== undefined) return { credential: { token: perService, mintedId: undefined } };
+    return this.mintFor(input, project.kegService, runId);
+  }
+
+  /** Mints a credential for `service`, subject the run id. The minter token is never returned or stored. */
+  private async mintFor(input: DispatchRequest, service: string, runId: string): Promise<KegCredentialStep> {
+    const minter = this.deps.kegMinter;
+    if (minter === undefined) return { refusal: 'keg_token_missing' };
+    try {
+      const minterToken = await this.kegTokens.readMinterToken();
+      if (minterToken === undefined) return { refusal: 'keg_token_missing' };
+      const minted = await minter.mintCredential({ service, subject: runId, ttlSeconds: KEG_CREDENTIAL_TTL_SECONDS }, minterToken);
+      // The coordinator can echo its token: redact it like every other secret.
+      this.deps.redactor.register(minted.token);
+      return { credential: { token: minted.token, mintedId: minted.id } };
+    } catch (error) {
+      return { refusal: this.mintRefusal(input, error) };
+    }
+  }
+
+  /** Not opted in, protected or unregistered: missing, silently. Old Keg: missing, logged. Anything else: unavailable, logged. */
+  private mintRefusal(input: DispatchRequest, error: unknown): KegTokenRefusal {
+    const kind = classifyMintFailure(error);
+    if (kind === 'not_permitted') return 'keg_token_missing';
+    this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_mint', message: errorMessage(error) } });
+    return kind === 'unsupported' ? 'keg_token_missing' : 'keg_token_unavailable';
+  }
+
+  /** A credential minted for a dispatch the guard then refused is revoked at once (best effort). */
+  private async revokeUnused(input: DispatchRequest, runId: string, credential: RunKegCredential | undefined): Promise<void> {
+    if (credential?.mintedId === undefined) return;
+    await this.revokeMintedCredential({ project: input.project, ticket: input.ticket, runId }, credential.mintedId);
+  }
+
+  /**
+   * Best effort, never throws. Revoked (or already gone: 404) clears the run row's id; any other
+   * failure is logged (stage `keg_revoke`) and keeps the id for the startup sweep. Expiry bounds the rest.
+   */
+  private async revokeMintedCredential(context: RunContext, credentialId: string): Promise<void> {
+    try {
+      await this.revokeWithMinter(credentialId);
+    } catch (error) {
+      if (!isAlreadyRevoked(error)) {
+        this.contextStageEvent(context, 'keg_revoke', errorMessage(error));
+        return;
+      }
+    }
+    this.deps.db.prepare('UPDATE runs SET keg_credential_id = NULL WHERE id = ?').run(context.runId);
+  }
+
+  /** Reads the minter token afresh for each revoke: it is never kept beyond the call that needs it. */
+  private async revokeWithMinter(credentialId: string): Promise<void> {
+    const minter = this.deps.kegMinter;
+    if (minter === undefined) throw new Error('no Keg minter client is configured');
+    const minterToken = await this.kegTokens.readMinterToken();
+    if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+    await minter.revokeCredential(credentialId, minterToken);
+  }
+
+  /** Startup: revokes every credential still recorded on a run row (orphaned by a restart, or a failed revoke). */
+  private async revokeLeftoverCredentials(): Promise<void> {
+    const rows = this.deps.db
+      .prepare('SELECT id, project, ticket, keg_credential_id FROM runs WHERE keg_credential_id IS NOT NULL')
+      .all() as unknown as CredentialRow[];
+    for (const row of rows) {
+      await this.revokeMintedCredential({ project: row.project, ticket: row.ticket, runId: row.id }, row.keg_credential_id);
     }
   }
 
@@ -389,6 +507,8 @@ export class Supervisor {
     for (const row of rows) await this.reconcileRow(row);
     // Again after the worktree removals, which run coord processes (git, rm).
     await this.killCoordProcesses();
+    // No coordinator is left that could hold one of these credentials.
+    await this.revokeLeftoverCredentials();
   }
 
   activeRuns(): RunSummary[] {
@@ -410,18 +530,19 @@ export class Supervisor {
   // ---- lifecycle -------------------------------------------------------------------------------
 
   private startRun(
-    project: ProjectConfig,
-    ticketId: string,
-    directive: Directive,
+    runId: string,
+    target: RunTarget,
     request: RunRequest,
     overflowKey: string | undefined,
+    credential: RunKegCredential,
   ): ActiveRun {
-    const runId = this.nextRunId();
+    const { project, ticketId, directive } = target;
     const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId);
     const startedAt = this.deps.now().toISOString();
+    // The minted credential's id is durable with the row, so a restart can still revoke it.
     this.deps.db
-      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at) VALUES (?, ?, ?, ?, 'running', ?, ?)")
-      .run(runId, project.name, ticketId, directive.id, paths.worktreeDir, startedAt);
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)")
+      .run(runId, project.name, ticketId, directive.id, paths.worktreeDir, startedAt, credential.mintedId ?? null);
     const agent = coordinatorAgent(project.name, ticketId);
     const run: ActiveRun = {
       runId,
@@ -449,6 +570,8 @@ export class Supervisor {
       attemptCostUsd: undefined,
       transcript: undefined,
       transcriptFailed: false,
+      kegToken: credential.token,
+      kegCredentialId: credential.mintedId,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
@@ -473,10 +596,19 @@ export class Supervisor {
     } finally {
       // The final cost replaces the start reservation in the monthly sum; logged whatever the exit (shutdown included).
       if (run.overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, costUsd: run.costUsd });
+      // Every exit (shutdown included): the coordinator is gone by now, so its minted credential goes too.
+      await this.revokeRunCredential(run);
       this.closeTranscript(run);
       this.active.delete(run.runId);
       this.notifyRunEnd(run);
     }
+  }
+
+  private async revokeRunCredential(run: ActiveRun): Promise<void> {
+    const credentialId = run.kegCredentialId;
+    if (credentialId === undefined) return;
+    await this.revokeMintedCredential(this.contextOf(run), credentialId);
+    run.kegCredentialId = undefined;
   }
 
   /** Skipped for a shutdown (the row stays 'running' for reconcileOnStartup). A throwing callback is logged. */
@@ -566,13 +698,11 @@ export class Supervisor {
     return { kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` };
   }
 
-  /** Reads secrets, writes the keg token file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
+  /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeAuth = await this.claudeAuthFor(run);
     const githubToken = await this.secret('github-token');
-    const kegToken = await this.kegTokens().readServiceKegToken(run.project.kegService);
-    if (kegToken === undefined) throw new SecretError('vault_secret_missing', `keg-token-${run.project.kegService}`);
-    this.prepareRunDir(run.paths, kegToken);
+    this.prepareRunDir(run.paths, run.kegToken);
     this.ensureReposDir();
     const { repoDir, worktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
@@ -955,9 +1085,8 @@ export class Supervisor {
     this.event('error', { project: context.project, ticket: context.ticket, payload: { runId: context.runId, message } });
   }
 
-  /** Per-service reads only: the fleet token never reaches a coordinator (see KegTokenResolver). */
-  private kegTokens(): ReturnType<typeof createKegTokenResolver> {
-    return createKegTokenResolver((name) => this.secret(name));
+  private contextStageEvent(context: RunContext, stage: string, message: string): void {
+    this.event('error', { project: context.project, ticket: context.ticket, payload: { stage, runId: context.runId, message } });
   }
 
   private async secret(name: SecretName): Promise<string> {

@@ -135,6 +135,26 @@ test('openDatabase adds runs.usage_delta and the pacer tables to a Plan A db, ke
   }
 });
 
+test('openDatabase adds runs.keg_credential_id (NULL) to an existing db, keeping its runs, and is idempotent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const old = new DatabaseSync(path);
+    old.exec(PLAN_A_RUNS);
+    old.close();
+    openDatabase(path).close();
+    const db = openDatabase(path);
+    const runColumns = db.prepare('PRAGMA table_info(runs)').all().map((row) => String(row['name']));
+    assert.equal(runColumns.filter((name) => name === 'keg_credential_id').length, 1);
+    const row = db.prepare("SELECT status, keg_credential_id FROM runs WHERE id = 'run-a'").get();
+    assert.equal(row?.['status'], 'done');
+    assert.equal(row?.['keg_credential_id'], null);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const PLAN_A_DIRECTIVES = `CREATE TABLE directives (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL CHECK(kind IN ('direct','standing')),

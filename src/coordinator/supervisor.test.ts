@@ -26,7 +26,9 @@ import type { WindowReading } from '../usage/readings.js';
 import { overflowCapHandler } from '../messaging/notice-text.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notifier } from '../messaging/notifier.js';
-import { Supervisor } from './supervisor.js';
+import { KegError } from '../clients/keg.js';
+import type { KegMintRequest } from '../clients/keg.js';
+import { KEG_CREDENTIAL_TTL_SECONDS, MAX_RUN_MS, Supervisor } from './supervisor.js';
 import type { ChildProcessLike, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
@@ -43,9 +45,13 @@ const SECRETS: Record<string, string> = {
   'claude-oauth-token': 'claude-oauth-secret-value',
   'github-token': 'github-secret-value-xyz',
   'keg-token-overpour': 'keg-secret-value-overpour',
-  'keg-token-fleet': 'keg-fleet-secret-value-never-to-coordinators',
+  'keg-minter-token': 'keg-minter-secret-value-never-to-coordinators',
   'anthropic-overflow-key': 'overflow-api-key-value-123',
 };
+const MINTER_VALUE = SECRETS['keg-minter-token'] ?? '';
+const MINTED_TOKEN = 'minted-keg-token-value-for-one-run';
+const MINTED_ID = 'c'.repeat(64);
+const MINTED_EXPIRES = 1_800_000_000;
 const ALLOWED_ENV = new Set([
   'CLAUDE_CODE_OAUTH_TOKEN',
   'ANTHROPIC_API_KEY',
@@ -119,6 +125,22 @@ interface FakeOptions {
   onRunEnd?: (run: RunSummary) => void;
   /** Supervisor clock (default 2026-12-01T12:00:00Z). */
   now?: Date;
+  /** The fake Keg minter rejects every mint with this. */
+  mintError?: Error;
+  /** The fake Keg minter rejects every revoke with this. */
+  revokeError?: Error;
+  /** No Keg minter client at all (minting not configured). */
+  noMinter?: boolean;
+}
+
+interface MintCall {
+  request: KegMintRequest;
+  minterToken: string;
+}
+
+interface RevokeCall {
+  id: string;
+  minterToken: string;
 }
 
 interface GitCall {
@@ -133,6 +155,8 @@ interface SpawnRecord {
   env: Record<string, string>;
   kegTokenMode: number;
   kegTokenValue: string;
+  /** Every file under the run dir at spawn time, path and content. */
+  runDirFiles: Record<string, string>;
   user: CoordUser | undefined;
 }
 
@@ -153,6 +177,8 @@ interface Harness {
   gitCalls: GitCall[];
   fsCalls: FsCall[];
   execCalls: string[][];
+  mints: MintCall[];
+  revokes: RevokeCall[];
   events: () => StoredEvent[];
   runRow: (runId: string) => Record<string, unknown> | undefined;
 }
@@ -302,6 +328,17 @@ const removedAsCoord = (calls: string[][], path: string): boolean => calls.some(
 
 const KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
 
+/** Path → content of every regular file under `dir`, recursively. */
+function filesUnder(dir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) Object.assign(files, filesUnder(path));
+    else if (entry.isFile()) files[path] = readFileSync(path, 'utf8');
+  }
+  return files;
+}
+
 function makeHarness(options: FakeOptions): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sup-'));
   const db = openDatabase(':memory:');
@@ -360,6 +397,7 @@ function makeHarness(options: FakeOptions): Harness {
       env: opts.env,
       kegTokenMode: statSync(tokenFile).mode & 0o777,
       kegTokenValue: readFileSync(tokenFile, 'utf8'),
+      runDirFiles: filesUnder(dirname(tokenFile)),
       user: opts.user,
     });
     if (options.plantDirAtToken === true) {
@@ -374,6 +412,19 @@ function makeHarness(options: FakeOptions): Harness {
     });
   };
   const secretReads = new Map<string, number>();
+  const mints: MintCall[] = [];
+  const revokes: RevokeCall[] = [];
+  const kegMinter: NonNullable<SupervisorDeps['kegMinter']> = {
+    mintCredential: async (request, minterToken) => {
+      mints.push({ request, minterToken });
+      if (options.mintError !== undefined) throw options.mintError;
+      return { token: MINTED_TOKEN, id: MINTED_ID, expires: MINTED_EXPIRES };
+    },
+    revokeCredential: async (id, minterToken) => {
+      revokes.push({ id, minterToken });
+      if (options.revokeError !== undefined) throw options.revokeError;
+    },
+  };
   const sup = new Supervisor({
     db,
     redactor: new Redactor(),
@@ -400,6 +451,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
+    ...(options.noMinter === true ? {} : { kegMinter }),
   });
   return {
     sup,
@@ -410,6 +462,8 @@ function makeHarness(options: FakeOptions): Harness {
     gitCalls,
     fsCalls,
     execCalls,
+    mints,
+    revokes,
     events: () => listEvents(db, 0, 1000),
     runRow: (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Record<string, unknown> | undefined,
   };
@@ -792,8 +846,8 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
 });
 
 test('event log has no registered secret after a run', async () => {
-  // A subscription run never reads the overflow key (the overflow test covers its redaction) or the fleet token (no coordinator gets it).
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-token-fleet').map(([, value]) => value);
+  // A subscription run never reads the overflow key (the overflow test covers its redaction); a per-service run never reads the minter token.
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token').map(([, value]) => value);
   const echo = `echo ${runSecrets.join(' ')}`;
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
   await dispatchAndWait(h);
@@ -803,7 +857,7 @@ test('event log has no registered secret after a run', async () => {
 });
 
 test('coordinator stream is teed to a redacted 0600 transcript', async () => {
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-token-fleet').map(([, value]) => value);
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token').map(([, value]) => value);
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${runSecrets.join(' ')}`, transcripts: true });
   const runId = await dispatchAndWait(h);
   const path = join(h.dataDir, 'transcripts', `${runId}.jsonl`);
@@ -825,7 +879,7 @@ test('secret straddling the truncation boundary leaves no fragment in the event 
 });
 
 test('setup failure after claim (secret unavailable) → ticket blocked, not released', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-token-overpour', failSecretAfterReads: 1 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'github-token' });
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 0);
   assert.equal(
@@ -837,7 +891,7 @@ test('setup failure after claim (secret unavailable) → ticket blocked, not rel
   const blocker = patch['blocker'] as Record<string, unknown>;
   assert.equal(blocker['cause'], 'access_environment');
   assert.deepEqual(blocker['resolution'], { owner: 'agent', action: 'Leon reviews' });
-  assert.match(String(blocker['reason']), /keg-token-overpour: vault_unavailable/);
+  assert.match(String(blocker['reason']), /github-token: vault_unavailable/);
   const k = kinds(h.events());
   assert.ok(k.includes('blocked'));
   assert.equal(k.at(-1), 'run_end');
@@ -1480,7 +1534,7 @@ test('a throwing memory area check is logged and the run row still ends', async 
 });
 
 test('missing Keg token refuses the dispatch before any claim, with a refused event', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour'] });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-minter-token'] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
   assert.equal(h.wbCalls.length, 0);
@@ -1510,15 +1564,236 @@ test('an unknown project is still refused by the guard, not by the token check',
   assert.deepEqual(guard, { ok: false, reason: 'unknown_project' });
 });
 
-test('a fleet token alone never starts a run: refused before any claim, and its value appears nowhere', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour'] });
+test('no per-service token and no minter token: refused as missing before any claim, nothing minted', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-minter-token'] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
   assert.equal(h.wbCalls.length, 0);
   assert.equal(h.spawns.length, 0);
+  assert.equal(h.mints.length, 0);
   assert.equal(existsSync(join(h.dataDir, 'run')) ? readdirSync(join(h.dataDir, 'run')).length : 0, 0);
-  const fleetValue = SECRETS['keg-token-fleet'] ?? '';
-  assert.notEqual(fleetValue, '');
-  assert.ok(!JSON.stringify(h.events()).includes(fleetValue));
-  assert.ok(!JSON.stringify(h.spawns).includes(fleetValue));
+  assert.equal(h.events().some((e) => e.kind === 'error'), false);
+});
+
+// ---- minted Keg credentials (INFRA-57 Option A) ------------------------------------------------
+
+/** A dispatch that must mint: the per-service token is absent, the minter token present. */
+const MINT_PATH: FakeOptions = { missingSecrets: ['keg-token-overpour'] };
+
+const credentialIdOf = (h: Harness, runId: string): unknown => h.runRow(runId)?.['keg_credential_id'];
+
+test('the minted credential TTL covers the longest run plus 15 minutes and Keg accepts it', () => {
+  assert.equal(KEG_CREDENTIAL_TTL_SECONDS, (MAX_RUN_MS + 15 * 60_000) / 1000);
+  assert.equal(KEG_CREDENTIAL_TTL_SECONDS, 8100);
+  assert.ok(KEG_CREDENTIAL_TTL_SECONDS >= 60 && KEG_CREDENTIAL_TTL_SECONDS <= 10_800);
+});
+
+test('a per-service Keg token wins: nothing is minted or revoked and the minter token is never read', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.mints.length, 0);
+  assert.equal(h.revokes.length, 0);
+  assert.equal(h.spawns[0]?.kegTokenValue, SECRETS['keg-token-overpour']);
+  assert.equal(credentialIdOf(h, runId), null);
+});
+
+test('the minter path mints for the run: the token file holds the minted token, the minter value appears nowhere', async () => {
+  const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${MINTED_TOKEN} ${MINTER_VALUE}`, transcripts: true });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual(h.mints, [{ request: { service: 'overpour', subject: runId, ttlSeconds: KEG_CREDENTIAL_TTL_SECONDS }, minterToken: MINTER_VALUE }]);
+  const spawned = h.spawns[0];
+  assert.ok(spawned);
+  assert.equal(spawned.kegTokenValue, MINTED_TOKEN);
+  assert.equal(spawned.runDirFiles[join(h.dataDir, 'run', runId, 'keg-token')], MINTED_TOKEN);
+  assert.ok(!JSON.stringify(spawned).includes(MINTER_VALUE), 'minter token in the spawn record (env, args, run dir)');
+  for (const value of Object.values(spawned.env)) assert.ok(!value.includes(MINTED_TOKEN), 'minted token in the env');
+  const raw = JSON.stringify(h.events());
+  assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
+  assert.ok(!raw.includes(MINTER_VALUE), 'minter token in events');
+  assert.ok(!raw.includes(MINTED_TOKEN), 'minted token in events');
+  const transcript = readFileSync(join(h.dataDir, 'transcripts', `${runId}.jsonl`), 'utf8');
+  assert.ok(!transcript.includes(MINTER_VALUE) && !transcript.includes(MINTED_TOKEN), 'token in the transcript');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.deepEqual(h.revokes, [{ id: MINTED_ID, minterToken: MINTER_VALUE }]);
+  assert.equal(credentialIdOf(h, runId), null);
+});
+
+test('the minted credential id is persisted on the run row while the run is live', async () => {
+  const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', delayMs: 10_000 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  assert.equal(credentialIdOf(h, runId), MINTED_ID);
+  await h.sup.stop(runId, 'Kevin said stop');
+});
+
+test('a service that has not opted Bullpen in (or is unregistered/protected) is refused as missing before any claim', async () => {
+  const notPermitted = [
+    new KegError('not opted in', 403, 'minter_not_permitted'),
+    new KegError('protected', 403, 'protected_service'),
+    new KegError('unregistered', 404, 'registration_required'),
+  ];
+  for (const mintError of notPermitted) {
+    const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, mintError });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
+    assert.equal(h.wbCalls.length, 0);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+    assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'keg_token_missing');
+    assert.equal(h.events().some((e) => e.kind === 'error'), false);
+    assert.equal(h.revokes.length, 0);
+  }
+});
+
+test('a Keg without the minting endpoint is refused as missing, with a keg_mint error naming it', async () => {
+  const h = makeHarness({ ...MINT_PATH, mintError: new KegError('Endpoint not found', 404) });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
+  assert.equal(h.wbCalls.length, 0);
+  const failure = h.events().find((e) => e.kind === 'error');
+  assert.equal(failure?.payload['stage'], 'keg_mint');
+  assert.match(String(failure?.payload['message']), /Endpoint not found/);
+});
+
+test('a Keg or vault outage while minting refuses as unavailable with a keg_mint error, never claims', async () => {
+  const outages: FakeOptions[] = [
+    { mintError: new KegError('keg unreachable: POST /api/minted-credentials: fetch failed', 0) },
+    { mintError: new KegError('Authentication required', 401) },
+    { mintError: new KegError('Too many live minted credentials', 409, 'minted_credential_limit') },
+    { mintError: new Error('boom') },
+    { failSecret: 'keg-minter-token' },
+  ];
+  for (const outage of outages) {
+    const h = makeHarness({ ...MINT_PATH, ...outage });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.deepEqual(guard, { ok: false, reason: 'keg_token_unavailable' });
+    assert.equal(h.wbCalls.length, 0);
+    assert.equal(h.spawns.length, 0);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+    assert.equal(h.events().find((e) => e.kind === 'error')?.payload['stage'], 'keg_mint');
+    assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'keg_token_unavailable');
+    assert.ok(!JSON.stringify(h.events()).includes(MINTER_VALUE));
+  }
+});
+
+test('minting not configured (no minter client) refuses as missing without reading the minter token', async () => {
+  const h = makeHarness({ ...MINT_PATH, noMinter: true });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
+  assert.equal(h.wbCalls.length, 0);
+});
+
+test('a per-service read failure never falls through to minting', async () => {
+  const h = makeHarness({ failSecret: 'keg-token-overpour' });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'keg_token_unavailable' });
+  assert.equal(h.mints.length, 0);
+});
+
+test('a guard refusal after minting revokes the minted credential and returns the refusal', async () => {
+  const h = makeHarness({ ...MINT_PATH });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 999, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'no_directive' });
+  assert.equal(h.mints.length, 1);
+  assert.deepEqual(h.revokes, [{ id: MINTED_ID, minterToken: MINTER_VALUE }]);
+  assert.equal(h.wbCalls.length, 0);
+  assert.equal(h.events().some((e) => e.kind === 'error'), false);
+});
+
+test('a failed revoke after a guard refusal is logged as keg_revoke and the refusal stands', async () => {
+  const h = makeHarness({ ...MINT_PATH, revokeError: new KegError('keg unreachable', 0) });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 999, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'no_directive' });
+  const failure = h.events().find((e) => e.kind === 'error');
+  assert.equal(failure?.payload['stage'], 'keg_revoke');
+});
+
+test('every run outcome revokes the minted credential once and clears the persisted id', async () => {
+  const cases: Array<{ name: string; options: FakeOptions; status: string; stop?: string }> = [
+    { name: 'done', options: { fixture: 'stream-ok.jsonl', result: DONE_RESULT }, status: 'done' },
+    { name: 'blocked', options: { fixture: 'stream-error.jsonl', exit: 1 }, status: 'blocked' },
+    { name: 'timed out', options: { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, maxRunMs: 300 }, status: 'blocked' },
+    { name: 'lost claim', options: { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20 }, status: 'lost_claim' },
+    { name: 'setup failure', options: { fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true }, status: 'blocked' },
+    { name: 'claim failed', options: { claimFails: true }, status: 'ended' },
+    { name: 'wrong project', options: { fixture: 'stream-ok.jsonl', claimProjectId: 'other' }, status: 'wrong_project' },
+    { name: 'shutdown', options: { fixture: 'stream-ok.jsonl', delayMs: 10_000 }, status: 'running', stop: 'shutdown' },
+  ];
+  for (const { name, options, status, stop } of cases) {
+    const h = makeHarness({ ...MINT_PATH, ...options });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.equal(guard.ok, true, name);
+    const runId = guard.runId ?? '';
+    if (stop !== undefined) {
+      await waitFor(() => h.spawns.length === 1);
+      await h.sup.stop(runId, stop);
+    }
+    await h.sup.whenIdle(runId);
+    assert.equal(h.runRow(runId)?.['status'], status, name);
+    assert.deepEqual(h.revokes, [{ id: MINTED_ID, minterToken: MINTER_VALUE }], name);
+    assert.equal(credentialIdOf(h, runId), null, name);
+  }
+});
+
+test('a failed revoke at run end is logged as keg_revoke, keeps the id for restart cleanup, and never changes the outcome', async () => {
+  const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, revokeError: new KegError('keg unreachable', 0) });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.equal(h.runRow(runId)?.['outcome'], 'done');
+  assert.equal(credentialIdOf(h, runId), MINTED_ID);
+  const failure = h.events().find((e) => e.kind === 'error' && e.payload['stage'] === 'keg_revoke');
+  assert.ok(failure);
+  assert.equal(failure.payload['runId'], runId);
+});
+
+test('a revoke 404 (already gone) counts as revoked', async () => {
+  const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, revokeError: new KegError('Minted credential not found', 404, 'minted_credential_not_found') });
+  const runId = await dispatchAndWait(h);
+  assert.equal(credentialIdOf(h, runId), null);
+  assert.equal(h.events().some((e) => e.kind === 'error'), false);
+});
+
+test('a minter token missing at revoke time is logged and the id kept', async () => {
+  const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-minter-token', failSecretAfterReads: 1 });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.equal(h.revokes.length, 0);
+  assert.equal(credentialIdOf(h, runId), MINTED_ID);
+  assert.ok(h.events().some((e) => e.kind === 'error' && e.payload['stage'] === 'keg_revoke'));
+});
+
+function insertRunWithCredential(h: Harness, runId: string, status: string, credentialId: string): void {
+  h.db
+    .prepare(
+      "INSERT INTO runs (id, project, ticket, directive, status, started_at, keg_credential_id) VALUES (?, 'overpour', 'POUR-3', 0, ?, '2026-11-30T00:00:00Z', ?)",
+    )
+    .run(runId, status, credentialId);
+}
+
+test('reconcileOnStartup revokes credentials of orphaned and previously unrevoked runs, then clears their ids', async () => {
+  const h = makeHarness({});
+  const orphanId = 'a'.repeat(64);
+  const leftoverId = 'b'.repeat(64);
+  insertRunWithCredential(h, 'orphan-run', 'running', orphanId);
+  insertRunWithCredential(h, 'finished-run', 'done', leftoverId);
+  await h.sup.reconcileOnStartup();
+  assert.deepEqual(h.revokes.map((call) => call.id).sort(), [orphanId, leftoverId]);
+  assert.ok(h.revokes.every((call) => call.minterToken === MINTER_VALUE));
+  assert.equal(credentialIdOf(h, 'orphan-run'), null);
+  assert.equal(credentialIdOf(h, 'finished-run'), null);
+  assert.equal(h.runRow('orphan-run')?.['status'], 'interrupted');
+});
+
+test('reconcileOnStartup: a revoke 404 clears the id, any other failure is logged and keeps it', async () => {
+  const gone = makeHarness({ revokeError: new KegError('Minted credential not found', 404, 'minted_credential_not_found') });
+  insertRunWithCredential(gone, 'r1', 'done', 'a'.repeat(64));
+  await gone.sup.reconcileOnStartup();
+  assert.equal(credentialIdOf(gone, 'r1'), null);
+
+  const down = makeHarness({ revokeError: new KegError('keg unreachable', 0) });
+  insertRunWithCredential(down, 'r2', 'done', 'a'.repeat(64));
+  await down.sup.reconcileOnStartup();
+  assert.equal(credentialIdOf(down, 'r2'), 'a'.repeat(64));
+  const failure = down.events().find((e) => e.kind === 'error' && e.payload['stage'] === 'keg_revoke');
+  assert.equal(failure?.payload['runId'], 'r2');
 });

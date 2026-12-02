@@ -27,7 +27,10 @@ export interface ReadyCandidateDeps {
   workbench: WorkbenchClient;
   supervisor: Pick<Supervisor, 'activeRuns'>;
   pacer: Pick<Pacer, 'admit'>;
-  /** Whether the project's Keg token is in the vault; a project without one is skipped entirely. */
+  /**
+   * Whether a dispatch for the project could get a Keg credential (per-service token, or minter token
+   * and the service opted in); a project without one is skipped entirely.
+   */
   hasKegToken: HasKegToken;
   now: () => Date;
 }

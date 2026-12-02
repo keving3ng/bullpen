@@ -11,10 +11,11 @@ export type SecretName =
   /** kgeng.dev CMS admin bearer secret: Leon's blog publishing only (Task B15); may be absent until SITE-31. */
   | 'kgeng-cms-admin-secret'
   /**
-   * One Bullpen Keg credential authorized by Keg for every service that lists bullpen as a deployer
-   * (INFRA ticket); per-service keg-token-<service> wins when present.
+   * Mint-only Keg credential (subject bullpen): it can only mint short-lived per-service credentials
+   * for services whose Keg catalog lists bullpen in `deployers`, and revoke them. Held by Bullpen's
+   * supervisor code only and NEVER given to a coordinator: a run gets the credential minted for it.
    */
-  | 'keg-token-fleet'
+  | 'keg-minter-token'
   | `keg-token-${string}`;
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';

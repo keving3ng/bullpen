@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createKegClient, KegError } from './keg.js';
+import { classifyMintFailure, createKegClient, createKegMinterClient, isAlreadyRevoked, isMintableBy, KegError } from './keg.js';
 
 interface Recorded { url: string; method: string; headers: Record<string, string> }
 
@@ -52,4 +52,122 @@ test('serviceStatus maps network failure to KegError status 0', async () => {
   const failing = (async (): Promise<Response> => { throw new TypeError('fetch failed'); }) as typeof fetch;
   const client = createKegClient({ baseUrl: 'http://keg.test', agent: 'a', getToken: fakeToken, fetch: failing });
   await assert.rejects(client.serviceStatus('overpour'), (error: unknown) => error instanceof KegError && error.status === 0);
+});
+
+interface RecordedBody extends Recorded { body: string | undefined }
+
+function makeBodyFake(status: number, payload: unknown): { fetch: typeof fetch; calls: RecordedBody[] } {
+  const calls: RecordedBody[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const body = typeof init?.body === 'string' ? init.body : undefined;
+    calls.push({ url: String(input), method: init?.method ?? 'GET', headers: { ...(init?.headers as Record<string, string>) }, body });
+    return new Response(JSON.stringify(payload), { status });
+  }) as typeof fetch;
+  return { fetch: fakeFetch, calls };
+}
+
+const MINTER_TOKEN = 'minter-token-value';
+const MINTED_ID = 'a'.repeat(64);
+
+function minterClient(fakeFetch: typeof fetch): ReturnType<typeof createKegMinterClient> {
+  return createKegMinterClient({ baseUrl: 'http://keg.test/', agent: 'bullpen-supervisor', fetch: fakeFetch });
+}
+
+test('mintCredential POSTs service, subject and ttl with the minter bearer', async () => {
+  const fake = makeBodyFake(201, { token: 'minted-token', id: MINTED_ID, service: 'overpour', subject: 'bullpen:run-1', expires: 123 });
+  const minted = await minterClient(fake.fetch).mintCredential({ service: 'overpour', subject: 'run-1', ttlSeconds: 8100 }, MINTER_TOKEN);
+  assert.deepEqual(minted, { token: 'minted-token', id: MINTED_ID, expires: 123 });
+  const call = fake.calls[0];
+  assert.equal(call?.url, 'http://keg.test/api/minted-credentials');
+  assert.equal(call?.method, 'POST');
+  assert.equal(call?.headers['Authorization'], `Bearer ${MINTER_TOKEN}`);
+  assert.equal(call?.headers['X-Agent'], 'bullpen-supervisor');
+  assert.equal(call?.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(call?.body ?? ''), { service: 'overpour', subject: 'run-1', ttl_seconds: 8100 });
+});
+
+test('mintCredential rejects a malformed 201 without echoing it', async () => {
+  const fake = makeBodyFake(201, { token: 'minted-token', id: 'not-hex' });
+  await assert.rejects(
+    minterClient(fake.fetch).mintCredential({ service: 'overpour', subject: 'run-1', ttlSeconds: 8100 }, MINTER_TOKEN),
+    (error: unknown) => error instanceof KegError && error.status === 502 && !error.message.includes('minted-token'),
+  );
+});
+
+test('mintCredential errors carry the Keg code and classify', async () => {
+  const cases: Array<{ status: number; payload: unknown; code: string | undefined; kind: string }> = [
+    { status: 403, payload: { error: 'not opted in', code: 'minter_not_permitted' }, code: 'minter_not_permitted', kind: 'not_permitted' },
+    { status: 403, payload: { error: 'protected', code: 'protected_service' }, code: 'protected_service', kind: 'not_permitted' },
+    { status: 404, payload: { error: 'unregistered', code: 'registration_required' }, code: 'registration_required', kind: 'not_permitted' },
+    { status: 404, payload: { error: 'Endpoint not found' }, code: undefined, kind: 'unsupported' },
+    { status: 403, payload: { error: 'minter only', code: 'minter_required' }, code: 'minter_required', kind: 'unavailable' },
+    { status: 401, payload: { error: 'Authentication required' }, code: undefined, kind: 'unavailable' },
+    { status: 409, payload: { error: 'too many', code: 'minted_credential_limit' }, code: 'minted_credential_limit', kind: 'unavailable' },
+    { status: 400, payload: { error: 'bad ttl', code: 'invalid_ttl' }, code: 'invalid_ttl', kind: 'unavailable' },
+    { status: 500, payload: { error: 'Internal error' }, code: undefined, kind: 'unavailable' },
+  ];
+  for (const { status, payload, code, kind } of cases) {
+    const fake = makeBodyFake(status, payload);
+    const error = await minterClient(fake.fetch).mintCredential({ service: 'overpour', subject: 'run-1', ttlSeconds: 8100 }, MINTER_TOKEN).then(
+      () => assert.fail('expected a rejection'),
+      (rejection: unknown) => rejection,
+    );
+    assert.ok(error instanceof KegError);
+    assert.equal(error.status, status);
+    assert.equal(error.code, code);
+    assert.equal(classifyMintFailure(error), kind, `${status} ${String(code)}`);
+  }
+  const failing = (async (): Promise<Response> => { throw new TypeError('fetch failed'); }) as typeof fetch;
+  const network = await minterClient(failing).mintCredential({ service: 'overpour', subject: 'r', ttlSeconds: 60 }, MINTER_TOKEN).catch((e: unknown) => e);
+  assert.ok(network instanceof KegError && network.status === 0);
+  assert.equal(classifyMintFailure(network), 'unavailable');
+  assert.equal(classifyMintFailure(new Error('vault down')), 'unavailable');
+});
+
+test('revokeCredential DELETEs the minted id with the minter bearer', async () => {
+  const fake = makeBodyFake(200, { revoked: MINTED_ID });
+  await minterClient(fake.fetch).revokeCredential(MINTED_ID, MINTER_TOKEN);
+  const call = fake.calls[0];
+  assert.equal(call?.url, `http://keg.test/api/minted-credentials/${MINTED_ID}`);
+  assert.equal(call?.method, 'DELETE');
+  assert.equal(call?.headers['Authorization'], `Bearer ${MINTER_TOKEN}`);
+  assert.equal(call?.body, undefined);
+});
+
+test('revokeCredential: 404 is reported as already gone, other failures throw', async () => {
+  const gone = await minterClient(makeBodyFake(404, { error: 'Minted credential not found', code: 'minted_credential_not_found' }).fetch)
+    .revokeCredential(MINTED_ID, MINTER_TOKEN).catch((e: unknown) => e);
+  assert.ok(gone instanceof KegError && gone.status === 404);
+  assert.equal(isAlreadyRevoked(gone), true);
+  const denied = await minterClient(makeBodyFake(403, { error: 'no', code: 'minter_required' }).fetch).revokeCredential(MINTED_ID, MINTER_TOKEN).catch((e: unknown) => e);
+  assert.equal(isAlreadyRevoked(denied), false);
+  assert.equal(isAlreadyRevoked(new Error('x')), false);
+});
+
+test('revokeCredential refuses an id that is not 64 hex characters without calling Keg', async () => {
+  const fake = makeBodyFake(200, {});
+  await assert.rejects(minterClient(fake.fetch).revokeCredential('../services/x', MINTER_TOKEN), /invalid minted credential id/);
+  assert.equal(fake.calls.length, 0);
+});
+
+test('serviceCatalog GETs /api/context with the minter bearer and returns the services map', async () => {
+  const services = { overpour: { deployers: ['bullpen'] }, other: { image: 'x' } };
+  const fake = makeBodyFake(200, { api_version: 1, services });
+  assert.deepEqual(await minterClient(fake.fetch).serviceCatalog(MINTER_TOKEN), services);
+  assert.equal(fake.calls[0]?.url, 'http://keg.test/api/context');
+  assert.equal(fake.calls[0]?.method, 'GET');
+  assert.equal(fake.calls[0]?.headers['Authorization'], `Bearer ${MINTER_TOKEN}`);
+  await assert.rejects(minterClient(makeBodyFake(200, { api_version: 1 }).fetch).serviceCatalog(MINTER_TOKEN), (e: unknown) => e instanceof KegError && e.status === 502);
+  await assert.rejects(minterClient(makeBodyFake(401, { error: 'Authentication required' }).fetch).serviceCatalog(MINTER_TOKEN), (e: unknown) => e instanceof KegError && e.status === 401);
+});
+
+test('isMintableBy: opted in through deployers, never a protected service or the minter itself', () => {
+  assert.equal(isMintableBy('overpour', { overpour: { deployers: ['other', 'bullpen'] } }, 'bullpen'), true);
+  assert.equal(isMintableBy('overpour', { overpour: { deployers: ['other'] } }, 'bullpen'), false);
+  assert.equal(isMintableBy('overpour', { overpour: {} }, 'bullpen'), false);
+  assert.equal(isMintableBy('overpour', { overpour: { deployers: 'bullpen' } }, 'bullpen'), false);
+  assert.equal(isMintableBy('overpour', {}, 'bullpen'), false);
+  assert.equal(isMintableBy('workbench', { workbench: { deployers: ['bullpen'] } }, 'bullpen'), false);
+  assert.equal(isMintableBy('keg-config', { 'keg-config': { deployers: ['bullpen'] } }, 'bullpen'), false);
+  assert.equal(isMintableBy('bullpen', { bullpen: { deployers: ['bullpen'] } }, 'bullpen'), false);
 });

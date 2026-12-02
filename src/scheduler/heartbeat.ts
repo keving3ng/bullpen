@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { KegClient } from '../clients/keg.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
+import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { appendEvent } from '../store/events.js';
@@ -43,6 +44,11 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   redactor: Redactor;
   tz: string;
   keg: Pick<KegClient, 'serviceStatus'>;
+  /**
+   * Whether the service's own per-service Keg token exists. Health reads need it: a minted
+   * credential is only ever made for a run, never for a status read.
+   */
+  hasServiceKegToken: HasKegToken;
   leon: Pick<Leon, 'handle'>;
   /** Secret names due for rotation; supplied by Task B11. Absent: none. */
   secretsDue?: () => Promise<string[]>;
@@ -163,9 +169,12 @@ async function collectReady(
   return ready.sort((a, b) => a.priority - b.priority);
 }
 
-/** A service without a Keg token in the vault is not checked (and not unhealthy): the brief reports it. */
+/**
+ * A service without a per-service Keg token is not checked (and not unhealthy): the brief reports
+ * one with no way to dispatch at all, and a minter-only service is simply not watched.
+ */
 async function isServiceHealthy(deps: HeartbeatDeps, service: string): Promise<boolean> {
-  if (!(await deps.hasKegToken(service))) return true;
+  if (!(await deps.hasServiceKegToken(service))) return true;
   return (await deps.keg.serviceStatus(service)).healthy;
 }
 
