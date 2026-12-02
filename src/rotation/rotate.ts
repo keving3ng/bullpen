@@ -1,7 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { createKegClient } from '../clients/keg.js';
-import type { KegClientOptions } from '../clients/keg.js';
 import type { Notifier } from '../messaging/notifier.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -14,19 +12,11 @@ import type { SecretPolicy } from './policy.js';
 
 /**
  * Secret age checks and rotation (Task B11). Every step logs a `rotation` event holding the secret
- * name, versions and Keg credential ids, never a value. Minted values are registered with the
- * redactor before anything else touches them.
+ * name and KV versions, never a value. Generated values are registered with the redactor before
+ * anything else touches them. Only `random` secrets (the canary) are ever written.
  */
 
 export type RotationOutcome = 'rotated' | 'not_due' | 'manual_due' | 'failed';
-
-/** Keg credential operations for a service token. Absent until Keg offers them to Bullpen (INFRA-56). */
-export interface KegCredentialOps {
-  mint(service: string): Promise<{ id: string; token: string }>;
-  revoke(id: string): Promise<void>;
-  /** Resolves when Keg accepts `token` for `service` (serviceStatus with the new token); rejects otherwise. */
-  verify(service: string, token: string): Promise<void>;
-}
 
 export interface SecretAgeDeps {
   db: DatabaseSync;
@@ -36,23 +26,20 @@ export interface SecretAgeDeps {
   secrets: Pick<SecretReader, 'getSecretMetadata'>;
   /** BULLPEN_ROTATION_WRITES. Off: nothing is minted or written; a due secret is only reported. */
   writes: boolean;
+  /** The policy table (BULLPEN_CANARY_MAX_AGE_DAYS sets the canary's age); default SECRET_POLICIES. */
+  policies?: readonly SecretPolicy[];
 }
 
 export interface RotationDeps extends SecretAgeDeps {
   secrets: Pick<SecretReader, 'getSecret' | 'getSecretMetadata' | 'putSecret'>;
   notifier: Pick<Notifier, 'notify'>;
-  keg?: KegCredentialOps;
 }
 
-/** How one provider makes, checks and retires a value. */
+/** How one provider makes and checks a value. */
 interface Provider {
-  mint(): Promise<{ value: string; credentialId?: string }>;
+  mint(): Promise<string>;
   verify(value: string): Promise<void>;
-  /** The credential the current value belongs to, if Bullpen knows it; undefined for random values. */
-  retire?: () => Promise<RetireResult>;
 }
-
-type RetireResult = { revoked: string } | { skipped: 'unknown_previous_credential' };
 
 interface DueCheck {
   due: boolean;
@@ -62,7 +49,10 @@ interface DueCheck {
 const ROTATION_ACTOR = 'rotation';
 const METADATA_STAGE = 'secret_metadata';
 const RANDOM_VALUE_BYTES = 32;
-const KEG_TOKEN_PREFIX = 'keg-token-';
+/** `error` event stage of a rotation that could not store its new value (e.g. a vault policy 403). */
+const STORE_ERROR_STAGE = 'rotation_store';
+/** `error` event stage of any other rotation failure. */
+const ROTATION_ERROR_STAGE = 'rotation';
 const BAD_METADATA_CODE = 'bad_updated_time';
 /** Stages that end a rotation attempt. Any but `rotated` leaves the secret due (see unresolvedFailureVersion). */
 const OUTCOME_STAGES = ['rotated', 'verify_failed', 'restored', 'restore_failed'];
@@ -98,6 +88,10 @@ function logMetadataFailure(deps: SecretAgeDeps, secret: SecretName, code: strin
   const day = localDay(deps.now(), deps.tz);
   if (metadataErrorLoggedToday(deps, secret, day)) return;
   appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'error', payload: { stage: METADATA_STAGE, secret, code, day } });
+}
+
+function logRotationError(deps: SecretAgeDeps, stage: string, secret: SecretName, code: string): void {
+  appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'error', payload: { stage, secret, code } });
 }
 
 async function sendException(deps: RotationDeps, secret: SecretName, text: string): Promise<void> {
@@ -165,7 +159,7 @@ async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueC
 export function createSecretsDue(deps: SecretAgeDeps): () => Promise<string[]> {
   return async () => {
     const due: string[] = [];
-    for (const policy of SECRET_POLICIES) {
+    for (const policy of deps.policies ?? SECRET_POLICIES) {
       if (!isTracked(deps, policy)) continue;
       const check = await checkDue(deps, policy);
       if (check?.due === true) due.push(policy.name);
@@ -179,7 +173,7 @@ export function createSecretsDue(deps: SecretAgeDeps): () => Promise<string[]> {
 function randomProvider(deps: RotationDeps, policy: SecretPolicy): Provider {
   return {
     async mint() {
-      return { value: randomBytes(RANDOM_VALUE_BYTES).toString('hex') };
+      return randomBytes(RANDOM_VALUE_BYTES).toString('hex');
     },
     async verify(value) {
       const readBack = await deps.secrets.getSecret(policy.name);
@@ -188,43 +182,30 @@ function randomProvider(deps: RotationDeps, policy: SecretPolicy): Provider {
   };
 }
 
-/** The credential id stored with the last successful rotation of this secret, if any. */
-function previousCredentialId(deps: RotationDeps, secret: SecretName): string | undefined {
-  const row = deps.db
-    .prepare(
-      "SELECT json_extract(payload, '$.credentialId') AS credential_id FROM events WHERE kind = 'rotation' AND actor = ? "
-        + "AND json_extract(payload, '$.secret') = ? AND json_extract(payload, '$.stage') = 'rotated' ORDER BY events.id DESC LIMIT 1",
-    )
-    .get(ROTATION_ACTOR, secret);
-  const id = row?.['credential_id'];
-  return typeof id === 'string' ? id : undefined;
-}
-
-function kegProvider(deps: RotationDeps, keg: KegCredentialOps, policy: SecretPolicy): Provider {
-  const service = policy.name.slice(KEG_TOKEN_PREFIX.length);
-  const previousId = previousCredentialId(deps, policy.name);
-  return {
-    async mint() {
-      const credential = await keg.mint(service);
-      return { value: credential.token, credentialId: credential.id };
-    },
-    async verify(value) {
-      await keg.verify(service, value);
-    },
-    async retire() {
-      if (previousId === undefined) return { skipped: 'unknown_previous_credential' };
-      await keg.revoke(previousId);
-      return { revoked: previousId };
-    },
-  };
-}
-
-/** Undefined when Bullpen may not rotate this secret itself: manual, writes off, or no Keg ops. */
+/** Undefined when Bullpen may not rotate this secret itself: manual, or writes off. */
 function providerFor(deps: RotationDeps, policy: SecretPolicy): Provider | undefined {
   if (!deps.writes) return undefined;
   if (policy.provider === 'random') return randomProvider(deps, policy);
-  if (policy.provider === 'keg' && deps.keg !== undefined) return kegProvider(deps, deps.keg, policy);
   return undefined;
+}
+
+/** Whether the event log holds a successful rotation of this secret. */
+export function hasRotatedBefore(db: DatabaseSync, secret: SecretName): boolean {
+  const row = db
+    .prepare(
+      "SELECT 1 FROM events WHERE kind = 'rotation' AND actor = ? AND json_extract(payload, '$.secret') = ? "
+        + "AND json_extract(payload, '$.stage') = 'rotated' LIMIT 1",
+    )
+    .get(ROTATION_ACTOR, secret);
+  return row !== undefined;
+}
+
+/**
+ * The write path is proven once: with writes on, a `random` secret never rotated successfully is due
+ * whatever its age. Only the rotation job applies this (the heartbeat does not report it).
+ */
+function needsFirstRotation(deps: RotationDeps, policy: SecretPolicy): boolean {
+  return deps.writes && policy.provider === 'random' && !hasRotatedBefore(deps.db, policy.name);
 }
 
 // ---- rotation ------------------------------------------------------------------------------------------
@@ -240,66 +221,55 @@ async function restorePrevious(deps: RotationDeps, policy: SecretPolicy, previou
   }
 }
 
-async function retireOld(deps: RotationDeps, policy: SecretPolicy, provider: Provider): Promise<void> {
-  if (provider.retire === undefined) return;
-  try {
-    const result = await provider.retire();
-    if ('revoked' in result) logStage(deps, policy.name, 'revoked', { credentialId: result.revoked });
-    else logStage(deps, policy.name, 'revoke_skipped', { reason: result.skipped });
-  } catch (error) {
-    logStage(deps, policy.name, 'revoke_failed', { error: errorCode(error) });
-    await sendException(deps, policy.name, `Rotated ${policy.name}, but revoking the previous credential failed. Revoke it by hand.`);
-  }
-}
-
-/** Mint, store with CAS, verify, revoke: the order the brief pins. */
+/** Mint, store with CAS, verify: the order the brief pins. */
 async function rotateWith(deps: RotationDeps, policy: SecretPolicy, provider: Provider, fromVersion: number): Promise<RotationOutcome> {
   const previous = await deps.secrets.getSecret(policy.name);
   const minted = await provider.mint();
-  deps.redactor.register(minted.value);
-  const credential = minted.credentialId !== undefined ? { credentialId: minted.credentialId } : {};
-  logStage(deps, policy.name, 'minted', credential);
+  deps.redactor.register(minted);
+  logStage(deps, policy.name, 'minted');
 
   let version: number;
   try {
-    version = await deps.secrets.putSecret(policy.name, minted.value, fromVersion);
+    version = await deps.secrets.putSecret(policy.name, minted, fromVersion);
   } catch (error) {
-    // Nothing is revoked: the stored value is untouched, and the new credential (if any) was never stored.
-    logStage(deps, policy.name, 'store_failed', { error: errorCode(error), cas: fromVersion, ...credential });
+    // The stored value is untouched. A policy denial (403) lands here: logged, never thrown.
+    logStage(deps, policy.name, 'store_failed', { error: errorCode(error), cas: fromVersion });
+    logRotationError(deps, STORE_ERROR_STAGE, policy.name, errorCode(error));
     await sendException(deps, policy.name, `Rotation of ${policy.name} could not store the new value (${errorCode(error)}); nothing was changed.`);
     return 'failed';
   }
   logStage(deps, policy.name, 'stored', { fromVersion, version });
 
   try {
-    await provider.verify(minted.value);
+    await provider.verify(minted);
   } catch (error) {
-    logStage(deps, policy.name, 'verify_failed', { error: errorCode(error), version, ...credential });
+    logStage(deps, policy.name, 'verify_failed', { error: errorCode(error), version });
     await restorePrevious(deps, policy, previous, version);
     return 'failed';
   }
   logStage(deps, policy.name, 'verified', { version });
-
-  await retireOld(deps, policy, provider);
-  logStage(deps, policy.name, 'rotated', { fromVersion, version, ...credential });
+  logStage(deps, policy.name, 'rotated', { fromVersion, version });
   return 'rotated';
 }
 
 /**
  * Checks one secret's age and, when due and Bullpen may rotate it, rotates it. A due secret Bullpen
- * cannot rotate (manual, writes off, no Keg ops) is `manual_due`. With writes off a `random` secret is
- * not checked at all (`not_due`): nobody can act on it. Never rejects.
+ * cannot rotate (manual, writes off) is `manual_due`. With writes off a `random` secret is not
+ * checked at all (`not_due`): nobody can act on it. A `random` secret never rotated successfully
+ * is due at any age (proves the write path). Never rejects.
  */
 export async function rotateSecret(deps: RotationDeps, policy: SecretPolicy): Promise<RotationOutcome> {
   if (!isTracked(deps, policy)) return 'not_due';
   const check = await checkDue(deps, policy);
-  if (check === undefined || !check.due) return 'not_due';
+  if (check === undefined) return 'not_due';
+  if (!check.due && !needsFirstRotation(deps, policy)) return 'not_due';
   const provider = providerFor(deps, policy);
   if (provider === undefined) return 'manual_due';
   try {
     return await rotateWith(deps, policy, provider, check.metadata.version);
   } catch (error) {
     logStage(deps, policy.name, 'failed', { error: errorCode(error) });
+    logRotationError(deps, ROTATION_ERROR_STAGE, policy.name, errorCode(error));
     await sendException(deps, policy.name, `Rotation of ${policy.name} failed (${errorCode(error)}).`);
     return 'failed';
   }
@@ -312,18 +282,10 @@ export async function rotateSecret(deps: RotationDeps, policy: SecretPolicy): Pr
 export function createRotationRunner(deps: RotationDeps): JobRunner {
   return async () => {
     const outcomes: Record<string, RotationOutcome> = {};
-    for (const policy of SECRET_POLICIES) {
+    for (const policy of deps.policies ?? SECRET_POLICIES) {
       outcomes[policy.name] = await rotateSecret(deps, policy);
     }
     appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'rotation', payload: { stage: 'run', writes: deps.writes, outcomes } });
     return Object.values(outcomes).includes('failed') ? 'error' : 'ok';
-  };
-}
-
-/** Verifies a freshly minted Keg token by reading the service status with it. */
-export function createKegTokenVerifier(options: Omit<KegClientOptions, 'getToken'>): (service: string, token: string) => Promise<void> {
-  return async (service, token) => {
-    const client = createKegClient({ ...options, getToken: async () => token });
-    await client.serviceStatus(service);
   };
 }

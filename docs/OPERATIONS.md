@@ -18,7 +18,8 @@
 | `BULLPEN_ALLOW_UNISOLATED` | no | `1` lets Bullpen start as root without a coord user. Without it, root + no `BULLPEN_COORD_UID/GID` refuses to start (exit 1). Never set in production |
 | `BULLPEN_TZ` | no | IANA time zone for schedules and pacer bands (never the container TZ), default `America/Toronto`; invalid zone refuses to start |
 | `BULLPEN_HEARTBEAT_MINUTES` | no | Minutes between heartbeat turns, one of `5,10,15,20,30,60`, default `30` (distinct from the Workbench lease `HEARTBEAT_MS`) |
-| `BULLPEN_ROTATION_WRITES` | no | `1` lets the `secret-rotation` job mint and write secrets (the canary, and Keg tokens once Keg offers credential ops). Unset or any other value: reminders only, nothing is written. See "Secret age and rotation" |
+| `BULLPEN_ROTATION_WRITES` | no | On by default: the `secret-rotation` job may write the rotation canary (the only secret the vault lets Bullpen write). `0` turns writes off: reminders only, nothing is written. See "Secret age and rotation" |
+| `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent (the CMS write endpoint, SITE-31, does not exist yet). Anything but an https origin refuses to start |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
@@ -34,15 +35,20 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `telegram-bot-token`
 - `claude-oauth-token`
 - `github-token`
-- `keg-token-overpour`
+- `keg-minter-token`: mint-only Keg credential (minter `bullpen`). The supervisor mints a short-lived
+  credential per coordinator run for each service whose Keg catalog lists `deployers: ["bullpen"]`,
+  and revokes it when the run ends. Never given to a coordinator. Rotated by hand (reminder only).
+- `keg-token-<service>` (optional): a per-service Keg token. When present it is used instead of
+  minting, and it is the only token Bullpen uses for Keg health reads of that service.
 - `anthropic-overflow-key` (optional): a pay-as-you-go Anthropic API key used only by urgent
   directives while the subscription is paused (see "Overflow API key" below). When it is absent,
   overflow is off and paused dispatches are refused as usual.
 - `kgeng-cms-admin-secret` (optional): the kgeng.dev CMS admin bearer secret, read only when
   `BULLPEN_BLOG_PUBLISH_URL` is set and Kevin sends `/publish <id>`. It is not in the rotation policy
   (not provisioned until SITE-31); no Notion token is used.
-- `rotation-canary`: a throwaway random value the rotation job rotates weekly to prove the write
-  path works. Seed it once by hand (any value); until it exists its age check logs an error.
+- `rotation-canary`: a throwaway random value the rotation job rotates (every
+  `BULLPEN_CANARY_MAX_AGE_DAYS`, default 7) to prove the write path works. Seed it once by hand (any
+  value); until it exists its age check logs an error.
 
 ## Managed projects
 
@@ -378,40 +384,45 @@ with a fixed table (`src/rotation/policy.ts`):
 
 | Secret | Provider | Max age (days) | Act at (days) |
 |---|---|---|---|
-| `rotation-canary` | random | 7 | 7 |
-| `keg-token-overpour` | keg | 90 | 75 |
+| `rotation-canary` | random | `BULLPEN_CANARY_MAX_AGE_DAYS` (7) | same |
 | `github-token` | manual | 90 | 76 |
 | `claude-oauth-token` | manual | 365 | 351 |
 | `telegram-bot-token` | manual | 365 | 351 |
 | `anthropic-overflow-key` | manual | 365 | 351 |
+| `keg-minter-token` | manual | 365 | 351 |
+
+Keg service tokens are not rotated: coordinator runs use minted, expiring Keg credentials
+(INFRA-57 design A), and the mint-only `keg-minter-token` is rotated by Kevin (reminder only).
 
 - **Reminders (default).** A secret at or past its act-at age is "due". The heartbeat reports due
   names (from the table, never from the vault) as `secret_due`, which wakes Leon once; the job itself
   sends nothing. Kevin rotates manual secrets by writing a new version at the same path. With
   writes off the `random` canary is neither checked nor reported, since nobody can act on it.
-- **Writes (`BULLPEN_ROTATION_WRITES=1`).** For a due `random` or `keg` secret the job: reads the
-  current value, mints a new one (registered with the redactor at once), writes it with
-  check-and-set on the current version, verifies it (canary: read-back; Keg: service status with
-  the new token), then revokes the previous Keg credential. If verification fails it writes the
-  previous value back as a new version and sends an `exception` (ref `rotation:<name>`). A CAS
-  conflict fails the rotation with nothing revoked. A failed attempt keeps the secret due (the
-  restore resets `updated_time`, so age alone would hide it), and the job retries it daily, until
-  a rotation succeeds or someone writes a newer version than the one the failure left. Every step logs a `rotation` event with the
-  name, versions and Keg credential ids, never a value; the job ends with one `rotation` event
-  (`stage: run`) holding each secret's outcome.
-- **Keg credential ids.** The vault holds only the token, so the id to revoke is the one logged by
-  the previous successful rotation. The first Bullpen rotation of a Keg token logs
-  `revoke_skipped`; Kevin revokes that original credential by hand.
+- **Writes (on by default; `BULLPEN_ROTATION_WRITES=0` turns them off).** Only the `random`
+  canary is ever written. For a due canary the job reads the current value, generates a new one
+  (registered with the redactor at once), writes it with check-and-set on the current version and
+  verifies it by reading it back. If verification fails it writes the previous value back as a new
+  version and sends an `exception` (ref `rotation:<name>`). A failed attempt keeps the canary due
+  (the restore resets `updated_time`, so age alone would hide it), and the job retries it daily,
+  until a rotation succeeds or someone writes a newer version than the one the failure left.
+- **Proving the write path.** With writes on, a canary the event log has never seen rotate
+  successfully is due at any age (the job only; the heartbeat does not report it). On startup, if
+  writes are on and no successful canary rotation is recorded, Bullpen runs `secret-rotation` once
+  about a minute after start (never blocking startup; a failure is only logged, `error` stage
+  `first_rotation`). After that the daily 03:30 run and the age rule apply.
+- **Write failures** (for example a vault policy 403, `vault_auth_failed`) log a `rotation` event
+  (`store_failed`), an `error` event (`stage: rotation_store`, the secret name and error code) and an
+  `exception` notice. They never crash the job: it goes on to the remaining secrets and reports `error`.
+- **Event payloads** hold only the secret name, the stage, KV versions (`fromVersion`/`version`,
+  `cas`) and error codes, never a value. The job ends with one `rotation` event (`stage: run`)
+  holding each secret's outcome.
 - **Metadata read failures** (for example 403 before the policy below exists) log one `error`
   event (`stage: secret_metadata`, the secret name and error code) per secret per local day and
   count as not due. They never stop the job or the heartbeat. A 403 on a metadata read or a write
   triggers a fresh AppRole login only when the cached token is at least an hour old, so a missing
   policy costs at most one login per hour.
-- **Prerequisites (not yet applied).** OpenBao policy `rotate-bullpen` on AppRole `agent-bullpen`:
-  `read` on `kv/metadata/projects/bullpen/*`; `create,update` on
-  `kv/data/projects/bullpen/rotation-canary` and `kv/data/projects/bullpen/keg-token-*` (INFRA-55).
-  Keg mint/revoke of `overpour` credentials for Bullpen (INFRA-56); until Keg offers them no Keg
-  credential ops are wired and `keg-token-overpour` is reminder-only even with writes on.
+- **Vault policy (INFRA-55, applied).** AppRole `agent-bullpen` may `create,update` only
+  `kv/data/projects/bullpen/rotation-canary`, and `read` metadata under `kv/metadata/projects/bullpen/*`.
 
 ## Scheduled jobs (Leon)
 

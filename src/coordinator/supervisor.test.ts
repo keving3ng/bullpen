@@ -359,6 +359,7 @@ function makeHarness(options: FakeOptions): Harness {
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
     rotationWrites: false,
+    canaryMaxAgeDays: 7,
     blogSchedule: undefined,
     blogPublishUrl: undefined,
     blogPrivateTerms: [],

@@ -4,7 +4,11 @@ import { parseSchedule } from './scheduler/schedule.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
-const ROTATION_WRITES_ON_VALUE = '1';
+/** BULLPEN_ROTATION_WRITES: on by default (the vault lets Bullpen write only the canary); this value turns it off. */
+const ROTATION_WRITES_OFF_VALUE = '0';
+const DEFAULT_CANARY_MAX_AGE_DAYS = '7';
+/** A plain positive decimal: digits with an optional fraction (no sign, exponent, unit or Infinity). */
+const POSITIVE_DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
 const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
@@ -52,8 +56,10 @@ export interface AppConfig {
   tz: string;
   /** Minutes between heartbeat turns (BULLPEN_HEARTBEAT_MINUTES). */
   heartbeatMinutes: number;
-  /** BULLPEN_ROTATION_WRITES=1: the rotation job may mint and write secrets. Off: age reminders only. */
+  /** BULLPEN_ROTATION_WRITES (default on, `0` off): the rotation job may write the canary. Off: age reminders only. */
   rotationWrites: boolean;
+  /** BULLPEN_CANARY_MAX_AGE_DAYS (default 7): the rotation canary's max and act-at age, in days. */
+  canaryMaxAgeDays: number;
   /** BULLPEN_BLOG_SCHEDULE: when the `blog-draft` job runs. Undefined: no blog job (opt-in). */
   blogSchedule: string | undefined;
   /** Origin of BULLPEN_BLOG_PUBLISH_URL (kgeng.dev). Undefined: `/publish` only approves (SITE-31 pending). */
@@ -75,6 +81,10 @@ const requiredString = z.string().min(1);
 /** An env var set to the empty string (e.g. `BULLPEN_KEG_CLI_REPO=`) counts as unset. */
 function emptyToUndefined(value: unknown): unknown {
   return value === '' ? undefined : value;
+}
+
+function isPositiveDecimal(value: string): boolean {
+  return POSITIVE_DECIMAL_PATTERN.test(value) && Number(value) > 0;
 }
 
 function isPositiveSafeInteger(value: string): boolean {
@@ -143,6 +153,10 @@ const envSchema = z.object({
     z.string().refine((value) => HEARTBEAT_MINUTES_ALLOWED.includes(value), `must be one of ${HEARTBEAT_MINUTES_ALLOWED.join(', ')}`).default(DEFAULT_HEARTBEAT_MINUTES),
   ),
   BULLPEN_ROTATION_WRITES: z.string().optional(),
+  BULLPEN_CANARY_MAX_AGE_DAYS: z.preprocess(
+    emptyToUndefined,
+    z.string().refine(isPositiveDecimal, 'must be a positive number of days').default(DEFAULT_CANARY_MAX_AGE_DAYS),
+  ),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
@@ -244,7 +258,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
-    rotationWrites: values.BULLPEN_ROTATION_WRITES === ROTATION_WRITES_ON_VALUE,
+    rotationWrites: values.BULLPEN_ROTATION_WRITES !== ROTATION_WRITES_OFF_VALUE,
+    canaryMaxAgeDays: Number(values.BULLPEN_CANARY_MAX_AGE_DAYS),
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),

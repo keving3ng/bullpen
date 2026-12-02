@@ -2,25 +2,40 @@ import type { SecretName } from '../secrets.js';
 
 /**
  * How each Bullpen secret is kept fresh (Task B11).
- * - `random`: Bullpen generates the value itself (the rotation canary).
- * - `keg`: a Keg service credential Bullpen mints and revokes.
+ * - `random`: Bullpen generates the value itself (the rotation canary). The vault policy lets
+ *   Bullpen write only this one (INFRA-55).
  * - `manual`: Kevin rotates it; Bullpen only reminds.
+ * Keg service tokens are not rotated: runs use minted, expiring credentials (INFRA-57 design A).
  */
 export interface SecretPolicy {
   name: SecretName;
-  provider: 'keg' | 'random' | 'manual';
+  provider: 'random' | 'manual';
   maxAgeDays: number;
   actAtDays: number;
 }
 
-export const SECRET_POLICIES: readonly SecretPolicy[] = [
-  { name: 'rotation-canary', provider: 'random', maxAgeDays: 7, actAtDays: 7 },
-  { name: 'keg-token-overpour', provider: 'keg', maxAgeDays: 90, actAtDays: 75 },
+/** The canary's default max and act-at age (BULLPEN_CANARY_MAX_AGE_DAYS overrides it). */
+export const DEFAULT_CANARY_MAX_AGE_DAYS = 7;
+
+const CANARY_SECRET: SecretName = 'rotation-canary';
+
+/** Every policy except the canary, whose age is configurable. */
+const FIXED_POLICIES: readonly SecretPolicy[] = [
   { name: 'github-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
   { name: 'claude-oauth-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'telegram-bot-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'anthropic-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
+  { name: 'keg-minter-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
 ];
+
+/** The policy table with the canary rotated every `canaryMaxAgeDays` days (max age = act-at age). */
+export function secretPolicies(canaryMaxAgeDays: number): readonly SecretPolicy[] {
+  const canary: SecretPolicy = { name: CANARY_SECRET, provider: 'random', maxAgeDays: canaryMaxAgeDays, actAtDays: canaryMaxAgeDays };
+  return [canary, ...FIXED_POLICIES];
+}
+
+/** The table at the default canary age. */
+export const SECRET_POLICIES: readonly SecretPolicy[] = secretPolicies(DEFAULT_CANARY_MAX_AGE_DAYS);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

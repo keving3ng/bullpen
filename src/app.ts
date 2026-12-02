@@ -32,6 +32,8 @@ import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { createOwnerMessageRouter } from './owner-router.js';
+import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
+import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
@@ -44,7 +46,7 @@ import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
-import { seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
+import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
@@ -279,7 +281,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   const now = (): Date => new Date();
-  const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites });
+  const policies = secretPolicies(config.canaryMaxAgeDays);
+  const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
   // One instance: heartbeat, overnight kickoff and the run-end hook serialise on it.
   const heartbeat = createHeartbeatRunners({
     db,
@@ -345,8 +348,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }),
     }),
   };
-  // Keg credential ops are not wired until Keg offers them (INFRA-56): Keg tokens stay reminder-only.
-  const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier });
+  // Only the canary is ever written (vault policy INFRA-55); Keg runs use minted credentials (INFRA-57).
+  const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier, policies });
   const scheduler = new Scheduler({
     db,
     redactor,
@@ -413,6 +416,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     async start() {
       await supervisor.reconcileOnStartup();
       scheduling = scheduler.run(abort.signal);
+      // After a deploy with no proven canary write: one delayed rotation run (never blocks start).
+      scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
       polling = telegram.run(abort.signal);
       await listen(server, deps.port);
     },

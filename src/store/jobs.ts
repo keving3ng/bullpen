@@ -27,12 +27,14 @@ interface SeedJob {
 }
 
 const HEARTBEAT_JOB_NAME = 'heartbeat';
+/** The seed job that runs the secret rotation runner (daily 03:30, and once after a fresh deploy). */
+export const ROTATION_JOB_NAME = 'secret-rotation';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
   { name: 'morning-brief', kind: 'brief', schedule: 'days mon,tue,wed,thu,fri,sat 08:00', delivery: 'telegram' },
   { name: 'weekly-digest', kind: 'digest', schedule: 'days sun 08:00', delivery: 'telegram' },
   { name: 'overnight-kickoff', kind: 'overnight_kickoff', schedule: 'daily 23:00', delivery: 'none' },
-  { name: 'secret-rotation', kind: 'rotation', schedule: 'daily 03:30', delivery: 'none' },
+  { name: ROTATION_JOB_NAME, kind: 'rotation', schedule: 'daily 03:30', delivery: 'none' },
   // Task B14: the weekly audit, and its nightly retries (until Monday 07:00) after a pacer denial.
   { name: 'self-audit', kind: 'audit', schedule: 'days sat 01:00', delivery: 'none' },
   { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },

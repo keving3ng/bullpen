@@ -70,7 +70,7 @@ test('rejects duplicate project names', () => {
 
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
-  'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'coordUser',
+  'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'coordUser',
   'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'rotationWrites', 'telegramOwnerId', 'tz',
   'workbenchUrl',
 ];
@@ -160,10 +160,28 @@ test('BULLPEN_HEARTBEAT_MINUTES=7 → ConfigError', () => {
   );
 });
 
-test('BULLPEN_ROTATION_WRITES is off unless exactly 1', () => {
-  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).rotationWrites, false);
+test('BULLPEN_ROTATION_WRITES is on by default; only 0 turns it off', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).rotationWrites, true);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '' }, PROJECTS_JSON).rotationWrites, true);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '1' }, PROJECTS_JSON).rotationWrites, true);
-  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: 'true' }, PROJECTS_JSON).rotationWrites, false);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '0' }, PROJECTS_JSON).rotationWrites, false);
+});
+
+test('BULLPEN_CANARY_MAX_AGE_DAYS defaults to 7 and accepts a positive number', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).canaryMaxAgeDays, 7);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_CANARY_MAX_AGE_DAYS: '' }, PROJECTS_JSON).canaryMaxAgeDays, 7);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_CANARY_MAX_AGE_DAYS: '14' }, PROJECTS_JSON).canaryMaxAgeDays, 14);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_CANARY_MAX_AGE_DAYS: '0.5' }, PROJECTS_JSON).canaryMaxAgeDays, 0.5);
+});
+
+test('an invalid BULLPEN_CANARY_MAX_AGE_DAYS fails config load naming the variable', () => {
+  for (const value of ['0', '-3', 'abc', 'Infinity', '7 days']) {
+    assert.throws(
+      () => loadConfig({ ...FULL_ENV, BULLPEN_CANARY_MAX_AGE_DAYS: value }, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && error.message.includes('BULLPEN_CANARY_MAX_AGE_DAYS') && error.message.includes('positive number'),
+      value,
+    );
+  }
 });
 
 test('blog settings are off by default', () => {

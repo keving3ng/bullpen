@@ -5,10 +5,10 @@ import { createSecretReader } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
-import { SECRET_POLICIES } from './policy.js';
+import { SECRET_POLICIES, secretPolicies } from './policy.js';
 import type { SecretPolicy } from './policy.js';
-import { createKegTokenVerifier, createRotationRunner, createSecretsDue, rotateSecret } from './rotate.js';
-import type { KegCredentialOps, RotationDeps } from './rotate.js';
+import { createRotationRunner, createSecretsDue, rotateSecret } from './rotate.js';
+import type { RotationDeps } from './rotate.js';
 
 const TZ = 'America/Toronto';
 const BAO_ADDR = 'http://bao.test:8200';
@@ -16,9 +16,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** 03:30 on 2026-12-02 in Toronto (UTC-5). */
 const NOW = new Date('2026-12-02T08:30:00Z');
 const OLD_CANARY = 'canary-old-value-0001';
-const OLD_KEG_TOKEN = 'keg-old-token-value-0001';
-const NEW_KEG_TOKEN = 'keg-new-token-value-0002';
-const KEG_SERVICE = 'overpour';
+const TAMPERED_VALUE = 'tampered-read-back-value-0001';
 const HEX_64 = /^[0-9a-f]{64}$/;
 
 function policyFor(name: SecretName): SecretPolicy {
@@ -51,6 +49,11 @@ class FakeVault {
   readonly secrets = new Map<string, StoredSecret>();
   readonly requests: VaultRequest[] = [];
   metadataStatus = 200;
+  /** Status every write gets (e.g. 403 for a vault policy denial); 200 applies it. */
+  writeStatus = 200;
+  /** The read right after a successful write returns TAMPERED_VALUE, so the read-back verify fails. */
+  tamperReadBack = false;
+  private justWrote = false;
   /** Runs before a write is applied; lets a test simulate a concurrent writer. */
   beforeWrite: (name: string) => void = () => undefined;
 
@@ -77,7 +80,11 @@ class FakeVault {
     const body = typeof init?.body === 'string' ? init.body : null;
     this.requests.push({ method, path, body });
     if (path === '/v1/auth/approle/login') return json(200, { auth: { client_token: 'client-token-xyz' } });
-    if (path.startsWith('/v1/kv/metadata/projects/bullpen/')) return this.metadata(path.slice('/v1/kv/metadata/projects/bullpen/'.length));
+    if (path.startsWith('/v1/kv/metadata/projects/bullpen/')) {
+      // A new rotation attempt starts with a metadata read: an earlier write is no longer "just written".
+      this.justWrote = false;
+      return this.metadata(path.slice('/v1/kv/metadata/projects/bullpen/'.length));
+    }
     const name = path.slice('/v1/kv/data/projects/bullpen/'.length);
     if (method === 'POST') return this.write(name, body);
     return this.read(name);
@@ -93,10 +100,14 @@ class FakeVault {
   private read(name: string): Response {
     const stored = this.secrets.get(name);
     if (stored === undefined) return json(404, { errors: [] });
-    return json(200, { data: { data: { value: stored.versions[stored.versions.length - 1] } } });
+    const latest = stored.versions[stored.versions.length - 1] ?? '';
+    const value = this.tamperReadBack && this.justWrote ? TAMPERED_VALUE : latest;
+    this.justWrote = false;
+    return json(200, { data: { data: { value } } });
   }
 
   private write(name: string, body: string | null): Response {
+    if (this.writeStatus !== 200) return json(this.writeStatus, { errors: ['permission denied'] });
     this.beforeWrite(name);
     const parsed: unknown = JSON.parse(body ?? 'null');
     const request = parsed as { options: { cas: number }; data: { value: string } };
@@ -105,43 +116,14 @@ class FakeVault {
       return json(400, { errors: ['check-and-set parameter did not match the current version'] });
     }
     stored.versions.push(request.data.value);
+    this.justWrote = true;
     stored.updatedTime = this.clock.now.toISOString();
     this.secrets.set(name, stored);
     return json(200, { data: { version: stored.versions.length } });
   }
 }
 
-interface FakeKeg extends KegCredentialOps {
-  minted: string[];
-  revoked: string[];
-  verified: Array<{ service: string; token: string }>;
-}
-
-function fakeKeg(options: { verifyFails?: boolean; tokens?: string[]; ids?: string[] } = {}): FakeKeg {
-  const tokens = [...(options.tokens ?? [NEW_KEG_TOKEN])];
-  const ids = [...(options.ids ?? [])];
-  const keg: FakeKeg = {
-    minted: [],
-    revoked: [],
-    verified: [],
-    async mint(service) {
-      const token = tokens.shift() ?? 'keg-spare-token-value-9999';
-      const id = ids.shift() ?? `cred-${keg.minted.length + 1}`;
-      keg.minted.push(`${service}:${id}`);
-      return { id, token };
-    },
-    async revoke(id) {
-      keg.revoked.push(id);
-    },
-    async verify(service, token) {
-      keg.verified.push({ service, token });
-      if (options.verifyFails === true) throw new Error('keg HTTP 401');
-    },
-  };
-  return keg;
-}
-
-function setup(options: { writes?: boolean; keg?: KegCredentialOps } = {}) {
+function setup(options: { writes?: boolean } = {}) {
   const clock = { now: NOW };
   const vault = new FakeVault(clock);
   const db = openDatabase(':memory:');
@@ -161,7 +143,6 @@ function setup(options: { writes?: boolean; keg?: KegCredentialOps } = {}) {
       },
     },
     writes: options.writes ?? true,
-    ...(options.keg !== undefined ? { keg: options.keg } : {}),
   };
   return { clock, vault, db, redactor, notices, deps };
 }
@@ -172,6 +153,19 @@ function rotationStages(db: ReturnType<typeof openDatabase>, secret: string): st
     .map((row) => JSON.parse(String(row['payload'])) as { secret?: string; stage: string })
     .filter((payload) => payload.secret === secret)
     .map((payload) => payload.stage);
+}
+
+/** A successful canary rotation already in the event log: from now on only age makes the canary due. */
+function recordPriorCanaryRotation(db: ReturnType<typeof openDatabase>): void {
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'rotation', 'rotation', ?)")
+    .run(daysAgo(30), JSON.stringify({ secret: 'rotation-canary', stage: 'rotated', fromVersion: 1, version: 2 }));
+}
+
+function errorEvents(db: ReturnType<typeof openDatabase>): Array<Record<string, unknown>> {
+  return db
+    .prepare("SELECT payload FROM events WHERE kind = 'error' ORDER BY id")
+    .all()
+    .map((row) => JSON.parse(String(row['payload'])) as Record<string, unknown>);
 }
 
 function rawEventRows(db: ReturnType<typeof openDatabase>): string[] {
@@ -196,72 +190,104 @@ test('canary rotated end to end with fake vault', async () => {
   assert.deepEqual(t.notices, []);
 });
 
-test('canary younger than actAtDays → not_due, no write', async () => {
+test('canary younger than actAtDays, after a prior successful rotation → not_due, no write', async () => {
   const t = setup();
+  recordPriorCanaryRotation(t.db);
   t.vault.seed('rotation-canary', OLD_CANARY, 3, daysAgo(6));
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
   assert.deepEqual(t.vault.writes(), []);
 });
 
+test('writes on and no prior successful canary rotation → the canary rotates even at age 0', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
+  assert.equal(t.vault.current('rotation-canary').version, 2);
+  // The proof run is the job's business, not the heartbeat's: a fresh canary is never reported due.
+  assert.deepEqual(await createSecretsDue(t.deps)(), []);
+});
+
+test('after a successful canary rotation it waits for actAtDays again', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
+  t.clock.now = new Date(NOW.getTime() + DAY_MS);
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
+  t.clock.now = new Date(NOW.getTime() + 7 * DAY_MS);
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
+  assert.equal(t.vault.current('rotation-canary').version, 3);
+});
+
+test('writes off → the canary never rotates, prior success or not', async () => {
+  const t = setup({ writes: false });
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(30));
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
+  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
+  assert.deepEqual(t.vault.writes(), []);
+});
+
+test('a failed proof rotation is retried on the next run until one succeeds', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(0));
+  t.vault.writeStatus = 403;
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
+  t.vault.writeStatus = 200;
+  t.clock.now = new Date(NOW.getTime() + DAY_MS);
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
+});
+
+test('a vault write denial (403) logs an error and the job carries on to every other secret', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
+  t.vault.seed('github-token', 'github-token-value-0001', 2, daysAgo(80));
+  t.vault.writeStatus = 403;
+
+  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'error');
+
+  assert.equal(t.vault.current('rotation-canary').value, OLD_CANARY);
+  assert.deepEqual(rotationStages(t.db, 'rotation-canary'), ['minted', 'store_failed']);
+  const failure = errorEvents(t.db).find((payload) => payload['stage'] === 'rotation_store');
+  assert.deepEqual(failure, { stage: 'rotation_store', secret: 'rotation-canary', code: 'vault_auth_failed' });
+  assert.equal(t.notices[0]?.ref, 'rotation:rotation-canary');
+  const run = t.db.prepare("SELECT payload FROM events WHERE kind = 'rotation' AND json_extract(payload, '$.stage') = 'run'").get();
+  const outcomes = (JSON.parse(String(run?.['payload'])) as { outcomes: Record<string, string> }).outcomes;
+  assert.equal(outcomes['rotation-canary'], 'failed');
+  assert.equal(outcomes['github-token'], 'manual_due');
+});
+
+test('a notifier that throws during a failed rotation is logged and never crashes the job', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
+  t.vault.writeStatus = 403;
+  t.deps.notifier = { notify: async () => { throw new Error('telegram down'); } };
+  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'error');
+  assert.ok(rotationStages(t.db, 'rotation-canary').includes('notice_failed'));
+});
+
 test('verify failure restores previous version + exception', async () => {
-  const keg = fakeKeg({ verifyFails: true });
-  const t = setup({ keg });
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 5, daysAgo(80));
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 5, daysAgo(8));
+  t.vault.tamperReadBack = true;
 
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed');
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
 
-  const current = t.vault.current('keg-token-overpour');
+  const current = t.vault.current('rotation-canary');
   assert.equal(current.version, 7, 'new value written as v6, previous value restored as v7');
-  assert.equal(current.value, OLD_KEG_TOKEN);
-  assert.deepEqual(keg.verified, [{ service: KEG_SERVICE, token: NEW_KEG_TOKEN }]);
-  assert.deepEqual(keg.revoked, []);
-  assert.deepEqual(rotationStages(t.db, 'keg-token-overpour'), ['minted', 'stored', 'verify_failed', 'restored']);
+  assert.equal(current.value, OLD_CANARY);
+  assert.deepEqual(rotationStages(t.db, 'rotation-canary'), ['minted', 'stored', 'verify_failed', 'restored']);
   assert.equal(t.notices.length, 1);
   assert.equal(t.notices[0]?.kind, 'exception');
-  assert.equal(t.notices[0]?.ref, 'rotation:keg-token-overpour');
-});
-
-test('keg rotation revokes the previous credential once its id is known', async () => {
-  const keg = fakeKeg({ tokens: [NEW_KEG_TOKEN, 'keg-third-token-value-0003'] });
-  const t = setup({ keg });
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
-
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'rotated');
-  assert.deepEqual(keg.revoked, [], 'the first credential was not minted by Bullpen, so its id is unknown');
-  assert.deepEqual(rotationStages(t.db, 'keg-token-overpour'), ['minted', 'stored', 'verified', 'revoke_skipped', 'rotated']);
-
-  t.clock.now = new Date(NOW.getTime() + 80 * DAY_MS);
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'rotated');
-  assert.deepEqual(keg.revoked, ['cred-1']);
-  assert.equal(t.vault.current('keg-token-overpour').value, 'keg-third-token-value-0003');
-});
-
-test('keg revoke targets the most recently minted credential, not the highest id', async () => {
-  const keg = fakeKeg({
-    ids: ['zz-first', 'mm-second', 'aa-third'],
-    tokens: ['keg-token-value-first-01', 'keg-token-value-second-02', 'keg-token-value-third-03'],
-  });
-  const t = setup({ keg });
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
-  for (const round of [0, 1, 2]) {
-    t.clock.now = new Date(NOW.getTime() + round * 80 * DAY_MS);
-    assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'rotated');
-  }
-  assert.deepEqual(keg.revoked, ['zz-first', 'mm-second']);
-});
-
-test('keg secret without keg ops → manual_due, no write', async () => {
-  const t = setup();
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'manual_due');
-  assert.deepEqual(t.vault.writes(), []);
+  assert.equal(t.notices[0]?.ref, 'rotation:rotation-canary');
 });
 
 test('manual secret 80 days old → secretsDue, no write', async () => {
   const t = setup();
+  recordPriorCanaryRotation(t.db);
   t.vault.seed('github-token', 'github-token-value-0001', 2, daysAgo(80));
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(10));
+  t.vault.seed('keg-minter-token', 'keg-minter-value-0001', 1, daysAgo(10));
   t.vault.seed('claude-oauth-token', 'claude-oauth-value-0001', 1, daysAgo(100));
   t.vault.seed('telegram-bot-token', 'telegram-bot-value-0001', 1, daysAgo(100));
   t.vault.seed('anthropic-overflow-key', 'overflow-key-value-0001', 1, daysAgo(100));
@@ -273,35 +299,48 @@ test('manual secret 80 days old → secretsDue, no write', async () => {
   assert.deepEqual(t.notices, []);
 });
 
-test('CAS conflict → failed, nothing revoked', async () => {
-  const keg = fakeKeg();
-  const t = setup({ keg });
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 4, daysAgo(80));
+test('the Keg minter token is manual: a 351-day-old one is reported due and never written', async () => {
+  const t = setup();
+  recordPriorCanaryRotation(t.db);
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
+  t.vault.seed('keg-minter-token', 'keg-minter-value-0001', 1, daysAgo(351));
+  assert.deepEqual(policyFor('keg-minter-token'), { name: 'keg-minter-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 });
+  assert.ok((await createSecretsDue(t.deps)()).includes('keg-minter-token'));
+  assert.equal(await rotateSecret(t.deps, policyFor('keg-minter-token')), 'manual_due');
+  assert.deepEqual(t.vault.writes(), []);
+});
+
+test('rotation writes only the canary: every other policy is manual and no Keg service token is listed', () => {
+  const written = SECRET_POLICIES.filter((policy) => policy.provider !== 'manual').map((policy) => policy.name);
+  assert.deepEqual(written, ['rotation-canary']);
+  assert.ok(!SECRET_POLICIES.some((policy) => policy.name.startsWith('keg-token-')));
+});
+
+test('CAS conflict → failed, value untouched', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 4, daysAgo(8));
   t.vault.beforeWrite = (name) => {
     t.vault.beforeWrite = () => undefined;
     t.vault.secrets.get(name)?.versions.push('concurrent-writer-value-01');
   };
 
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed');
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
 
-  assert.deepEqual(keg.revoked, []);
-  assert.deepEqual(keg.verified, []);
-  assert.equal(t.vault.current('keg-token-overpour').value, 'concurrent-writer-value-01');
-  assert.deepEqual(rotationStages(t.db, 'keg-token-overpour'), ['minted', 'store_failed']);
+  assert.equal(t.vault.current('rotation-canary').value, 'concurrent-writer-value-01');
+  assert.deepEqual(rotationStages(t.db, 'rotation-canary'), ['minted', 'store_failed']);
   assert.equal(t.notices[0]?.kind, 'exception');
 });
 
 test('no rotation event contains the value', async () => {
-  const keg = fakeKeg({ verifyFails: true });
-  const t = setup({ keg });
+  const t = setup();
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
-
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed');
+  const firstNew = t.vault.current('rotation-canary').value;
+  t.vault.tamperReadBack = true;
+  t.clock.now = new Date(NOW.getTime() + 8 * DAY_MS);
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
 
-  const newCanary = t.vault.current('rotation-canary').value;
-  const values = [OLD_CANARY, newCanary, OLD_KEG_TOKEN, NEW_KEG_TOKEN];
+  const values = [OLD_CANARY, firstNew, TAMPERED_VALUE];
   const rows = rawEventRows(t.db);
   assert.ok(rows.some((row) => row.includes('"rotation"')), 'rotation events were written');
   for (const row of rows) {
@@ -315,46 +354,48 @@ test('no rotation event contains the value', async () => {
 });
 
 test('writes off: runner reports due secrets, never writes, and ignores the canary', async () => {
-  const keg = fakeKeg();
-  const t = setup({ writes: false, keg });
+  const t = setup({ writes: false });
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
+  t.vault.seed('github-token', 'github-token-value-0001', 1, daysAgo(80));
 
   assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'not_due');
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'manual_due');
+  assert.equal(await rotateSecret(t.deps, policyFor('github-token')), 'manual_due');
   assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
 
   assert.deepEqual(t.vault.writes(), []);
-  assert.deepEqual(keg.minted, []);
-  assert.deepEqual(await createSecretsDue(t.deps)(), ['keg-token-overpour']);
+  assert.deepEqual(await createSecretsDue(t.deps)(), ['github-token']);
   const metadataReads = t.vault.requests.filter((request) => request.path.startsWith('/v1/kv/metadata/'));
   assert.ok(!metadataReads.some((request) => request.path.endsWith('/rotation-canary')), 'canary metadata is not read');
 });
 
 test('a failed rotation stays due after the restore resets updated_time', async () => {
-  const keg = fakeKeg({ verifyFails: true });
-  const t = setup({ keg });
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 5, daysAgo(80));
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed');
+  const t = setup();
+  recordPriorCanaryRotation(t.db);
+  t.vault.seed('rotation-canary', OLD_CANARY, 5, daysAgo(8));
+  t.vault.tamperReadBack = true;
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
 
   t.clock.now = new Date(NOW.getTime() + DAY_MS);
-  assert.ok((await createSecretsDue(t.deps)()).includes('keg-token-overpour'));
-  assert.equal(await rotateSecret(t.deps, policyFor('keg-token-overpour')), 'failed', 'retried the next day');
+  assert.ok((await createSecretsDue(t.deps)()).includes('rotation-canary'));
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed', 'retried the next day');
 
   // A newer version written by hand clears it: the restored value is now younger than actAtDays.
-  const restored = t.vault.current('keg-token-overpour').version;
-  t.vault.seed('keg-token-overpour', 'keg-hand-written-token-01', restored + 1, t.clock.now.toISOString());
-  assert.ok(!(await createSecretsDue(t.deps)()).includes('keg-token-overpour'));
+  const restored = t.vault.current('rotation-canary').version;
+  t.vault.seed('rotation-canary', 'canary-hand-written-0001', restored + 1, t.clock.now.toISOString());
+  assert.ok(!(await createSecretsDue(t.deps)()).includes('rotation-canary'));
 });
 
 test('writes on: runner rotates the canary and reports failures as error', async () => {
-  const t = setup({ writes: true, keg: fakeKeg({ verifyFails: true }) });
+  const t = setup({ writes: true });
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
-  t.vault.seed('keg-token-overpour', OLD_KEG_TOKEN, 1, daysAgo(80));
-
-  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'error');
+  assert.equal(await createRotationRunner(t.deps)(jobStub(), NOW), 'ok');
   assert.equal(t.vault.current('rotation-canary').version, 2);
-  assert.equal(t.vault.current('keg-token-overpour').value, OLD_KEG_TOKEN);
+
+  const rotatedValue = t.vault.current('rotation-canary').value;
+  t.vault.tamperReadBack = true;
+  t.clock.now = new Date(NOW.getTime() + 8 * DAY_MS);
+  assert.equal(await createRotationRunner(t.deps)(jobStub(), t.clock.now), 'error');
+  assert.equal(t.vault.current('rotation-canary').value, rotatedValue, 'the failed rotation restored the previous value');
 });
 
 test('metadata 403 → one error event per secret per local day, treated as not due', async () => {
@@ -377,21 +418,6 @@ test('metadata 403 → one error event per secret per local day, treated as not 
   assert.equal(loginCount(t.vault), 2, 'a stale token gets one fresh login');
 });
 
-test('keg token verifier calls serviceStatus with the new token', async () => {
-  const seen: Array<{ url: string; auth: string | null }> = [];
-  const verify = createKegTokenVerifier({
-    baseUrl: 'http://keg.test',
-    agent: 'bullpen',
-    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-      seen.push({ url: String(input), auth: new Headers(init?.headers).get('Authorization') });
-      return json(seen.length === 1 ? 200 : 401, seen.length === 1 ? { observed: { state: 'running' } } : { error: 'bad token' });
-    }) as typeof fetch,
-  });
-  await verify(KEG_SERVICE, NEW_KEG_TOKEN);
-  await assert.rejects(verify(KEG_SERVICE, 'keg-bad-token-value-0009'));
-  assert.deepEqual(seen[0], { url: 'http://keg.test/api/services/overpour', auth: `Bearer ${NEW_KEG_TOKEN}` });
-});
-
 function loginCount(vault: FakeVault): number {
   return vault.requests.filter((request) => request.path === '/v1/auth/approle/login').length;
 }
@@ -410,3 +436,45 @@ function jobStub() {
     active: true, directiveId: undefined, lastFireAt: undefined,
   };
 }
+
+test('secretPolicies sets the canary max and act-at age, leaving every other policy alone', () => {
+  const policies = secretPolicies(14);
+  assert.deepEqual(policies.find((policy) => policy.name === 'rotation-canary'), { name: 'rotation-canary', provider: 'random', maxAgeDays: 14, actAtDays: 14 });
+  assert.deepEqual(policies.filter((policy) => policy.name !== 'rotation-canary'), SECRET_POLICIES.filter((policy) => policy.name !== 'rotation-canary'));
+  assert.deepEqual(secretPolicies(7), SECRET_POLICIES);
+});
+
+test('a configured canary age drives both the job and the heartbeat', async () => {
+  const t = setup();
+  recordPriorCanaryRotation(t.db);
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
+  const deps = { ...t.deps, policies: secretPolicies(14) };
+  assert.deepEqual(await createSecretsDue(deps)(), []);
+  assert.equal(await createRotationRunner(deps)(jobStub(), NOW), 'ok');
+  assert.deepEqual(t.vault.writes(), []);
+  t.clock.now = new Date(NOW.getTime() + 6 * DAY_MS);
+  assert.deepEqual(await createSecretsDue(deps)(), ['rotation-canary']);
+});
+
+test('rotation event payloads carry only the secret name, stage and KV versions (plus an error code)', async () => {
+  const t = setup();
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(8));
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'rotated');
+  t.vault.tamperReadBack = true;
+  t.clock.now = new Date(NOW.getTime() + 8 * DAY_MS);
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
+  t.vault.writeStatus = 403;
+  t.clock.now = new Date(NOW.getTime() + 9 * DAY_MS);
+  assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed');
+
+  const allowed = new Set(['secret', 'stage', 'fromVersion', 'version', 'cas', 'error', 'code']);
+  const payloads = t.db.prepare("SELECT payload FROM events WHERE actor = 'rotation'").all()
+    .map((row) => JSON.parse(String(row['payload'])) as Record<string, unknown>);
+  assert.ok(payloads.length > 8);
+  for (const payload of payloads) {
+    for (const key of Object.keys(payload)) assert.ok(allowed.has(key), `unexpected payload key ${key}`);
+    for (const key of ['fromVersion', 'version', 'cas']) {
+      if (key in payload) assert.equal(typeof payload[key], 'number', key);
+    }
+  }
+});
