@@ -5,6 +5,7 @@ import type { RunSummary } from '../coordinator/supervisor.js';
 import type { Leon } from '../leon/agent.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { appendEvent } from '../store/events.js';
+import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
@@ -231,7 +232,7 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
   const last = previous?.snapshot ?? EMPTY_SNAPSHOT;
   const failures = { ...(previous?.failures ?? {}) };
   const projects = selectedProjects(deps, only);
-  const since = previous?.endedBadSince ?? new Date(now.getTime() - FIRST_BEAT_LOOKBACK_MS).toISOString();
+  const since = endedBadCursor(previous, now);
   const ready = await collectReady(deps, projects, last, failures);
   const unhealthy = await collectUnhealthy(deps, projects, last, failures);
   const stuck = await runCheck(deps, failures, STUCK_CHECK, async () => stuckRunIds(deps, now), last.stuck);
@@ -245,6 +246,11 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
     endedBadSince: only === undefined && endedOk ? now.toISOString() : since,
     at: now.toISOString(),
   };
+}
+
+/** Lower bound of `ended_at` for this beat's `endedBad`: the stored cursor, or one interval back with no state. */
+function endedBadCursor(previous: StoredHeartbeat | undefined, now: Date): string {
+  return previous?.endedBadSince ?? new Date(now.getTime() - FIRST_BEAT_LOOKBACK_MS).toISOString();
 }
 
 async function collectSecretsDue(deps: HeartbeatDeps, failures: Record<string, number>, last: string[]): Promise<string[]> {
@@ -419,25 +425,55 @@ function logHeartbeat(deps: HeartbeatDeps, state: StoredHeartbeat, changes: Hear
 }
 
 /**
- * One beat: collect, diff and persist, then wake Leon only if something appeared (or `alwaysWake`).
- * Leon's reply is discarded. A failed wake still logs the `heartbeat` event, then rejects.
+ * After a failed wake: the previous snapshot and cursor stay, so the next beat re-offers the same
+ * changes (bad endings included); only the failure counters move on.
+ */
+function stateAfterFailedWake(previous: StoredHeartbeat | undefined, next: StoredHeartbeat, now: Date): StoredHeartbeat {
+  return {
+    snapshot: previous?.snapshot ?? EMPTY_SNAPSHOT,
+    failures: next.failures,
+    endedBadSince: endedBadCursor(previous, now),
+    at: next.at,
+  };
+}
+
+interface BeatOutcome {
+  result: HeartbeatResult;
+  wakeFailed: boolean;
+}
+
+/** Wakes Leon and discards his reply. A failure is logged as an `error` event and reported as false. */
+async function wakeLeon(deps: HeartbeatDeps, prompt: string): Promise<boolean> {
+  try {
+    await deps.leon.handle(prompt, HEARTBEAT_ORIGIN);
+    return true;
+  } catch (error) {
+    logError(deps, 'heartbeat_wake', error);
+    return false;
+  }
+}
+
+async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
+  const now = deps.now();
+  const previous = readStoredState(deps);
+  const next = await collectState(deps, now, previous, options.only);
+  const changes = diffSnapshots(previous?.snapshot, next.snapshot);
+  const shouldWake = changes.length > 0 || options.alwaysWake === true;
+  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, next.snapshot, options.reason)) : false;
+  const wakeFailed = shouldWake && !wokeLeon;
+  // Persisted only once Leon has seen it (or there was nothing to show him).
+  saveStoredState(deps.db, wakeFailed ? stateAfterFailedWake(previous, next, now) : next);
+  logHeartbeat(deps, next, changes, wokeLeon, options);
+  return { result: { changes, wokeLeon }, wakeFailed };
+}
+
+/**
+ * One beat: collect and diff, wake Leon only if something appeared (or `alwaysWake`), then persist.
+ * Leon's reply is discarded. A failed wake is logged as `error` and keeps the previous snapshot, so
+ * the same changes are offered again next beat.
  */
 export async function runHeartbeat(deps: HeartbeatDeps, options: HeartbeatOptions = {}): Promise<HeartbeatResult> {
-  const previous = readStoredState(deps);
-  const next = await collectState(deps, deps.now(), previous, options.only);
-  const changes = diffSnapshots(previous?.snapshot, next.snapshot);
-  saveStoredState(deps.db, next);
-  const shouldWake = changes.length > 0 || options.alwaysWake === true;
-  let wokeLeon = false;
-  try {
-    if (shouldWake) {
-      await deps.leon.handle(buildWakePrompt(changes, next.snapshot, options.reason), HEARTBEAT_ORIGIN);
-      wokeLeon = true;
-    }
-  } finally {
-    logHeartbeat(deps, next, changes, wokeLeon, options);
-  }
-  return { changes, wokeLeon };
+  return (await beat(deps, options)).result;
 }
 
 /**
@@ -461,15 +497,13 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     queue = result.catch(() => undefined);
     return result;
   }
+  const runBeat = async (options: HeartbeatOptions): Promise<JobRunStatus> => {
+    const outcome = await serial(() => beat(deps, options));
+    return outcome.wakeFailed ? 'error' : 'ok';
+  };
   return {
-    heartbeat: async () => {
-      await serial(() => runHeartbeat(deps));
-      return 'ok';
-    },
-    overnightKickoff: async () => {
-      await serial(() => runHeartbeat(deps, { alwaysWake: true, reason: 'overnight_kickoff' }));
-      return 'ok';
-    },
+    heartbeat: () => runBeat({}),
+    overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),
   };
 }

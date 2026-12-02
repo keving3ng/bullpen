@@ -473,15 +473,67 @@ test('a failed wake is logged and the heartbeat event still written', async () =
   const h = harness();
   h.world.ready = { pour: [ticket('P-1', 'pour')] };
   h.deps.leon = { handle: async () => { throw new Error('sdk exploded'); } };
-  await assert.rejects(runHeartbeat(h.deps), /sdk exploded/);
+  assert.deepEqual(await runHeartbeat(h.deps), { changes: [{ kind: 'ready_changed', ref: 'overpour:P-1' }], wokeLeon: false });
   const events = heartbeatEvents(h.db);
   assert.equal(events.length, 1);
   assert.equal(events[0]?.['wokeLeon'], false);
+  assert.equal(errorEventCount(h.db), 1);
   // The after-run-end hook never rejects (Supervisor.onRunEnd is synchronous).
   h.world.now = OVERNIGHT_NOW;
-  h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour')] };
   await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'overpour', 'P-0', OVERNIGHT_NOW));
-  assert.ok(errorEventCount(h.db) >= 1);
+  assert.equal(errorEventCount(h.db), 2);
+});
+
+test('a failed wake is re-offered next beat, and a successful wake then goes quiet', async () => {
+  const realNow = new Date();
+  const h = harness({ world: emptyWorld(realNow) });
+  await runHeartbeat(h.deps);
+  let failWake = true;
+  const prompts: string[] = [];
+  h.deps.leon = {
+    handle: async (text) => {
+      if (failWake) throw new Error('system turn timed out');
+      prompts.push(text);
+      return LEON_REPLY;
+    },
+  };
+  // overpour is busy with the stuck run, so the new ticket is vivisualizer's.
+  h.world.ready = { vivi: [ticket('V-1', 'vivi')] };
+  h.world.unhealthy.add('vivi-svc');
+  h.world.active = [activeRun('run-stuck', 'overpour', 'P-0', new Date(realNow.getTime() - 40 * MINUTE_MS))];
+  endRun(h.db, 'run-bad', 'blocked', 'setup_failed', new Date(realNow.getTime() + MINUTE_MS));
+  h.world.now = new Date(realNow.getTime() + 2 * MINUTE_MS);
+  const expected = [
+    { kind: 'ready_changed', ref: 'vivisualizer:V-1' },
+    { kind: 'newly_stuck', ref: 'run-stuck' },
+    { kind: 'newly_ended_bad', ref: 'run-bad' },
+    { kind: 'service_unhealthy', ref: 'vivi-svc' },
+  ];
+  const runners = createHeartbeatRunners(h.deps);
+  const job = { id: 1, name: 'heartbeat', kind: 'heartbeat' as const, schedule: 'every 30m', prompt: '', delivery: 'none' as const, active: true, directiveId: undefined, lastFireAt: undefined };
+  assert.equal(await runners.heartbeat(job, h.world.now), 'error');
+  failWake = false;
+  h.world.now = new Date(realNow.getTime() + 32 * MINUTE_MS);
+  const retried = await runHeartbeat(h.deps);
+  assert.deepEqual(retried, { changes: expected, wokeLeon: true });
+  assert.match(prompts[0] ?? '', /run-bad setup_failed/);
+  h.world.now = new Date(realNow.getTime() + 62 * MINUTE_MS);
+  assert.equal(await runners.heartbeat(job, h.world.now), 'ok');
+  assert.equal(prompts.length, 1);
+});
+
+test('a failed wake keeps counting check failures', async () => {
+  const h = harness();
+  h.world.failingKeg.add('pour-svc');
+  await runHeartbeat(h.deps);
+  await runHeartbeat(h.deps);
+  h.deps.leon = { handle: async () => { throw new Error('sdk exploded'); } };
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  const prompts: string[] = [];
+  h.deps.leon = { handle: async (text) => { prompts.push(text); return LEON_REPLY; } };
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'keg:pour-svc' }]);
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  assert.equal(prompts.length, 1);
 });
 
 test('diffSnapshots reports appearances only', () => {
