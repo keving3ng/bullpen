@@ -13,7 +13,7 @@ import type { Redactor } from './store/redact.js';
  * callers to Kevin. `/revoke 0` is Kevin's kill switch for the Ready-queue authority; `/approve 0`
  * restores it. `/urgent` lets a directive's runs use the overflow API key while usage is paused.
  * `/publish <id>` approves blog draft #id (bound to its body hash) and, when publishing is configured,
- * publishes it through code (Task B15).
+ * publishes it through code; on an already approved post it only (re)publishes (Task B15).
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
@@ -107,7 +107,11 @@ function clearUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   return `Directive #${id} is no longer urgent: it will not use the overflow API key.`;
 }
 
-const SITE_31_WAIT = 'Publishing waits on the kgeng.dev CMS endpoint (SITE-31); nothing was sent.';
+/** Reply while BULLPEN_BLOG_PUBLISH_URL is unset: the approval stands and a later /publish publishes it. */
+function site31WaitReply(id: number): string {
+  return `Blog draft #${id} is approved. Publishing will be possible once the kgeng.dev CMS endpoint (SITE-31) exists; `
+    + `send /publish ${id} again then. Nothing was sent.`;
+}
 
 const PUBLISH_OUTCOME_REPLIES: Record<PublishOutcome, (id: number) => string> = {
   published: (id) => `Blog post #${id} is published on kgeng.dev.`,
@@ -115,14 +119,24 @@ const PUBLISH_OUTCOME_REPLIES: Record<PublishOutcome, (id: number) => string> = 
   failed: (id) => `Blog post #${id} is approved but publishing failed (see the event log).`,
 };
 
-/** Only a `draft` with a filed review document can be approved; then it is published if a publisher is configured. */
+/** Publishes an approved post when a publisher is configured (publishApproved re-checks the hash and the content). */
+async function publishIfConfigured(id: number, publisher: BlogPublisher | undefined): Promise<string> {
+  if (publisher === undefined) return site31WaitReply(id);
+  return PUBLISH_OUTCOME_REPLIES[await publisher(id)](id);
+}
+
+/**
+ * A `draft` with a filed review document is approved first; an already `approved` post is only
+ * (re)published, never re-approved, so its approved_sha256 is unchanged. `published` and `rejected` are final.
+ */
 async function publish(db: DatabaseSync, redactor: Redactor, id: number, publisher: BlogPublisher | undefined): Promise<string> {
   const approval = approveBlogPost(db, redactor, id, new Date());
   if (approval.kind === 'missing') return `No blog draft #${id}.`;
-  if (approval.kind === 'not_draft') return `Blog post #${id} is ${approval.status}, not a draft; nothing was done.`;
   if (approval.kind === 'no_document') return `Blog draft #${id} has no review document, so it cannot be approved.`;
-  if (publisher === undefined) return `Blog draft #${id} is approved. ${SITE_31_WAIT}`;
-  return PUBLISH_OUTCOME_REPLIES[await publisher(id)](id);
+  if (approval.kind === 'not_draft' && approval.status !== 'approved') {
+    return `Blog post #${id} is ${approval.status}; it cannot be published again. Nothing was done.`;
+  }
+  return publishIfConfigured(id, publisher);
 }
 
 const HANDLERS: Record<DirectiveCommand, (db: DatabaseSync, redactor: Redactor, id: number) => string> = {

@@ -502,12 +502,17 @@ publishing is code, not an agent.
   gets an `approval_request`:
   `Blog draft #<id> "<title>" is ready: <doc id>. Reply /publish <id> to publish it on kgeng.dev.`
   It logs `blog_draft`. A draft whose document could not be filed can never be approved.
-- **`/publish <id>`** (exact) needs status `draft` with a filed document. It sets status `approved`,
-  `approved_sha256 = body_sha256` and logs an `answer` event. Any other status gets a short reply
-  and nothing changes.
-  - `BULLPEN_BLOG_PUBLISH_URL` unset: the reply says publishing waits on the kgeng.dev CMS endpoint
-    (SITE-31); nothing is sent anywhere.
-  - Set: Bullpen publishes at once and replies with the outcome (`published`, `refused`, `failed`).
+- **`/publish <id>`** (exact):
+  - On a `draft` with a filed document it approves: status `approved`, `approved_sha256 = body_sha256`,
+    an `answer` event. It then publishes when publishing is configured.
+  - On an `approved` post it only publishes (retry, or after the URL is set). It never re-approves or
+    changes `approved_sha256`, and the hash and content checks below still apply.
+  - `published` and `rejected` posts get a short refusal and nothing changes.
+  - `BULLPEN_BLOG_PUBLISH_URL` unset: nothing is sent anywhere. The reply says the post is approved and
+    that publishing will be possible once the kgeng.dev CMS endpoint (SITE-31) exists, so send
+    `/publish <id>` again then.
+  - Set: Bullpen publishes and replies with the outcome (`published`, `refused`, `failed`). After a
+    failure, the same `/publish <id>` retries.
 - **Publishing** refuses (event `refused`) unless the status is `approved`, the current body hashes
   to `approved_sha256` and checkDraft passes again (after the CMS secret is read). It then sends
   `PUT <origin>/api/cms/posts/<slug>` with `Authorization: Bearer <kgeng-cms-admin-secret>` and
@@ -515,7 +520,7 @@ publishing is code, not an agent.
   `GET <origin>/api/posts/<slug>` must answer 200 (redirects are errors, 30 s timeout each). Only then
   is the post `published` (event `blog_published`). Any failure logs an `error` event
   (`stage: blog_publish`, status codes only; `putLanded: true` when the PUT succeeded) and the post
-  stays `approved`.
+  stays `approved` (retry with `/publish <id>`).
 - Kevin's posts stay in Notion; Leon's never go there. The CMS endpoint, the `source` column and the
   separate listing are kgeng.dev's side (SITE-31).
 

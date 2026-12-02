@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getBlogPost, insertDraft, setDraftDocId } from './blog/posts.js';
+import { publishApproved } from './blog/publish.js';
+import type { PublishDeps } from './blog/publish.js';
 import { checkDispatch, createDirective, getDirective, proposeStandingDirective, seedDirectiveZero, setDirectiveActive } from './directives.js';
 import { handleOwnerCommand } from './owner-commands.js';
+import type { BlogPublisher } from './owner-commands.js';
 import { openDatabase } from './store/db.js';
 import { listEvents } from './store/events.js';
 import { Redactor } from './store/redact.js';
@@ -207,17 +210,21 @@ test('/publish near-miss gets syntax reply', async () => {
   assert.equal(await handleOwnerCommand(db, redactor, `please /publish ${id}`, publisher), undefined);
 });
 
-test('/publish with publishing unconfigured approves only and says it waits on SITE-31', async () => {
+function site31Reply(id: number): string {
+  return `Blog draft #${id} is approved. Publishing will be possible once the kgeng.dev CMS endpoint (SITE-31) exists; `
+    + `send /publish ${id} again then. Nothing was sent.`;
+}
+
+test('/publish with publishing unconfigured approves only and says to send it again once SITE-31 exists', async () => {
   const { db, redactor } = setup();
   const id = blogDraft(db);
-  assert.equal(
-    await handleOwnerCommand(db, redactor, `/publish ${id}`),
-    `Blog draft #${id} is approved. Publishing waits on the kgeng.dev CMS endpoint (SITE-31); nothing was sent.`,
-  );
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`), site31Reply(id));
   const post = getBlogPost(db, id);
   assert.equal(post?.status, 'approved');
   assert.equal(post?.approvedSha256, post?.bodySha256);
-  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`), `Blog post #${id} is approved, not a draft; nothing was done.`);
+  // Again while still unconfigured: same reply, approval unchanged.
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`), site31Reply(id));
+  assert.deepEqual(getBlogPost(db, id), post);
   assert.equal(await handleOwnerCommand(db, redactor, '/publish 999'), 'No blog draft #999.');
   assert.equal(await handleOwnerCommand(db, redactor, '/publish 99999999999999999999'), 'No blog draft #99999999999999999999.');
 });
@@ -253,6 +260,91 @@ test('/publish refuses a draft without a review document, and never touches a re
   };
   assert.equal(await handleOwnerCommand(db, redactor, `/publish ${noDoc}`, publisher), `Blog draft #${noDoc} has no review document, so it cannot be approved.`);
   db.prepare("UPDATE blog_posts SET status = 'rejected', doc_id = 'DOC-2' WHERE id = ?").run(noDoc);
-  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${noDoc}`, publisher), `Blog post #${noDoc} is rejected, not a draft; nothing was done.`);
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${noDoc}`, publisher), `Blog post #${noDoc} is rejected; it cannot be published again. Nothing was done.`);
   assert.equal(calls, 0);
+});
+
+// ---- /publish retry on an approved post (Task B15 fix round 1) --------------------------------
+
+const CMS_SECRET = 'cms-admin-secret-value-xyz';
+
+const notFound = (async (): Promise<Response> => new Response('', { status: 404 })) as typeof fetch;
+
+/** A fake kgeng.dev CMS; the first `putFailures` PUTs answer 500, later ones succeed. */
+function fakeCms(putFailures: number): { fetch: typeof fetch; puts: number } {
+  const stored = new Set<string>();
+  let failuresLeft = putFailures;
+  const cms = { puts: 0, fetch: notFound };
+  cms.fetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method !== 'PUT') return new Response('{}', { status: stored.has(path.slice('/api/posts/'.length)) ? 200 : 404 });
+    cms.puts += 1;
+    if (failuresLeft > 0) {
+      failuresLeft -= 1;
+      return new Response('down', { status: 500 });
+    }
+    stored.add(path.slice('/api/cms/posts/'.length));
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  return cms;
+}
+
+function realPublisher(db: ReturnType<typeof openDatabase>, redactor: Redactor, cmsFetch: typeof fetch): BlogPublisher {
+  const deps: PublishDeps = {
+    db,
+    redactor,
+    privateTerms: [],
+    baseUrl: 'https://blog.example.test',
+    fetch: cmsFetch,
+    getSecret: async () => CMS_SECRET,
+    now: () => new Date(),
+  };
+  return (id) => publishApproved(deps, id);
+}
+
+test('a post approved while unconfigured is published by a later /publish once the URL is set', async () => {
+  const { db, redactor } = setup();
+  const id = blogDraft(db);
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`), site31Reply(id));
+  const approvedSha = getBlogPost(db, id)?.approvedSha256;
+  const cms = fakeCms(0);
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`, realPublisher(db, redactor, cms.fetch)), `Blog post #${id} is published on kgeng.dev.`);
+  const post = getBlogPost(db, id);
+  assert.equal(post?.status, 'published');
+  assert.equal(post?.approvedSha256, approvedSha);
+  assert.equal(
+    await handleOwnerCommand(db, redactor, `/publish ${id}`, realPublisher(db, redactor, cms.fetch)),
+    `Blog post #${id} is published; it cannot be published again. Nothing was done.`,
+  );
+  assert.equal(cms.puts, 1);
+});
+
+test('a failed PUT leaves the post approved and a retried /publish publishes it', async () => {
+  const { db, redactor } = setup();
+  const id = blogDraft(db);
+  const cms = fakeCms(1);
+  const publisher = realPublisher(db, redactor, cms.fetch);
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`, publisher), `Blog post #${id} is approved but publishing failed (see the event log).`);
+  const approved = getBlogPost(db, id);
+  assert.equal(approved?.status, 'approved');
+  assert.equal(await handleOwnerCommand(db, redactor, `/publish ${id}`, publisher), `Blog post #${id} is published on kgeng.dev.`);
+  assert.equal(getBlogPost(db, id)?.approvedSha256, approved?.approvedSha256);
+  assert.equal(cms.puts, 2);
+});
+
+test('a retried /publish after the body was edited is refused and sends nothing', async () => {
+  const { db, redactor } = setup();
+  const id = blogDraft(db);
+  await handleOwnerCommand(db, redactor, `/publish ${id}`);
+  const approvedSha = getBlogPost(db, id)?.approvedSha256;
+  db.prepare("UPDATE blog_posts SET body = 'Edited after approval' WHERE id = ?").run(id);
+  const cms = fakeCms(0);
+  assert.equal(
+    await handleOwnerCommand(db, redactor, `/publish ${id}`, realPublisher(db, redactor, cms.fetch)),
+    `Blog post #${id} was not published: it failed the publish checks (see the event log).`,
+  );
+  assert.equal(cms.puts, 0);
+  const post = getBlogPost(db, id);
+  assert.equal(post?.status, 'approved');
+  assert.equal(post?.approvedSha256, approvedSha);
 });
