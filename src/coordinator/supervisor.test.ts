@@ -277,6 +277,8 @@ function makeHarness(options: FakeOptions): Harness {
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     coordUser: options.coordUser,
     allowUnisolated: false,
+    tz: 'America/Toronto',
+    heartbeatMinutes: 30,
     projects: [
       {
         name: 'overpour',

@@ -3,6 +3,9 @@ import { z } from 'zod';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
+const DEFAULT_TZ = 'America/Toronto';
+const DEFAULT_HEARTBEAT_MINUTES = '30';
+const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 
 export interface ProjectConfig {
   name: string;
@@ -45,6 +48,10 @@ export interface AppConfig {
   coordUser: CoordUser | undefined;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
+  /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
+  tz: string;
+  /** Minutes between heartbeat turns (BULLPEN_HEARTBEAT_MINUTES). */
+  heartbeatMinutes: number;
   projects: ProjectConfig[];
 }
 
@@ -81,6 +88,15 @@ const optionalIdSchema = z.preprocess(
 
 const DEFAULT_KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
 
+function isValidTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isHttpsUrl(value: string): boolean {
   try {
     return new URL(value).protocol === 'https:';
@@ -105,6 +121,11 @@ const envSchema = z.object({
   BULLPEN_COORD_UID: optionalIdSchema,
   BULLPEN_COORD_GID: optionalIdSchema,
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
+  BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
+  BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
+    emptyToUndefined,
+    z.string().refine((value) => HEARTBEAT_MINUTES_ALLOWED.includes(value), `must be one of ${HEARTBEAT_MINUTES_ALLOWED.join(', ')}`).default(DEFAULT_HEARTBEAT_MINUTES),
+  ),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -214,6 +235,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
     coordUser,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
+    tz: values.BULLPEN_TZ,
+    heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
     projects,
   };
 }

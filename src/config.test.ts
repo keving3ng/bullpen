@@ -152,3 +152,29 @@ test('BULLPEN_KEG_CLI_REPO defaults to the jonas-config repo and must be an http
     assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_KEG_CLI_REPO: bad }, PROJECTS_JSON), ConfigError, bad);
   }
 });
+
+test('tz defaults to America/Toronto and heartbeatMinutes to 30', () => {
+  const config = loadConfig(FULL_ENV, PROJECTS_JSON);
+  assert.equal(config.tz, 'America/Toronto');
+  assert.equal(config.heartbeatMinutes, 30);
+});
+
+test('accepts a valid BULLPEN_TZ and BULLPEN_HEARTBEAT_MINUTES', () => {
+  const config = loadConfig({ ...FULL_ENV, BULLPEN_TZ: 'America/Los_Angeles', BULLPEN_HEARTBEAT_MINUTES: '15' }, PROJECTS_JSON);
+  assert.equal(config.tz, 'America/Los_Angeles');
+  assert.equal(config.heartbeatMinutes, 15);
+});
+
+test('BULLPEN_TZ invalid → ConfigError', () => {
+  assert.throws(
+    () => loadConfig({ ...FULL_ENV, BULLPEN_TZ: 'Mars/Olympus' }, PROJECTS_JSON),
+    (error: unknown) => error instanceof ConfigError && /BULLPEN_TZ/.test(error.message),
+  );
+});
+
+test('BULLPEN_HEARTBEAT_MINUTES=7 → ConfigError', () => {
+  assert.throws(
+    () => loadConfig({ ...FULL_ENV, BULLPEN_HEARTBEAT_MINUTES: '7' }, PROJECTS_JSON),
+    (error: unknown) => error instanceof ConfigError && /BULLPEN_HEARTBEAT_MINUTES/.test(error.message),
+  );
+});
