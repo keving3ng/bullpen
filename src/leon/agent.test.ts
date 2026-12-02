@@ -441,6 +441,7 @@ function realToolsFor(db: DatabaseSync, turn: TurnContext): SdkMcpToolDefinition
     notify: async () => 'sent',
     turn,
     pacer: { status: unusedTool },
+    tz: 'America/Toronto',
   });
 }
 

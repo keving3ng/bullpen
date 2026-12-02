@@ -1,7 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { standingRuleNotice } from '../directive-notice.js';
-import { listDirectives, proposeStandingDirective, recordDirectDirective } from '../directives.js';
+import { listDirectives, recordDirectDirective } from '../directives.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -10,6 +9,8 @@ import type { WindowReading } from '../usage/readings.js';
 import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
+import { proposeStanding } from './standing-proposal.js';
+import { buildJobTools } from './tools-jobs.js';
 import { buildTicketTools } from './tools-tickets.js';
 
 export type { LeonToolDeps } from './tool-kit.js';
@@ -61,20 +62,6 @@ function createDirect(deps: LeonToolDeps, text: string): string {
   }
   const source = { messageId: origin.messageId, text: origin.text };
   return JSON.stringify(recordDirectDirective(deps.db, deps.redactor, text, source));
-}
-
-/** Kind standing: always stored inactive; Bullpen (not Leon) asks Kevin to /approve it. */
-async function proposeStanding(deps: LeonToolDeps, text: string): Promise<string> {
-  const directive = proposeStandingDirective(deps.db, deps.redactor, text);
-  const pending = `Standing rule #${directive.id} is proposed and inactive. It takes effect only when Kevin replies /approve ${directive.id}.`;
-  try {
-    await deps.notify({ kind: 'approval_request', text: standingRuleNotice(directive.id, text) });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', directive: directive.id, payload: { stage: 'standing_notice', message } });
-    return `${pending} Bullpen could not send Kevin the approval request; tell him to reply /approve ${directive.id}.`;
-  }
-  return `${pending} Bullpen has sent Kevin the approval request.`;
 }
 
 async function createDirectiveForTurn(deps: LeonToolDeps, input: CreateDirectiveInput): Promise<string> {
@@ -173,7 +160,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** Leon's whole tool set. Plan B adds usage_status (and later create_job/update_job/list_jobs). */
+/** Leon's whole tool set. Plan B adds usage_status and the job tools. */
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),
@@ -183,5 +170,6 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     buildAskKevinTool(deps),
     buildNotifyKevinTool(deps),
     buildUsageStatusTool(deps),
+    ...buildJobTools(deps),
   ];
 }

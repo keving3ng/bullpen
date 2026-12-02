@@ -33,6 +33,8 @@ export interface LeonToolDeps {
   turn: Pick<TurnContext, 'current'>;
   /** Subscription usage pacer, read by usage_status. */
   pacer: Pick<Pacer, 'status'>;
+  /** BULLPEN_TZ: shown to Kevin in the text of a proposed job, so he sees when it will run. */
+  tz: string;
 }
 
 /** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */

@@ -134,6 +134,7 @@ function harness(): Harness {
     },
     turn,
     pacer: { status: () => USAGE_STATUS },
+    tz: 'America/Toronto',
   };
   return {
     deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, turn,
@@ -192,6 +193,7 @@ test('tool list names match exactly', () => {
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'notify_kevin', 'usage_status',
+    'create_job', 'update_job', 'list_jobs',
   ]);
 });
 

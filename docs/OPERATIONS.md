@@ -305,6 +305,26 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start and a restart does not
   re-report what Leon already saw.
 
+## Scheduled jobs (Leon)
+
+Leon can propose cron jobs with `create_job` (`name` 3-40 chars of `a-z0-9-`, `schedule`, `prompt`,
+`delivery` `telegram` or `none`). A job is a standing rule:
+- **Nothing runs until Kevin sends `/approve <id>`.** `create_job` stores a standing directive
+  (inactive) with the text `Scheduled job "<name>" (<schedule>, <BULLPEN_TZ>, delivery <d>): <prompt>`
+  and a `prompt` job linked to it. Bullpen sends Kevin the usual standing-rule approval request
+  (`approval_request`) quoting that text. Text longer than 300 characters is refused, so Kevin always
+  sees the whole job. `/revoke <id>` stops the job; `/approve <id>` restores it.
+- The scheduler skips a `prompt` job whose directive is inactive (`job_skipped`, reason
+  `directive_inactive`) and runs it at its next fire time once approved.
+- Schedules use the grammar `every <5|10|15|20|30|60>m`, `daily HH:MM`, `days <mon,tue,...> HH:MM`,
+  `monthly <1-28> HH:MM` (local `BULLPEN_TZ`); a bad schedule is refused.
+- A job run is a Leon turn with origin `job`: it cannot record a direct directive, never touches the
+  `main` conversation, and its prompt is preceded by a header naming the job and its schedule and saying
+  the job's directive is the only authority. With delivery `telegram` the reply is sent as a `job_report`
+  notice (when it has text); with `none` nothing is sent.
+- `update_job { job_id, active: false }` only pauses a job Leon created; Leon cannot turn a job on or
+  edit one (he proposes a new job). `list_jobs` fences the prompt of any job whose directive is not active.
+
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).

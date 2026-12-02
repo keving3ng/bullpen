@@ -184,7 +184,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
