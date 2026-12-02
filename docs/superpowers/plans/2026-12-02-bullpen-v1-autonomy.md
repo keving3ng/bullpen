@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** Kevin answered the open questions on 2026-12-02 (see Decisions at the end). Not implemented; implementation starts on Kevin's go-ahead.
+**Status:** Implemented 2026-12-02 (branch plan-b-autonomy, merged to main). Shipped B1–B16, except: B4a probe built but not wired (Jonas Step 0 not run); B11 ships as age reminders only (`BULLPEN_ROTATION_WRITES` off) until INFRA-55 (OpenBao `rotate-bullpen` policy) and INFRA-56 (Keg mint/revoke for overpour); B15 publish waits on SITE-31 (kgeng.dev CMS write endpoint), and drafting plus `/publish` approval work now. Controller rulings that change plan text: overflow only for Kevin-turn dispatches (never autonomous, never #0); job prompts must be printable ASCII on one line; a heartbeat persists its snapshot only after a successful wake; Leon system turns reject on failure (`LeonTurnError`).
 
 **Goal:** Bullpen works without being prompted. A scheduler runs a heartbeat and cron jobs. The heartbeat checks state in plain code and wakes Leon when there is something to decide: Ready work it could dispatch, or an actionable change. Leon makes every autonomous dispatch decision (Decision 3); the pacer still enforces limits in code. A usage pacer keeps a daytime reserve and spends overnight. Kevin hears only the brief, the digest, exceptions, standing-rule notices and F–J questions.
 
