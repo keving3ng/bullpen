@@ -61,6 +61,11 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // Audit trail of a direct directive: the Telegram message (id, redacted text) of the turn that created it.
   { table: 'directives', column: 'source_message_id', definition: 'INTEGER' },
   { table: 'directives', column: 'source_text', definition: 'TEXT' },
+  // Plan B scheduler: what a job does, which standing directive gates it, and when/how it last fired.
+  { table: 'jobs', column: 'kind', definition: "TEXT NOT NULL DEFAULT 'prompt'" },
+  { table: 'jobs', column: 'directive_id', definition: 'INTEGER' },
+  { table: 'jobs', column: 'last_fire_at', definition: 'TEXT' },
+  { table: 'jobs', column: 'last_status', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

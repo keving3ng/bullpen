@@ -1,0 +1,81 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from './db.js';
+import { insertJob, listJobs, markFired, seedBuiltinJobs, setJobActive } from './jobs.js';
+
+const HEARTBEAT_MINUTES = 30;
+
+test('seed is idempotent and keeps a deactivated seed inactive', () => {
+  const db = openDatabase(':memory:');
+  seedBuiltinJobs(db, HEARTBEAT_MINUTES);
+  seedBuiltinJobs(db, HEARTBEAT_MINUTES);
+  const jobs = listJobs(db, false);
+  assert.deepEqual(
+    jobs.map((job) => [job.name, job.kind, job.schedule, job.delivery]),
+    [
+      ['heartbeat', 'heartbeat', 'every 30m', 'none'],
+      ['morning-brief', 'brief', 'days mon,tue,wed,thu,fri,sat 08:00', 'telegram'],
+      ['weekly-digest', 'digest', 'days sun 08:00', 'telegram'],
+      ['overnight-kickoff', 'overnight_kickoff', 'daily 23:00', 'none'],
+      ['secret-rotation', 'rotation', 'daily 03:30', 'none'],
+    ],
+  );
+  const brief = jobs.find((job) => job.name === 'morning-brief');
+  assert.ok(brief);
+  setJobActive(db, brief.id, false);
+  seedBuiltinJobs(db, 10);
+  const after = listJobs(db, false);
+  assert.equal(after.find((job) => job.name === 'morning-brief')?.active, false);
+  assert.equal(after.find((job) => job.name === 'heartbeat')?.schedule, 'every 10m');
+  assert.equal(listJobs(db, true).length, 4);
+  db.close();
+});
+
+test('insertJob and markFired round-trip, and last_fire_at never moves backward', () => {
+  const db = openDatabase(':memory:');
+  const job = insertJob(db, {
+    name: 'custom', kind: 'prompt', schedule: 'daily 09:00', prompt: 'hi', delivery: 'telegram', active: false, directiveId: 7,
+  });
+  assert.equal(job.directiveId, 7);
+  assert.equal(job.lastFireAt, undefined);
+  markFired(db, job.id, new Date('2026-12-02T10:00:00Z'), 'ok');
+  markFired(db, job.id, new Date('2026-12-02T09:00:00Z'), 'ok');
+  const stored = listJobs(db, false)[0];
+  assert.equal(stored?.lastFireAt, '2026-12-02T10:00:00.000Z');
+  assert.equal(stored?.active, false);
+  db.close();
+});
+
+test('a Plan A shaped database migrates and then seeds and lists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-jobs-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const planA = new DatabaseSync(path);
+    planA.exec(`CREATE TABLE jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      schedule TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      delivery TEXT,
+      active INTEGER NOT NULL DEFAULT 1
+    )`);
+    planA.prepare('INSERT INTO jobs (name, schedule, prompt, delivery, active) VALUES (?, ?, ?, NULL, 1)')
+      .run('legacy', 'daily 09:00', 'old prompt');
+    planA.close();
+    const db = openDatabase(path);
+    seedBuiltinJobs(db, HEARTBEAT_MINUTES);
+    const jobs = listJobs(db, false);
+    const legacy = jobs.find((job) => job.name === 'legacy');
+    assert.equal(legacy?.kind, 'prompt');
+    assert.equal(legacy?.delivery, 'none');
+    assert.equal(legacy?.directiveId, undefined);
+    assert.equal(jobs.length, 6);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

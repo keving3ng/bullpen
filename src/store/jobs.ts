@@ -1,0 +1,91 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export type JobKind =
+  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog';
+export type JobDelivery = 'telegram' | 'none';
+export type JobRunStatus = 'ok' | 'skipped' | 'error';
+
+export interface Job {
+  id: number;
+  name: string;
+  kind: JobKind;
+  schedule: string;
+  prompt: string;
+  delivery: JobDelivery;
+  active: boolean;
+  directiveId: number | undefined;
+  lastFireAt: string | undefined;
+}
+
+interface SeedJob {
+  name: string;
+  kind: JobKind;
+  schedule: string;
+  delivery: JobDelivery;
+}
+
+const HEARTBEAT_JOB_NAME = 'heartbeat';
+const SEED_JOBS: SeedJob[] = [
+  { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
+  { name: 'morning-brief', kind: 'brief', schedule: 'days mon,tue,wed,thu,fri,sat 08:00', delivery: 'telegram' },
+  { name: 'weekly-digest', kind: 'digest', schedule: 'days sun 08:00', delivery: 'telegram' },
+  { name: 'overnight-kickoff', kind: 'overnight_kickoff', schedule: 'daily 23:00', delivery: 'none' },
+  { name: 'secret-rotation', kind: 'rotation', schedule: 'daily 03:30', delivery: 'none' },
+];
+const SEED_PROMPT = '';
+
+const JOB_COLUMNS = 'id, name, kind, schedule, prompt, delivery, active, directive_id, last_fire_at';
+
+function toJob(row: Record<string, unknown>): Job {
+  return {
+    id: Number(row['id']),
+    name: String(row['name']),
+    kind: String(row['kind']) as JobKind,
+    schedule: String(row['schedule']),
+    prompt: String(row['prompt']),
+    delivery: row['delivery'] === 'telegram' ? 'telegram' : 'none',
+    active: Number(row['active']) === 1,
+    directiveId: row['directive_id'] === null ? undefined : Number(row['directive_id']),
+    lastFireAt: row['last_fire_at'] === null ? undefined : String(row['last_fire_at']),
+  };
+}
+
+/** Inserts the pinned seed jobs if absent. Only the heartbeat schedule is refreshed; `active` is never touched. */
+export function seedBuiltinJobs(db: DatabaseSync, heartbeatMinutes: number): void {
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, ?, ?, ?, ?, 1)',
+  );
+  for (const seed of SEED_JOBS) {
+    const schedule = seed.name === HEARTBEAT_JOB_NAME ? `every ${heartbeatMinutes}m` : seed.schedule;
+    insert.run(seed.name, seed.kind, schedule, SEED_PROMPT, seed.delivery);
+  }
+  db.prepare('UPDATE jobs SET schedule = ? WHERE name = ?').run(`every ${heartbeatMinutes}m`, HEARTBEAT_JOB_NAME);
+}
+
+export function listJobs(db: DatabaseSync, activeOnly: boolean): Job[] {
+  const where = activeOnly ? ' WHERE active = 1' : '';
+  return db.prepare(`SELECT ${JOB_COLUMNS} FROM jobs${where} ORDER BY id ASC`).all().map(toJob);
+}
+
+export function insertJob(db: DatabaseSync, job: Omit<Job, 'id' | 'lastFireAt'>): Job {
+  const result = db
+    .prepare(
+      'INSERT INTO jobs (name, kind, schedule, prompt, delivery, active, directive_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    .run(job.name, job.kind, job.schedule, job.prompt, job.delivery, job.active ? 1 : 0, job.directiveId ?? null);
+  return { ...job, id: Number(result.lastInsertRowid), lastFireAt: undefined };
+}
+
+export function setJobActive(db: DatabaseSync, id: number, active: boolean): void {
+  db.prepare('UPDATE jobs SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
+}
+
+/** Records a fire time. `last_fire_at` only moves forward, so a slow older run cannot rewind a newer skipped fire. */
+export function markFired(db: DatabaseSync, id: number, fireAt: Date, status: JobRunStatus): void {
+  const fireIso = fireAt.toISOString();
+  db.prepare(
+    `UPDATE jobs SET last_status = ?,
+       last_fire_at = CASE WHEN last_fire_at IS NULL OR last_fire_at < ? THEN ? ELSE last_fire_at END
+     WHERE id = ?`,
+  ).run(status, fireIso, fireIso, id);
+}
