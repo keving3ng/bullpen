@@ -235,13 +235,13 @@
   - the key exists;
   - the month's `overflow_run` cost is below $90.
 - An overflow run logs `overflow_run` with `{ runId, costUsd }`.
-- Reaching the cap sends one `question` notice (case I).
+- Reaching the cap logs one `error` event with `stage: 'overflow_cap'`. B6 turns it into a case-I `question` notice.
 
 - [ ] **Step 1: Failing tests:**
   - `overflow requires /urgent and pause` (urgent unset → refused; daytime reserve with urgent → no overflow).
   - `env holds exactly one claude credential` (both auth kinds; extends the allowlist test).
   - `overflow args include --max-budget-usd 10`.
-  - `monthly cap reached → refused + one question`.
+  - `monthly cap reached → refused + one overflow_cap event`.
   - `/urgent near-miss gets syntax reply` (e.g. `/urgent3`).
   - `no Leon tool name contains urgent`.
 - [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: urgent-only overflow key`.
@@ -262,6 +262,7 @@ Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the 
   - Logs a `notice` event.
 - `notify_kevin` tool: `{ category: z.enum(['exception', 'rule_fired']), ref: z.string().min(1), text: z.string().min(1).max(1000) }`.
 - The rule-fired notice is sent by code, not Leon: the first dispatch of a ticket under a standing directive other than #0 sends `Standing rule #<id> started work: <project> <ticket> "<flattened title>"`.
+- The first `overflow_cap` event of a month (B5) becomes one `question` notice.
 - `app.ts`: only `kevin_telegram` turn replies are sent (`conversation_reply`).
 
 - [ ] **Step 1: Failing tests:**
@@ -270,6 +271,7 @@ Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the 
   - `7th exception of the day held, returned by takeHeld`.
   - `23:30 send is silent`.
   - `rule_fired sent once per ticket, never for #0`.
+  - `overflow cap event → one question notice`.
   - `notify_kevin rejects category "success"`.
   - `nothing else imports telegram.send` (source scan test).
 - [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: notifier enforces messaging policy`.
