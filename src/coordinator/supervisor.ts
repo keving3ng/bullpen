@@ -88,6 +88,8 @@ interface ActiveRun {
   /** The heartbeat request in flight, if any; finalize awaits it. */
   heartbeatInFlight: Promise<void> | undefined;
   termination: Termination | undefined;
+  /** Set by a heartbeat 409 whatever termination came first: finalize must not write with a lost claim. */
+  leaseLost: boolean;
   messages: string[];
   finished: Promise<void>;
 }
@@ -198,6 +200,7 @@ export class Supervisor {
       killTimer: undefined,
       heartbeatInFlight: undefined,
       termination: undefined,
+      leaseLost: false,
       messages: [],
       finished: Promise.resolve(),
     };
@@ -268,7 +271,8 @@ export class Supervisor {
     }
     // I-10: a heartbeat still in flight could bump the version or report a lost lease; let it land first.
     await run.heartbeatInFlight;
-    if (run.termination?.kind === 'lost_claim') decision = run.termination;
+    // B: a lost lease overrides any earlier termination (e.g. a 409 landing after stop()).
+    if (run.leaseLost) decision = { kind: 'lost_claim' };
     await this.finish(run, decision);
   }
 
@@ -369,6 +373,7 @@ export class Supervisor {
       await run.wb.heartbeat(run.ticketId, run.claimToken);
     } catch (error) {
       if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) {
+        run.leaseLost = true;
         this.terminate(run, { kind: 'lost_claim' });
         return;
       }

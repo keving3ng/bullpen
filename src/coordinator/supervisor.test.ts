@@ -405,6 +405,18 @@ test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench 
   assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
 });
 
+test('a 409 landing after stop still wins: outcome lost_claim, zero Workbench writes', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20, heartbeatDelayMs: 300 });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0 });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.wbCalls.some((c) => c.method === 'heartbeat'));
+  await h.sup.stop(runId, 'Kevin asked to stop');
+  assert.deepEqual(writes(h.wbCalls), []);
+  const row = h.runRow(runId);
+  assert.equal(row?.['status'], 'lost_claim');
+  assert.equal(row?.['outcome'], 'lost_claim');
+});
+
 test('other heartbeat errors are logged and the run continues', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 150, heartbeatError: 503, heartbeatMs: 20 });
   const runId = await dispatchAndWait(h);
