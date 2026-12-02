@@ -1,0 +1,211 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createSecretReader, SecretError } from './secrets.js';
+import { Redactor } from './store/redact.js';
+
+const BAO_ADDR = 'http://bao.test:8200';
+const SECRET_ID = 'secret-id-should-never-leak';
+const CLIENT_TOKEN = 'client-token-should-never-leak';
+const SECRET_VALUE = 'the-actual-secret-value';
+
+interface RecordedRequest {
+  url: string;
+  method: string;
+  token: string | null;
+  body: string | null;
+}
+
+type Responder = (request: RecordedRequest, index: number) => Response;
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+}
+
+function loginOk(token: string = CLIENT_TOKEN): Response {
+  return json(200, { auth: { client_token: token } });
+}
+
+function readOk(value: unknown = SECRET_VALUE): Response {
+  return json(200, { data: { data: { value } } });
+}
+
+function readWithoutValue(): Response {
+  return json(200, { data: { data: {} } });
+}
+
+function makeFetch(responder: Responder): { fetch: typeof fetch; requests: RecordedRequest[] } {
+  const requests: RecordedRequest[] = [];
+  const fakeFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const headers = new Headers(init?.headers);
+    const request: RecordedRequest = {
+      url: String(input),
+      method: init?.method ?? 'GET',
+      token: headers.get('X-Vault-Token'),
+      body: typeof init?.body === 'string' ? init.body : null,
+    };
+    requests.push(request);
+    return responder(request, requests.length - 1);
+  };
+  return { fetch: fakeFetch as typeof fetch, requests };
+}
+
+function makeReader(fakeFetch: typeof fetch, redactor: Redactor = new Redactor()) {
+  return createSecretReader({
+    baoAddr: BAO_ADDR,
+    roleId: 'role-1',
+    readSecretId: async () => SECRET_ID,
+    fetch: fakeFetch,
+    redactor,
+  });
+}
+
+async function rejection(promise: Promise<unknown>): Promise<SecretError> {
+  try {
+    await promise;
+  } catch (error) {
+    assert.ok(error instanceof SecretError, `expected SecretError, got ${String(error)}`);
+    return error;
+  }
+  throw new Error('expected rejection');
+}
+
+test('logs in with AppRole then reads kv/data/projects/bullpen/<name> field value', async () => {
+  const { fetch: fakeFetch, requests } = makeFetch((request) =>
+    request.url.endsWith('/v1/auth/approle/login') ? loginOk() : readOk(),
+  );
+  const value = await makeReader(fakeFetch).getSecret('github-token');
+  assert.equal(value, SECRET_VALUE);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0]?.method, 'POST');
+  assert.equal(requests[0]?.url, `${BAO_ADDR}/v1/auth/approle/login`);
+  assert.deepEqual(JSON.parse(requests[0]?.body ?? ''), { role_id: 'role-1', secret_id: SECRET_ID });
+  assert.equal(requests[1]?.method, 'GET');
+  assert.equal(requests[1]?.url, `${BAO_ADDR}/v1/kv/data/projects/bullpen/github-token`);
+  assert.equal(requests[1]?.token, CLIENT_TOKEN);
+});
+
+test('caches the client token across reads', async () => {
+  const { fetch: fakeFetch, requests } = makeFetch((request) =>
+    request.url.endsWith('/v1/auth/approle/login') ? loginOk() : readOk(),
+  );
+  const reader = makeReader(fakeFetch);
+  await reader.getSecret('github-token');
+  await reader.getSecret('claude-oauth-token');
+  const logins = requests.filter((request) => request.method === 'POST');
+  assert.equal(logins.length, 1);
+  assert.equal(requests.length, 3);
+});
+
+test('re-logs-in once on 403 and retries the read', async () => {
+  let reads = 0;
+  const { fetch: fakeFetch, requests } = makeFetch((request) => {
+    if (request.method === 'POST') return loginOk(`token-${requests.length}`);
+    reads += 1;
+    return reads === 1 ? json(403, { errors: ['permission denied'] }) : readOk();
+  });
+  const value = await makeReader(fakeFetch).getSecret('github-token');
+  assert.equal(value, SECRET_VALUE);
+  assert.deepEqual(requests.map((request) => request.method), ['POST', 'GET', 'POST', 'GET']);
+  assert.notEqual(requests[1]?.token, requests[3]?.token);
+});
+
+test('second 403 is vault_auth_failed', async () => {
+  const { fetch: fakeFetch } = makeFetch((request) =>
+    request.method === 'POST' ? loginOk() : json(403, {}),
+  );
+  const error = await rejection(makeReader(fakeFetch).getSecret('github-token'));
+  assert.equal(error.code, 'vault_auth_failed');
+});
+
+test('login 401 and 403 are vault_auth_failed', async () => {
+  for (const status of [401, 403]) {
+    const { fetch: fakeFetch } = makeFetch(() => json(status, {}));
+    const error = await rejection(makeReader(fakeFetch).getSecret('github-token'));
+    assert.equal(error.code, 'vault_auth_failed');
+  }
+});
+
+test('404 is vault_secret_missing and names the secret', async () => {
+  const { fetch: fakeFetch } = makeFetch((request) =>
+    request.method === 'POST' ? loginOk() : json(404, {}),
+  );
+  const error = await rejection(makeReader(fakeFetch).getSecret('keg-token-overpour'));
+  assert.equal(error.code, 'vault_secret_missing');
+  assert.ok(error.message.includes('keg-token-overpour'));
+  assert.ok(error.message.includes('vault_secret_missing'));
+});
+
+test('missing or non-string value field is vault_secret_missing', async () => {
+  for (const read of [readWithoutValue, () => readOk(42), () => readOk(null)]) {
+    const { fetch: fakeFetch } = makeFetch((request) =>
+      request.method === 'POST' ? loginOk() : read(),
+    );
+    const error = await rejection(makeReader(fakeFetch).getSecret('github-token'));
+    assert.equal(error.code, 'vault_secret_missing');
+  }
+});
+
+test('network error is vault_unavailable', async () => {
+  const failingFetch = (async (): Promise<Response> => {
+    throw new TypeError(`fetch failed for ${SECRET_ID}`);
+  }) as typeof fetch;
+  const error = await rejection(makeReader(failingFetch).getSecret('github-token'));
+  assert.equal(error.code, 'vault_unavailable');
+  assert.ok(!error.message.includes(SECRET_ID));
+});
+
+test('5xx on login or read is vault_unavailable', async () => {
+  const loginDown = makeFetch(() => json(503, {}));
+  const loginError = await rejection(makeReader(loginDown.fetch).getSecret('github-token'));
+  assert.equal(loginError.code, 'vault_unavailable');
+
+  const readDown = makeFetch((request) => (request.method === 'POST' ? loginOk() : json(500, {})));
+  const readError = await rejection(makeReader(readDown.fetch).getSecret('github-token'));
+  assert.equal(readError.code, 'vault_unavailable');
+});
+
+test('every returned value is registered with the redactor', async () => {
+  const redactor = new Redactor();
+  const { fetch: fakeFetch } = makeFetch((request) =>
+    request.method === 'POST' ? loginOk() : readOk(),
+  );
+  await makeReader(fakeFetch, redactor).getSecret('github-token');
+  assert.equal(redactor.redact(`leaked ${SECRET_VALUE} here`), 'leaked [redacted] here');
+});
+
+test('error messages never contain the secret id or token', async () => {
+  const scenarios: Responder[] = [
+    () => json(401, { secret_id: SECRET_ID }),
+    (request) => (request.method === 'POST' ? loginOk() : json(403, { token: CLIENT_TOKEN })),
+    (request) => (request.method === 'POST' ? loginOk() : json(404, {})),
+    (request) => (request.method === 'POST' ? loginOk() : json(500, {})),
+  ];
+  for (const responder of scenarios) {
+    const error = await rejection(makeReader(makeFetch(responder).fetch).getSecret('github-token'));
+    assert.ok(!error.message.includes(SECRET_ID));
+    assert.ok(!error.message.includes(CLIENT_TOKEN));
+  }
+});
+
+test('unreadable secret id file is vault_auth_failed', async () => {
+  const { fetch: fakeFetch } = makeFetch(() => loginOk());
+  const reader = createSecretReader({
+    baoAddr: BAO_ADDR,
+    roleId: 'role-1',
+    readSecretId: async () => {
+      throw new Error('ENOENT');
+    },
+    fetch: fakeFetch,
+    redactor: new Redactor(),
+  });
+  const error = await rejection(reader.getSecret('github-token'));
+  assert.equal(error.code, 'vault_auth_failed');
+});
+
+test('rejects secret names that could escape the kv prefix', async () => {
+  const { fetch: fakeFetch, requests } = makeFetch(() => readOk());
+  const reader = makeReader(fakeFetch);
+  const error = await rejection(reader.getSecret('keg-token-../other' as `keg-token-${string}`));
+  assert.equal(error.code, 'vault_secret_missing');
+  assert.equal(requests.length, 0);
+});
