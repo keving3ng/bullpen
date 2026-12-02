@@ -287,6 +287,50 @@ the Telegram client.
   held, with the text redacted; every outcome (`sent`, `deduped`, `held`) also logs a `notice` event.
   The table is created with `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start.
 
+## Scheduler and built-in jobs
+
+The scheduler checks the `jobs` table every 60 s (local `BULLPEN_TZ` time). It runs a job once
+per fire time. A fire time missed while Bullpen was down runs once on start if it is at most 3 h
+late; older ones are logged `job_skipped` (reason `missed`). A job still running when its next fire
+time comes is skipped (`still_running`). Each run logs `job_run` with its status (`ok`, `skipped`,
+`error`); a job that throws logs an `error` event (`stage: job`) and never stops the loop.
+
+Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refreshed from
+`BULLPEN_HEARTBEAT_MINUTES`, and a job's `active` flag is never touched):
+
+| Job | Kind | Schedule | What it does |
+|---|---|---|---|
+| `heartbeat` | `heartbeat` | `every <BULLPEN_HEARTBEAT_MINUTES>m` | See "Heartbeat" |
+| `morning-brief` | `brief` | `days mon,tue,wed,thu,fri,sat 08:00` | Brief to Kevin |
+| `weekly-digest` | `digest` | `days sun 08:00` | Weekly digest (replaces Sunday's brief) |
+| `overnight-kickoff` | `overnight_kickoff` | `daily 23:00` | Heartbeat that always wakes Leon |
+| `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
+
+Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
+
+- **Brief and digest** are built in code from the event log (no model call) and sent as `brief` /
+  `digest` notices. The brief covers the time since the previous brief: done, blocked and stuck
+  counts per project, latest usage, the Ready count across configured projects, open questions and
+  the notices held by the daily cap (cleared only once the brief was sent). The digest covers the
+  week: per-project counts, top blocked reasons, peak usage, overflow spend, standing rules fired and
+  the Ready count. If Workbench cannot be asked, the Ready count is left out and an `error` event
+  (`stage: brief_ready_count`) is logged.
+- The heartbeat, the overnight kickoff and the overnight run-end heartbeat share one queue, so beats
+  never interleave. The run-end heartbeat is started without waiting: a coordinator's end never
+  waits on a Leon turn.
+
+## Pausing autonomy
+
+- **`/revoke 0` stops autonomous dispatch.** Ready tickets under #0 are no longer offered to Leon
+  (the heartbeat lists them as refused, so they wake nobody; the 23:00 kickoff still wakes Leon,
+  with nothing admissible under #0) and his `dispatch` tool refuses them.
+  `/approve 0` resumes. See "Directives and approvals".
+- Briefs, the digest, heartbeat checks (stuck runs, service health, secrets due) and rotation
+  reminders continue, so Kevin still hears about trouble.
+- Work under an active standing rule, and Leon's approved `prompt` jobs, run under their own
+  directives: `/revoke <id>` each one to stop it.
+- To stop everything, including scheduled jobs, stop the container (see "Stopping coordinators").
+
 ## Heartbeat
 
 Every `BULLPEN_HEARTBEAT_MINUTES` (job `heartbeat`) Bullpen checks its state in code: the Ready
@@ -378,13 +422,14 @@ Leon can propose cron jobs with `create_job` (`name` 3-40 chars of `a-z0-9-`, `s
    missing, else fetch and reset hard to `origin/main`) before every coordinator run, using the
    same coord-uid git and GitHub token auth as project clones. A failure blocks the ticket as a setup failure.
 3. Start the container. `GET /healthz` is 200 once the DB opens; `GET /readyz` is 200 after
-   a successful Telegram poll within the last 120 s.
-4. Directive #0 ("work the Ready queue") is seeded automatically at first start.
+   a successful Telegram poll within the last 120 s and a scheduler tick within the last 180 s
+   (the scheduler starts after startup reconciliation and ticks every 60 s).
+4. Directive #0 ("work the Ready queue") and the built-in jobs are seeded automatically at first start.
 
 ## Stopping coordinators
 
-- Everything: send SIGTERM to the container (or SIGINT). Bullpen stops Telegram polling,
-  stops each active coordinator with reason `shutdown`, closes the server and DB, exits 0.
+- Everything: send SIGTERM to the container (or SIGINT). Bullpen stops Telegram polling and the
+  scheduler (no new job starts), stops each active coordinator with reason `shutdown`, closes the server and DB, exits 0.
   Run rows stay `running` so the next start reconciles them (claims released, runs marked interrupted).
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket moves to backlog (or is

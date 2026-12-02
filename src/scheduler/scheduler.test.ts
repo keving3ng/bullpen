@@ -172,3 +172,16 @@ test('run loop ticks and stops on abort', async () => {
   await done;
   assert.deepEqual(calls, ['morning-brief']);
 });
+
+test('lastTickAt is undefined before the first tick and set when a tick starts', async () => {
+  let release: () => void = () => undefined;
+  const { db, scheduler } = setup('2026-12-02T13:01:00Z', () => new Promise<JobRunStatus>((resolve) => {
+    release = () => resolve('ok');
+  }));
+  addBrief(db);
+  assert.equal(scheduler.lastTickAt(), undefined);
+  const ticking = scheduler.tick();
+  assert.equal(scheduler.lastTickAt(), Date.parse('2026-12-02T13:01:00Z'));
+  release();
+  await ticking;
+});

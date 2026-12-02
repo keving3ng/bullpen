@@ -19,7 +19,7 @@ async function withServer(deps: HealthDeps, run: (base: string) => Promise<void>
 
 test('healthz is 200 when the database is ok and 503 when not', async () => {
   let dbOk = true;
-  const deps: HealthDeps = { isDbOk: () => dbOk, lastPollOkAt: () => undefined, now: () => NOW_MS };
+  const deps: HealthDeps = { isDbOk: () => dbOk, lastPollOkAt: () => undefined, lastSchedulerTickAt: () => undefined, now: () => NOW_MS };
   await withServer(deps, async (base) => {
     const ok = await fetch(`${base}/healthz`);
     assert.equal(ok.status, 200);
@@ -32,7 +32,7 @@ test('healthz is 200 when the database is ok and 503 when not', async () => {
 test('readyz is 503 until Telegram has polled recently, then 200, then 503 when stale', async () => {
   let polledAt: number | undefined;
   let now = NOW_MS;
-  const deps: HealthDeps = { isDbOk: () => true, lastPollOkAt: () => polledAt, now: () => now };
+  const deps: HealthDeps = { isDbOk: () => true, lastPollOkAt: () => polledAt, lastSchedulerTickAt: () => now, now: () => now };
   await withServer(deps, async (base) => {
     assert.equal((await fetch(`${base}/readyz`)).status, 503);
     polledAt = NOW_MS;
@@ -43,8 +43,22 @@ test('readyz is 503 until Telegram has polled recently, then 200, then 503 when 
   });
 });
 
+test('readyz 503 when scheduler tick is stale', async () => {
+  let tickedAt: number | undefined;
+  let now = NOW_MS;
+  const deps: HealthDeps = { isDbOk: () => true, lastPollOkAt: () => now, lastSchedulerTickAt: () => tickedAt, now: () => now };
+  await withServer(deps, async (base) => {
+    assert.equal((await fetch(`${base}/readyz`)).status, 503);
+    tickedAt = NOW_MS;
+    now = NOW_MS + 179_000;
+    assert.equal((await fetch(`${base}/readyz`)).status, 200);
+    now = NOW_MS + 180_000;
+    assert.equal((await fetch(`${base}/readyz`)).status, 503);
+  });
+});
+
 test('other paths and methods are 404', async () => {
-  const deps: HealthDeps = { isDbOk: () => true, lastPollOkAt: () => NOW_MS, now: () => NOW_MS };
+  const deps: HealthDeps = { isDbOk: () => true, lastPollOkAt: () => NOW_MS, lastSchedulerTickAt: () => NOW_MS, now: () => NOW_MS };
   await withServer(deps, async (base) => {
     assert.equal((await fetch(`${base}/`)).status, 404);
     assert.equal((await fetch(`${base}/healthz`, { method: 'POST' })).status, 404);

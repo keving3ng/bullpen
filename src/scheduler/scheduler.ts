@@ -28,14 +28,22 @@ export class Scheduler {
   private readonly running = new Map<number, Date>();
   private readonly reportedBadSchedules = new Set<number>();
   private readonly tickMs: number;
+  private lastTickMs: number | undefined;
 
   constructor(private readonly deps: SchedulerDeps) {
     this.tickMs = deps.tickMs ?? DEFAULT_TICK_MS;
   }
 
+  /** Epoch ms (injected clock) when the latest tick started, or undefined before the first. */
+  lastTickAt(): number | undefined {
+    return this.lastTickMs;
+  }
+
   /** Starts every due job and resolves when those runs finish. The due check itself is synchronous. */
   async tick(): Promise<void> {
     const now = this.deps.now();
+    // Stamped before any job runs, so a long job (a 5 min Leon turn) never makes the loop look stalled.
+    this.lastTickMs = now.getTime();
     const started: Promise<JobRunStatus>[] = [];
     for (const job of listJobs(this.deps.db, true)) {
       const fireAt = this.dueFireTime(job, now);

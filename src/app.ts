@@ -4,7 +4,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createKegClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
-import type { AppConfig } from './config.js';
+import type { WorkbenchClient } from './clients/workbench.js';
+import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
@@ -18,15 +19,22 @@ import { createLeon } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { TurnContext } from './leon/turn-context.js';
+import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier } from './messaging/notifier.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
 import { createOwnerMessageRouter } from './owner-router.js';
+import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
+import { createHeartbeatRunners } from './scheduler/heartbeat.js';
+import type { HeartbeatRunners } from './scheduler/heartbeat.js';
+import { createPromptRunner } from './scheduler/prompt-runner.js';
+import { Scheduler } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
+import { seedBuiltinJobs } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import { Pacer } from './usage/pacer.js';
@@ -49,9 +57,9 @@ export interface AppDeps {
 }
 
 export interface App {
-  /** Reconciles interrupted runs, starts Telegram polling and the health server. */
+  /** Reconciles interrupted runs, starts the scheduler, Telegram polling and the health server. */
   start(): Promise<void>;
-  /** Stops polling, stops active coordinators with reason `shutdown`, closes server and DB. */
+  /** Stops polling and the scheduler, stops active coordinators with reason `shutdown`, closes server and DB. */
   shutdown(): Promise<void>;
 }
 
@@ -88,6 +96,12 @@ function fetchFor(connectIp: string | undefined, fallback: typeof fetch): typeof
   return createConnectFetch(connectIp);
 }
 
+/** Ready tickets across every configured project (the brief's Queue line). Rejects if any project fails. */
+async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectConfig[]): Promise<number> {
+  const perProject = await Promise.all(projects.map((project) => workbench.listReady(project.workbenchProject)));
+  return perProject.reduce((total, tickets) => total + tickets.length, 0);
+}
+
 /** A missing or unreadable github-token is not reported here: coordinators fail on it when they start. */
 async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor): Promise<void> {
   try {
@@ -100,6 +114,7 @@ async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promi
 interface LateBindings {
   telegram: Telegram | undefined;
   notifier: Notifier | undefined;
+  heartbeat: HeartbeatRunners | undefined;
 }
 
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
@@ -109,16 +124,18 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE));
   seedDirectiveZero(db);
+  seedBuiltinJobs(db, config.heartbeatMinutes);
   const redactor = new Redactor();
   logLayoutProblems(db, redactor, layoutProblems);
   warnIfIsolationDisabled(db, redactor, config.coordUser);
-  const { getSecret } = createSecretReader({
+  const secrets = createSecretReader({
     baoAddr: config.baoAddr,
     roleId: config.baoRoleId,
     readSecretId: deps.readSecretId,
     fetch: fetchFor(config.baoConnectIp, deps.fetch),
     redactor,
   });
+  const getSecret = (name: SecretName): Promise<string> => secrets.getSecret(name);
 
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
@@ -131,8 +148,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
   const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });
   // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
-  // so the supervisor's notices go through this late-bound notify.
-  const late: LateBindings = { telegram: undefined, notifier: undefined };
+  // so the supervisor's notices go through this late-bound notify. The heartbeat runners need the
+  // supervisor and Leon, so the supervisor's run-end hook reaches them late-bound too.
+  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined };
   const supervisor = new Supervisor({
     db,
     redactor,
@@ -144,6 +162,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     spawnClaude: spawnClaudeFromPath,
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,
+    // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
+    onRunEnd: (run) => {
+      const heartbeat = late.heartbeat;
+      if (heartbeat === undefined) return;
+      void heartbeat.afterRunEnd(run);
+    },
     onOverflowCap: overflowCapHandler(
       async (notice) => {
         if (late.notifier === undefined) throw new Error('notifier is not started');
@@ -179,17 +203,60 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   late.notifier = notifier;
   const turn = new TurnContext();
+  const leonWorkbench = workbenchFor(LEON_AGENT);
   const leon = createLeon({
     query,
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: workbenchFor(LEON_AGENT), keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
     cwd: config.dataDir,
     onRateLimit: (info) => pacer.observe(readingsFromRateLimitInfo(info, 'leon', new Date().toISOString())),
+  });
+
+  const now = (): Date => new Date();
+  const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites });
+  // One instance: heartbeat, overnight kickoff and the run-end hook serialise on it.
+  const heartbeat = createHeartbeatRunners({
+    db,
+    redactor,
+    tz: config.tz,
+    projects: config.projects,
+    workbench: leonWorkbench,
+    supervisor,
+    pacer,
+    keg,
+    leon,
+    now,
+    secretsDue,
+  });
+  late.heartbeat = heartbeat;
+  const briefDeps = {
+    db,
+    redactor,
+    notifier,
+    tz: config.tz,
+    now,
+    readyCount: () => countReadyTickets(leonWorkbench, config.projects),
+  };
+  // Keg credential ops are not wired until Keg offers them (INFRA-56): Keg tokens stay reminder-only.
+  const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier });
+  const scheduler = new Scheduler({
+    db,
+    redactor,
+    tz: config.tz,
+    now,
+    runners: {
+      heartbeat: heartbeat.heartbeat,
+      overnight_kickoff: heartbeat.overnightKickoff,
+      brief: createBriefRunner(briefDeps),
+      digest: createDigestRunner(briefDeps),
+      rotation,
+      prompt: createPromptRunner({ leon, notifier, db }),
+    },
   });
 
   // Kevin's /approve and /revoke are answered by Bullpen and never reach Leon; anything else is a Leon turn.
@@ -216,20 +283,28 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   late.telegram = telegram;
 
-  const server = createHealthServer({ isDbOk: () => isDbOk(db), lastPollOkAt: () => telegram.lastPollOkAt(), now: () => Date.now() });
+  const server = createHealthServer({
+    isDbOk: () => isDbOk(db),
+    lastPollOkAt: () => telegram.lastPollOkAt(),
+    lastSchedulerTickAt: () => scheduler.lastTickAt(),
+    now: () => Date.now(),
+  });
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();
+  let scheduling: Promise<void> = Promise.resolve();
 
   return {
     async start() {
       await supervisor.reconcileOnStartup();
+      scheduling = scheduler.run(abort.signal);
       polling = telegram.run(abort.signal);
       await listen(server, deps.port);
     },
     async shutdown() {
+      // Stops Telegram polling and the scheduler (no new job starts) before coordinators are stopped.
       abort.abort();
       await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-      await waitAtMost(Promise.all([polling, turns]), SHUTDOWN_WAIT_MS);
+      await waitAtMost(Promise.all([polling, turns, scheduling]), SHUTDOWN_WAIT_MS);
       await closeServer(server);
       db.close();
     },
