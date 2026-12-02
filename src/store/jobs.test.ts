@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './db.js';
-import { insertJob, listJobs, markFired, seedBuiltinJobs, setJobActive, syncBlogJob } from './jobs.js';
+import { insertJob, isReservedJobName, listJobs, markFired, seedBuiltinJobs, setJobActive, syncBlogJob } from './jobs.js';
 
 const HEARTBEAT_MINUTES = 30;
 
@@ -96,4 +96,23 @@ test('blog-draft exists only while BULLPEN_BLOG_SCHEDULE is set', () => {
   assert.equal(listJobs(db, false).filter((candidate) => candidate.name === 'blog-draft').map((candidate) => candidate.schedule).join(), 'daily 09:00');
   syncBlogJob(db, undefined);
   assert.equal(listJobs(db, false).some((candidate) => candidate.name === 'blog-draft'), false);
+});
+
+test('syncBlogJob never touches a non-blog job that shares the name', () => {
+  const db = openDatabase(':memory:');
+  seedBuiltinJobs(db, 30);
+  insertJob(db, { name: 'blog-draft', kind: 'prompt', schedule: 'daily 08:00', prompt: 'mine', delivery: 'none', active: true, directiveId: undefined });
+  syncBlogJob(db, undefined);
+  syncBlogJob(db, 'days sun 10:00');
+  const jobs = listJobs(db, false).filter((job) => job.name === 'blog-draft');
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0]?.kind, 'prompt');
+  assert.equal(jobs[0]?.schedule, 'daily 08:00');
+});
+
+test('isReservedJobName covers every built-in job name', () => {
+  for (const name of ['heartbeat', 'morning-brief', 'weekly-digest', 'overnight-kickoff', 'secret-rotation', 'self-audit', 'self-audit-retry', 'blog-draft']) {
+    assert.equal(isReservedJobName(name), true, name);
+  }
+  assert.equal(isReservedJobName('news-check'), false);
 });

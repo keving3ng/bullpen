@@ -22,6 +22,7 @@ const BASE = {
     TELEGRAM_OWNER_ID: '1', WORKBENCH_URL: 'http://wb', KEG_TOKEN: 'keg-token-value', CLAUDE_CONFIG_DIR: '/data/claude-leon',
     ANTHROPIC_API_KEY: 'parent-api-key', CLAUDE_CODE_OAUTH_TOKEN: 'parent-oauth-token',
     BULLPEN_BLOG_SCHEDULE: 'days sun 10:00', BULLPEN_BLOG_PUBLISH_URL: 'https://blog.test', BULLPEN_BLOG_PRIVATE_TERMS: 'private-term',
+    BULLPEN_TZ: 'America/Toronto', BULLPEN_HEARTBEAT_MINUTES: '30', BULLPEN_ROTATION_WRITES: 'true',
   },
 };
 
@@ -32,6 +33,9 @@ test('buildRunEnv contains exactly the allowlisted keys', () => {
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
+  for (const key of ['BULLPEN_TZ', 'BULLPEN_HEARTBEAT_MINUTES', 'BULLPEN_ROTATION_WRITES']) {
+    assert.equal(key in env, false, `${key} must not reach the coordinator env`);
+  }
   assert.equal(env['GIT_CONFIG_COUNT'], '1');
   assert.equal(env['GIT_CONFIG_KEY_0'], 'credential.https://github.com.helper');
   assert.equal(env['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);

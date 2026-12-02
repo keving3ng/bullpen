@@ -185,3 +185,16 @@ test('lastTickAt is undefined before the first tick and set when a tick starts',
   release();
   await ticking;
 });
+
+test('an unapproved prompt job logs directive_inactive once, though every fire time is still marked', async () => {
+  const { db, scheduler, clock } = setup('2026-12-02T13:01:00Z', async () => 'ok');
+  const directive = proposeStandingDirective(db, new Redactor(), 'check the news');
+  insertJob(db, {
+    name: 'news', kind: 'prompt', schedule: 'daily 08:00', prompt: 'news', delivery: 'none', active: true, directiveId: directive.id,
+  });
+  await scheduler.tick();
+  clock.now = new Date('2026-12-03T13:01:00Z');
+  await scheduler.tick();
+  assert.equal(listEvents(db, 0, 100).filter((event) => event.kind === 'job_skipped').length, 1);
+  assert.equal(listJobs(db, false)[0]?.lastFireAt, '2026-12-03T13:00:00.000Z');
+});

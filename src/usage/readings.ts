@@ -158,17 +158,16 @@ export function recordReadings(db: DatabaseSync, readings: WindowReading[]): voi
   }
 }
 
-/** A window whose reset time has passed is back to 0 and allowed. */
 /**
- * When the window is known (or, for a rejection, assumed) to reset: its `resetsAt`, else 30 min after
- * a rejected reading was observed, else undefined (an allowed reading without one never expires).
+ * When the window is known (or assumed) to reset: its `resetsAt`, else 30 min after the reading was
+ * observed, so a reading without a reset time never blocks dispatch forever.
  */
 export function readingResetAt(reading: WindowReading): number | undefined {
   if (reading.resetsAt !== undefined) return reading.resetsAt;
-  if (reading.status !== 'rejected') return undefined;
   return nowSeconds(new Date(reading.observedAt)) + UNKNOWN_REJECTION_RESET_S;
 }
 
+/** A window whose reset time has passed is back to 0 and allowed. */
 export function effectiveReading(reading: WindowReading, now: Date): WindowReading {
   const resetAt = readingResetAt(reading);
   if (resetAt === undefined || resetAt > nowSeconds(now)) return reading;

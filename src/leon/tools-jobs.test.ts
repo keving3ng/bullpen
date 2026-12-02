@@ -227,7 +227,7 @@ test('update_job refuses built-in jobs', async () => {
   assert.ok(heartbeat);
   assert.match((await call(h, 'update_job', { job_id: heartbeat.id, active: false })).text, /^refused: .*built in/);
   assert.equal(listJobs(h.db, true).some((job) => job.name === 'heartbeat'), true);
-  assert.match((await call(h, 'create_job', { ...VALID_JOB, name: 'heartbeat' })).text, /^refused: a job named heartbeat already exists/);
+  assert.match((await call(h, 'create_job', { ...VALID_JOB, name: 'heartbeat' })).text, /^refused: heartbeat is a reserved built-in job name/);
 });
 
 test('list_jobs fences the prompt of a job whose directive is inactive, not an approved one', async () => {
@@ -294,4 +294,13 @@ test('a failed job turn rejects: nothing sent, scheduler records error', async (
   assert.deepEqual(sent, []);
   const run = listEvents(h.db, 0, 100).find((event) => event.kind === 'job_run');
   assert.equal(run?.payload['status'], 'error');
+});
+
+test('create_job refuses the reserved built-in job names', async () => {
+  const h = harness();
+  for (const name of ['heartbeat', 'morning-brief', 'weekly-digest', 'overnight-kickoff', 'secret-rotation', 'self-audit', 'self-audit-retry', 'blog-draft']) {
+    const result = await call(h, 'create_job', { ...VALID_JOB, name });
+    assert.match(result.text, /reserved built-in job name/, name);
+  }
+  assert.equal(listJobs(h.db, false).length, 0);
 });

@@ -15,6 +15,8 @@ export interface Job {
   active: boolean;
   directiveId: number | undefined;
   lastFireAt: string | undefined;
+  /** Outcome of the latest fire time; undefined before the first. Not part of what callers insert. */
+  lastStatus?: JobRunStatus | undefined;
 }
 
 interface SeedJob {
@@ -37,7 +39,11 @@ const SEED_JOBS: SeedJob[] = [
 ];
 const SEED_PROMPT = '';
 
-const JOB_COLUMNS = 'id, name, kind, schedule, prompt, delivery, active, directive_id, last_fire_at';
+const JOB_COLUMNS = 'id, name, kind, schedule, prompt, delivery, active, directive_id, last_fire_at, last_status';
+
+function toRunStatus(value: unknown): JobRunStatus | undefined {
+  return value === 'ok' || value === 'skipped' || value === 'error' ? value : undefined;
+}
 
 function toJob(row: Record<string, unknown>): Job {
   return {
@@ -50,6 +56,7 @@ function toJob(row: Record<string, unknown>): Job {
     active: Number(row['active']) === 1,
     directiveId: row['directive_id'] === null ? undefined : Number(row['directive_id']),
     lastFireAt: row['last_fire_at'] === null ? undefined : String(row['last_fire_at']),
+    lastStatus: toRunStatus(row['last_status']),
   };
 }
 
@@ -68,18 +75,23 @@ export function seedBuiltinJobs(db: DatabaseSync, heartbeatMinutes: number): voi
 /** Task B15: the opt-in blog job. Its row exists only while BULLPEN_BLOG_SCHEDULE is set. */
 export const BLOG_JOB_NAME = 'blog-draft';
 
+/** Names the built-in jobs own; a Leon-created job may not take one. */
+export function isReservedJobName(name: string): boolean {
+  return name === BLOG_JOB_NAME || SEED_JOBS.some((seed) => seed.name === name);
+}
+
 /**
  * Inserts or reschedules `blog-draft` (kind `blog`) when `schedule` is set; deletes it when unset, so an
- * unset BULLPEN_BLOG_SCHEDULE means there is no blog job at all. `active` is never touched otherwise.
+ * unset BULLPEN_BLOG_SCHEDULE means there is no blog job at all. Only `kind = 'blog'` rows are touched, never a same-named job of another kind. `active` is never touched otherwise.
  */
 export function syncBlogJob(db: DatabaseSync, schedule: string | undefined): void {
   if (schedule === undefined) {
-    db.prepare('DELETE FROM jobs WHERE name = ?').run(BLOG_JOB_NAME);
+    db.prepare("DELETE FROM jobs WHERE name = ? AND kind = 'blog'").run(BLOG_JOB_NAME);
     return;
   }
   db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'blog', ?, ?, 'none', 1)")
     .run(BLOG_JOB_NAME, schedule, SEED_PROMPT);
-  db.prepare('UPDATE jobs SET schedule = ? WHERE name = ?').run(schedule, BLOG_JOB_NAME);
+  db.prepare("UPDATE jobs SET schedule = ? WHERE name = ? AND kind = 'blog'").run(schedule, BLOG_JOB_NAME);
 }
 
 export function listJobs(db: DatabaseSync, activeOnly: boolean): Job[] {
@@ -87,7 +99,7 @@ export function listJobs(db: DatabaseSync, activeOnly: boolean): Job[] {
   return db.prepare(`SELECT ${JOB_COLUMNS} FROM jobs${where} ORDER BY id ASC`).all().map(toJob);
 }
 
-export function insertJob(db: DatabaseSync, job: Omit<Job, 'id' | 'lastFireAt'>): Job {
+export function insertJob(db: DatabaseSync, job: Omit<Job, 'id' | 'lastFireAt' | 'lastStatus'>): Job {
   const result = db
     .prepare(
       'INSERT INTO jobs (name, kind, schedule, prompt, delivery, active, directive_id) VALUES (?, ?, ?, ?, ?, ?, ?)',

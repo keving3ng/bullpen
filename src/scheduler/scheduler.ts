@@ -96,9 +96,14 @@ export class Scheduler {
   private handleDue(job: Job, fireAt: Date, now: Date): Promise<JobRunStatus> | undefined {
     const skipReason = this.dueSkipReason(job, fireAt, now);
     if (skipReason === undefined) return this.execute(job, fireAt, true);
-    this.logSkipped(job, fireAt, skipReason);
+    if (!this.alreadyReportedInactive(job, skipReason)) this.logSkipped(job, fireAt, skipReason);
     markFired(this.deps.db, job.id, fireAt, 'skipped');
     return undefined;
+  }
+
+  /** An unapproved prompt job is skipped at every fire time; it is reported once, not forever. */
+  private alreadyReportedInactive(job: Job, reason: SkipReason): boolean {
+    return reason === 'directive_inactive' && job.lastStatus === 'skipped';
   }
 
   private dueSkipReason(job: Job, fireAt: Date, now: Date): SkipReason | undefined {

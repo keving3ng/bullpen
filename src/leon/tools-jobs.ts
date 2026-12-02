@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { flattenDirectiveText, MAX_QUOTED_DIRECTIVE_LENGTH } from '../directive-notice.js';
 import { getDirective, proposeStandingDirective } from '../directives.js';
 import { parseSchedule, ScheduleError } from '../scheduler/schedule.js';
-import { insertJob, listJobs, setJobActive } from '../store/jobs.js';
+import { insertJob, isReservedJobName, listJobs, setJobActive } from '../store/jobs.js';
 import type { Job, JobDelivery } from '../store/jobs.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { announceStandingRule } from './standing-proposal.js';
@@ -68,6 +68,7 @@ function creationProblem(deps: LeonToolDeps, input: CreateJobInput, text: string
   }
   const promptProblem = promptFormProblem(input.prompt);
   if (promptProblem !== undefined) return promptProblem;
+  if (isReservedJobName(input.name)) return `${input.name} is a reserved built-in job name; choose another name`;
   if (listJobs(deps.db, false).some((job) => job.name === input.name)) return `a job named ${input.name} already exists`;
   return undefined;
 }

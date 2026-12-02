@@ -80,6 +80,16 @@ test('daytime ceiling', () => {
   assert.equal(decide(input(MORNING, { readings: [reading('five_hour', 0.5, MORNING)] })).allow, true);
 });
 
+test('a reading without resetsAt expires 30 min after it was observed', () => {
+  const observed = DAYTIME;
+  const warning = reading('five_hour', 0.2, observed, { status: 'allowed_warning' });
+  const blocked = decide(input(new Date(observed.getTime() + 29 * MINUTE_MS), { readings: [warning] }));
+  assert.equal(blocked.allow, false);
+  assert.equal(blocked.allow === false && blocked.reason, 'usage_warning');
+  const allowed = decide(input(new Date(observed.getTime() + 31 * MINUTE_MS), { readings: [warning] }));
+  assert.equal(allowed.allow, true);
+});
+
 test('allowed_warning blocks until its resetsAt', () => {
   const resetsAt = nowSeconds(OVERNIGHT) + HOUR_S;
   const readings = [

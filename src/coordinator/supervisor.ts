@@ -825,8 +825,8 @@ export class Supervisor {
    * A failure is logged, never thrown: the run is already over.
    */
   private async pruneMemoryArea(run: ActiveRun, dir: string): Promise<void> {
-    if (this.fs.kind(dir) !== 'directory') return;
     try {
+      if (this.fs.kind(dir) !== 'directory') return;
       const { removed } = await pruneArea(this.exec, dir);
       if (removed > 0) this.runEvent(run, 'memory_pruned', { runId: run.runId, area: dir, removed });
     } catch (error) {

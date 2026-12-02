@@ -252,6 +252,7 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
   - the key exists in the vault (a vault error other than "not found" is logged as an `error`
     event with `stage: 'overflow_key'`);
   - the monthly cap is not reached.
+- **Concurrency:** overflow runs bypass the daytime one-coordinator limit; they are bounded by the $10 per-run cap, the $90 monthly cap, and the Kevin-turn-only rule above.
 - **Credentials:** an overflow run's env holds `ANTHROPIC_API_KEY` and no
   `CLAUDE_CODE_OAUTH_TOKEN`; every other run holds only `CLAUDE_CODE_OAUTH_TOKEN`. Never both.
 - **Per-run cap:** `claude -p --max-budget-usd 10`. A retry gets only what the first attempt left

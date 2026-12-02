@@ -80,6 +80,8 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  /** `fs.kind` throws for any path containing this text. */
+  failKindFor?: string;
   failToolClone?: boolean;
   /** Tee the coordinator stream into `${dataDir}/transcripts`. */
   transcripts?: boolean;
@@ -237,7 +239,7 @@ function fixtureEnv(options: FakeOptions): Record<string, string> {
 }
 
 /** Real filesystem ops, except chown, which needs root: it is only recorded. */
-function recordingFsOps(calls: FsCall[]): FsOps {
+function recordingFsOps(calls: FsCall[], failKindFor?: string): FsOps {
   return {
     mkdir: (path, mode) => {
       calls.push({ op: 'mkdir', path, mode });
@@ -266,7 +268,10 @@ function recordingFsOps(calls: FsCall[]): FsOps {
       calls.push({ op: 'rmdir', path });
       realFsOps.rmdir(path);
     },
-    kind: (path) => realFsOps.kind(path),
+    kind: (path) => {
+      if (failKindFor !== undefined && path.includes(failKindFor)) throw new Error('kind exploded');
+      return realFsOps.kind(path);
+    },
     listDir: (path) => realFsOps.listDir(path),
     readFile: (path, maxBytes) => realFsOps.readFile(path, maxBytes),
     writeFile: (path, data, mode) => realFsOps.writeFile(path, data, mode),
@@ -378,7 +383,7 @@ function makeHarness(options: FakeOptions): Harness {
     maxRunMs: options.maxRunMs ?? 60_000,
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
-    fsOps: recordingFsOps(fsCalls),
+    fsOps: recordingFsOps(fsCalls, options.failKindFor),
     coordExec: recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
@@ -1454,4 +1459,12 @@ test('only the first result line of an attempt is charged', async () => {
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: false });
   await h.sup.whenIdle(guard.runId ?? '');
   assert.deepEqual(overflowPayloads(h).at(-1), { runId: guard.runId, costUsd: 1 });
+});
+
+test('a throwing memory area check is logged and the run row still ends', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failKindFor: '/memory/shared' });
+  await dispatchAndWait(h);
+  assert.equal(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('memory prune failed: kind exploded')), true);
+  const row = h.db.prepare('SELECT status FROM runs ORDER BY id DESC LIMIT 1').get();
+  assert.notEqual(row?.['status'], 'running');
 });
