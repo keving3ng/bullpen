@@ -1,6 +1,6 @@
 # Bullpen: self-improvement deploys (option B) and wider project coverage
 
-Status: draft for Kevin's approval, 2026-12-03.
+Status: approved by Kevin, 2026-12-03 ("Approve doc"), with automatic backlog triage added at his request.
 Builds on: `2026-11-29-bullpen-design.md`, Keg design A (INFRA-57: `deployers`, minted credentials).
 
 ## Why
@@ -97,6 +97,35 @@ Bullpen-side limits, as a convenience (Keg's limits are the backstop):
 
 - A routine self-deploy sends no live message. The morning brief lists each one: ticket, diff stat, release, health-watch result, and a one-tap revert button (through keg-approver).
 - Workbench records the commit SHA, diff classification, reviewer verdict, Keg release and watch result on the ticket.
+
+## Automatic backlog triage
+
+Kevin, 2026-12-03: "Anything filed in workbench I 99% chance want it worked on... backlog should just mean we haven't had an agent do a first pass at it yet... Backlog -> Ready should not be a blocker, nor is something I personally want to manage. Prioritization should be done thru the P0-3 system."
+
+- **What the statuses mean now:**
+  - **Backlog** means no agent has done a first pass yet. It does not mean "not approved".
+  - **Ready** means the first pass is done and the ticket can be worked.
+  - Kevin filing a ticket, or an agent filing one for him, is the authorisation. Directive #0 now covers every triaged ticket, not just those Kevin moved by hand.
+- **The triage worker** is a standing worker in the bullpen: a named persona alongside Leon and the coordinators. Kevin: "We should have a worker in the bullpen so to speak that does the automatic triaging". It:
+  - has its own actor name in the event log, so it appears in the office UI and the morning brief;
+  - has its own Workbench agent identity;
+  - has its own pacer budget (a cheap model);
+  - runs on every heartbeat, and whenever a new ticket is filed;
+  - works under directive #0 like the coordinators, and doesn't need Leon to start it;
+  - lets Leon report on what it did and pause it, but Leon doesn't do the triage itself.
+
+  It uses a short, strict output schema. For each backlog ticket, oldest first, it:
+  1. checks the ticket against the project's open tickets for duplicates. It cancels an exact duplicate as `duplicate` and links it to the original;
+  2. fills in any missing acceptance criteria, using the ticket text and the repo's README or AGENTS file, and marks them as added by triage;
+  3. sets a priority only when there is none: P2 by default, and P3 when the ticket says deferred or someday. It never changes a priority Kevin set;
+  4. sets `work_type` and the dependencies it can see;
+  5. moves the ticket to **ready**.
+- **When a ticket stays put:** only when the first pass finds a real question that only Kevin can answer and that changes what gets built. The ticket then goes to `blocked` with `cause: user_input`, and the question goes in the morning brief as a tap-to-answer choice. Unclear but workable tickets still go to ready, and the coordinator settles small questions as it works.
+- **Scope:** every Workbench project, not only managed ones, so backlog disappears everywhere. Ready tickets in projects outside Leon's reach (infra, bench, gauntlet) stay ready for Claude Code sessions. Coordinators still only pick up managed projects.
+- **Dispatch order** is priority (P0 to P3), then age. Kevin steers only through priorities.
+- **Safety:** triage is text-only. It reads tickets and repo docs and writes ticket fields; it runs no code and needs no Keg or GitHub credentials. Tickets created from outside content still follow the self-deploy provenance rule in section 5.
+- **First run** clears the current backlog of 46 tickets. Each ticket gets one Workbench event so the run can be audited. The morning brief reports totals only: how many moved to ready, cancelled as duplicates, or blocked with a question.
+- **Later, not now:** a strong model writes the plan and reviews the output, and a cheaper model implements. Triage leaves room for this by recording `model_selection` on the ticket but doesn't act on it yet.
 
 ## Wider project coverage
 
