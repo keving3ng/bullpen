@@ -95,3 +95,20 @@ test('the Dockerfile builds from source and runs the tests in its build stage', 
   assert.match(dockerfile, /^COPY --from=build \/src\/dist \.\/dist$/m);
   assert.doesNotMatch(dockerfile, /^COPY dist /m);
 });
+
+test('a malformed request target gets a 404 and the server keeps serving', async () => {
+  const { request } = await import('node:http');
+  const deps: HealthDeps = { startedAt: NOW_MS, isDbOk: () => true, lastPollOkAt: () => NOW_MS, lastSchedulerTickAt: () => NOW_MS, now: () => NOW_MS };
+  await withServer(deps, async (base) => {
+    const { port } = new URL(base);
+    for (const path of ['//[', '//:', '/%zz?deep=%', 'http://[::1']) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port: Number(port), path, method: 'GET' }, (res) => { res.resume(); resolve(res.statusCode ?? 0); });
+        req.on('error', reject);
+        req.end();
+      });
+      assert.equal(status, 404, path);
+    }
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  });
+});

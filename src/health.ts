@@ -11,8 +11,7 @@ const HEALTH_PATH = '/healthz';
 const READY_PATH = '/readyz';
 const DEEP_PARAM = 'deep';
 const DEEP_VALUE = '1';
-/** Only used to parse the request path; the host is never read. */
-const PARSE_BASE = 'http://localhost';
+const QUERY_SEPARATOR = '?';
 
 export interface HealthDeps {
   isDbOk(): boolean;
@@ -58,6 +57,14 @@ function safeDbOk(deps: HealthDeps): boolean {
   }
 }
 
+/** Splits a raw request target into path and query without URL parsing, which can throw on hostile input. */
+function splitTarget(target: string | undefined): { path: string; query: URLSearchParams } {
+  const raw = target ?? '/';
+  const index = raw.indexOf(QUERY_SEPARATOR);
+  if (index === -1) return { path: raw, query: new URLSearchParams() };
+  return { path: raw.slice(0, index), query: new URLSearchParams(raw.slice(index + 1)) };
+}
+
 /** Same verdict as /readyz, with the signals behind it, for Keg's post-deploy health watch. */
 export function deepReadiness(deps: HealthDeps): DeepReadiness {
   return {
@@ -81,12 +88,12 @@ function sendReadiness(deps: HealthDeps, res: ServerResponse, deep: boolean): vo
 export function createHealthServer(deps: HealthDeps): Server {
   return createServer((req, res) => {
     if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
-    const url = new URL(req.url ?? '/', PARSE_BASE);
-    if (url.pathname === HEALTH_PATH) {
+    const url = splitTarget(req.url);
+    if (url.path === HEALTH_PATH) {
       const ok = safeDbOk(deps);
       return sendJson(res, ok ? HTTP_OK : HTTP_UNAVAILABLE, { ok });
     }
-    if (url.pathname === READY_PATH) return sendReadiness(deps, res, url.searchParams.get(DEEP_PARAM) === DEEP_VALUE);
+    if (url.path === READY_PATH) return sendReadiness(deps, res, url.query.get(DEEP_PARAM) === DEEP_VALUE);
     return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
   });
 }
