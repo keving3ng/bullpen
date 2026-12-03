@@ -85,11 +85,18 @@ export function liftHold(db: DatabaseSync, redactor: Redactor, ticket: string, a
   return released;
 }
 
-/** The reason of the latest hold ever placed on `ticket` (from the event log, so released holds count), or undefined. */
-export function lastHoldReason(db: DatabaseSync, ticket: string): string | undefined {
+/**
+ * The reason of the latest hold placed on `ticket` since its last `dispatch` event (from the event log,
+ * so released and expired holds count), or undefined. Once the ticket is dispatched again the hold is
+ * old news, so it is reported once per hold.
+ */
+export function holdReasonSinceLastDispatch(db: DatabaseSync, ticket: string): string | undefined {
   const row = db
-    .prepare("SELECT json_extract(payload, '$.reason') AS reason FROM events WHERE kind = ? AND ticket = ? ORDER BY id DESC LIMIT 1")
-    .get(HOLD_EVENT_KIND, ticket);
+    .prepare(
+      "SELECT json_extract(payload, '$.reason') AS reason FROM events WHERE kind = ? AND ticket = ? "
+      + "AND id > (SELECT COALESCE(MAX(id), 0) FROM events WHERE kind = 'dispatch' AND ticket = ?) ORDER BY id DESC LIMIT 1",
+    )
+    .get(HOLD_EVENT_KIND, ticket, ticket);
   const reason = row?.['reason'];
   return typeof reason === 'string' ? reason : undefined;
 }

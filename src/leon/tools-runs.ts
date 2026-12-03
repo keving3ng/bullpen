@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
-import { lastHoldReason, refuseHeldTicket } from '../holds.js';
+import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
@@ -56,11 +56,11 @@ async function announceRuleFired(deps: LeonToolDeps, project: string, ticket: Wo
 }
 
 /**
- * After a successful dispatch: when Kevin once held this ticket (the hold has since expired or been
- * released), tell Leon to say so in his reply, so a dispatch never quietly overrides a hold.
+ * After a successful dispatch: when Kevin held this ticket since its last dispatch (the hold has since
+ * expired or been released), tell Leon to say so in his reply, so a dispatch never quietly follows a hold.
  */
 function priorHoldNote(deps: LeonToolDeps, ticket: string): string {
-  const reason = lastHoldReason(deps.db, ticket);
+  const reason = holdReasonSinceLastDispatch(deps.db, ticket);
   if (reason === undefined) return '';
   return `\nnote: Kevin earlier held ${ticket} (${fenceUntrusted('leon', reason)}); that hold has expired or was released. Say so plainly in your reply.`;
 }
@@ -95,10 +95,12 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // Autonomous means not started by Kevin; it is logged and capped but never changes the pacer's verdict.
       const autonomous = deps.turn.current().kind !== 'kevin_telegram';
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date())) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
+      // Read before the supervisor logs this dispatch, which would make the hold look already reported.
+      const holdNote = priorHoldNote(deps, ticket.id);
       const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous });
       if (!result.ok) return `refused: ${result.reason}`;
       await announceRuleFired(deps, project.name, ticket, result.directiveId);
-      return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}${priorHoldNote(deps, ticket.id)}`;
+      return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}${holdNote}`;
     },
   );
 

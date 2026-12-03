@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { heldReason, holdUntilText, lastHoldReason, liftHold, placeHold, refuseHeldTicket, resolveHoldUntil } from './holds.js';
+import { heldReason, holdUntilText, holdReasonSinceLastDispatch, liftHold, placeHold, refuseHeldTicket, resolveHoldUntil } from './holds.js';
 import { ScheduleError } from './scheduler/schedule.js';
 import { openDatabase } from './store/db.js';
-import { listEvents } from './store/events.js';
+import { appendEvent, listEvents } from './store/events.js';
 import { activeHold, listActiveHolds } from './store/holds.js';
 import { Redactor } from './store/redact.js';
 
@@ -36,8 +36,11 @@ test('a hold refuses with "held by Kevin: <reason>" until released, and logs bot
     ['hold', 'leon', 'VIVI-73', { ticket: 'VIVI-73', reason: 'wait for the kickoff', until: null }],
     ['hold_released', 'kevin', 'VIVI-73', { ticket: 'VIVI-73', reason: 'wait for the kickoff', until: null }],
   ]);
-  assert.equal(lastHoldReason(db, 'VIVI-73'), 'wait for the kickoff');
-  assert.equal(lastHoldReason(db, 'VIVI-74'), undefined);
+  assert.equal(holdReasonSinceLastDispatch(db, 'VIVI-73'), 'wait for the kickoff');
+  assert.equal(holdReasonSinceLastDispatch(db, 'VIVI-74'), undefined);
+  // A later dispatch makes the old hold old news.
+  appendEvent(db, redactor, { actor: 'supervisor', kind: 'dispatch', ticket: 'VIVI-73', payload: {} });
+  assert.equal(holdReasonSinceLastDispatch(db, 'VIVI-73'), undefined);
 });
 
 test('a hold expires exactly at its until and is then ignored', () => {

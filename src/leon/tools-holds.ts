@@ -2,7 +2,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { HOLD_TICKET_PATTERN, holdUntilText, liftHold, placeHold, resolveHoldUntil } from '../holds.js';
 import { appendEvent } from '../store/events.js';
-import { listActiveHolds } from '../store/holds.js';
+import { activeHold, listActiveHolds } from '../store/holds.js';
 import type { TicketHold } from '../store/holds.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
@@ -29,6 +29,18 @@ export const RELEASE_HOLD_SHAPE = {
 export const LIST_HOLDS_SHAPE = {};
 
 type HoldTool = 'hold_ticket' | 'release_hold';
+
+function kevinOnlyReason(ticket: string): string {
+  return `only Kevin can release this hold: reply /release ${ticket}`;
+}
+
+/** A hold Kevin set with /hold is his to lift: Leon may release only holds Leon set. */
+function refuseKevinsHold(deps: LeonToolDeps, ticket: string): string | undefined {
+  if (activeHold(deps.db, ticket, new Date())?.setBy !== 'kevin') return undefined;
+  const reason = kevinOnlyReason(ticket);
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'release_hold', reason } });
+  return `refused: ${reason}`;
+}
 
 /** The refusal text when this turn was not started by Kevin, or undefined when it was. */
 function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
@@ -61,11 +73,13 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const release = defineTool(
     deps,
     'release_hold',
-    "Release a ticket's hold. Only while handling a message from Kevin in which he lifts it.",
+    "Release a hold you set with hold_ticket. Only while handling a message from Kevin in which he lifts it; a hold Kevin set with /hold only he can release (/release <ticket>).",
     RELEASE_HOLD_SHAPE,
     async (input) => {
       const refusal = refuseOutsideKevinTurn(deps, 'release_hold', input.ticket);
       if (refusal !== undefined) return refusal;
+      const kevinsHold = refuseKevinsHold(deps, input.ticket);
+      if (kevinsHold !== undefined) return kevinsHold;
       const released = liftHold(deps.db, deps.redactor, input.ticket, LEON_ACTOR, new Date());
       return released === undefined ? `no active hold on ${input.ticket}` : `released: ${input.ticket}`;
     },

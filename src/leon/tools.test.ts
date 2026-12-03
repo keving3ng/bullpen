@@ -950,3 +950,32 @@ test('list_holds works in any turn and lists only active holds, fenced', async (
   const holds = JSON.parse(unfence(result.text, 'leon')) as Array<Record<string, unknown>>;
   assert.deepEqual(holds.map((hold) => [hold['ticket'], hold['reason'], hold['until']]), [['VIVI-73', 'hold on the kickoff', 'until released']]);
 });
+
+test('release_hold refuses a hold Kevin set with /hold, even in Kevin\'s turn', async () => {
+  const h = harness();
+  placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'set with /hold', actor: 'kevin', until: undefined, now: new Date() });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 8, text: 'go ahead with VIVI-73' });
+  const result = await call(h, 'release_hold', { ticket: 'VIVI-73' });
+  h.turn.end();
+  assert.equal(result.text, 'refused: only Kevin can release this hold: reply /release VIVI-73');
+  assert.equal(listActiveHolds(h.db, new Date()).length, 1);
+  const refused = events(h.db).filter((event) => event.kind === 'refused');
+  assert.deepEqual(refused.map((event) => [event.ticket, event.payload['tool'], event.payload['reason']]), [
+    ['VIVI-73', 'release_hold', 'only Kevin can release this hold: reply /release VIVI-73'],
+  ]);
+  assert.equal(events(h.db).filter((event) => event.kind === 'hold_released').length, 0);
+});
+
+test('a hold note is reported once: a later dispatch of the same ticket carries none', async () => {
+  const h = harness();
+  h.setTicketProject('vivi');
+  placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'wait', actor: 'kevin', until: new Date(Date.now() - 1), now: new Date(Date.now() - HOUR_MS) });
+  // The real supervisor logs a dispatch event while dispatching; the fake one does it here.
+  h.deps.supervisor.dispatch = async (input) => {
+    h.dispatched.push(input);
+    appendEvent(h.db, new Redactor(), { actor: 'supervisor', kind: 'dispatch', ticket: input.ticket, payload: {} });
+    return { ok: true, directiveId: 0, runId: 'run-1' };
+  };
+  assert.match((await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-73' })).text, /note: Kevin earlier held VIVI-73/);
+  assert.doesNotMatch((await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-73' })).text, /note:/);
+});
