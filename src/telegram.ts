@@ -40,6 +40,8 @@ export interface TelegramSendOptions {
   buttons?: TelegramButton[];
   /** Apply the phone layout (Leon-written text only). Code-written text is sent exactly as written. */
   layout?: boolean;
+  /** Turn Telegram link previews off for this message (`link_preview_options.is_disabled`). */
+  noLinkPreview?: boolean;
 }
 
 export interface Telegram {
@@ -263,8 +265,9 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return true;
   }
 
-  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined): Promise<void> {
+  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean): Promise<void> {
     const body: Record<string, unknown> = { chat_id: opts.ownerId, text: chunk, disable_notification: silent };
+    if (noLinkPreview) body['link_preview_options'] = { is_disabled: true };
     if (buttons !== undefined && buttons.length > 0) {
       body['reply_markup'] = { inline_keyboard: buttons.map((button) => [{ text: button.label, callback_data: button.data }]) };
     }
@@ -291,7 +294,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       }
       const chunks = sendOptions?.layout === true ? phoneChunks(text) : splitMessage(text);
       for (const [index, chunk] of chunks.entries()) {
-        await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined);
+        await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true);
       }
     },
     async run(signal) {

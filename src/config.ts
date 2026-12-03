@@ -98,6 +98,8 @@ export interface AppConfig {
   publicUrl: string;
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
+  /** BULLPEN_PUBLIC_PROJECTS: Bullpen project names the public office snapshot may name. Empty: none. */
+  publicProjects: string[];
   /** BULLPEN_SELF_TRUSTED_CREATORS: Workbench creators trusted for Bullpen self-improvement tickets, beyond the built-in ones. */
   selfTrustedCreators: string[];
   projects: ProjectConfig[];
@@ -199,6 +201,7 @@ const envSchema = z.object({
   BULLPEN_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').default(DEFAULT_PUBLIC_URL)),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
+  BULLPEN_PUBLIC_PROJECTS: z.string().optional(),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -344,6 +347,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
+    publicProjects: parseCommaList(values.BULLPEN_PUBLIC_PROJECTS),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
     projects,
   };

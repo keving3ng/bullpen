@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { openDatabase } from '../store/db.js';
-import { exchangeLoginToken, issueLoginToken, readSessionCookie, sessionValid } from './sessions.js';
+import { exchangeLoginToken, issueLoginToken, readSessionCookies, sessionValid } from './sessions.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
 const MINUTE_MS = 60_000;
@@ -76,15 +76,22 @@ test('session survives restart (same database reopened)', () => {
   }
 });
 
-test('expired rows are cleaned lazily', () => {
+test('expired rows are cleaned when a token is issued, not when one is exchanged', () => {
   const db = openDatabase(':memory:');
   issueLoginToken(db, NOW);
+  exchangeLoginToken(db, 'a'.repeat(64), LATER(20 * MINUTE_MS));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM web_sessions').get()?.['n'], 1);
   issueLoginToken(db, LATER(20 * MINUTE_MS));
-  const count = db.prepare('SELECT COUNT(*) AS n FROM web_sessions').get();
-  assert.equal(count?.['n'], 1);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM web_sessions').get()?.['n'], 1);
 });
 
-test('readSessionCookie picks the named cookie only', () => {
-  assert.equal(readSessionCookie('a=1; bullpen_session=abc; b=2'), 'abc');
-  assert.equal(readSessionCookie('xbullpen_session=abc'), undefined);
+test('readSessionCookies returns every bullpen_session value and no lookalikes', () => {
+  assert.deepEqual(readSessionCookies('a=1; bullpen_session=abc; b=2; bullpen_session=def'), ['abc', 'def']);
+  assert.deepEqual(readSessionCookies('xbullpen_session=abc'), []);
+});
+
+test('any valid bullpen_session cookie is enough', () => {
+  const db = openDatabase(':memory:');
+  const sessionId = exchangeLoginToken(db, issueLoginToken(db, NOW), NOW) ?? '';
+  assert.equal(sessionValid(db, `bullpen_session=${'b'.repeat(64)}; bullpen_session=${sessionId}`, NOW), true);
 });

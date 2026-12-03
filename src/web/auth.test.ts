@@ -103,3 +103,27 @@ test('/healthz and /readyz stay open without a session', async () => {
     assert.equal((await fetch(`${base}/readyz`)).status, STATUS_UNAVAILABLE);
   });
 });
+
+test('a login token of the wrong shape is rejected before any database write', async () => {
+  await withServer(async (base, db) => {
+    const before = db.prepare('SELECT COUNT(*) AS n FROM web_sessions').get()?.['n'];
+    for (const bad of ['', 'x', 'A'.repeat(64), `${'a'.repeat(63)}'`, 'a'.repeat(65)]) {
+      assert.equal((await login(base, encodeURIComponent(bad))).status, STATUS_UNAUTHORIZED, bad);
+    }
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM web_sessions').get()?.['n'], before);
+  });
+});
+
+test('web routes deny by default and send nosniff', async () => {
+  await withServer(async (base, db) => {
+    const unknown = await fetch(`${base}/api/anything`);
+    assert.equal(unknown.status, STATUS_UNAUTHORIZED);
+    assert.equal(unknown.headers.get('x-content-type-options'), 'nosniff');
+    const response = await login(base, issueLoginToken(db, NOW));
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    const cookie = sessionCookieOf(response);
+    const home = await fetch(`${base}/`, { headers: { cookie } });
+    assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal((await fetch(`${base}/api/anything`, { headers: { cookie } })).status, 404);
+  });
+});

@@ -91,17 +91,23 @@ function sendReadiness(deps: HealthDeps, res: ServerResponse, deep: boolean): vo
   return sendJson(res, body.ready ? HTTP_OK : HTTP_UNAVAILABLE, { ...body });
 }
 
-function serveHome(req: IncomingMessage, res: ServerResponse, web: WebAuthDeps): void {
-  if (!requireSession(req, res, web)) return;
-  res.writeHead(HTTP_OK, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+function serveHome(res: ServerResponse): void {
+  res.writeHead(HTTP_OK, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
   res.end(HOME_PAGE);
 }
 
-/** The web routes (login, session-gated pages). Returns false when the path is not one of them. */
+/**
+ * The web routes. Deny by default: every path except /login needs a session before it is routed, so a route
+ * added later cannot forget the check. Unknown paths with a session fall through to the 404.
+ */
 function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebAuthDeps): boolean {
-  if (path === LOGIN_PATH) handleLogin(query, res, web);
-  else if (path === HOME_PATH) serveHome(req, res, web);
-  else return false;
+  if (path === LOGIN_PATH) {
+    handleLogin(query, res, web);
+    return true;
+  }
+  if (!requireSession(req, res, web)) return true;
+  if (path !== HOME_PATH) return false;
+  serveHome(res);
   return true;
 }
 

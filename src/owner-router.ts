@@ -2,12 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from './leon/agent.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import { deliverTurnReply } from './messaging/notifier.js';
-import type { Notifier } from './messaging/notifier.js';
+import type { Notice, Notifier } from './messaging/notifier.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
+import { carriesLoginLink, WEB_LOGIN_STORED_TEXT } from './web-command.js';
 import type { WebCommandDeps } from './web-command.js';
 
 export interface OwnerMessageRouterDeps {
@@ -23,6 +24,12 @@ export interface OwnerMessageRouterDeps {
   web?: WebCommandDeps;
 }
 
+/** A login link goes out with link previews off (a preview fetch would burn the token) and is stored as a placeholder. */
+function commandNotice(reply: string): Notice {
+  if (!carriesLoginLink(reply)) return { kind: 'command_reply', text: reply };
+  return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };
+}
+
 /**
  * Routes one of Kevin's Telegram messages (already past the owner gate) and sends the reply through
  * the notifier. Owner commands are answered by Bullpen and never reach Leon (a `command_reply`);
@@ -32,7 +39,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
   return async (message) => {
     const commandReply = await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web);
     if (commandReply !== undefined) {
-      await deps.notifier.notify({ kind: 'command_reply', text: commandReply });
+      await deps.notifier.notify(commandNotice(commandReply));
       return;
     }
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text };

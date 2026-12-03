@@ -193,3 +193,12 @@ test('an owner message without a numeric message_id is skipped and logged', asyn
   assert.deepEqual(t.received, []);
   assert.ok(t.events.some((e) => e.kind === 'error' && String(e.payload['message']).includes('message_id')));
 });
+
+test('send disables link previews only when asked', async () => {
+  const t = setup(() => new Response(JSON.stringify({ ok: true, result: {} })));
+  await t.telegram.send('plain');
+  await t.telegram.send('link', { noLinkPreview: true });
+  const bodies = t.calls.map((call) => JSON.parse(String(call.init?.body)) as { link_preview_options?: { is_disabled: boolean } });
+  assert.equal(bodies[0]?.link_preview_options, undefined);
+  assert.deepEqual(bodies[1]?.link_preview_options, { is_disabled: true });
+});

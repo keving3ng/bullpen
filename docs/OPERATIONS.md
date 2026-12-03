@@ -24,6 +24,7 @@
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
 | `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. Only the base of the `/web` login link. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
+| `BULLPEN_PUBLIC_PROJECTS` | no | Comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets, beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `PORT` | no | Health server port, default `8410` |
 
@@ -797,6 +798,13 @@ placeholder behind the login and later tasks add the pages and `/api/*` routes.
   a session survives a restart (and a self-deploy). Expired rows are deleted lazily when a token or session
   is issued or exchanged. To end every session now, delete the rows
   (`DELETE FROM web_sessions`); otherwise they lapse after 12 h.
+- **Token hygiene:** the raw token is only in the Telegram message. The notice is stored as
+  `[web login link sent]`, so the token is never in `notices` or the events, and Leon never sees it. The
+  message goes out with link previews off (a preview fetch would burn the single-use token). A login token
+  must be 64 lowercase hex characters or the request is refused before the database is touched. Every path
+  except `/login` (and `/healthz`, `/readyz`) needs a session.
+- **Known behaviour:** `SameSite=Strict` is set on the 303 login response, so some browsers may not send
+  the new cookie on the very first navigation to `/` after the redirect; reload if `/` shows the 401 page.
 - **Reach:** the link needs `BULLPEN_PUBLIC_URL` to point at the route that fronts port 8410 over https; the
   `Secure` cookie is not sent over plain http.
 
@@ -848,6 +856,43 @@ publishing is code, not an agent.
   It reads the secret as the app does and PUTs a fixed post `bullpen-publish-check` with
   `published: false`, then requires the public read to answer 404. Prints status codes only.
   Exit 0 pass, 1 fail, 3 the check post is public. The unpublished check post stays in the CMS.
+
+## Public office snapshot
+
+Feeds the `/bullpen` map on kgeng.dev (BULLPEN-29). Pushed only when `BULLPEN_BLOG_PUBLISH_URL` is set (it
+is the base URL); unset, nothing is built or sent.
+
+- **When**: after each heartbeat beat (`heartbeat` and `overnight_kickoff` jobs) and after each run ends.
+  A push never delays either. Pushes do not overlap (one already in flight makes the next a no-op).
+- **Request**: `PUT <origin>/api/cms/bullpen-snapshot`, `Authorization: Bearer <kgeng-cms-admin-secret>`
+  (the same secret as blog publishing; registered with the redactor, never logged), redirects are errors,
+  30 s timeout. kgeng.dev answers 200, 400 invalid, 401, 413 (> 16 KB), 429 (> 60/min) or 503 (its secret is unset).
+- **Body (v1)**: `{version, generated_at, agents[], projects[], totals}`. Only enums, counts, timestamps and
+  allowlisted project keys and labels. No ticket ids, titles, run ids, commit messages, hostnames, IPs or error text.
+  - `agents` (at most 12): `leon` (`working` while a Leon turn is open, else `idle`), `tess` (`paused` when the
+    `backlog-triage` job is inactive, `working` during a triage pass, else `idle`), and `coord-1`..`coord-10`,
+    one per running coordinator in start order (`working`). `since` is when the state began where Bullpen
+    records it (coordinator start, Tess's last pause or triage run) and the snapshot time otherwise. `blocked`
+    is allowed by the schema but not used.
+  - `projects` (at most 20): only projects named in `BULLPEN_PUBLIC_PROJECTS` that are also in `projects.json`.
+    `key` is the name lowercased with other characters turned into hyphens; `label` is a title-case form (letters,
+    digits, spaces, `.` and `-`). `ready` is the number of Ready tickets in the last heartbeat's stored state (a
+    project with a run in progress is not checked by the heartbeat, so it reads 0); `running` is whether a
+    coordinator is running on it; `last_shipped_at` is when its latest run ended `done`.
+  - A coordinator on a project that is not allowlisted has `project: null`.
+  - `totals` (last 24 h, capped at 9999): runs that ended `done`, runs started, tickets triaged by Tess.
+- **Validation**: the body is checked locally against the same strict rules the site applies (unknown keys,
+  duplicate ids and keys, `agents[].project` must be null or a listed key, every length and range). An invalid
+  body is never sent; it logs an `error` event `{stage: "office_snapshot", step: "validate", problems: <count>}`.
+- **De-duplication**: a body identical to the last one the site accepted (ignoring `generated_at` and any
+  `since` equal to it) is skipped for 25 minutes, so the site hears from Bullpen at least that often while it is
+  up (the map treats a snapshot older than 90 minutes as stale).
+- **Rate limit**: triggers are never dropped. One that arrives while a push is running is coalesced into a
+  single trailing push that reads the state at send time. PUT attempts are at least 5 s apart, and after a 429,
+  503 or network failure nothing is sent for 60 s (still coalesced).
+- **Failure**: an `error` event `{stage: "office_snapshot", step: "put"|"secret"|"validate"|"build", status?}`, a
+  status code or step name only (never response or exception text). The same failure is logged once, again when it
+  changes, and at most hourly while it repeats. It never throws and never notifies Kevin.
 
 ## First boot
 

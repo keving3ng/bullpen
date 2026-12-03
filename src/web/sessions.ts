@@ -27,7 +27,7 @@ function insertRow(db: DatabaseSync, secret: string, kind: string, expiresAtMs: 
     .run(hashSecret(secret), kind, new Date(expiresAtMs).toISOString(), NOT_USED);
 }
 
-/** Expired rows are removed lazily, whenever a token or session is issued or exchanged. */
+/** Expired rows are removed lazily, when a login token is issued (never on unauthenticated requests). */
 function deleteExpired(db: DatabaseSync, now: Date): void {
   db.prepare('DELETE FROM web_sessions WHERE expires_at <= ?').run(now.toISOString());
 }
@@ -42,7 +42,6 @@ export function issueLoginToken(db: DatabaseSync, now: Date): string {
 
 /** Burns a valid, unused login token and returns a new raw session id (valid 12 h); undefined for any other token. */
 export function exchangeLoginToken(db: DatabaseSync, token: string, now: Date): string | undefined {
-  deleteExpired(db, now);
   const burned = db.prepare('UPDATE web_sessions SET used = ? WHERE id_hash = ? AND kind = ? AND used = ? AND expires_at > ?')
     .run(USED, hashSecret(token), KIND_LOGIN, NOT_USED, now.toISOString());
   if (burned.changes !== 1) return undefined;
@@ -51,22 +50,26 @@ export function exchangeLoginToken(db: DatabaseSync, token: string, now: Date): 
   return sessionId;
 }
 
-/** The value of the session cookie in a Cookie header, or undefined. */
-export function readSessionCookie(cookieHeader: string | undefined): string | undefined {
-  if (cookieHeader === undefined) return undefined;
+/** Every `bullpen_session` value in a Cookie header (a browser may send several). */
+export function readSessionCookies(cookieHeader: string | undefined): string[] {
+  if (cookieHeader === undefined) return [];
+  const values: string[] = [];
   for (const part of cookieHeader.split(COOKIE_SEPARATOR)) {
     const index = part.indexOf(COOKIE_VALUE_SEPARATOR);
     if (index === -1) continue;
-    if (part.slice(0, index).trim() === SESSION_COOKIE_NAME) return part.slice(index + 1).trim();
+    if (part.slice(0, index).trim() === SESSION_COOKIE_NAME) values.push(part.slice(index + 1).trim());
   }
-  return undefined;
+  return values;
 }
 
-/** True when the Cookie header carries a session id whose hash is stored, unexpired, as a session. */
-export function sessionValid(db: DatabaseSync, cookieHeader: string | undefined, now: Date): boolean {
-  const sessionId = readSessionCookie(cookieHeader);
-  if (sessionId === undefined || sessionId === '') return false;
+function isStoredSession(db: DatabaseSync, sessionId: string, now: Date): boolean {
+  if (sessionId === '') return false;
   const row = db.prepare('SELECT 1 AS found FROM web_sessions WHERE id_hash = ? AND kind = ? AND expires_at > ?')
     .get(hashSecret(sessionId), KIND_SESSION, now.toISOString());
   return row !== undefined;
+}
+
+/** True when any session cookie in the header holds a session id whose hash is stored, unexpired, as a session. */
+export function sessionValid(db: DatabaseSync, cookieHeader: string | undefined, now: Date): boolean {
+  return readSessionCookies(cookieHeader).some((sessionId) => isStoredSession(db, sessionId, now));
 }

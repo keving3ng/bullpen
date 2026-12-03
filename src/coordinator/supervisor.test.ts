@@ -417,6 +417,7 @@ function makeHarness(options: FakeOptions): Harness {
     blogPublishUrl: undefined,
     publicUrl: 'https://bullpen.keglab.dev',
     blogPrivateTerms: [],
+    publicProjects: [],
     selfTrustedCreators: [],
     projects: [
       {

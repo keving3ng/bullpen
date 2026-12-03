@@ -19,6 +19,10 @@ export interface Notice {
   ref?: string;
   /** Inline buttons under the message (ask_kevin options). */
   buttons?: NoticeButton[];
+  /** Saved in `notices.text` instead of `text`, for text that carries a secret (the `/web` login link). `text` is still sent. */
+  storedText?: string;
+  /** Send with Telegram link previews off: a preview fetch would open (and burn) a single-use link. */
+  noLinkPreview?: boolean;
 }
 
 export type NotifyResult = 'sent' | 'deduped' | 'held';
@@ -29,6 +33,8 @@ export interface SendOptions {
   buttons?: NoticeButton[];
   /** Lay the text out for a phone. Only Leon-written kinds: approvals, briefs and command replies go out exactly as code wrote them. */
   layout?: boolean;
+  /** Telegram `link_preview_options.is_disabled`. */
+  noLinkPreview?: boolean;
 }
 
 /** Notice kinds whose text Leon writes. Only these get the phone layout. */
@@ -123,8 +129,11 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   // Labels are redacted like the text, so they match the stored (redacted) ask options.
   const buttons = original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }));
   const layout = PHONE_LAYOUT_KINDS.includes(notice.kind);
-  await deps.send(text, buttons === undefined ? { silent, layout } : { silent, layout, buttons });
-  record(deps, notice, text, { sent: true, held: false });
+  const sendOptions: SendOptions = { silent, layout };
+  if (buttons !== undefined) sendOptions.buttons = buttons;
+  if (original.noLinkPreview === true) sendOptions.noLinkPreview = true;
+  await deps.send(text, sendOptions);
+  record(deps, notice, original.storedText ?? text, { sent: true, held: false });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
 }

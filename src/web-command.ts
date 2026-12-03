@@ -23,6 +23,15 @@ function loginReply(db: DatabaseSync, deps: WebCommandDeps): string {
   return `Open ${deps.publicUrl}${LOGIN_PATH}${token} within ${LOGIN_VALID_MINUTES} minutes.`;
 }
 
+/** Saved in `notices.text` in place of the reply, so the login token never reaches the database or Leon. */
+export const WEB_LOGIN_STORED_TEXT = '[web login link sent]';
+const LOGIN_LINK_PATTERN = /\/login\?t=[0-9a-f]{64}/;
+
+/** True when a command reply carries a login link, whatever produced it. */
+export function carriesLoginLink(reply: string): boolean {
+  return LOGIN_LINK_PATTERN.test(reply);
+}
+
 /** The reply to `/web`, the syntax reply to a near miss, or undefined when `text` is not a web command. */
 export function handleWebCommand(db: DatabaseSync, text: string, deps: WebCommandDeps): string | undefined {
   if (text === WEB_COMMAND) return loginReply(db, deps);
