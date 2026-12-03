@@ -22,10 +22,10 @@ test('until HH:MM is today when still ahead, else tomorrow, in BULLPEN_TZ', () =
   assert.throws(() => resolveHoldUntil('25:00', AFTERNOON, TZ), ScheduleError);
 });
 
-test('a hold refuses with "held by Kevin: <reason>" until released, and logs both events', () => {
+test('a hold refuses with "held by <setter>: <reason>" until released, and logs both events', () => {
   const { db, redactor } = setup();
   placeHold(db, redactor, { ticket: 'VIVI-73', reason: 'wait for the kickoff', actor: 'leon', until: undefined, now: AFTERNOON });
-  assert.equal(refuseHeldTicket(db, 'VIVI-73', AFTERNOON), 'held by Kevin: wait for the kickoff');
+  assert.equal(refuseHeldTicket(db, 'VIVI-73', AFTERNOON), 'held by Leon: wait for the kickoff');
   assert.equal(refuseHeldTicket(db, 'VIVI-74', AFTERNOON), undefined);
   const released = liftHold(db, redactor, 'VIVI-73', 'kevin', AFTERNOON);
   assert.equal(released?.reason, 'wait for the kickoff');
@@ -66,5 +66,17 @@ test('holding a held ticket again replaces its reason and until', () => {
   assert.equal(holds[0]?.reason, 'second');
   assert.equal(holds[0]?.setBy, 'leon');
   assert.equal(holds[0]?.untilIso, undefined);
-  assert.equal(heldReason(holds[0] ?? assert.fail('no hold')), 'held by Kevin: second');
+  assert.equal(heldReason(holds[0] ?? assert.fail('no hold')), 'held by Leon: second');
+});
+
+test('a hold names Kevin when he set it, and its reason is stored redacted', () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  redactor.register('super-secret-value');
+  placeHold(db, redactor, { ticket: 'VIVI-73', reason: 'token super-secret-value leaked', actor: 'kevin', until: undefined, now: AFTERNOON });
+  const refusal = refuseHeldTicket(db, 'VIVI-73', AFTERNOON) ?? '';
+  assert.match(refusal, /^held by Kevin: token /);
+  assert.doesNotMatch(refusal, /super-secret-value/);
+  const stored = db.prepare('SELECT reason FROM ticket_holds').get();
+  assert.doesNotMatch(String(stored?.['reason']), /super-secret-value/);
 });

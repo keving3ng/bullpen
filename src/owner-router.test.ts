@@ -34,7 +34,7 @@ function setup(): Setup {
       return 'sent';
     },
   };
-  return { db, redactor, calls, notices, route: createOwnerMessageRouter({ db, redactor, leon, notifier, holdClock: { tz: 'America/Toronto', now: () => new Date() } }) };
+  return { db, redactor, calls, notices, route: createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' } }) };
 }
 
 test('/approve is answered by Bullpen and never reaches Leon', async () => {
@@ -75,7 +75,7 @@ test('/publish is answered by Bullpen with the configured publisher and never re
     leon: { handle: async (text: string): Promise<string> => { calls.push(text); return 'leon reply'; } },
     notifier: { notify: async (notice: Notice): Promise<'sent'> => { notices.push(notice); return 'sent'; } },
     publishBlogPost: async (publishId) => { published.push(publishId); return 'published'; },
-    holdClock: { tz: 'America/Toronto', now: () => new Date() },
+    holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' },
   });
   await route({ text: `/publish ${id}`, messageId: 9 });
   assert.deepEqual(published, [id]);

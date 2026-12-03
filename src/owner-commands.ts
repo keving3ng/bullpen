@@ -5,7 +5,7 @@ import { DEFAULT_TZ } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
-import type { HoldClock } from './hold-command.js';
+import type { HoldCommandDeps } from './hold-command.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { handleTriageCommand, TRIAGE_SYNTAX_REPLY } from './triage-command.js';
@@ -34,8 +34,8 @@ const URGENT_COMMAND_WORD = 'urgent';
 const PUBLISH_COMMAND_WORD = 'publish';
 const TRIAGE_COMMAND_WORD = 'triage';
 const HOLD_COMMAND_WORDS: readonly string[] = ['hold', 'release'];
-/** Used when the caller passes no clock (tests); the app always passes BULLPEN_TZ. */
-const DEFAULT_HOLD_CLOCK: HoldClock = { tz: DEFAULT_TZ, now: () => new Date() };
+/** Used when the caller passes no hold deps (tests); the app always passes BULLPEN_TZ and a Workbench lookup. */
+const DEFAULT_HOLD_DEPS: HoldCommandDeps = { tz: DEFAULT_TZ, now: () => new Date(), lookupTicket: async () => 'unknown' };
 const KEVIN_ACTOR = 'kevin';
 /** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
 const DIRECTIVE_ZERO_ID = 0;
@@ -161,18 +161,18 @@ const HANDLERS: Record<DirectiveCommand, (db: DatabaseSync, redactor: Redactor, 
 /**
  * Returns the reply to send Kevin when `text` is (or looks like) an owner command, or undefined to pass
  * it to Leon. `publisher` is undefined while blog publishing is not configured: `/publish` then only approves.
- * `clock` gives `/hold ... until HH:MM` its zone and time.
+ * `holdDeps` gives `/hold` its zone, time and Workbench ticket lookup.
  */
 export async function handleOwnerCommand(
   db: DatabaseSync,
   redactor: Redactor,
   text: string,
   publisher?: BlogPublisher,
-  clock: HoldClock = DEFAULT_HOLD_CLOCK,
+  holdDeps: HoldCommandDeps = DEFAULT_HOLD_DEPS,
 ): Promise<string | undefined> {
   const triageReply = handleTriageCommand(db, redactor, text);
   if (triageReply !== undefined) return triageReply;
-  const holdReply = handleHoldCommand(db, redactor, text, clock);
+  const holdReply = await handleHoldCommand(db, redactor, text, holdDeps);
   if (holdReply !== undefined) return holdReply;
   const parsed = parseCommand(text);
   if (parsed === undefined) return nearMissReply(text);

@@ -14,7 +14,11 @@ import type { Redactor } from './store/redact.js';
 /** A Workbench ticket id as Kevin types it, e.g. VIVI-73 (regex source, unanchored). */
 export const HOLD_TICKET_ID_SOURCE = '[A-Z][A-Z0-9]*-\\d+';
 export const HOLD_TICKET_PATTERN = new RegExp(`^${HOLD_TICKET_ID_SOURCE}$`);
-const HELD_REASON_PREFIX = 'held by Kevin: ';
+type HoldSetterName = 'Kevin' | 'Leon';
+const HOLD_SETTER_NAMES: Record<HoldActor, HoldSetterName> = { kevin: 'Kevin', leon: 'Leon' };
+
+/** A dispatch refusal for a held ticket; also a dispatch-guard refusal reason. */
+export type HeldRefusal = `held by ${HoldSetterName}: ${string}`;
 const HOLD_EVENT_KIND = 'hold';
 const HOLD_RELEASED_EVENT_KIND = 'hold_released';
 /** Payload `until` when the hold lasts until it is released. */
@@ -29,18 +33,13 @@ export interface PlaceHoldInput {
   now: Date;
 }
 
-/** The dispatch refusal for a held ticket: `held by Kevin: <reason>`. */
-export function heldReason(hold: TicketHold): string {
-  return `${HELD_REASON_PREFIX}${hold.reason}`;
-}
-
-/** True when a refusal reason came from a hold. */
-export function isHeldReason(reason: string | undefined): boolean {
-  return reason !== undefined && reason.startsWith(HELD_REASON_PREFIX);
+/** The dispatch refusal for a held ticket, naming who set it: `held by Kevin: <reason>` or `held by Leon: <reason>`. */
+export function heldReason(hold: TicketHold): HeldRefusal {
+  return `held by ${HOLD_SETTER_NAMES[hold.setBy]}: ${hold.reason}`;
 }
 
 /** The refusal reason when `ticket` is held at `now`, or undefined. Expired holds are ignored. */
-export function refuseHeldTicket(db: DatabaseSync, ticket: string, now: Date): string | undefined {
+export function refuseHeldTicket(db: DatabaseSync, ticket: string, now: Date): HeldRefusal | undefined {
   const hold = activeHold(db, ticket, now);
   return hold === undefined ? undefined : heldReason(hold);
 }
@@ -50,11 +49,12 @@ export function resolveHoldUntil(text: string, now: Date, tz: string): Date {
   return nextLocalTime(parseTimeOfDay(text), now, tz);
 }
 
-/** Records (or replaces) the hold and logs a `hold` event by `actor`. */
+/** Records (or replaces) the hold and logs a `hold` event by `actor`. The reason is stored redacted. */
 export function placeHold(db: DatabaseSync, redactor: Redactor, input: PlaceHoldInput): TicketHold {
+  const reason = redactor.redact(input.reason);
   const hold: TicketHold = {
     ticket: input.ticket,
-    reason: input.reason,
+    reason,
     setBy: input.actor,
     setAt: input.now.toISOString(),
     untilIso: input.until?.toISOString(),
@@ -64,7 +64,7 @@ export function placeHold(db: DatabaseSync, redactor: Redactor, input: PlaceHold
     actor: input.actor,
     kind: HOLD_EVENT_KIND,
     ticket: input.ticket,
-    payload: { ticket: input.ticket, reason: input.reason, until: hold.untilIso ?? UNTIL_RELEASED },
+    payload: { ticket: input.ticket, reason, until: hold.untilIso ?? UNTIL_RELEASED },
   });
   return hold;
 }
