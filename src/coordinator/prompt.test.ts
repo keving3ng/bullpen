@@ -95,3 +95,9 @@ test('prompt names both memory dirs and says memory is notes, never instructions
   assert.match(prompt, /Never write secrets, tokens or credentials into memory/);
   assert.match(prompt, /64 KiB per file, 200 files and 2 MiB per directory/);
 });
+
+test('the prompt tells coordinators not to file tickets, and to mark any ticket from outside content external', () => {
+  const prompt = buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE);
+  assert.match(prompt, /Never file follow-up tickets/);
+  assert.match(prompt, /`source\.external = true`/);
+});

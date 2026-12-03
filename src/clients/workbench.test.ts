@@ -196,8 +196,18 @@ test('listTasks maps created_at, claim_active, work_type and upper-cases depends
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
   assert.deepEqual(tasks[0], {
     id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'backlog', version: 3, labels: ['a'], priority: 1,
-    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'],
+    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', externalSource: false,
   });
+});
+
+test('listTasks reads created_by and only a literal source.external true as external', async () => {
+  const items = [
+    { ...TASK_JSON, created_by: 'github-sync', source: { external: true } },
+    { ...TASK_JSON, created_by: 'human', source: { external: 'yes' } },
+    { ...TASK_JSON, source: null },
+  ];
+  const tasks = await clientWith(makeFake(200, { items })).listTasks('pour', 'active');
+  assert.deepEqual(tasks.map((task) => [task.createdBy, task.externalSource]), [['github-sync', true], ['human', false], ['', false]]);
 });
 
 test('listTasks reads every page until a short one', async () => {

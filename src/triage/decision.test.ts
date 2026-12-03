@@ -7,7 +7,7 @@ import type { DecisionContext, DecisionValidation, TriageDecision } from './deci
 function task(overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
     id: 'POUR-5', projectId: 'pour', title: 'Add CSV export', description: 'd', acceptance: '', status: 'backlog', version: 4, labels: [],
-    priority: 2, createdAt: 100, claimActive: false, workType: 'planned', dependsOn: [], ...overrides,
+    priority: 2, createdAt: 100, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
   };
 }
 

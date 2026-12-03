@@ -7,7 +7,7 @@ import type { TriageListing } from './select.js';
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
     id, projectId: 'pour', title: id, description: '', acceptance: '', status: 'backlog', version: 1, labels: [], priority: 2,
-    createdAt, claimActive: false, workType: 'planned', dependsOn: [], ...overrides,
+    createdAt, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
   };
 }
 

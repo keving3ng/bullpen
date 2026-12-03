@@ -527,6 +527,20 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
     so there is never an unset priority to fill. Kevin steers through priorities alone. `work_type` is
     likewise always set by Workbench (`planned` by default), so in practice triage leaves it alone.
   - `model_selection` is accepted in the decision but not acted on yet.
+- **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
+  goes to Ready through triage. A ticket has external provenance when its Workbench `source` has
+  `external: true`, or when its `created_by` matches none of `TRUSTED_CREATOR_PATTERNS`
+  (`src/triage/provenance.ts`): `human`, `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-*`,
+  `knowledge-import`, `project-discovery`. Such a ticket is blocked (`cause: user_input`) with the
+  question `This ticket came from outside (creator <x> / external source). Work it?` and options
+  `Work it` / `Cancel it`, whatever the model decided, and none of the model's field changes are
+  written. It shows in the morning brief like any triage question. A duplicate decision may still
+  cancel it. Coordinators are told never to file tickets, and to set `source.external = true` on any
+  ticket filed from outside content (GitHub issues or comments, web pages, repo text).
+  - Residual risk: a prompt-injected coordinator (or any agent with a trusted identity) could file a
+    ticket without setting `external`, and it would reach Ready. Workbench has no per-agent auth, so
+    the identity is only as trustworthy as the network path to it. The backstop is Keg's protected
+    mode for self-deploys, plus the usual review.
 - **Ready tickets** are covered by directive #0 whoever moved them there. Coordinators still pick up
   managed projects only; Ready tickets elsewhere wait for Claude Code sessions.
 - **How:** one SDK query per ticket on `claude-haiku-5-5` (at most 4 turns, 2 min), never Leon's
@@ -540,7 +554,8 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   question and 2-4 options) leaves the ticket in backlog for a later run.
 - **Writes:** Workbench agent `bullpen-triage`. One PATCH under the listed ticket version, then exactly
   one comment saying what triage did (the ticket's audit trail). A version conflict or any other
-  Workbench refusal skips the ticket this run, with no comment. A failed model query ends the run.
+  Workbench refusal skips the ticket this run, with no comment. A failed model query skips that
+  ticket; 3 failed queries in a row end the run.
 - **Pacing:** each run asks the pacer as P3. A denial logs `job_skipped` (`job: backlog-triage`,
   `reason: pacer_denied`) and the next fire tries again.
 - **Events:** one `triage` event per triaged ticket (actor `triage`; payload: ticket, project, action,

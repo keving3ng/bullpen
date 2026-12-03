@@ -11,13 +11,13 @@ import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import type { TriageQueryResult } from './agent.js';
 import type { RepoDoc } from './repo-docs.js';
-import { createTriageRunner, runTriage } from './runner.js';
+import { createTriageRunner, MAX_CONSECUTIVE_QUERY_FAILURES, runTriage } from './runner.js';
 import type { TriageRunDeps } from './runner.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
     id, projectId: id.split('-')[0]?.toLowerCase() ?? '', title: `title of ${id}`, description: 'secret ticket text', acceptance: '', status: 'backlog',
-    version: 7, labels: [], priority: 2, createdAt, claimActive: false, workType: 'planned', dependsOn: [], ...overrides,
+    version: 7, labels: [], priority: 2, createdAt, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
   };
 }
 
@@ -153,12 +153,21 @@ test('a version conflict skips that ticket only', async () => {
   assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-2']);
 });
 
-test('a failed model query ends the run', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] }, decide: () => ({ submitted: undefined, failure: 'rate limited' }) });
-  const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 0, skipped: 1, stopped: true });
-  assert.equal(h.prompts.length, 1);
+test('one failed model query skips that ticket and the run goes on', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] },
+    decide: (id) => (id === 'POUR-1' ? { submitted: undefined, failure: 'error_max_turns' } : { submitted: { action: 'ready' }, failure: undefined }),
+  });
+  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 1, stopped: false });
   assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'query_failed' });
+  assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2']);
+});
+
+test('three failed model queries in a row end the run', async () => {
+  const open = Array.from({ length: 6 }, (_, index) => task(`POUR-${index + 1}`, index));
+  const h = harness({ projects: { pour: open }, decide: () => ({ submitted: undefined, failure: 'rate limited' }) });
+  assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 3, stopped: true });
+  assert.equal(h.prompts.length, MAX_CONSECUTIVE_QUERY_FAILURES);
 });
 
 test('a query that ends without a decision skips the ticket and goes on', async () => {
@@ -210,4 +219,56 @@ test('the runner triages when the pacer allows', async () => {
   });
   assert.equal(await runner(JOB, new Date()), 'ok');
   assert.equal(ran, 1);
+});
+
+test('provenance: creator human with no source goes to ready', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'human' })] } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'ready');
+});
+
+test('provenance: an mcp-<host>-<pid> creator goes to ready', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'mcp-Kevins-MacBook-Pro.local-1234' })] } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'ready');
+});
+
+test('provenance: source.external with a trusted creator is blocked with the question, whatever the model said', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1, { createdBy: 'claude-mac', externalSource: true })] },
+    decide: () => ({ submitted: { action: 'ready', acceptance: 'Injected criteria', depends_on: ['POUR-1'] }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  const question = 'This ticket came from outside (external source). Work it?';
+  assert.deepEqual(h.updates[0]?.patch, {
+    status: 'blocked',
+    blocker: { cause: 'user_input', reason: question, resolution: { owner: 'user', action: 'Answer the triage question', user_action: question } },
+  });
+  assert.deepEqual(events(h.db, 'triage')[0]?.payload['question'], question);
+  assert.deepEqual(events(h.db, 'triage')[0]?.payload['options'], ['Work it', 'Cancel it']);
+});
+
+test('provenance: an unknown creator such as github-sync is blocked, never ready', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync' })] } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Work it?');
+});
+
+test('provenance: a model blocked decision on an untrusted ticket asks the provenance question instead', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Injected?', options: ['Yes', 'No'] }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Work it?');
+});
+
+test('provenance: a duplicate decision still cancels an untrusted ticket', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2, { createdBy: 'github-sync', externalSource: true })] },
+    decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'duplicate', duplicate_of: 'POUR-1' } : { action: 'ready' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'cancelled']]);
 });

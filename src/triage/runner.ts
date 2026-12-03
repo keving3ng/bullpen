@@ -10,6 +10,7 @@ import { applyDecision } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
 import { validateDecision } from './decision.js';
 import { recordSkipped, recordTriaged, TRIAGE_ACTOR } from './events.js';
+import { enforceProvenance } from './provenance.js';
 import { buildTriagePrompt } from './prompt.js';
 import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
 import { gatherOpenTickets, pickBatch, TRIAGE_BATCH_SIZE } from './select.js';
@@ -18,12 +19,15 @@ import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageList
 /**
  * Tess's run (the `backlog-triage` job): the oldest unclaimed backlog tickets across every Workbench
  * project, one model query each, decisions validated and applied by code. A ticket that fails in any way
- * stays in backlog for a later run; one ticket's failure never stops the others, except a failed model
- * query, which ends the run (the next ones would most likely fail the same way).
+ * stays in backlog for a later run; one ticket's failure never stops the others. Only
+ * MAX_CONSECUTIVE_QUERY_FAILURES failed model queries in a row end the run (the service is then most
+ * likely down or rate limited); a single failed query is skipped like any other bad ticket.
  */
 
 /** Pacer priority: P3, the lowest; triage is never worth spending reserve on. */
 const TRIAGE_PRIORITY = 3;
+/** Failed model queries in a row that end a run. */
+export const MAX_CONSECUTIVE_QUERY_FAILURES = 3;
 
 export interface TriageRunDeps {
   db: DatabaseSync;
@@ -38,11 +42,11 @@ export interface TriageRunDeps {
 export interface TriageRunSummary {
   triaged: number;
   skipped: number;
-  /** True when a failed model query ended the run early. */
+  /** True when MAX_CONSECUTIVE_QUERY_FAILURES failed model queries in a row ended the run early. */
   stopped: boolean;
 }
 
-type TicketResult = 'triaged' | 'skipped' | 'stop';
+type TicketResult = 'triaged' | 'skipped' | 'query_failed';
 
 /** What one run knows about each project; open ids shrink as tickets are cancelled as duplicates. */
 interface RunState {
@@ -95,7 +99,7 @@ function ref(candidate: TriageCandidate): { projectId: string; ticketId: string 
   return { projectId: candidate.projectId, ticketId: candidate.ticket.id };
 }
 
-/** A query that failed before submitting ends the run; one that ended without a decision skips the ticket. */
+/** A query that failed, or ended without a decision, skips the ticket. */
 function noDecision(deps: TriageRunDeps, candidate: TriageCandidate, failure: string | undefined): TicketResult {
   if (failure === undefined) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'no_decision');
@@ -103,7 +107,7 @@ function noDecision(deps: TriageRunDeps, candidate: TriageCandidate, failure: st
   }
   logError(deps, 'triage_query', failure, { ticket: candidate.ticket.id });
   recordSkipped(deps.db, deps.redactor, ref(candidate), 'query_failed');
-  return 'stop';
+  return 'query_failed';
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
@@ -115,7 +119,9 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
     return 'skipped';
   }
-  const outcome = await applyDecision(deps.workbench, candidate.ticket, validation.decision, (text) => deps.redactor.redact(text));
+  // Code, not the model, decides whether a ticket from outside may become Ready (provenance.ts).
+  const decision = enforceProvenance(candidate.ticket, validation.decision);
+  const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, (text) => deps.redactor.redact(text));
   if (outcome.kind === 'conflict') {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'version_conflict');
     return 'skipped';
@@ -124,9 +130,9 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'workbench_error', `${outcome.status}${outcome.code === undefined ? '' : ` ${outcome.code}`}`);
     return 'skipped';
   }
-  if (validation.decision.action === 'duplicate') openTicketIds.delete(candidate.ticket.id.toUpperCase());
+  if (decision.action === 'duplicate') openTicketIds.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  recordTriaged(deps.db, deps.redactor, ref(candidate), validation.decision, outcome.fields, outcome.commented);
+  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, outcome.fields, outcome.commented);
   return 'triaged';
 }
 
@@ -145,11 +151,13 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   logListingFailures(deps, gathered.failures);
   const state = initialState(gathered.projects);
   const summary: TriageRunSummary = { triaged: 0, skipped: 0, stopped: false };
+  let failuresInRow = 0;
   for (const candidate of pickBatch(gathered.projects, deps.batchSize ?? TRIAGE_BATCH_SIZE)) {
     const result = await triageGuarded(deps, state, candidate);
     if (result === 'triaged') summary.triaged += 1;
     if (result !== 'triaged') summary.skipped += 1;
-    if (result === 'stop') return { ...summary, stopped: true };
+    failuresInRow = result === 'query_failed' ? failuresInRow + 1 : 0;
+    if (failuresInRow >= MAX_CONSECUTIVE_QUERY_FAILURES) return { ...summary, stopped: true };
   }
   return summary;
 }

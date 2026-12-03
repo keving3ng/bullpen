@@ -21,6 +21,10 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
   workType: string;
   /** Upper-case ids this task depends on (Workbench `depends_on`). */
   dependsOn: string[];
+  /** Workbench `created_by`: the X-Agent (or human) identity that filed the task; '' when missing. */
+  createdBy: string;
+  /** True when the task's Workbench `source` object has `external: true` (content from outside Kevin). */
+  externalSource: boolean;
 }
 
 export interface WorkbenchProject {
@@ -152,6 +156,8 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
     claimActive: record['claim_active'] === true,
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
+    createdBy: stringField(record, 'created_by'),
+    externalSource: isRecord(record['source']) && record['source']['external'] === true,
   };
 }
 

@@ -11,7 +11,7 @@ const IDENTITY = (text: string): string => text;
 function task(overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
     id: 'POUR-5', projectId: 'pour', title: 'Add CSV export', description: 'd', acceptance: '', status: 'backlog', version: 4, labels: [],
-    priority: 1, createdAt: 100, claimActive: false, workType: 'planned', dependsOn: [], ...overrides,
+    priority: 1, createdAt: 100, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
   };
 }
 

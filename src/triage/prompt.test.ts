@@ -6,7 +6,7 @@ import { buildTriagePrompt, TRIAGE_SYSTEM_PROMPT } from './prompt.js';
 function task(id: string, title: string): WorkbenchTaskDetail {
   return {
     id, projectId: 'pour', title, description: 'desc', acceptance: '', status: 'backlog', version: 1, labels: ['ui'], priority: 2,
-    createdAt: 1, claimActive: false, workType: 'planned', dependsOn: [],
+    createdAt: 1, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false,
   };
 }
 
