@@ -26,13 +26,10 @@ const FIRST_RING: readonly FloorPoint[] = [
 
 /** The cells at Chebyshev distance `ring` from the centre, front-most first. */
 function ringCells(ring: number): FloorPoint[] {
-  const cells: FloorPoint[] = [];
-  for (let x = -ring; x <= ring; x += 1) {
-    for (let z = -ring; z <= ring; z += 1) {
-      if (Math.max(Math.abs(x), Math.abs(z)) === ring) cells.push({ x, z });
-    }
-  }
-  return cells.sort((a, b) => b.x + b.z - (a.x + a.z) || a.x - b.x);
+  const span = Array.from({ length: ring * 2 + 1 }, (_, index) => index - ring);
+  const square = span.flatMap((x) => span.map((z) => ({ x, z })));
+  const onRing = square.filter((cell) => Math.max(Math.abs(cell.x), Math.abs(cell.z)) === ring);
+  return onRing.sort((a, b) => b.x + b.z - (a.x + a.z) || a.x - b.x);
 }
 
 /** The grid cell of the pod at `index` (0-based, in first-seen order). */
@@ -86,10 +83,12 @@ export function whiteboardSpot(rings: number): FloorPoint {
 
 /** A figure stands this far behind its desk (away from the camera), facing the room. */
 export const DESK_STAND_OFFSET = 1.0;
-/** Subagents gather around the coordinator at these offsets from the pod centre. */
+/** Subagents gather around the desk at these offsets from the pod centre. */
 export const SUBAGENT_OFFSETS: readonly FloorPoint[] = [
   { x: -1.3, z: 1.4 }, { x: 1.4, z: 1.2 }, { x: -1.6, z: 0.2 }, { x: 1.6, z: 0.1 }, { x: 0, z: 1.9 }, { x: -0.8, z: -1.5 },
 ];
+/** A second (third...) coordinator running in the same pod stands at these offsets from the pod centre. */
+export const CO_WORKER_OFFSETS: readonly FloorPoint[] = [{ x: -1.5, z: -0.6 }, { x: 0.6, z: -1.5 }, { x: -1.7, z: 1.0 }];
 
 /** The spot behind a desk where its owner stands, facing the camera. */
 export function standSpot(desk: FloorPoint): FloorPoint {

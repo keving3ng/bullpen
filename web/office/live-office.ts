@@ -14,10 +14,10 @@ import { agentIdOf, buildFigure } from './figures.js';
 import type { FigureRig } from './figures.js';
 import { disposeSprite } from './labels.js';
 import type { FloorPoint } from './layout.js';
-import { LEON_DESK, PHONE_SPOT, podCentre, standSpot, SUBAGENT_OFFSETS, TESS_DESK } from './layout.js';
+import { CO_WORKER_OFFSETS, LEON_DESK, PHONE_SPOT, podCentre, standSpot, SUBAGENT_OFFSETS, TESS_DESK } from './layout.js';
 import { LEON_COLOR, TESS_COLOR } from './palette.js';
 import { OfficeScene } from './scene.js';
-import { coordinatorId, findAgent, visibleMotion } from './state.js';
+import { coordinatorId, coordinatorsOf, findAgent, isPaused, subagentsOf, visibleMotion } from './state.js';
 import type { OfficeAgent, OfficeState } from './state.js';
 import { describeAgent } from './summary.js';
 
@@ -102,7 +102,6 @@ export class LiveOffice {
     this.state = state;
     this.scene.setProjects(state.projects);
     this.scene.setQueue(state.queue);
-    this.scene.setDimmed(state.paused);
     this.syncFigures();
     if (this.isStill()) this.drawStill();
   }
@@ -171,6 +170,7 @@ export class LiveOffice {
 
   private draw(dt: number, t: number, still: boolean): void {
     const now = Date.now();
+    this.scene.setDimmed(isPaused(this.state, now));
     this.state.agents.forEach((agent, index) => {
       const rig = this.figures.get(agent.id);
       if (rig === undefined) return;
@@ -189,9 +189,17 @@ export class LiveOffice {
   private homeOf(agent: OfficeAgent): FloorPoint {
     if (agent.role === 'leon') return standSpot(LEON_DESK);
     if (agent.role === 'tess') return standSpot(TESS_DESK);
-    if (agent.role === 'coordinator') return this.scene.podStand(agent.project);
-    const siblings = this.state.agents.filter((other) => other.role === 'subagent' && other.project === agent.project);
+    if (agent.role === 'coordinator') return this.coordinatorHome(agent);
+    const siblings = subagentsOf(this.state, agent.project);
     const offset = SUBAGENT_OFFSETS[siblings.indexOf(agent) % SUBAGENT_OFFSETS.length] ?? { x: 0, z: 0 };
+    return offsetBy(this.scene.podCentreOf(agent.project), offset.x, offset.z);
+  }
+
+  /** The pod's first coordinator stands at the desk; any others running at once stand beside it. */
+  private coordinatorHome(agent: OfficeAgent): FloorPoint {
+    const place = coordinatorsOf(this.state, agent.project).indexOf(agent);
+    if (place <= 0) return this.scene.podStand(agent.project);
+    const offset = CO_WORKER_OFFSETS[(place - 1) % CO_WORKER_OFFSETS.length] ?? { x: 0, z: 0 };
     return offsetBy(this.scene.podCentreOf(agent.project), offset.x, offset.z);
   }
 
@@ -226,10 +234,10 @@ export class LiveOffice {
     return undefined;
   }
 
-  /** The run a click on `agent` opens: its project's coordinator (a subagent's too), when it has a ticket. */
+  /** The run a click on `agent` opens: its own (a subagent's is its coordinator's), when it has a ticket. */
   private runFor(agent: OfficeAgent): CoordinatorRun | undefined {
     if (agent.role !== 'coordinator' && agent.role !== 'subagent') return undefined;
-    const coordinator = findAgent(this.state, coordinatorId(agent.project)) ?? agent;
+    const coordinator = findAgent(this.state, coordinatorId(agent.project, agent.ticket)) ?? agent;
     if (coordinator.ticket === '') return undefined;
     return toCoordinatorRun(coordinator);
   }

@@ -4,7 +4,7 @@
  */
 import { el } from '../escape.js';
 import type { Motion, OfficeAgent, OfficeState } from './state.js';
-import { visibleMotion } from './state.js';
+import { isPaused, visibleMotion } from './state.js';
 
 export const NO_WEBGL_TEXT = 'The 3D office needs WebGL, which this browser does not offer. What it would show:';
 
@@ -41,6 +41,6 @@ function queueText(state: OfficeState): string {
 /** The summary block, freshly built: a lead line, the queue and the usage pause, then one line per agent. */
 export function renderOfficeSummary(state: OfficeState, nowMs: number): HTMLElement {
   const lines = state.agents.map((agent) => el('li', { text: describeAgent(agent, state, nowMs) }));
-  const facts = [queueText(state), state.paused ? 'Usage pause: the office is dimmed.' : ''].filter((text) => text !== '').join(' ');
+  const facts = [queueText(state), isPaused(state, nowMs) ? 'Usage pause: the office is dimmed.' : ''].filter((text) => text !== '').join(' ');
   return el('div', { className: 'office-summary' }, [el('p', { text: NO_WEBGL_TEXT }), el('p', { text: facts }), el('ul', {}, lines)]);
 }

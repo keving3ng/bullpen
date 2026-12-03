@@ -183,6 +183,7 @@ export class OfficeScene {
   private projects: readonly string[] = [];
   private colors = new Map<string, number>();
   private rings = 0;
+  private dimmed = false;
   private aspect = 1;
 
   constructor() {
@@ -216,6 +217,8 @@ export class OfficeScene {
 
   /** A usage pause dims the whole office. */
   setDimmed(dimmed: boolean): void {
+    if (dimmed === this.dimmed) return;
+    this.dimmed = dimmed;
     const factor = dimmed ? DIM_FACTOR : 1;
     this.hemi.intensity = HEMI_INTENSITY * factor;
     this.sun.intensity = SUN_INTENSITY * factor;

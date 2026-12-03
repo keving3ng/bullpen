@@ -56,6 +56,8 @@ export interface OfficeState {
   queue: number | undefined;
   /** A usage pause is in force: the office dims and everyone is at the coffee machine. */
   paused: boolean;
+  /** When the pause ends by itself (the pacer's `pausedUntil` or a run's `resetsAt`); undefined when not said. */
+  pausedUntilMs: number | undefined;
   /** Numbers subagent ids so each figure keeps its identity. */
   nextSubagent: number;
 }
@@ -90,19 +92,24 @@ function fixedAgent(id: string, role: AgentRole): OfficeAgent {
 }
 
 export function initialOfficeState(): OfficeState {
-  return { agents: [fixedAgent(LEON_ID, 'leon'), fixedAgent(TESS_ID, 'tess')], projects: [], queue: undefined, paused: false, nextSubagent: 1 };
+  return { agents: [fixedAgent(LEON_ID, 'leon'), fixedAgent(TESS_ID, 'tess')], projects: [], queue: undefined, paused: false, pausedUntilMs: undefined, nextSubagent: 1 };
 }
 
-export function coordinatorId(project: string): string {
-  return `coord:${project}`;
+/** One coordinator per run's ticket: a project can have several runs at once. */
+export function coordinatorId(project: string, ticket: string): string {
+  return `coord:${project}:${ticket}`;
+}
+
+export function coordinatorsOf(state: OfficeState, project: string): OfficeAgent[] {
+  return state.agents.filter((agent) => agent.role === 'coordinator' && agent.project === project);
 }
 
 export function findAgent(state: OfficeState, id: string): OfficeAgent | undefined {
   return state.agents.find((agent) => agent.id === id);
 }
 
-export function subagentsOf(state: OfficeState, project: string): OfficeAgent[] {
-  return state.agents.filter((agent) => agent.role === 'subagent' && agent.project === project);
+export function subagentsOf(state: OfficeState, project: string, ticket?: string): OfficeAgent[] {
+  return state.agents.filter((agent) => agent.role === 'subagent' && agent.project === project && (ticket === undefined || agent.ticket === ticket));
 }
 
 // ---- small immutable updates ------------------------------------------------------------------------
@@ -132,25 +139,26 @@ function isRollback(event: WebEvent): boolean {
 
 // ---- coordinators and subagents ---------------------------------------------------------------------
 
-/** A dispatch or run start puts a fresh coordinator in the project's pod (replacing the last run's). */
+function isSubagentOf(agent: OfficeAgent, project: string, ticket: string): boolean {
+  return agent.role === 'subagent' && agent.project === project && agent.ticket === ticket;
+}
+
+/**
+ * A dispatch or run start seats a coordinator for the ticket in the project's pod. Coordinators whose runs have
+ * ended leave the pod then (a pod shows its last finished run until new work arrives); active ones stay.
+ */
 function startCoordinator(state: OfficeState, event: WebEvent): OfficeState {
-  const id = coordinatorId(event.project);
+  const id = coordinatorId(event.project, event.ticket);
   const runId = textOf(event.payload, 'runId');
   const existing = findAgent(state, id);
-  if (existing !== undefined && existing.active && existing.ticket === event.ticket) {
-    return updateAgent(state, id, { runId: runId === '' ? existing.runId : runId });
-  }
+  if (existing !== undefined && existing.active) return updateAgent(state, id, { runId: runId === '' ? existing.runId : runId });
   const coordinator: OfficeAgent = {
     ...fixedAgent(id, 'coordinator'),
     project: event.project, ticket: event.ticket, runId, since: event.ts, active: true, startedAt: event.ts,
   };
-  const others = state.agents.filter((agent) => agent.id !== id && !(agent.role === 'subagent' && agent.project === event.project));
+  const endedHere = (agent: OfficeAgent): boolean => agent.role === 'coordinator' && agent.project === event.project && !agent.active;
+  const others = state.agents.filter((agent) => agent.id !== id && !endedHere(agent) && !isSubagentOf(agent, event.project, event.ticket));
   return { ...state, agents: [...others, coordinator] };
-}
-
-function ensureCoordinator(state: OfficeState, event: WebEvent): OfficeState {
-  if (findAgent(state, coordinatorId(event.project)) !== undefined) return state;
-  return startCoordinator(state, event);
 }
 
 function addSubagent(state: OfficeState, event: WebEvent): OfficeState {
@@ -161,15 +169,15 @@ function addSubagent(state: OfficeState, event: WebEvent): OfficeState {
   return { ...state, agents: [...state.agents, subagent], nextSubagent: state.nextSubagent + 1 };
 }
 
-/** `subagent_stop` carries no id: the project's newest subagent leaves. A stop with none open changes nothing. */
-function removeSubagent(state: OfficeState, project: string): OfficeState {
-  const newest = subagentsOf(state, project).at(-1);
+/** `subagent_stop` carries no id: the run's newest subagent leaves. A stop with none open changes nothing. */
+function removeSubagent(state: OfficeState, event: WebEvent): OfficeState {
+  const newest = subagentsOf(state, event.project, event.ticket).at(-1);
   if (newest === undefined) return state;
   return { ...state, agents: state.agents.filter((agent) => agent.id !== newest.id) };
 }
 
-function removeAllSubagents(state: OfficeState, project: string): OfficeState {
-  return { ...state, agents: state.agents.filter((agent) => !(agent.role === 'subagent' && agent.project === project)) };
+function removeRunSubagents(state: OfficeState, event: WebEvent): OfficeState {
+  return { ...state, agents: state.agents.filter((agent) => !isSubagentOf(agent, event.project, event.ticket)) };
 }
 
 function finishMotion(coordinator: OfficeAgent): Motion {
@@ -191,18 +199,22 @@ function endChange(coordinator: OfficeAgent, event: WebEvent): Partial<OfficeAge
   return ended;
 }
 
-function endRun(state: OfficeState, event: WebEvent): OfficeState {
-  const id = coordinatorId(event.project);
-  const coordinator = findAgent(state, id);
-  if (coordinator === undefined) return state;
-  return removeAllSubagents(updateAgent(state, id, endChange(coordinator, event)), event.project);
+/** A run_end for another run of the same ticket (an older run id) leaves the current coordinator alone. */
+function isOtherRun(coordinator: OfficeAgent, event: WebEvent): boolean {
+  const runId = textOf(event.payload, 'runId');
+  return runId !== '' && coordinator.runId !== '' && runId !== coordinator.runId;
 }
 
-/** An event for a coordinator that is already in its pod. */
-function reduceWorkingEvent(state: OfficeState, coordinator: OfficeAgent, event: WebEvent): OfficeState {
+/** Events that mean a run is at work: they seat its coordinator if the start was not seen (trimmed history). */
+const SEATING_KINDS: ReadonlySet<string> = new Set([...WORKING_KINDS, 'deploy']);
+
+/** An event for a coordinator that is already in its pod. A late working event never revives an ended one. */
+function reduceSeatedEvent(state: OfficeState, coordinator: OfficeAgent, event: WebEvent): OfficeState {
   const id = coordinator.id;
+  if (event.kind === 'run_end') return isOtherRun(coordinator, event) ? state : removeRunSubagents(updateAgent(state, id, endChange(coordinator, event)), event);
+  if (event.kind === 'subagent_stop') return removeSubagent(state, event);
+  if (SEATING_KINDS.has(event.kind) && !coordinator.active) return state;
   if (event.kind === 'subagent_start') return setMotion(addSubagent(state, event), id, 'typing', event);
-  if (event.kind === 'subagent_stop') return removeSubagent(state, event.project);
   if (event.kind === 'deploy') return updateAgent(state, id, { motion: 'typing', since: event.ts, deployed: true });
   if (WORKING_KINDS.has(event.kind)) return setMotion(state, id, 'typing', event);
   if (event.kind === 'done') return setMotion(state, id, finishMotion(coordinator), event);
@@ -216,11 +228,12 @@ function reduceWorkingEvent(state: OfficeState, coordinator: OfficeAgent, event:
 
 function reduceCoordinatorEvent(state: OfficeState, event: WebEvent): OfficeState {
   if (event.kind === 'dispatch' || event.kind === 'run_start') return startCoordinator(state, event);
-  if (event.kind === 'run_end') return endRun(state, event);
-  const withCoordinator = ensureCoordinator(state, event);
-  const coordinator = findAgent(withCoordinator, coordinatorId(event.project));
-  if (coordinator === undefined) return withCoordinator;
-  return reduceWorkingEvent(withCoordinator, coordinator, event);
+  const seated = findAgent(state, coordinatorId(event.project, event.ticket));
+  if (seated !== undefined) return reduceSeatedEvent(state, seated, event);
+  if (!SEATING_KINDS.has(event.kind)) return state;
+  const started = startCoordinator(state, event);
+  const coordinator = findAgent(started, coordinatorId(event.project, event.ticket));
+  return coordinator === undefined ? started : reduceSeatedEvent(started, coordinator, event);
 }
 
 /** Kinds that place or move a coordinator; anything else with a project (a refusal, a hold) leaves the room alone. */
@@ -250,9 +263,17 @@ function reduceTess(state: OfficeState, event: WebEvent): OfficeState {
   return state;
 }
 
+const MS_PER_SECOND = 1_000;
+
+/** The pause's end in ms: the pacer logs `pausedUntil`, a run's limit hit `resetsAt`, both epoch seconds. */
+function pauseEndMs(payload: WebEvent['payload']): number | undefined {
+  const seconds = payload['pausedUntil'] ?? payload['resetsAt'];
+  return typeof seconds === 'number' && Number.isFinite(seconds) ? seconds * MS_PER_SECOND : undefined;
+}
+
 function reduceOffice(state: OfficeState, event: WebEvent): OfficeState {
-  if (event.kind === 'usage_pause') return { ...state, paused: true };
-  if (event.kind === 'usage_resume' || event.kind === 'dispatch') return { ...state, paused: false };
+  if (event.kind === 'usage_pause') return { ...state, paused: true, pausedUntilMs: pauseEndMs(event.payload) };
+  if (event.kind === 'usage_resume' || event.kind === 'dispatch') return { ...state, paused: false, pausedUntilMs: undefined };
   if (event.kind !== 'heartbeat') return state;
   const ready = event.payload['ready'];
   return typeof ready === 'number' && Number.isFinite(ready) ? { ...state, queue: ready } : state;
@@ -288,12 +309,18 @@ function isExpired(agent: OfficeAgent, nowMs: number): boolean {
   return nowMs - sinceMs > ttl;
 }
 
+/** A usage pause is in force now: logged and not resumed, and its stated end (if any) not yet passed. */
+export function isPaused(state: OfficeState, nowMs: number): boolean {
+  if (!state.paused) return false;
+  return state.pausedUntilMs === undefined || nowMs < state.pausedUntilMs;
+}
+
 /**
  * The motion to play now: coffee for everyone during a usage pause; transient motions fade to idle; an idle
  * agent with nothing Ready sleeps (a coordinator only once its run has ended).
  */
 export function visibleMotion(agent: OfficeAgent, state: OfficeState, nowMs: number): Motion {
-  if (state.paused) return 'coffee';
+  if (isPaused(state, nowMs)) return 'coffee';
   const motion = isExpired(agent, nowMs) ? 'idle' : agent.motion;
   if (motion !== 'idle') return motion;
   const working = agent.role === 'coordinator' && agent.active;

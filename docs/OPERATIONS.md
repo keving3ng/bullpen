@@ -867,9 +867,12 @@ open and need no session. Everything else needs a session, including every `/api
     in the order its first coordinator event was seen (append-only, so pods never move; more than 7 pods grow
     the floor by a ring). Pod and figure colours come from a hash of the project name, stepping to the next free
     palette colour when an earlier pod took it. Figures are faceted (five-sided torso, hexagonal head);
-    coordinators are full size and stay in their pod after the run ends, subagents are smaller and come and go
-    with `subagent_start` / `subagent_stop` (which has no id: the project's newest subagent leaves; all leave at
-    `run_end`). Motions (`web/office/state.ts`, a pure reducer; `visibleMotion` adds the time rules):
+    coordinators are full size, one per run's ticket (a second run in the same pod stands beside the desk), and
+    stay in their pod after the run ends until the next run starts there. Events are matched to a coordinator
+    by project and ticket (and a `run_end` also by run id); a late working event never revives an ended one,
+    and only working events seat a coordinator whose start fell out of the replay. Subagents are smaller and come
+    and go with `subagent_start` / `subagent_stop` (which has no id: the run's newest subagent leaves; all leave
+    at `run_end`). Motions (`web/office/state.ts`, a pure reducer; `visibleMotion` adds the time rules):
     - `dispatch`: Leon walks the ticket to the pod and back (shown for 1 min), and the coordinator appears.
     - `tool_use`, `test`, `commit`, `push`, `deploy`, `usage`, `subagent_start`: typing (while the run is
       active); Leon types after his own `message`, Tess during triage events (each for 5 min).
@@ -881,7 +884,8 @@ open and need no session. Everything else needs a session, including every `/api
     - `rollback`, or a `blocked` / `error` whose reason or message says roll back: facepalm (10 min).
     - Leon's `ask`: he walks to the phone and holds it until an `answer`.
     - `usage_pause` (the pacer's, or a coordinator's limit hit): the office dims and everyone walks to the
-      coffee machine, until `usage_resume` (or the next `dispatch`).
+      coffee machine, until `usage_resume`, the next `dispatch`, or the pause's own end (`pausedUntil` /
+      `resetsAt`, epoch seconds) has passed.
     - Otherwise idle filler (bobbing, looking around). An idle figure with an empty Ready queue sleeps at its
       desk with a rising "z"; a coordinator whose run is still active never sleeps.
     No event in the log today is literally `health`, `stuck` or `rollback`; the reducer accepts them should they
