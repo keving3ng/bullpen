@@ -1,0 +1,79 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createTelegram, phoneChunks } from './telegram.js';
+import type { OwnerButtonTap } from './telegram.js';
+import type { NewEvent } from './store/events.js';
+
+const TOKEN = '123456:SECRET-token';
+const OWNER = 42;
+
+interface Call { url: string; body: Record<string, unknown> | undefined }
+
+function setup(updates: unknown[]) {
+  const calls: Call[] = [];
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    calls.push({ url: String(input), body });
+    if (String(input).includes('getUpdates')) return new Response(JSON.stringify({ ok: true, result: updates }));
+    return new Response(JSON.stringify({ ok: true, result: true }));
+  }) as typeof fetch;
+  const events: NewEvent[] = [];
+  const taps: OwnerButtonTap[] = [];
+  const messages: string[] = [];
+  const telegram = createTelegram({
+    token: TOKEN,
+    ownerId: OWNER,
+    fetch: fakeFetch,
+    onMessage: async (m) => { messages.push(m.text); },
+    onButton: async (tap) => { taps.push(tap); },
+    log: (e) => events.push(e),
+    backoffMs: 1,
+  });
+  return { telegram, calls, events, taps, messages };
+}
+
+function tap(updateId: number, fromId: number, data: string, chatType = 'private'): unknown {
+  return { update_id: updateId, callback_query: { id: `cb${updateId}`, from: { id: fromId }, data, message: { message_id: 500, chat: { id: fromId, type: chatType } } } };
+}
+
+test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton", async () => {
+  const t = setup([tap(1, OWNER, 'ask:7:1')]);
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.taps, [{ data: 'ask:7:1', messageId: 500 }]);
+  assert.deepEqual(t.messages, []);
+  const methods = t.calls.map((call) => call.url.split('/').at(-1)?.split('?')[0]);
+  assert.deepEqual(methods, ['getUpdates', 'answerCallbackQuery', 'editMessageReplyMarkup']);
+  assert.deepEqual(t.calls[2]?.body, { chat_id: OWNER, message_id: 500, reply_markup: { inline_keyboard: [] } });
+});
+
+test('a tap from anyone else, or from a group chat, is rejected and never routed', async () => {
+  const t = setup([tap(1, 99, 'ask:7:0'), tap(2, OWNER, 'ask:7:0', 'group')]);
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.taps, []);
+  assert.deepEqual(t.events.map((e) => e.kind), ['telegram_rejected', 'telegram_rejected']);
+  assert.equal(t.calls.length, 1);
+});
+
+test('send attaches buttons, one per row, to the last bubble only', async () => {
+  const t = setup([]);
+  const long = ['Section one line.', 'x'.repeat(1190), 'Section three.'].join('\n\n');
+  await t.telegram.send(long, { buttons: [{ label: 'Ship it', data: 'ask:1:0' }, { label: 'Hold', data: 'ask:1:1' }] });
+  const sends = t.calls.filter((call) => call.url.endsWith('/sendMessage'));
+  assert.ok(sends.length >= 2);
+  assert.equal(sends[0]?.body?.['reply_markup'], undefined);
+  assert.deepEqual(sends.at(-1)?.body?.['reply_markup'], { inline_keyboard: [[{ text: 'Ship it', callback_data: 'ask:1:0' }], [{ text: 'Hold', callback_data: 'ask:1:1' }]] });
+});
+
+test('send refuses button data over 64 bytes before sending anything', async () => {
+  const t = setup([]);
+  await assert.rejects(t.telegram.send('Pick one', { buttons: [{ label: 'A', data: 'x'.repeat(65) }] }), /over 64 bytes/);
+  assert.equal(t.calls.length, 0);
+});
+
+test('phoneChunks lays out and splits a wall of text', () => {
+  const wall = `**What broke:** ${'The deploy fails on the host. '.repeat(8)}\n\n\n\n## Next\n- Kevin decides.`;
+  const chunks = phoneChunks(wall);
+  assert.equal(chunks.length, 1);
+  assert.doesNotMatch(chunks[0] ?? '', /\*\*|##|\n{3,}/);
+  assert.ok((chunks[0] ?? '').split('\n').every((line) => line.length <= 160));
+});

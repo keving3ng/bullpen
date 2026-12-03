@@ -1,6 +1,8 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { listDirectives, recordDirectDirective } from '../directives.js';
+import { askButtons } from '../messaging/ask-buttons.js';
+import type { Notice } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -35,8 +37,13 @@ export const SERVICE_STATUS_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
 };
 
+export const ASK_OPTION_MAX_CHARS = 40;
+export const ASK_MAX_OPTIONS = 4;
+
 export const ASK_KEVIN_SHAPE = {
-  question: z.string().min(1),
+  question: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
+  options: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).min(2).max(ASK_MAX_OPTIONS).optional()
+    .describe('2-4 short answers Kevin can tap as buttons (e.g. "Ship it", "Hold"). Use whenever the answer is a choice.'),
 };
 
 export const USAGE_STATUS_SHAPE = {};
@@ -107,11 +114,14 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'ask_kevin',
-    'Ask Kevin a question on Telegram. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
+    'Ask Kevin a question on Telegram. Give options when the answer is a choice: they show as buttons he can tap. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
     ASK_KEVIN_SHAPE,
     async (input) => {
-      await deps.notify({ kind: 'question', text: input.question });
-      appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question: input.question } });
+      const options = input.options ?? [];
+      // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
+      const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question: input.question, options } });
+      const notice: Notice = options.length === 0 ? { kind: 'question', text: input.question } : { kind: 'question', text: input.question, buttons: askButtons(askId, options) };
+      await deps.notify(notice);
       return 'asked';
     },
   );

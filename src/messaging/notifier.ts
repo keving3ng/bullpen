@@ -8,10 +8,17 @@ export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception'
   | 'rule_fired' | 'question' | 'approval_request' | 'job_report';
 
+export interface NoticeButton {
+  label: string;
+  data: string;
+}
+
 export interface Notice {
   kind: NoticeKind;
   text: string;
   ref?: string;
+  /** Inline buttons under the message (ask_kevin options). */
+  buttons?: NoticeButton[];
 }
 
 export type NotifyResult = 'sent' | 'deduped' | 'held';
@@ -19,6 +26,7 @@ export type NotifyResult = 'sent' | 'deduped' | 'held';
 export interface SendOptions {
   /** Telegram `disable_notification`. */
   silent: boolean;
+  buttons?: NoticeButton[];
 }
 
 /** Notices held by the daily cap. They stay held until the caller confirms delivery with `clear`. */
@@ -107,7 +115,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
     }
   }
   // A failed send throws before anything is recorded, so a retry is not treated as a duplicate.
-  await deps.send(text, { silent });
+  await deps.send(text, original.buttons === undefined ? { silent } : { silent, buttons: original.buttons });
   record(deps, notice, text, { sent: true, held: false });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';

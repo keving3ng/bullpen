@@ -419,7 +419,19 @@ test('ask_kevin sends via Telegram and records an ask event', async () => {
   assert.equal(result.text, 'asked');
   assert.deepEqual(h.sent, ['Page load or price sync?']);
   const ask = events(h.db).find((event) => event.kind === 'ask');
-  assert.deepEqual(ask?.payload, { question: 'Page load or price sync?' });
+  assert.deepEqual(ask?.payload, { question: 'Page load or price sync?', options: [] });
+  assert.equal(h.notices.at(-1)?.buttons, undefined);
+});
+
+test('ask_kevin with options sends one button per option, each naming the stored ask', async () => {
+  const h = harness();
+  await call(h, 'ask_kevin', { question: 'Which fix?', options: ['Make /data 0755', 'Use O_PATH'] });
+  const ask = events(h.db).find((event) => event.kind === 'ask');
+  assert.deepEqual(ask?.payload, { question: 'Which fix?', options: ['Make /data 0755', 'Use O_PATH'] });
+  assert.deepEqual(h.notices.at(-1)?.buttons, [
+    { label: 'Make /data 0755', data: `ask:${ask?.id}:0` },
+    { label: 'Use O_PATH', data: `ask:${ask?.id}:1` },
+  ]);
 });
 
 test('directive tools create and list directives', async () => {

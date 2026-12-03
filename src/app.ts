@@ -49,6 +49,7 @@ import { appendEvent } from './store/events.js';
 import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
+import { askTapText } from './messaging/ask-buttons.js';
 import { createTelegram } from './telegram.js';
 import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
@@ -258,7 +259,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => new Date(),
     send: async (text, opts) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
-      await late.telegram.send(text, { silent: opts.silent });
+      await late.telegram.send(text, opts.buttons === undefined ? { silent: opts.silent } : { silent: opts.silent, buttons: opts.buttons });
     },
   });
   late.notifier = notifier;
@@ -398,6 +399,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
     onMessage: async (message) => enqueueMessage(message),
+    // A tap on an ask_kevin option becomes Kevin's message answering that question (never an owner command).
+    onButton: async (tap) => {
+      const text = askTapText(db, tap.data);
+      if (text === undefined) {
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_button', message: 'unknown button' } });
+        return;
+      }
+      enqueueMessage({ text, messageId: tap.messageId });
+    },
     log: (event) => appendEvent(db, redactor, event),
   });
   late.telegram = telegram;

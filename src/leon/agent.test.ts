@@ -15,7 +15,8 @@ import { bindToolsToTurn, createLeon, LeonTurnError, pendingAsksPreface, LEON_AP
 import type { QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
-import { ASK_FIRST_CASES, LEON_SYSTEM_PROMPT } from './persona.js';
+import { ASK_FIRST_CASES, LEON_SYSTEM_PROMPT, PHONE_MESSAGE_EXAMPLE } from './persona.js';
+import { layoutForPhone, phoneFormatProblems } from '../messaging/phone-format.js';
 
 const ENV = { CLAUDE_CODE_OAUTH_TOKEN: 'oauth-token-value-123', PATH: '/usr/bin', HOME: '/home/bullpen' };
 const SECRET = 'oauth-token-value-123';
@@ -567,4 +568,14 @@ test('Kevin turns start with the status snapshot before pending asks; heartbeat 
   assert.match(prompts[0] ?? '', /Managed projects: overpour, vivisualizer\.[\s\S]*\n\nQuestions you asked Kevin[\s\S]*\n\nwhat now$/);
   await leon.handle('[Heartbeat] tick', { kind: 'heartbeat' });
   assert.equal(prompts[1], '[Heartbeat] tick');
+});
+
+test('the persona sets phone rules, and its own example follows them', () => {
+  assert.match(LEON_SYSTEM_PROMPT, /Kevin reads you on his phone/);
+  assert.match(LEON_SYSTEM_PROMPT, /one fact per line/);
+  assert.match(LEON_SYSTEM_PROMPT, /ask_kevin with options/);
+  assert.ok(LEON_SYSTEM_PROMPT.includes(PHONE_MESSAGE_EXAMPLE));
+  assert.deepEqual(phoneFormatProblems(PHONE_MESSAGE_EXAMPLE), []);
+  assert.equal(layoutForPhone(PHONE_MESSAGE_EXAMPLE), PHONE_MESSAGE_EXAMPLE);
+  assert.match(PHONE_MESSAGE_EXAMPLE, /\n\nDecision: .+\n- .+\n- .+$/);
 });

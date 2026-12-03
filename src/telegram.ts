@@ -1,3 +1,4 @@
+import { layoutForPhone, phoneBubbles } from './messaging/phone-format.js';
 import type { NewEvent } from './store/events.js';
 
 /** A text message from Kevin (already past the owner gate). */
@@ -7,11 +8,26 @@ export interface OwnerMessage {
   messageId: number;
 }
 
+/** Kevin tapped an inline button (already past the owner gate). `data` is the button's callback_data. */
+export interface OwnerButtonTap {
+  data: string;
+  /** message_id of the message that carried the button. */
+  messageId: number;
+}
+
+/** One inline button. `data` must fit Telegram's 64-byte callback_data. */
+export interface TelegramButton {
+  label: string;
+  data: string;
+}
+
 export interface TelegramOptions {
   token: string;
   ownerId: number;
   fetch: typeof fetch;
   onMessage: (message: OwnerMessage) => Promise<void>;
+  /** Called for Kevin's button taps only. Taps are ignored when it is not set. */
+  onButton?: (tap: OwnerButtonTap) => Promise<void>;
   log: (e: NewEvent) => void;
   backoffMs?: number;
   now?: () => number;
@@ -20,6 +36,8 @@ export interface TelegramOptions {
 export interface TelegramSendOptions {
   /** Deliver without a sound or vibration (Telegram `disable_notification`). */
   silent?: boolean;
+  /** Inline buttons, one per row, attached to the last bubble. */
+  buttons?: TelegramButton[];
 }
 
 export interface Telegram {
@@ -39,6 +57,7 @@ const MAX_MESSAGE_LENGTH = 4096;
 const DEFAULT_BACKOFF_MS = 5_000;
 const ACTOR = 'telegram';
 const PRIVATE_CHAT = 'private';
+export const MAX_CALLBACK_DATA_BYTES = 64;
 
 interface TelegramUpdate {
   updateId: number;
@@ -46,16 +65,34 @@ interface TelegramUpdate {
   chatType: string | undefined;
   text: string | undefined;
   messageId: number | undefined;
+  /** Set for a button tap (callback_query): its id and callback_data. */
+  callback?: { id: string; data: string | undefined };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** A callback_query: the tapper is `from`; the chat and message are those of the message that carried the button. */
+function parseCallback(updateId: number, query: Record<string, unknown>): TelegramUpdate | undefined {
+  const id = query['id'];
+  if (typeof id !== 'string') return undefined;
+  const from = query['from'];
+  const message = query['message'];
+  const chat = isRecord(message) ? message['chat'] : undefined;
+  const senderId = isRecord(from) && typeof from['id'] === 'number' ? from['id'] : undefined;
+  const chatType = isRecord(chat) && typeof chat['type'] === 'string' ? chat['type'] : undefined;
+  const messageId = isRecord(message) && typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
+  const data = typeof query['data'] === 'string' ? query['data'] : undefined;
+  return { updateId, senderId, chatType, text: undefined, messageId, callback: { id, data } };
+}
+
 function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   if (!isRecord(raw)) return undefined;
   const updateId = raw['update_id'];
   if (typeof updateId !== 'number') return undefined;
+  const query = raw['callback_query'];
+  if (isRecord(query)) return parseCallback(updateId, query) ?? { updateId, senderId: undefined, chatType: undefined, text: undefined, messageId: undefined };
   const message = raw['message'];
   if (!isRecord(message)) return { updateId, senderId: undefined, chatType: undefined, text: undefined, messageId: undefined };
   const from = message['from'];
@@ -96,6 +133,12 @@ export function splitMessage(text: string): string[] {
   }
   flush();
   return chunks;
+}
+
+/** Phone layout, then one bubble per group of sections, each within Telegram's 4096-character limit. */
+export function phoneChunks(text: string): string[] {
+  const chunks = phoneBubbles(layoutForPhone(text)).flatMap((bubble) => splitMessage(bubble));
+  return chunks.length > 0 ? chunks : splitMessage(text);
 }
 
 function errorName(cause: unknown): string {
@@ -145,11 +188,38 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return response.json();
   }
 
+  /** Best effort: stops the button's spinner and removes the buttons so a choice is tapped once. */
+  async function acknowledgeTap(callbackId: string, messageId: number | undefined): Promise<void> {
+    const post = (method: string, body: Record<string, unknown>): Promise<unknown> =>
+      callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+    try {
+      await post('answerCallbackQuery', { callback_query_id: callbackId });
+      if (messageId !== undefined) await post('editMessageReplyMarkup', { chat_id: opts.ownerId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    } catch (cause) {
+      logError(describeFailure('acknowledgeTap', cause));
+    }
+  }
+
+  async function handleButton(update: TelegramUpdate, callback: { id: string; data: string | undefined }): Promise<void> {
+    await acknowledgeTap(callback.id, update.messageId);
+    if (opts.onButton === undefined || callback.data === undefined || update.messageId === undefined) return;
+    try {
+      await opts.onButton({ data: callback.data, messageId: update.messageId });
+    } catch (cause) {
+      logError(`onButton failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
   async function handleUpdate(update: TelegramUpdate): Promise<void> {
     nextOffset = update.updateId + 1;
     if (update.senderId === undefined) return;
+    // The same gate for messages and taps: Kevin, in his private chat with the bot.
     if (update.senderId !== opts.ownerId || update.chatType !== PRIVATE_CHAT) {
       opts.log({ actor: ACTOR, kind: 'telegram_rejected', payload: { senderId: update.senderId } });
+      return;
+    }
+    if (update.callback !== undefined) {
+      await handleButton(update, update.callback);
       return;
     }
     if (update.text === undefined) return;
@@ -189,12 +259,16 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return true;
   }
 
-  async function sendChunk(chunk: string, silent: boolean): Promise<void> {
+  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined): Promise<void> {
+    const body: Record<string, unknown> = { chat_id: opts.ownerId, text: chunk, disable_notification: silent };
+    if (buttons !== undefined && buttons.length > 0) {
+      body['reply_markup'] = { inline_keyboard: buttons.map((button) => [{ text: button.label, callback_data: button.data }]) };
+    }
     try {
       await callApi('sendMessage', '', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: opts.ownerId, text: chunk, disable_notification: silent }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
     } catch (cause) {
@@ -208,7 +282,13 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     },
     async send(text, sendOptions) {
       const silent = sendOptions?.silent === true;
-      for (const chunk of splitMessage(text)) await sendChunk(chunk, silent);
+      for (const button of sendOptions?.buttons ?? []) {
+        if (Buffer.byteLength(button.data) > MAX_CALLBACK_DATA_BYTES) throw new Error(`button data over ${MAX_CALLBACK_DATA_BYTES} bytes`);
+      }
+      const chunks = phoneChunks(text);
+      for (const [index, chunk] of chunks.entries()) {
+        await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined);
+      }
     },
     async run(signal) {
       while (!signal.aborted) {
