@@ -67,8 +67,10 @@ test('a directory at the result path is an invalid result', () => {
   assert.equal(readResult(mkdtempSync(join(tmpdir(), 'bullpen-result-'))), undefined);
 });
 
-test('blocker_cause accepts only user_input or verification', () => {
+test('blocker_cause keeps user_input or verification; any other value reads as unset and the result stays valid', () => {
   const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'approval', blocker_cause: 'user_input' };
   assert.deepEqual(readResult(writeTemp(JSON.stringify(blocked))), blocked);
-  assert.equal(readResult(writeTemp(JSON.stringify({ ...blocked, blocker_cause: 'access_environment' }))), undefined);
+  const resource = readResult(writeTemp(JSON.stringify({ ...blocked, blocker_cause: 'resource' })));
+  assert.equal(resource?.status, 'blocked');
+  assert.equal(resource?.blocker_cause, undefined);
 });

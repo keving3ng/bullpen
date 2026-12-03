@@ -497,6 +497,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
       polling = telegram.run(abort.signal);
       await listen(server, deps.port);
+      // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
+      supervisor.startBackgroundChecks();
     },
     async shutdown() {
       // Stops Telegram polling and the scheduler (no new job starts) before coordinators are stopped.
@@ -504,6 +506,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
       await waitAtMost(Promise.all([polling, turns, scheduling]), SHUTDOWN_WAIT_MS);
       await closeServer(server);
+      await supervisor.stopBackgroundChecks();
       db.close();
     },
   };

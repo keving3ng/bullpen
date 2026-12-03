@@ -17,8 +17,8 @@ export const CoordinatorResult = z.object({
     health: z.string(),
   }).partial(),
   blocker_reason: z.string().optional(),
-  /** Why a blocked run is blocked, when the coordinator knows: only these two. Default verification. */
-  blocker_cause: z.enum(BLOCKER_CAUSES).optional(),
+  /** Self-deploy project only (see decisionFromResult): user_input or verification. Anything else reads as unset. */
+  blocker_cause: z.enum(BLOCKER_CAUSES).optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

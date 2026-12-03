@@ -7,8 +7,10 @@ export const SELF_DEPLOY_SERVICE = 'bullpen';
 export const SUCCEEDED_STATE = 'succeeded';
 
 const SELF_DEPLOYS_PATH = `/api/services/${SELF_DEPLOY_SERVICE}/self-deploys`;
-const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
-const SELF_DEPLOY_ID_PATTERN = /^[0-9a-f]{32}$/;
+/** A full lowercase git commit SHA, as Keg requires and reports it. */
+export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+/** Keg's self_deploy_id. */
+export const SELF_DEPLOY_ID_PATTERN = /^[0-9a-f]{32}$/;
 /** Enough history to find the newest succeeded self-deploy behind a few failed or rejected ones. */
 const RECENT_LIMIT = 20;
 const STATUS_BAD_RESPONSE = 502;
@@ -125,6 +127,8 @@ export interface SelfDeployStatus {
   state: string;
   workbench_task_id: string | null;
   commit_sha: string | null;
+  /** Epoch ms when Keg accepted it; null when Keg did not say. */
+  created_at: number | null;
   release_id: string | null;
   watch_result: string | null;
   watch_reason: string | null;
@@ -138,7 +142,7 @@ function stringOrNull(value: unknown): string | null {
 
 function parseStatus(payload: unknown): SelfDeployStatus {
   if (!isRecord(payload)) throw new KegError('keg returned a non-object self-deploy status', STATUS_BAD_RESPONSE);
-  const { id, state, workbench_task_id: taskId, commit_sha: commitSha, release_id: releaseId, watch, error, code } = payload;
+  const { id, state, workbench_task_id: taskId, commit_sha: commitSha, created_at: createdAt, release_id: releaseId, watch, error, code } = payload;
   if (typeof id !== 'string' || typeof state !== 'string' || state === '') {
     throw new KegError('keg returned a malformed self-deploy status', STATUS_BAD_RESPONSE);
   }
@@ -148,6 +152,7 @@ function parseStatus(payload: unknown): SelfDeployStatus {
     state,
     workbench_task_id: stringOrNull(taskId),
     commit_sha: stringOrNull(commitSha),
+    created_at: typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : null,
     release_id: stringOrNull(releaseId),
     watch_result: stringOrNull(watchRecord['result']),
     watch_reason: stringOrNull(watchRecord['reason']),

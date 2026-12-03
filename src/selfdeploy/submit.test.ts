@@ -98,6 +98,6 @@ test('getSelfDeploy reads the contract fields of one self-deploy', async () => {
   const fake = fakeFetch(200, { id: DEPLOY_ID, state: 'succeeded', release_id: 'rel-9', watch: { result: 'passed', reason: null }, error: null, code: null });
   const status = await getSelfDeploy(CONNECTION, DEPLOY_ID, fake.fetch);
   assert.equal(fake.calls[0]?.url, `http://keg.test/api/services/bullpen/self-deploys/${DEPLOY_ID}`);
-  assert.deepEqual(status, { id: DEPLOY_ID, state: 'succeeded', workbench_task_id: null, commit_sha: null, release_id: 'rel-9', watch_result: 'passed', watch_reason: null, error: null, code: null });
+  assert.deepEqual(status, { id: DEPLOY_ID, state: 'succeeded', workbench_task_id: null, commit_sha: null, created_at: null, release_id: 'rel-9', watch_result: 'passed', watch_reason: null, error: null, code: null });
   await assert.rejects(getSelfDeploy(CONNECTION, '../x', fake.fetch));
 });

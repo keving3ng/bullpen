@@ -21,7 +21,8 @@ export type Decision =
 export interface FinalizeTarget {
   wb: WorkbenchClient;
   ticketId: string;
-  claimToken: string;
+  /** Undefined for a ticket whose claim was already released (blocked while its self-deploy awaited Kevin). */
+  claimToken: string | undefined;
   /** Applied to every string sent to Workbench. */
   redact: (text: string) => string;
   /** Base backoff between updateTicket attempts; attempt n waits n × this. */
@@ -49,11 +50,12 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
   timed_out: 'blocked',
 };
 
-export function decisionFromResult(result: CoordinatorResult | undefined): Decision {
+/** `acceptsCause`: only the self-deploy project may name a blocker cause; elsewhere it is ignored (verification). */
+export function decisionFromResult(result: CoordinatorResult | undefined, acceptsCause: boolean): Decision {
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
   const reason = result.blocker_reason ?? result.summary;
-  if (result.blocker_cause === undefined) return { kind: 'blocked', reason };
+  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason };
   return { kind: 'blocked', reason, cause: result.blocker_cause };
 }
 
@@ -120,6 +122,7 @@ async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Pro
   try {
     await updateWithRetry(target, { status: STOPPED_STATUS });
   } catch {
+    if (target.claimToken === undefined) return;
     await target.wb.release(target.ticketId, target.claimToken, target.redact(reason));
   }
 }
@@ -131,7 +134,7 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
     await updateWithRetry(target, patch);
     return;
   }
-  if (decision.kind === 'limit_hit') await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
+  if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
   if (decision.kind === 'stopped') await moveStoppedToBacklog(target, decision.reason);
 }
 

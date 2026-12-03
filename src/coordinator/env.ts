@@ -72,11 +72,21 @@ export interface RunTicketText {
   acceptance: string;
 }
 
+export const MAX_TICKET_TITLE_ENV_CHARS = 120;
+export const MAX_TICKET_ACCEPTANCE_ENV_CHARS = 4000;
+/** C0 controls (NUL included) except newline, and DEL. */
+const CONTROL_CHARS_EXCEPT_NEWLINE = /[\u0000-\u0009\u000b-\u001f\u007f]/g;
+
+/** Untrusted ticket text made safe for an env value: no control characters but newline, capped. */
+function envSafe(text: string, maxChars: number): string {
+  return text.replace(CONTROL_CHARS_EXCEPT_NEWLINE, '').slice(0, maxChars);
+}
+
 /** Ticket title and acceptance for `npm run self-deploy`, which must not call Workbench itself. */
 export function buildTicketEnv(ticket: RunTicketText): Record<string, string> {
   return {
-    BULLPEN_TICKET_TITLE: ticket.title,
-    BULLPEN_TICKET_ACCEPTANCE: ticket.acceptance,
+    BULLPEN_TICKET_TITLE: envSafe(ticket.title, MAX_TICKET_TITLE_ENV_CHARS),
+    BULLPEN_TICKET_ACCEPTANCE: envSafe(ticket.acceptance, MAX_TICKET_ACCEPTANCE_ENV_CHARS),
   };
 }
 

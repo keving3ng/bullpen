@@ -1,54 +1,100 @@
 import { z } from 'zod';
-import { failureReason, outcomeOf } from '../selfdeploy/await-outcome.js';
+import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
+import { COMMIT_SHA_PATTERN, SELF_DEPLOY_ID_PATTERN } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
 import type { CoordinatorResult } from './result.js';
 import { readCoordinatorJson } from './result.js';
 
-/** A bullpen run whose coordinator died with the container while Keg deployed: Bullpen finishes it from Keg's record. */
-export const AWAITING_DEPLOY_STATUS = 'awaiting_deploy';
-/** Keg unreachable for this long while a self-deploy awaits: the ticket is blocked for verification. */
-export const SELF_DEPLOY_UNREACHABLE_LIMIT_MS = 60 * 60 * 1000;
+/** Keg still working on these (contract §3): wait for them, up to SELF_DEPLOY_OVERALL_LIMIT_MS. */
+const IN_PROGRESS_STATES: readonly string[] = ['queued', 'fetching', 'building', 'classified', 'approved', 'deploying', 'watching'];
+/** Keg's health watch result for a release that stayed healthy. */
+const WATCH_PASSED = 'passed';
+/** A self-deploy still in progress this long after Bullpen started waiting is blocked (verification). */
+export const SELF_DEPLOY_OVERALL_LIMIT_MS = 2 * 60 * 60 * 1000;
 
-const SelfDeployRecord = z.object({
-  self_deploy_id: z.string().regex(/^[0-9a-f]{32}$/),
-  ticket: z.string().min(1),
-  commit_sha: z.string().regex(/^[0-9a-f]{40}$/),
-});
-
-/**
- * The self_deploy_id `npm run self-deploy` recorded in the run dir, when the file is a valid record
- * for this ticket. The file is coordinator-written: Keg's own view is checked against the ticket too.
- */
-export function readSelfDeployId(path: string, ticket: string): string | undefined {
-  const parsed = SelfDeployRecord.safeParse(readCoordinatorJson(path));
-  if (!parsed.success || parsed.data.ticket !== ticket) return undefined;
-  return parsed.data.self_deploy_id;
+/** What `npm run self-deploy` recorded in the run dir. Coordinator-written: checked against Keg's own view. */
+export interface SelfDeployRecord {
+  selfDeployId: string;
+  commitSha: string;
 }
 
-function blocked(reason: string): Decision {
+const RecordFile = z.object({
+  self_deploy_id: z.string().regex(SELF_DEPLOY_ID_PATTERN),
+  ticket: z.string().min(1),
+  commit_sha: z.string().regex(COMMIT_SHA_PATTERN),
+});
+
+/** The record in `path` when it is valid and names this ticket; undefined otherwise. */
+export function readSelfDeployRecord(path: string, ticket: string): SelfDeployRecord | undefined {
+  const parsed = RecordFile.safeParse(readCoordinatorJson(path));
+  if (!parsed.success || parsed.data.ticket !== ticket) return undefined;
+  return { selfDeployId: parsed.data.self_deploy_id, commitSha: parsed.data.commit_sha };
+}
+
+/** What Bullpen knows about the run a self-deploy must belong to. */
+export interface SelfDeployFacts {
+  ticket: string;
+  /** The run's start (epoch ms): Keg's self-deploy must have been created after it. */
+  startedAtMs: number;
+  commitSha: string;
+  /** When Bullpen started waiting (epoch ms); restarted once when Keg leaves pending_approval. */
+  sinceMs: number;
+  /** When the ticket was blocked for Kevin's approval (epoch ms); undefined if it never was. */
+  parkedAtMs: number | undefined;
+}
+
+export type FinishDecision = Extract<Decision, { kind: 'done' | 'blocked' }>;
+type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
+
+/**
+ * - `finish`: Keg decided (or the record is not this run's): finish the ticket.
+ * - `park`: Keg waits for Kevin's tap: block the ticket (user_input) now and keep waiting.
+ * - `wait`: check again next interval; `restartClock` when Keg just left pending_approval.
+ */
+export type SelfDeployStep =
+  | { kind: 'finish'; decision: FinishDecision }
+  | { kind: 'park'; decision: BlockedDecision }
+  | { kind: 'wait'; restartClock: boolean };
+
+function blocked(reason: string): FinishDecision {
   return { kind: 'blocked', reason };
 }
 
-function succeededDecision(status: SelfDeployStatus): Decision {
-  if (status.release_id === null) return blocked(`self-deploy ${status.id} succeeded but Keg reported no release_id`);
-  const evidence: CoordinatorResult['evidence'] = { release_id: status.release_id, health: `watch ${status.watch_result ?? 'unknown'}` };
-  if (status.commit_sha !== null) evidence.commit = status.commit_sha;
-  const result: CoordinatorResult = { status: 'done', summary: `Self-deploy ${status.id} succeeded; Bullpen finished the run from Keg's record after a restart.`, evidence };
+/** Why Keg's view is not this run's self-deploy, or undefined when it is. */
+function mismatch(view: SelfDeployStatus, facts: SelfDeployFacts): string | undefined {
+  if (view.workbench_task_id !== facts.ticket) return `self-deploy ${view.id} belongs to ticket ${String(view.workbench_task_id)}, not ${facts.ticket}`;
+  if (view.commit_sha !== facts.commitSha) return `self-deploy ${view.id} is for commit ${String(view.commit_sha)}, not the recorded ${facts.commitSha}`;
+  if (view.created_at === null || view.created_at < facts.startedAtMs) return `self-deploy ${view.id} was created before this run started`;
+  return undefined;
+}
+
+/** Done means live and healthy: a release and a passed health watch. */
+function succeededDecision(view: SelfDeployStatus): FinishDecision {
+  if (view.release_id === null) return blocked(`self-deploy ${view.id} succeeded but Keg reported no release_id`);
+  if (view.watch_result !== WATCH_PASSED) return blocked(`self-deploy ${view.id} succeeded but its health watch is ${String(view.watch_result)}`);
+  const evidence: CoordinatorResult['evidence'] = { release_id: view.release_id, health: `watch ${view.watch_result}` };
+  if (view.commit_sha !== null) evidence.commit = view.commit_sha;
+  const result: CoordinatorResult = { status: 'done', summary: `Self-deploy ${view.id} succeeded (Bullpen read the outcome from Keg).`, evidence };
   return { kind: 'done', result };
 }
 
-/**
- * The run's decision from Keg's view, exactly as the self-deploy script would have reported it, or
- * undefined while Keg is still working (queued, building, deploying, watching, ...).
- */
-export function selfDeployDecision(status: SelfDeployStatus, ticket: string): Decision | undefined {
-  if (status.workbench_task_id !== ticket) return blocked(`self-deploy ${status.id} belongs to ticket ${String(status.workbench_task_id)}, not ${ticket}`);
-  const outcome = outcomeOf(status);
-  if (outcome === undefined) return undefined;
-  if (outcome.kind === 'succeeded') return succeededDecision(status);
-  if (outcome.kind === 'pending_approval') {
-    return { kind: 'blocked', reason: `self-deploy waiting for Kevin's approval (keg-stamper): ${status.id}`, cause: 'user_input' };
+function inProgressStep(view: SelfDeployStatus, facts: SelfDeployFacts, nowMs: number): SelfDeployStep {
+  if (facts.parkedAtMs !== undefined && facts.sinceMs < facts.parkedAtMs) return { kind: 'wait', restartClock: true };
+  if (nowMs - facts.sinceMs < SELF_DEPLOY_OVERALL_LIMIT_MS) return { kind: 'wait', restartClock: false };
+  return { kind: 'finish', decision: blocked(`self-deploy still ${view.state} after 2 h: ${view.id}`) };
+}
+
+/** The next step for a run awaiting Keg, from Keg's view of its self-deploy. */
+export function evaluateSelfDeploy(view: SelfDeployStatus, facts: SelfDeployFacts, nowMs: number): SelfDeployStep {
+  const wrong = mismatch(view, facts);
+  if (wrong !== undefined) return { kind: 'finish', decision: blocked(wrong) };
+  if (view.state === SUCCEEDED) return { kind: 'finish', decision: succeededDecision(view) };
+  if (FAILED_STATES.includes(view.state)) return { kind: 'finish', decision: blocked(`self-deploy ${view.state}: ${failureReason(view)} (${view.id})`) };
+  if (view.state === PENDING_APPROVAL) {
+    if (facts.parkedAtMs !== undefined) return { kind: 'wait', restartClock: false };
+    return { kind: 'park', decision: { kind: 'blocked', reason: `self-deploy waiting for Kevin's approval (keg-stamper): ${view.id}`, cause: 'user_input' } };
   }
-  return blocked(`self-deploy ${status.state}: ${failureReason(status)} (${status.id})`);
+  if (IN_PROGRESS_STATES.includes(view.state)) return inProgressStep(view, facts, nowMs);
+  return { kind: 'finish', decision: blocked(`self-deploy ${view.id} is in a state Bullpen does not know: ${view.state}`) };
 }

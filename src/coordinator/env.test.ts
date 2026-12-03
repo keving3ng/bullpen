@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGitIdentityEnv, buildRunEnv, buildTicketEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
+import { buildGitIdentityEnv, buildRunEnv, buildTicketEnv, GITHUB_CREDENTIAL_HELPER, MAX_TICKET_ACCEPTANCE_ENV_CHARS, MAX_TICKET_TITLE_ENV_CHARS } from './env.js';
 
 const IDENTITY = { name: 'Test Committer', email: 'committer@example.invalid' };
 
@@ -116,4 +116,12 @@ test('buildTicketEnv carries only the ticket title and acceptance', () => {
     BULLPEN_TICKET_TITLE: 'Fix the brief',
     BULLPEN_TICKET_ACCEPTANCE: 'Brief lists deploys',
   });
+});
+
+test('buildTicketEnv strips control characters except newline and caps both values', () => {
+  const env = buildTicketEnv({ title: `a\u0000b\tc\u001bd\ne${'x'.repeat(200)}`, acceptance: `line 1\nline 2\u007f${'y'.repeat(5000)}` });
+  assert.equal(env['BULLPEN_TICKET_TITLE']?.slice(0, 6), 'abcd\ne');
+  assert.equal(env['BULLPEN_TICKET_TITLE']?.length, MAX_TICKET_TITLE_ENV_CHARS);
+  assert.ok(env['BULLPEN_TICKET_ACCEPTANCE']?.startsWith('line 1\nline 2y'));
+  assert.equal(env['BULLPEN_TICKET_ACCEPTANCE']?.length, MAX_TICKET_ACCEPTANCE_ENV_CHARS);
 });

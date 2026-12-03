@@ -136,6 +136,10 @@ interface FakeOptions {
   mintError?: Error;
   /** Keg's successive views of a self-deploy (an Error rejects that read); the last one repeats. */
   selfDeployViews?: (SelfDeployStatus | Error)[];
+  /** Holds every self-deploy read until it resolves (shutdown tests). */
+  selfDeployGate?: Promise<void>;
+  /** Written to $BULLPEN_SELF_DEPLOY_FILE before the fake coordinator starts, as `npm run self-deploy` would. */
+  selfDeployRecord?: Record<string, unknown>;
   /** The fake Keg minter rejects every revoke with this. */
   revokeError?: Error;
   /** No Keg minter client at all (minting not configured). */
@@ -354,6 +358,8 @@ const kills = (calls: string[][]): number => calls.filter((args) => asCommand(ar
 const removedAsCoord = (calls: string[][], path: string): boolean => calls.some((args) => asCommand(args) === asCommand(removeTreeCommand(path)));
 
 const KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
+/** The harness's overpour project deploying as Bullpen itself (Keg service bullpen). */
+const SELF_DEPLOY_PROJECT_DEPLOY: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
 
 /** Path → content of every regular file under `dir`, recursively. */
 function filesUnder(dir: string): Record<string, string> {
@@ -416,6 +422,8 @@ function makeHarness(options: FakeOptions): Harness {
   const execCalls: string[][] = [];
   const spawnClaude = (args: string[], opts: { cwd: string; env: Record<string, string>; user: CoordUser | undefined }): ChildProcessLike => {
     const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
+    const recordFile = opts.env['BULLPEN_SELF_DEPLOY_FILE'];
+    if (options.selfDeployRecord !== undefined && recordFile !== undefined) writeFileSync(recordFile, JSON.stringify(options.selfDeployRecord));
     spawns.push({
       args,
       cwd: opts.cwd,
@@ -455,6 +463,7 @@ function makeHarness(options: FakeOptions): Harness {
   const kegSelfDeploys = {
     getSelfDeploy: async (id: string, minterToken: string): Promise<SelfDeployStatus> => {
       selfDeployReads.push(`${id}:${minterToken}`);
+      await options.selfDeployGate;
       const views = options.selfDeployViews ?? [];
       const view = views[Math.min(selfDeployReads.length - 1, views.length - 1)];
       if (view === undefined) throw new Error('no self-deploy view');
@@ -616,14 +625,22 @@ test('blocked result → ticket blocked with the coordinator reason', async () =
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
-test('a blocked result naming user_input blocks with that cause; without one the cause is verification', async () => {
+test('blocker_cause counts only for the self-deploy project; elsewhere the cause is verification', async () => {
   const waiting = makeHarness({
+    overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY,
+    missingSecrets: ['keg-token-bullpen'],
     fixture: 'stream-ok.jsonl',
-    result: { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'self-deploy waiting for Kevin\'s approval (keg-stamper): x', blocker_cause: 'user_input' },
+    result: { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'needs Kevin', blocker_cause: 'user_input' },
   });
   await dispatchAndWait(waiting);
   const waitingPatch = waiting.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((waitingPatch['blocker'] as Record<string, unknown>)['cause'], 'user_input');
+  for (const cause of ['user_input', 'resource']) {
+    const other = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', blocker_cause: cause } });
+    await dispatchAndWait(other);
+    const patch = other.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+    assert.equal((patch['blocker'] as Record<string, unknown>)['cause'], 'verification', cause);
+  }
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail' } });
   await dispatchAndWait(plain);
   const plainPatch = plain.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
@@ -2050,116 +2067,211 @@ test('reconcileOnStartup: a revoke 404 clears the id, any other failure is logge
   assert.equal(failure?.payload['runId'], 'r2');
 });
 
-// ---- B3: a bullpen run finished from Keg's self-deploy record after a restart ----
+// ---- B3: a bullpen ticket is done only through Keg's self-deploy ----
 
 const SELF_DEPLOY_ID = 'd'.repeat(32);
 const SELF_DEPLOY_SHA = 'e'.repeat(40);
 const SELF_CREDENTIAL_ID = 'f'.repeat(64);
-const BULLPEN_DEPLOY: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
+/** After both the inserted rows' start (2026-11-30) and the live runs' start (the harness clock). */
+const SELF_DEPLOY_CREATED_AT = Date.parse('2026-12-01T12:00:00Z');
+const OLD_RUN_TICKET = 'POUR-3';
 
 function selfDeployView(state: string, extra: Partial<SelfDeployStatus> = {}): SelfDeployStatus {
   return {
-    id: SELF_DEPLOY_ID, state, workbench_task_id: 'POUR-3', commit_sha: SELF_DEPLOY_SHA,
+    id: SELF_DEPLOY_ID, state, workbench_task_id: OLD_RUN_TICKET, commit_sha: SELF_DEPLOY_SHA, created_at: SELF_DEPLOY_CREATED_AT,
     release_id: null, watch_result: null, watch_reason: null, error: null, code: null, ...extra,
   };
 }
 
-/** A 'running' row of the (bullpen-deploying) overpour project, its worktree, and optionally a recorded self-deploy. */
+const succeededView = (ticket: string, release = 'rel-77'): SelfDeployStatus =>
+  selfDeployView('succeeded', { workbench_task_id: ticket, release_id: release, watch_result: 'passed' });
+
+function recordFor(ticket: string): Record<string, unknown> {
+  return { self_deploy_id: SELF_DEPLOY_ID, ticket, commit_sha: SELF_DEPLOY_SHA };
+}
+
+/** A 'running' row of the self-deploying project left by a restart, its worktree, and optionally its record file. */
 function insertSelfDeployRun(h: Harness, recorded: boolean): string {
-  const worktree = join(h.dataDir, 'repos', 'overpour--POUR-3');
+  const worktree = join(h.dataDir, 'repos', `overpour--${OLD_RUN_TICKET}`);
   mkdirSync(worktree, { recursive: true });
   h.db
     .prepare(
-      "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at, keg_credential_id) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z', ?)",
+      "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at, keg_credential_id) VALUES ('old-run', 'overpour', ?, 0, 'running', ?, ?, '2026-11-30T00:00:00Z', ?)",
     )
-    .run(CLAIM_TOKEN, worktree, SELF_CREDENTIAL_ID);
-  if (recorded) {
-    const runDir = join(h.dataDir, 'run', 'old-run');
-    mkdirSync(runDir, { recursive: true });
-    writeFileSync(join(runDir, 'self-deploy.json'), JSON.stringify({ self_deploy_id: SELF_DEPLOY_ID, ticket: 'POUR-3', commit_sha: SELF_DEPLOY_SHA }));
-  }
+    .run(OLD_RUN_TICKET, CLAIM_TOKEN, worktree, SELF_CREDENTIAL_ID);
+  if (!recorded) return worktree;
+  const runDir = join(h.dataDir, 'run', 'old-run');
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(join(runDir, 'self-deploy.json'), JSON.stringify(recordFor(OLD_RUN_TICKET)));
+  writeFileSync(join(runDir, 'keg-token'), 'coordinator-token');
   return worktree;
 }
 
-function blockerOf(h: Harness): Record<string, unknown> | undefined {
-  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown> | undefined;
-  return patch?.['blocker'] as Record<string, unknown> | undefined;
+function selfHarness(options: FakeOptions): Harness {
+  return makeHarness({ overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], ...options });
 }
 
-test('restart with a recorded self-deploy that Keg says succeeded: ticket done with Keg\'s release_id', async () => {
-  const views = [selfDeployView('succeeded', { release_id: 'rel-77', watch_result: 'passed' })];
-  const h = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: views });
-  const worktree = insertSelfDeployRun(h, true);
-  await h.sup.reconcileOnStartup();
+function patchOf(h: Harness): Record<string, unknown> | undefined {
+  return h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown> | undefined;
+}
+
+function blockerOf(h: Harness): Record<string, unknown> | undefined {
+  return patchOf(h)?.['blocker'] as Record<string, unknown> | undefined;
+}
+
+test('C1: a bullpen coordinator that reports done with made-up evidence and never self-deploys ends blocked', async () => {
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployViews: [] });
+  const runId = await dispatchAndWait(h);
+  assert.equal(patchOf(h)?.['status'], 'blocked');
+  assert.match(String(blockerOf(h)?.['reason']), /no self-deploy recorded/);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.deepEqual(h.selfDeployReads, []);
+});
+
+test('C1: a bullpen done counts only from Keg: succeeded and passed gives done with Keg\'s release_id', async () => {
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: [succeededView(TICKET_ID)] });
+  const runId = await dispatchAndWait(h);
   assert.deepEqual(h.selfDeployReads, [`${SELF_DEPLOY_ID}:${MINTER_VALUE}`]);
-  const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
-  assert.equal(patch['status'], 'done');
-  assert.match(String(patch['result']), /"release_id":"rel-77"/);
-  assert.match(String(patch['result']), /"health":"watch passed"/);
-  assert.equal(h.runRow('old-run')?.['status'], 'done');
-  assert.equal(h.runRow('old-run')?.['self_deploy_id'], SELF_DEPLOY_ID);
-  assert.equal(h.wbCalls.some((c) => c.method === 'release'), false, 'not released as interrupted');
-  assert.equal(existsSync(worktree), false);
-  assert.deepEqual(h.revokes.map((call) => call.id), [SELF_CREDENTIAL_ID]);
-  assert.equal(h.events().at(-1)?.kind, 'run_end');
+  assert.equal(patchOf(h)?.['status'], 'done');
+  assert.match(String(patchOf(h)?.['result']), /"release_id":"rel-77"/);
+  assert.doesNotMatch(String(patchOf(h)?.['result']), /rel-1"/, 'not the coordinator\'s evidence');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 
-test('restart with a self-deploy pending Kevin\'s approval: blocked with cause user_input', async () => {
-  const h = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: [selfDeployView('pending_approval')] });
-  insertSelfDeployRun(h, true);
-  await h.sup.reconcileOnStartup();
-  assert.deepEqual(blockerOf(h)?.['cause'], 'user_input');
-  assert.equal(blockerOf(h)?.['reason'], `self-deploy waiting for Kevin's approval (keg-stamper): ${SELF_DEPLOY_ID}`);
-  assert.equal(h.runRow('old-run')?.['status'], 'blocked');
+test('C1: succeeded without a passed health watch is blocked', async () => {
+  const view = selfDeployView('succeeded', { workbench_task_id: TICKET_ID, release_id: 'rel-77', watch_result: 'failed' });
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: [view] });
+  await dispatchAndWait(h);
+  assert.equal(patchOf(h)?.['status'], 'blocked');
+  assert.match(String(blockerOf(h)?.['reason']), /health watch is failed/);
 });
 
-test('a terminal failure blocks with Keg\'s code; a view for another ticket blocks too', async () => {
-  const failed = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: [selfDeployView('failed', { code: 'stale_base', error: 'live release moved' })] });
-  insertSelfDeployRun(failed, true);
-  await failed.sup.reconcileOnStartup();
-  assert.equal(blockerOf(failed)?.['cause'], 'verification');
-  assert.equal(blockerOf(failed)?.['reason'], `self-deploy failed: stale_base: live release moved (${SELF_DEPLOY_ID})`);
-  const foreign = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: [selfDeployView('succeeded', { workbench_task_id: 'POUR-9', release_id: 'rel-1' })] });
-  insertSelfDeployRun(foreign, true);
-  await foreign.sup.reconcileOnStartup();
-  assert.match(String(blockerOf(foreign)?.['reason']), /belongs to ticket POUR-9/);
+test('I1: an older self-deploy or another commit in the record is rejected', async () => {
+  const older = selfDeployView('succeeded', { workbench_task_id: TICKET_ID, release_id: 'rel-1', watch_result: 'passed', created_at: Date.parse('2026-11-01T00:00:00Z') });
+  const otherCommit = selfDeployView('succeeded', { workbench_task_id: TICKET_ID, release_id: 'rel-1', watch_result: 'passed', commit_sha: 'a'.repeat(40) });
+  for (const [view, reason] of [[older, /created before this run started/], [otherCommit, /not the recorded/]] as const) {
+    const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: [view] });
+    await dispatchAndWait(h);
+    assert.equal(patchOf(h)?.['status'], 'blocked');
+    assert.match(String(blockerOf(h)?.['reason']), reason);
+  }
 });
 
-test('a self-deploy still watching is kept, its claim renewed, and finished on the next check', async () => {
-  const views = [selfDeployView('watching'), selfDeployView('succeeded', { release_id: 'rel-78', watch_result: 'passed' })];
-  const h = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: views });
-  const worktree = insertSelfDeployRun(h, true);
-  await h.sup.reconcileOnStartup();
-  assert.equal(h.runRow('old-run')?.['status'], 'awaiting_deploy');
-  assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
-  assert.ok(h.wbCalls.some((c) => c.method === 'heartbeat'), 'claim renewed');
-  assert.equal(existsSync(worktree), true, 'worktree kept while awaiting');
-  assert.equal(h.revokes.length, 0, 'credential kept while awaiting');
+test('a live bullpen run whose self-deploy is still watching waits for Keg, then finishes done and calls onRunEnd', async () => {
+  const ended: RunSummary[] = [];
+  const views = [selfDeployView('watching', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID, 'rel-78')];
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views, onRunEnd: (run) => ended.push(run) });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
+  assert.equal(patchOf(h), undefined);
+  assert.equal(existsSync(join(h.dataDir, 'run', runId)), false, 'run dir removed');
+  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), true, 'worktree kept');
+  assert.deepEqual(h.revokes.map((call) => call.id), [MINTED_ID], 'coordinator credential revoked at once');
+  assert.equal(ended.length, 0);
   const busy = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-4', directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(busy, { ok: false, reason: 'repo_busy' });
   await h.sup.recheckSelfDeploys();
-  assert.equal(h.runRow('old-run')?.['status'], 'done');
-  assert.match(String((h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>)['result']), /rel-78/);
-  assert.deepEqual(h.revokes.map((call) => call.id), [SELF_CREDENTIAL_ID]);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.match(String(patchOf(h)?.['result']), /rel-78/);
+  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
+  assert.deepEqual(ended.map((run) => run.status), ['done']);
 });
 
-test('Keg unreachable: retried, then blocked for verification once an hour has passed', async () => {
-  const h = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: [new Error('keg unreachable')] });
+test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_input, then finished done after the tap', async () => {
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views });
+  const runId = await dispatchAndWait(h);
+  assert.equal(blockerOf(h)?.['cause'], 'user_input');
+  assert.equal(blockerOf(h)?.['reason'], `self-deploy waiting for Kevin's approval (keg-stamper): ${SELF_DEPLOY_ID}`);
+  assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
+  assert.equal(h.runRow(runId)?.['claim_token'], null, 'blocking released the claim');
+  await h.sup.recheckSelfDeploys();
+  assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, 'no second block while still pending');
+  await h.sup.recheckSelfDeploys();
+  const done = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1);
+  assert.equal((done?.args[2] as Record<string, unknown>)['status'], 'done');
+  assert.equal(done?.args[3], undefined, 'finished without a claim token');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
+test('a bullpen blocked result with a self-deploy Keg already finished stays the coordinator\'s blocked', async () => {
+  const blocked = { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'self-deploy rejected' };
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: [selfDeployView('rejected', { workbench_task_id: TICKET_ID })] });
+  const runId = await dispatchAndWait(h);
+  assert.equal(blockerOf(h)?.['reason'], 'self-deploy rejected');
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('I4: startup only marks the row awaiting (no Keg call); the checks after start finish it', async () => {
+  const h = selfHarness({ selfDeployViews: [succeededView(OLD_RUN_TICKET)] });
+  const worktree = insertSelfDeployRun(h, true);
+  await h.sup.reconcileOnStartup();
+  assert.deepEqual(h.selfDeployReads, [], 'no Keg call during startup');
+  assert.equal(h.runRow('old-run')?.['status'], 'awaiting_deploy');
+  assert.equal(h.runRow('old-run')?.['self_deploy_commit'], SELF_DEPLOY_SHA);
+  assert.equal(existsSync(join(h.dataDir, 'run', 'old-run')), false, 'run dir and keg-token removed');
+  assert.deepEqual(h.revokes.map((call) => call.id), [SELF_CREDENTIAL_ID], 'credential revoked at adoption');
+  assert.equal(h.wbCalls.some((c) => c.method === 'release'), false, 'not released as interrupted');
+  h.sup.startBackgroundChecks();
+  await waitFor(() => h.runRow('old-run')?.['status'] === 'done');
+  await h.sup.stopBackgroundChecks();
+  assert.match(String(patchOf(h)?.['result']), /"release_id":"rel-77"/);
+  assert.equal(existsSync(worktree), false);
+});
+
+test('after a restart: pending_approval blocks user_input; watching is kept with its claim renewed', async () => {
+  const pending = selfHarness({ selfDeployViews: [selfDeployView('pending_approval')] });
+  insertSelfDeployRun(pending, true);
+  await pending.sup.reconcileOnStartup();
+  await pending.sup.recheckSelfDeploys();
+  assert.equal(blockerOf(pending)?.['cause'], 'user_input');
+  assert.equal(pending.runRow('old-run')?.['status'], 'awaiting_deploy');
+  const watching = selfHarness({ selfDeployViews: [selfDeployView('watching')] });
+  insertSelfDeployRun(watching, true);
+  await watching.sup.reconcileOnStartup();
+  await watching.sup.recheckSelfDeploys();
+  assert.equal(watching.runRow('old-run')?.['status'], 'awaiting_deploy');
+  assert.equal(patchOf(watching), undefined);
+  assert.ok(watching.wbCalls.some((c) => c.method === 'heartbeat'), 'claim renewed');
+});
+
+test('I5: Keg unreachable counts from its first failure, then blocks after an hour', async () => {
+  const h = selfHarness({ selfDeployViews: [new Error('keg unreachable')] });
   insertSelfDeployRun(h, true);
   await h.sup.reconcileOnStartup();
+  // Waiting for three hours already: that alone never blocks an unreachable check.
+  h.db.prepare("UPDATE runs SET self_deploy_since = '2026-12-01T09:00:00Z' WHERE id = 'old-run'").run();
+  await h.sup.recheckSelfDeploys();
   assert.equal(h.runRow('old-run')?.['status'], 'awaiting_deploy');
+  assert.equal(h.runRow('old-run')?.['self_deploy_unreachable_since'], '2026-12-01T12:00:00.000Z');
   assert.ok(h.events().some((e) => e.kind === 'error' && e.payload['stage'] === 'self_deploy_check'));
-  h.db.prepare("UPDATE runs SET self_deploy_since = '2026-12-01T10:59:00Z' WHERE id = 'old-run'").run();
+  h.db.prepare("UPDATE runs SET self_deploy_unreachable_since = '2026-12-01T10:59:00Z' WHERE id = 'old-run'").run();
   await h.sup.recheckSelfDeploys();
   assert.equal(h.runRow('old-run')?.['status'], 'blocked');
   assert.equal(blockerOf(h)?.['cause'], 'verification');
   assert.match(String(blockerOf(h)?.['reason']), /for an hour: keg unreachable/);
 });
 
+test('I5: still in progress 2 h after waiting began, or an unknown state, blocks', async () => {
+  const slow = selfHarness({ selfDeployViews: [selfDeployView('deploying')] });
+  insertSelfDeployRun(slow, true);
+  await slow.sup.reconcileOnStartup();
+  slow.db.prepare("UPDATE runs SET self_deploy_since = '2026-12-01T09:59:00Z' WHERE id = 'old-run'").run();
+  await slow.sup.recheckSelfDeploys();
+  assert.match(String(blockerOf(slow)?.['reason']), /still deploying after 2 h/);
+  const unknown = selfHarness({ selfDeployViews: [selfDeployView('teleporting')] });
+  insertSelfDeployRun(unknown, true);
+  await unknown.sup.reconcileOnStartup();
+  await unknown.sup.recheckSelfDeploys();
+  assert.match(String(blockerOf(unknown)?.['reason']), /state Bullpen does not know: teleporting/);
+});
+
 test('a bullpen row with no recorded self-deploy keeps the plain orphan behaviour', async () => {
-  const h = makeHarness({ overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: [selfDeployView('succeeded', { release_id: 'rel-1' })] });
+  const h = selfHarness({ selfDeployViews: [succeededView(OLD_RUN_TICKET)] });
   insertSelfDeployRun(h, false);
   await h.sup.reconcileOnStartup();
+  await h.sup.recheckSelfDeploys();
   assert.equal(h.runRow('old-run')?.['status'], 'interrupted');
   assert.deepEqual(h.selfDeployReads, []);
   assert.ok(h.wbCalls.some((c) => c.method === 'release'));
@@ -2167,22 +2279,42 @@ test('a bullpen row with no recorded self-deploy keeps the plain orphan behaviou
 });
 
 test('a recorded self-deploy on a non-bullpen project is ignored', async () => {
-  const h = makeHarness({ selfDeployViews: [selfDeployView('succeeded', { release_id: 'rel-1' })] });
+  const h = makeHarness({ selfDeployViews: [succeededView(OLD_RUN_TICKET)] });
   insertSelfDeployRun(h, true);
   await h.sup.reconcileOnStartup();
   assert.equal(h.runRow('old-run')?.['status'], 'interrupted');
   assert.deepEqual(h.selfDeployReads, []);
 });
 
-test('a shutdown keeps the recorded self_deploy_id on the row before the run dir is removed', async () => {
-  const h = makeHarness({ missingSecrets: ['keg-token-bullpen'], overpourDeploy: BULLPEN_DEPLOY, selfDeployViews: [], fixture: 'stream-ok.jsonl', delayMs: 10_000 });
+test('a shutdown keeps the recorded self-deploy on the row and revokes the credential', async () => {
+  const h = selfHarness({ selfDeployViews: [], fixture: 'stream-ok.jsonl', delayMs: 10_000, selfDeployRecord: recordFor(TICKET_ID) });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
   await waitFor(() => h.spawns.length === 1);
   assert.equal(h.spawns[0]?.env['BULLPEN_SELF_DEPLOY_FILE'], join(h.dataDir, 'run', runId, 'self-deploy.json'));
-  writeFileSync(join(h.dataDir, 'run', runId, 'self-deploy.json'), JSON.stringify({ self_deploy_id: SELF_DEPLOY_ID, ticket: TICKET_ID, commit_sha: SELF_DEPLOY_SHA }));
   await h.sup.stop(runId, 'shutdown');
   assert.equal(h.runRow(runId)?.['status'], 'running');
   assert.equal(h.runRow(runId)?.['self_deploy_id'], SELF_DEPLOY_ID);
+  assert.equal(h.runRow(runId)?.['self_deploy_commit'], SELF_DEPLOY_SHA);
   assert.equal(existsSync(join(h.dataDir, 'run', runId, 'self-deploy.json')), false);
+  assert.deepEqual(h.revokes.map((call) => call.id), [MINTED_ID]);
+});
+
+test('I6: stopBackgroundChecks waits for a check in flight, and a check never rejects', async () => {
+  let open: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { open = resolve; });
+  const h = selfHarness({ selfDeployViews: [selfDeployView('watching')], selfDeployGate: gate });
+  insertSelfDeployRun(h, true);
+  await h.sup.reconcileOnStartup();
+  const check = h.sup.recheckSelfDeploys();
+  await waitFor(() => h.selfDeployReads.length === 1);
+  let stopped = false;
+  const stopping = h.sup.stopBackgroundChecks().then(() => { stopped = true; });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(stopped, false, 'stop waits for the read in flight');
+  open();
+  await Promise.all([check, stopping]);
+  assert.equal(stopped, true);
+  h.db.close();
+  await h.sup.recheckSelfDeploys();
 });

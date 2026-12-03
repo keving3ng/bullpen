@@ -16,8 +16,7 @@ const RESULT_SCHEMA = `{
     "url": "<live URL checked>",
     "health": "<health check result, e.g. HTTP 200>"
   },
-  "blocker_reason": "<only when status is blocked: what stopped you and what a human must do>",
-  "blocker_cause": "user_input" | "verification" (optional, only when status is blocked: "user_input" when Kevin must act; default "verification")
+  "blocker_reason": "<only when status is blocked: what stopped you and what a human must do>"
 }`;
 
 const TICKET_TAG = 'ticket';
@@ -50,7 +49,7 @@ function selfDeploySteps(deployCommand: string): string {
    Never run \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command yourself, and never call Keg's API directly.
 6. Report by its exit code and its last line:
    - Exit 0: the last line is \`{"self_deploy_id", "state": "succeeded", "release_id", "watch"}\`. Write a "done" result with evidence.commit set to the main commit, evidence.release_id set to that release_id, and evidence.health set to "watch <watch>" (for example "watch passed").
-   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with "blocker_cause": "user_input" and the last line as blocker_reason.
+   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with the last line as blocker_reason and an extra field "blocker_cause": "user_input".
    - Any other non-zero exit: write a "blocked" result with the last line as blocker_reason (it names Keg's state and code, for example self_deploy_frozen or stale_base, or the tests or reviewer that failed).
    Never report "done" for a self-deploy that has not succeeded.`;
 }

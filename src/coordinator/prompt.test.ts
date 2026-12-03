@@ -133,5 +133,6 @@ test('the bullpen project deploys only through npm run self-deploy and reports t
 test('other keg projects keep the plain deploy and health steps', () => {
   const prompt = buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE);
   assert.doesNotMatch(prompt, /self_deploy_id/);
+  assert.doesNotMatch(prompt, /blocker_cause/);
   assert.match(prompt, /Verify the live service is healthy: https:\/\/overpour\.keglab\.dev\//);
 });
