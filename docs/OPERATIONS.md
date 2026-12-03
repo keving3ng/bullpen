@@ -21,7 +21,7 @@
 | `BULLPEN_ROTATION_WRITES` | no | On by default: the `secret-rotation` job may write the rotation canary (the only secret the vault lets Bullpen write). `0` turns writes off: reminders only, nothing is written. See "Secret age and rotation" |
 | `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
-| `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent (the CMS write endpoint, SITE-31, does not exist yet). Anything but an https origin refuses to start |
+| `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `PORT` | no | Health server port, default `8410` |
 
@@ -43,18 +43,19 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `anthropic-overflow-key` (optional): a pay-as-you-go Anthropic API key used only by urgent
   directives while the subscription is paused (see "Overflow API key" below). When it is absent,
   overflow is off and paused dispatches are refused as usual.
-- `kgeng-cms-admin-secret` (optional): the kgeng.dev CMS admin bearer secret, read only when
-  `BULLPEN_BLOG_PUBLISH_URL` is set and Kevin sends `/publish <id>`. It is not in the rotation policy
-  (not provisioned until SITE-31); no Notion token is used.
+- `kgeng-cms-admin-secret` (optional; the name is historical): kgeng.dev's scoped publish secret, the
+  same value as the site's `BULLPEN_PUBLISH_SECRET`. It only allows `PUT /api/cms/posts/<slug>` and
+  gives no CMS admin login. Read only when `BULLPEN_BLOG_PUBLISH_URL` is set and Kevin sends
+  `/publish <id>` (or by the publish check below). Not in the rotation policy; no Notion token is used.
 - `rotation-canary`: a throwaway random value the rotation job rotates (every
   `BULLPEN_CANARY_MAX_AGE_DAYS`, default 7) to prove the write path works. Seed it once by hand (any
   value); until it exists its age check logs an error.
 
 ## Managed projects
 
-`config/projects.json` lists the projects coordinators work on. Day one: `overpour` only.
-`vivisualizer` is left out until Keg owns its deploy (its `homelab:deploy` still uses
-docker-over-ssh); re-adding it also needs a `keg-token-vivisualizer` secret.
+`config/projects.json` lists the projects coordinators work on: `overpour`, `vivisualizer` and
+`vball-tracker`. Each deploys through Keg with a credential minted per run (its Keg catalog entry
+lists `deployers: ["bullpen"]`); no per-project secret is needed.
 
 ## Coordinator isolation (Ruling R16)
 
@@ -513,7 +514,8 @@ publishing is code, not an agent.
   redacted. Leon has no blog tool, and no tool can approve or publish.
 - **checkDraft** runs on the title, slug and markdown. It rejects registered secrets, IPv4 and IPv6
   addresses, `keglab.dev`, `.local`, `.lan`, the word `jonas` (any case), `sk-ant-`, `ghp_`,
-  `github_pat_`, `hvs.`, email addresses and `BULLPEN_BLOG_PRIVATE_TERMS`. A failing draft logs
+  `github_pat_`, `hvs.`, email addresses and `BULLPEN_BLOG_PRIVATE_TERMS`, in the text and in an
+  NFKC-normalised copy with invisible format characters (zero-width, soft hyphen, bidi) removed. A failing draft logs
   `blog_rejected` with rule categories only (never the matched text) and nothing is stored.
 - A passing draft is stored in `blog_posts` (status `draft`, `body_sha256`), filed as a Workbench
   proposal document in project `bullpen` (agent `bullpen-blog`) and submitted for review, and Kevin
@@ -540,7 +542,12 @@ publishing is code, not an agent.
   (`stage: blog_publish`, status codes only; `putLanded: true` when the PUT succeeded) and the post
   stays `approved` (retry with `/publish <id>`).
 - Kevin's posts stay in Notion; Leon's never go there. The CMS endpoint, the `source` column and the
-  separate listing are kgeng.dev's side (SITE-31).
+  separate listing are kgeng.dev's side (SITE-31). kgeng.dev answers 401 for a wrong secret and 503
+  when its `BULLPEN_PUBLISH_SECRET` is unset.
+- **Publish check** (operator, on Jonas): `docker exec bullpen node dist/blog/publish-check-cli.js`.
+  It reads the secret as the app does and PUTs a fixed post `bullpen-publish-check` with
+  `published: false`, then requires the public read to answer 404. Prints status codes only.
+  Exit 0 pass, 1 fail, 3 the check post is public. The unpublished check post stays in the CMS.
 
 ## First boot
 

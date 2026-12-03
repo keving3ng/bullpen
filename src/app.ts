@@ -370,7 +370,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   // Kevin's /approve, /revoke, /urgent and /publish are answered by Bullpen and never reach Leon; anything else is a Leon turn.
-  // Until BULLPEN_BLOG_PUBLISH_URL is set (SITE-31), /publish only records Kevin's approval.
+  // While BULLPEN_BLOG_PUBLISH_URL is unset, /publish only records Kevin's approval.
   const blogPublishUrl = config.blogPublishUrl;
   const publishBlogPost: BlogPublisher | undefined = blogPublishUrl === undefined ? undefined : (id) => publishApproved({
     db,

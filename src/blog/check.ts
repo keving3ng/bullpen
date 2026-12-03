@@ -64,12 +64,26 @@ export function parsePrivateTerms(raw: string | undefined): string[] {
   return raw.split(',').map((term) => term.trim()).filter((term) => term.length > 0);
 }
 
+/** Format characters (zero-width space and joiners, soft hyphen, bidi controls): invisible, so they can hide a match. */
+const FORMAT_CHARACTERS_PATTERN = /\p{Cf}/gu;
+
+/**
+ * The text, plus (when it differs) a copy normalised to NFKC with format characters removed, so
+ * full-width digits, ligatures and zero-width characters cannot slip an address, host or secret past the
+ * rules. The copy goes after a newline: every rule then sees both forms.
+ */
+function withNormalisedCopy(text: string): string {
+  const normalised = text.normalize('NFKC').replace(FORMAT_CHARACTERS_PATTERN, '');
+  return normalised === text ? text : `${text}\n${normalised}`;
+}
+
 /**
  * Rejects registered secrets, IPv4 and IPv6 addresses, keglab.dev, .local, .lan, jonas, credential
  * prefixes, email addresses and any of Kevin's private terms. `privateTerms` is required so no caller can
  * forget it.
  */
-export function checkDraft(text: string, redactor: Redactor, privateTerms: readonly string[]): DraftCheck {
+export function checkDraft(original: string, redactor: Redactor, privateTerms: readonly string[]): DraftCheck {
+  const text = withNormalisedCopy(original);
   const reasons: string[] = [];
   if (hasRegisteredSecret(text, redactor)) reasons.push('registered secret');
   if (IPV4_PATTERN.test(text)) reasons.push('ipv4 address');
@@ -80,7 +94,7 @@ export function checkDraft(text: string, redactor: Redactor, privateTerms: reado
   reasons.push(...tokenPrefixReasons(text));
   if (EMAIL_PATTERN.test(text)) reasons.push('email address');
   if (hasPrivateTerm(text, privateTerms)) reasons.push('private term');
-  return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
+  return reasons.length === 0 ? { ok: true } : { ok: false, reasons: [...new Set(reasons)] };
 }
 
 /** Every public field of a post, joined, so the title and slug are checked as well as the body. */

@@ -78,3 +78,13 @@ test('parsePrivateTerms trims and drops empty entries', () => {
   assert.deepEqual(parsePrivateTerms(''), []);
   assert.deepEqual(parsePrivateTerms('a, b ,,c '), ['a', 'b', 'c']);
 });
+
+test('checkDraft sees through full-width digits, zero-width characters and soft hyphens', () => {
+  assert.deepEqual(reasonsFor('Bullpen runs on １９２．１６８．０．１２６ at night.'), ['ipv4 address']);
+  assert.deepEqual(reasonsFor('Bullpen runs on 192.168\u200b.0.126 at night.'), ['ipv4 address']);
+  assert.deepEqual(reasonsFor('Secrets live at bao.keg\u00adlab.dev today'), ['private host keglab.dev']);
+  assert.deepEqual(reasonsFor('Deployed to J\u200donas today'), ['private name jonas']);
+  assert.deepEqual(reasonsFor(`The token was registered-\u200bsecret-value-123.`), ['registered secret']);
+  assert.deepEqual(reasonsFor('Key sk\u2060-ant-abc'), ['token prefix sk-ant-']);
+  assert.deepEqual(reasonsFor('Café ﬁx shipped — v1.2.3'), []);
+});

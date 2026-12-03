@@ -14,7 +14,7 @@ import type { BlogPost, BlogStatus } from './posts.js';
 
 export type PublishOutcome = 'published' | 'refused' | 'failed';
 
-/** The CMS admin secret; the only credential publishing uses (no Notion token). */
+/** kgeng.dev's scoped publish secret (its BULLPEN_PUBLISH_SECRET; the vault name is historical). The only credential publishing uses. */
 export const CMS_SECRET_NAME = 'kgeng-cms-admin-secret';
 const PUBLISH_TIMEOUT_MS = 30_000;
 const HTTP_OK = 200;
