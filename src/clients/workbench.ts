@@ -23,7 +23,10 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
   dependsOn: string[];
   /** Workbench `created_by`: the X-Agent (or human) identity that filed the task; '' when missing. */
   createdBy: string;
-  /** True when the task's Workbench `source` object has `external: true` (content from outside Kevin). */
+  /**
+   * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
+   * it was imported from GitHub (`source.source: 'github'`, Workbench intake), where anyone can open an issue.
+   */
   externalSource: boolean;
 }
 
@@ -157,8 +160,15 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
     createdBy: stringField(record, 'created_by'),
-    externalSource: isRecord(record['source']) && record['source']['external'] === true,
+    externalSource: isExternalSource(record['source']),
   };
+}
+
+const GITHUB_SOURCE = 'github';
+
+function isExternalSource(source: unknown): boolean {
+  if (!isRecord(source)) return false;
+  return source['external'] === true || source['source'] === GITHUB_SOURCE;
 }
 
 function projectFromJson(raw: unknown): WorkbenchProject {

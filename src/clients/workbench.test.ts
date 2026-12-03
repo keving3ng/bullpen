@@ -205,9 +205,10 @@ test('listTasks reads created_by and only a literal source.external true as exte
     { ...TASK_JSON, created_by: 'github-sync', source: { external: true } },
     { ...TASK_JSON, created_by: 'human', source: { external: 'yes' } },
     { ...TASK_JSON, source: null },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', url: 'https://github.com/x/y/issues/1' } },
   ];
   const tasks = await clientWith(makeFake(200, { items })).listTasks('pour', 'active');
-  assert.deepEqual(tasks.map((task) => [task.createdBy, task.externalSource]), [['github-sync', true], ['human', false], ['', false]]);
+  assert.deepEqual(tasks.map((task) => [task.createdBy, task.externalSource]), [['github-sync', true], ['human', false], ['', false], ['claude-mac', true]]);
 });
 
 test('listTasks reads every page until a short one', async () => {

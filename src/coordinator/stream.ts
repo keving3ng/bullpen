@@ -31,7 +31,8 @@ export interface ParsedLine {
 
 export interface RunCommands {
   testCommand: string[];
-  deployCommand: string[];
+  /** Undefined for `push` and `none` projects: there is no deploy command to recognise. */
+  deployCommand: string[] | undefined;
 }
 
 const MAX_COMMAND_CHARS = 200;
@@ -78,7 +79,7 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
     if (command.includes(commands.testCommand.join(' '))) {
       events.push({ kind: 'test', payload: { command: truncated } });
     }
-    if (command.includes(commands.deployCommand.join(' '))) {
+    if (commands.deployCommand !== undefined && command.includes(commands.deployCommand.join(' '))) {
       events.push({ kind: 'deploy', payload: { command: truncated } });
     }
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, loadConfig } from './config.js';
+import { ConfigError, healthServiceKey, kegServiceOf, loadConfig } from './config.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
 
@@ -20,14 +20,32 @@ test('loads a full env', () => {
   const config = loadConfig(FULL_ENV, PROJECTS_JSON);
   assert.equal(config.dataDir, '/data');
   assert.equal(config.telegramOwnerId, 123);
-  assert.equal(config.projects[0]?.kegService, 'overpour');
+  assert.deepEqual(config.projects[0]?.deploy, { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] });
   assert.equal(config.projects[0]?.workbenchProject, 'pour');
   assert.deepEqual(config.projects[0]?.testCommand, ['npm', 'run', 'build']);
   assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
 });
 
-test('configured projects are overpour, vivisualizer and vball-tracker (Workbench excluded)', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).projects.map((project) => project.name), ['overpour', 'vivisualizer', 'vball-tracker']);
+test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
+  const expected: Record<string, 'keg' | 'push' | 'none'> = {
+    overpour: 'keg',
+    vivisualizer: 'keg',
+    'vball-tracker': 'keg',
+    'kgeng.dev': 'push',
+    matchamap: 'push',
+    'keg-discord': 'push',
+    'partiful-api': 'none',
+    'keg-watch': 'none',
+    'tv-but-better': 'none',
+  };
+  const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
+  assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
+  for (const project of projects) {
+    assert.equal(project.deploy.kind, expected[project.name], project.name);
+    assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
+    assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
+  }
+  assert.equal(projects.find((project) => project.name === 'kgeng.dev')?.healthUrl, 'https://kgeng.dev');
 });
 
 test('BULLPEN_GIT_NAME and BULLPEN_GIT_EMAIL are required and non-empty', () => {
@@ -218,7 +236,58 @@ test('the real config/projects.json parses with no problems', () => {
   const config = loadConfig(FULL_ENV, PROJECTS_JSON);
   assert.ok(config.projects.length > 0);
   for (const project of config.projects) {
-    assert.notEqual(project.kegService, '');
     assert.notEqual(project.workbenchProject, '');
   }
+});
+
+const BASE_PROJECT = { name: 'p', workbench_project: 'wb', repo: 'https://example.invalid/p.git', test_command: ['npm', 'test'] };
+
+function projectsFor(entries: unknown[]): string {
+  return JSON.stringify(entries);
+}
+
+test('parses keg, push and none', () => {
+  const json = projectsFor([
+    { ...BASE_PROJECT, name: 'a', deploy: { kind: 'keg', keg_service: 'a-svc', command: ['npm', 'run', 'deploy'] }, health_url: 'https://a.example/' },
+    { ...BASE_PROJECT, name: 'b', deploy: { kind: 'push' }, health_url: 'https://b.example/' },
+    { ...BASE_PROJECT, name: 'c', deploy: { kind: 'none' } },
+  ]);
+  const projects = loadConfig(FULL_ENV, json).projects;
+  assert.deepEqual(projects[0]?.deploy, { kind: 'keg', kegService: 'a-svc', deployCommand: ['npm', 'run', 'deploy'] });
+  assert.deepEqual(projects[1]?.deploy, { kind: 'push' });
+  assert.deepEqual(projects[2]?.deploy, { kind: 'none' });
+  assert.deepEqual(projects.map(kegServiceOf), ['a-svc', undefined, undefined]);
+  assert.deepEqual(projects.map(healthServiceKey), ['a-svc', 'push:b', undefined]);
+});
+
+test('keg requires keg_service and command', () => {
+  for (const deploy of [{ kind: 'keg' }, { kind: 'keg', keg_service: 'x' }, { kind: 'keg', command: ['d'] }, { kind: 'keg', keg_service: 'x', command: [] }]) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy }])), ConfigError, JSON.stringify(deploy));
+  }
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'other' } }])), ConfigError);
+});
+
+test('rejects the legacy flat form', () => {
+  const legacy = { ...BASE_PROJECT, keg_service: 'x', deploy_command: ['d'], health_url: 'https://x.example/' };
+  assert.throws(
+    () => loadConfig(FULL_ENV, projectsFor([legacy])),
+    (error: unknown) => error instanceof ConfigError && /flat form/.test(error.message) && /"deploy"/.test(error.message),
+  );
+});
+
+test('health_url is optional', () => {
+  const project = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' } }])).projects[0];
+  assert.equal(project?.healthUrl, undefined);
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' }, health_url: '' }])), ConfigError);
+});
+
+test('test_command is required', () => {
+  const { test_command: _unused, ...withoutTest } = BASE_PROJECT;
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...withoutTest, deploy: { kind: 'none' } }])), ConfigError);
+});
+
+test('deploy variants reject unknown keys', () => {
+  const deploy = { kind: 'keg', keg_service: 'x', comand: ['d'], command: ['d'] };
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy }])), ConfigError);
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push', command: ['d'] } }])), ConfigError);
 });

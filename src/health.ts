@@ -7,6 +7,11 @@ export const READY_MAX_TICK_AGE_MS = 180_000;
 const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
 const HTTP_UNAVAILABLE = 503;
+const HEALTH_PATH = '/healthz';
+const READY_PATH = '/readyz';
+const DEEP_PARAM = 'deep';
+const DEEP_VALUE = '1';
+const QUERY_SEPARATOR = '?';
 
 export interface HealthDeps {
   isDbOk(): boolean;
@@ -14,7 +19,17 @@ export interface HealthDeps {
   lastPollOkAt(): number | undefined;
   /** Epoch ms when the scheduler last started a tick (Scheduler.lastTickAt), or undefined before the first. */
   lastSchedulerTickAt(): number | undefined;
+  /** Epoch ms when this process started (reported by /readyz?deep=1). */
+  startedAt: number;
   now(): number;
+}
+
+/** The /readyz?deep=1 body (keg-config SELF-DEPLOY.md): epoch ms, null before the first tick or poll. */
+export interface DeepReadiness {
+  ready: boolean;
+  started_at: number;
+  last_scheduler_tick_at: number | null;
+  last_poll_ok_at: number | null;
 }
 
 function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
@@ -42,18 +57,43 @@ function safeDbOk(deps: HealthDeps): boolean {
   }
 }
 
-/** Serves only GET /healthz and GET /readyz. The caller calls `listen`. */
+/** Splits a raw request target into path and query without URL parsing, which can throw on hostile input. */
+function splitTarget(target: string | undefined): { path: string; query: URLSearchParams } {
+  const raw = target ?? '/';
+  const index = raw.indexOf(QUERY_SEPARATOR);
+  if (index === -1) return { path: raw, query: new URLSearchParams() };
+  return { path: raw.slice(0, index), query: new URLSearchParams(raw.slice(index + 1)) };
+}
+
+/** Same verdict as /readyz, with the signals behind it, for Keg's post-deploy health watch. */
+export function deepReadiness(deps: HealthDeps): DeepReadiness {
+  return {
+    ready: isReady(deps),
+    started_at: deps.startedAt,
+    last_scheduler_tick_at: deps.lastSchedulerTickAt() ?? null,
+    last_poll_ok_at: deps.lastPollOkAt() ?? null,
+  };
+}
+
+function sendReadiness(deps: HealthDeps, res: ServerResponse, deep: boolean): void {
+  if (!deep) {
+    const ready = isReady(deps);
+    return sendJson(res, ready ? HTTP_OK : HTTP_UNAVAILABLE, { ready });
+  }
+  const body = deepReadiness(deps);
+  return sendJson(res, body.ready ? HTTP_OK : HTTP_UNAVAILABLE, { ...body });
+}
+
+/** Serves only GET /healthz and GET /readyz (and /readyz?deep=1). Routes on the path; the caller calls `listen`. */
 export function createHealthServer(deps: HealthDeps): Server {
   return createServer((req, res) => {
     if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
-    if (req.url === '/healthz') {
+    const url = splitTarget(req.url);
+    if (url.path === HEALTH_PATH) {
       const ok = safeDbOk(deps);
       return sendJson(res, ok ? HTTP_OK : HTTP_UNAVAILABLE, { ok });
     }
-    if (req.url === '/readyz') {
-      const ready = isReady(deps);
-      return sendJson(res, ready ? HTTP_OK : HTTP_UNAVAILABLE, { ready });
-    }
+    if (url.path === READY_PATH) return sendReadiness(deps, res, url.query.get(DEEP_PARAM) === DEEP_VALUE);
     return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
   });
 }

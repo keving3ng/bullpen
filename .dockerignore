@@ -1,7 +1,6 @@
 node_modules
 .superpowers
 .git
+dist
 docs
-src
-test
 *.md

@@ -27,8 +27,8 @@ const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
 const DAYTIME_NOW = new Date('2026-12-02T17:00:00Z');
 const MINUTE_MS = 60_000;
 const PROJECTS: ProjectConfig[] = [
-  { name: 'overpour', workbenchProject: 'pour', repo: 'r', kegService: 'pour-svc', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
-  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', kegService: 'vivi-svc', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
+  { name: 'overpour', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'pour-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
+  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'vivi-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
 ];
 const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 const LEON_REPLY = 'Dispatched P-1 because it is the oldest P2; leaving the rest.';
@@ -378,6 +378,44 @@ test('every configured service is health-checked, minted-only ones included (BUL
   assert.ok(h.world.statusCalls.includes('pour-svc'));
   assert.ok(h.world.statusCalls.includes('vivi-svc'));
   assert.ok(result.changes.some((change) => change.kind === 'service_unhealthy' && change.ref === 'pour-svc'));
+});
+
+test('heartbeat checks push projects with health_url only', async () => {
+  const h = harness();
+  const projects: ProjectConfig[] = [
+    { name: 'site', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    { name: 'bare', workbenchProject: 'bare', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
+    { name: 'lib', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' }, healthUrl: 'https://lib.invalid/' },
+    ...PROJECTS,
+  ];
+  h.world.unhealthy.add('push:site');
+  const result = await runHeartbeat({ ...h.deps, projects });
+  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:site', 'vivi-svc']);
+  assert.ok(result.changes.some((change) => change.kind === 'service_unhealthy' && change.ref === 'push:site'));
+});
+
+test('a push project named like another keg service keeps both checks distinct', async () => {
+  const h = harness();
+  const projects: ProjectConfig[] = [
+    { name: 'pour-svc', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    ...PROJECTS,
+  ];
+  h.world.unhealthy.add('push:pour-svc');
+  const result = await runHeartbeat({ ...h.deps, projects });
+  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:pour-svc', 'vivi-svc']);
+  assert.deepEqual(result.changes.filter((change) => change.kind === 'service_unhealthy').map((change) => change.ref), ['push:pour-svc']);
+});
+
+test('a keg project without health_url is not checked and never fails', async () => {
+  const h = harness();
+  const projects: ProjectConfig[] = [
+    { name: 'nohealth', workbenchProject: 'n', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'n-svc', deployCommand: ['d'] } },
+    ...PROJECTS,
+  ];
+  h.world.failingKeg.add('n-svc');
+  const result = await runHeartbeat({ ...h.deps, projects });
+  assert.ok(!h.world.statusCalls.includes('n-svc'));
+  assert.ok(!result.changes.some((change) => change.kind === 'check_failing'));
 });
 
 test('a failing Workbench project keeps its last candidates and does not hide the others', async () => {

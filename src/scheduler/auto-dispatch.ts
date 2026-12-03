@@ -66,7 +66,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     if (only !== undefined && !only.includes(project.name)) continue;
     if (busy.has(project.name)) continue;
     // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
-    if (!(await deps.hasKegToken(project.kegService))) continue;
+    if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
     const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
     for (const ticket of tickets) {
       const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };

@@ -26,12 +26,10 @@ import { TurnContext } from './turn-context.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
-    name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', kegService: 'overpour-svc',
-    testCommand: ['npm', 'test'], deployCommand: ['npm', 'run', 'deploy'], healthUrl: 'https://example.invalid/',
+    name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour-svc', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
   {
-    name: 'vivisualizer', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', kegService: 'vivisualizer',
-    testCommand: ['npm', 'test'], deployCommand: ['npm', 'run', 'deploy'], healthUrl: 'https://example.invalid/',
+    name: 'vivisualizer', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
 ];
 const SECRET = 'super-secret-token-value';
@@ -734,4 +732,22 @@ test('ask_kevin refuses choices in the text and sends nothing; a yes/no question
   assert.equal(events(h.db).filter((event) => event.kind === 'ask').length, 0);
   await call(h, 'ask_kevin', { question: 'Should I pause the 23:00 kickoff?' });
   assert.deepEqual(h.notices.at(-1)?.buttons?.map((button) => button.label), ['Yes', 'No']);
+});
+
+test('service_status for none, push without health_url, and push with one', async () => {
+  const h = harness();
+  const base = { workbenchProject: 'w', repo: 'r', testCommand: ['t'] };
+  h.deps.projects = [
+    { ...base, name: 'lib', deploy: { kind: 'none' } },
+    { ...base, name: 'bare', deploy: { kind: 'push' } },
+    { ...base, name: 'site', deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    { ...base, name: 'kegless', deploy: { kind: 'keg', kegService: 'k', deployCommand: ['d'] } },
+  ];
+  for (const name of ['lib', 'bare', 'kegless']) {
+    const result = await call(h, 'service_status', { project: name });
+    assert.equal(result.isError, true, name);
+    assert.match(result.text, /has no deployed service to check/, name);
+  }
+  const site = await call(h, 'service_status', { project: 'site' });
+  assert.equal(JSON.parse(unfence(site.text, 'keg')).service, 'push:site');
 });

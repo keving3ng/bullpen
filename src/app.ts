@@ -10,6 +10,7 @@ import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
 import type { WorkbenchClient } from './clients/workbench.js';
+import { healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -64,6 +65,8 @@ const LEON_AGENT = 'bullpen-leon';
 const KEG_MINTER_AGENT = 'bullpen-supervisor';
 /** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
 const AUDIT_AGENT = 'bullpen-audit';
+/** When this process started; reported by /readyz?deep=1. */
+const STARTED_AT = Date.now();
 /** The blog drafter's Workbench identity: it only creates and submits review documents. */
 const BLOG_AGENT = 'bullpen-blog';
 /** Tess's Workbench identity: she lists tickets and moves backlog tickets to ready, cancelled or blocked. */
@@ -211,10 +214,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     fetch: deps.fetch,
   });
   // Minted-only services (no per-service token) are read from the project's own health URL (BULLPEN-25).
-  const healthUrlByService = new Map(config.projects.map((project) => [project.kegService, project.healthUrl]));
+  // push projects with a health_url are checked under `push:<name>`; none and projects without a health_url are never checked.
+  const healthUrlByService = new Map<string, string>();
+  for (const project of config.projects) {
+    const key = healthServiceKey(project);
+    if (key !== undefined && project.healthUrl !== undefined) healthUrlByService.set(key, project.healthUrl);
+  }
   const keg = {
     serviceStatus: async (service: string) => {
-      if (await hasServiceKegToken(service)) return kegWithToken.serviceStatus(service);
+      if (!service.startsWith(PUSH_HEALTH_KEY_PREFIX) && (await hasServiceKegToken(service))) return kegWithToken.serviceStatus(service);
       const url = healthUrlByService.get(service);
       if (url === undefined) throw new Error(`no health URL configured for ${service}`);
       return healthUrlStatus(service, url, deps.fetch);
@@ -324,7 +332,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
-    missingKegTokens: () => missingKegServices(config.projects.map((project) => project.kegService), hasDispatchKegToken),
+    missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.
@@ -448,6 +456,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
+    startedAt: STARTED_AT,
     now: () => Date.now(),
   });
   const abort = new AbortController();

@@ -35,9 +35,26 @@ function fenceSafe(text: string): string {
   return neutraliseTag(text, TICKET_TAG);
 }
 
+/** A "done" result still needs release_id and health evidence, and a project with no Keg release has none to report. */
+const NO_KEG_EVIDENCE = 'In the result, set evidence.release_id to the pushed commit SHA and evidence.health to a short note (for example "no deploy" or the health check outcome).';
+
+/** Lifecycle steps 5 and 6: Keg projects deploy with their command; push projects ship on merge; none never deploy. */
+function deployAndVerifySteps(project: ProjectConfig): string {
+  if (project.deploy.kind === 'keg') {
+    const deployCommand = project.deploy.deployCommand.join(' ');
+    const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;
+    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n6. ${verify}`;
+  }
+  if (project.deploy.kind === 'push') {
+    const verify = project.healthUrl === undefined ? 'There is no health URL to verify.' : `Once CI finishes, you may check: ${project.healthUrl}`;
+    return `5. Merging to main is the deploy; do not run a deploy command.\n6. ${verify} ${NO_KEG_EVIDENCE}`;
+  }
+  return `5. This project has no deploy; do not run a deploy command.\n6. There is nothing to verify live. ${NO_KEG_EVIDENCE}`;
+}
+
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
   const testCommand = project.testCommand.join(' ');
-  const deployCommand = project.deployCommand.join(' ');
+  const deployAndVerify = deployAndVerifySteps(project);
   return `You are a Bullpen coordinator working one ticket for the project "${project.name}".
 
 ## Directive (#${directive.id})
@@ -59,8 +76,7 @@ ${fenceSafe(ticket.acceptance)}
 2. Implement the ticket and commit your changes.
 3. Run the test command and make it pass: \`${testCommand}\`
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\`
-5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).
-6. Verify the live service is healthy: ${project.healthUrl}
+${deployAndVerify}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.
 
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".

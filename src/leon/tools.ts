@@ -1,5 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { healthServiceKey } from '../config.js';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { resolveAskOptions } from './ask-options.js';
@@ -107,7 +108,9 @@ function buildServiceStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     SERVICE_STATUS_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
-      return fenceUntrusted('keg', JSON.stringify(await deps.keg.serviceStatus(project.kegService)));
+      const service = healthServiceKey(project);
+      if (service === undefined) throw new Error(`project ${project.name} has no deployed service to check (deploy kind ${project.deploy.kind}, or no health_url)`);
+      return fenceUntrusted('keg', JSON.stringify(await deps.keg.serviceStatus(service)));
     },
   );
 }

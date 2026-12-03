@@ -5,8 +5,8 @@ import type { CoordExec } from '../coordinator/coord-exec.js';
 import { createRepoDocsReader, DOC_READ_BYTES, readDocCommand } from './repo-docs.js';
 
 const PROJECTS: ProjectConfig[] = [{
-  name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', kegService: 'overpour',
-  testCommand: ['npm', 'test'], deployCommand: ['npm', 'run', 'deploy'], healthUrl: 'https://example.invalid/',
+  name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git',
+  testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
 }];
 
 test('docs are read as coord with head -c, never followed or run', () => {
