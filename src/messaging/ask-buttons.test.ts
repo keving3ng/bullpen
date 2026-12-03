@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { askButtons, askTapText } from './ask-buttons.js';
+import { approveButton, askButtons, askTapText, buttonTapText } from './ask-buttons.js';
 
 test('a tap resolves to the stored option and question, never to a command', () => {
   const db = openDatabase(':memory:');
@@ -33,4 +33,13 @@ test('unknown, malformed or out-of-range taps resolve to nothing', () => {
   assert.equal(askTapText(db, 'ask:abc:0'), undefined);
   assert.equal(askTapText(db, `ask:${id}:0;drop`), undefined);
   assert.equal(askTapText(db, 'ask:999:0'), undefined);
+});
+
+test("Bullpen's Approve button stands for /approve <id>; ask buttons still resolve as answers", () => {
+  const db = openDatabase(':memory:');
+  assert.deepEqual(approveButton(3), { label: 'Approve #3', data: 'approve:3' });
+  assert.equal(buttonTapText(db, 'approve:3'), '/approve 3');
+  assert.equal(buttonTapText(db, 'approve:3;x'), undefined);
+  const id = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Q?', options: ['A', 'B'] } });
+  assert.match(buttonTapText(db, `ask:${id}:0`) ?? '', /^Kevin tapped option 1/);
 });

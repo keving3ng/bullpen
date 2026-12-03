@@ -416,11 +416,11 @@ test('list_queue and service_status map project names to Workbench and Keg ids',
 
 test('ask_kevin sends via Telegram and records an ask event', async () => {
   const h = harness();
-  const result = await call(h, 'ask_kevin', { question: 'Page load or price sync?' });
+  const result = await call(h, 'ask_kevin', { question: 'What slug should the post use?' });
   assert.equal(result.text, 'asked');
-  assert.deepEqual(h.sent, ['Page load or price sync?']);
+  assert.deepEqual(h.sent, ['What slug should the post use?']);
   const ask = events(h.db).find((event) => event.kind === 'ask');
-  assert.deepEqual(ask?.payload, { question: 'Page load or price sync?', options: [] });
+  assert.deepEqual(ask?.payload, { question: 'What slug should the post use?', options: [] });
   assert.equal(h.notices.at(-1)?.buttons, undefined);
 });
 
@@ -678,7 +678,7 @@ test('notify_kevin sends an exception or rule_fired notice with its ref, within 
 
 test('ask_kevin and the standing-rule notice use the notifier with their own kinds', async () => {
   const h = harness();
-  await call(h, 'ask_kevin', { question: 'Page load or price sync?' });
+  await call(h, 'ask_kevin', { question: 'Which first?', options: ['Page load', 'Price sync'] });
   await call(h, 'create_directive', { kind: 'standing', text: 'Keep deps patched' });
   assert.deepEqual(h.notices.map((n) => n.kind), ['question', 'approval_request']);
 });
@@ -721,4 +721,14 @@ test('dispatch refuses a ticket named under another managed project, and never r
   assert.deepEqual(h.dispatched, []);
   const ok = await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-74', directive_id: 0 });
   assert.match(ok.text, /^dispatched: /);
+});
+
+test('ask_kevin refuses choices in the text and sends nothing; a yes/no question gets Yes/No buttons', async () => {
+  const h = harness();
+  const refused = await call(h, 'ask_kevin', { question: 'Which fix? Options: 1) Make /data 0755 2) Use O_PATH' });
+  assert.match(refused.text, /^not sent: the question lists choices/);
+  assert.deepEqual(h.sent, []);
+  assert.equal(events(h.db).filter((event) => event.kind === 'ask').length, 0);
+  await call(h, 'ask_kevin', { question: 'Should I pause the 23:00 kickoff?' });
+  assert.deepEqual(h.notices.at(-1)?.buttons?.map((button) => button.label), ['Yes', 'No']);
 });

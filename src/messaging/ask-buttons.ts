@@ -10,6 +10,24 @@ import type { NoticeButton } from './notifier.js';
 
 const ASK_PREFIX = 'ask';
 const TAP_PATTERN = /^ask:(\d+):(\d+)$/;
+const APPROVE_PREFIX = 'approve';
+const APPROVE_PATTERN = /^approve:(\d+)$/;
+
+/**
+ * The Approve button on a standing-rule approval request. Only Bullpen's code builds it (Leon's
+ * ask_kevin buttons are always `ask:`), and a tap is accepted only from Kevin, so tapping it is
+ * exactly Kevin sending /approve <id>.
+ */
+export function approveButton(directiveId: number): NoticeButton {
+  return { label: `Approve #${directiveId}`, data: `${APPROVE_PREFIX}:${directiveId}` };
+}
+
+/** The message a tap stands for: /approve <id> for an Approve button, else the ask answer (askTapText). */
+export function buttonTapText(db: DatabaseSync, data: string): string | undefined {
+  const approve = APPROVE_PATTERN.exec(data);
+  if (approve !== null) return `/approve ${Number(approve[1])}`;
+  return askTapText(db, data);
+}
 
 export function askButtons(askEventId: number, options: readonly string[]): NoticeButton[] {
   return options.map((label, index) => ({ label, data: `${ASK_PREFIX}:${askEventId}:${index}` }));

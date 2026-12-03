@@ -44,11 +44,6 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
   redactor: Redactor;
   tz: string;
   keg: Pick<KegClient, 'serviceStatus'>;
-  /**
-   * Whether the service's own per-service Keg token exists. Health reads need it: a minted
-   * credential is only ever made for a run, never for a status read.
-   */
-  hasServiceKegToken: HasKegToken;
   leon: Pick<Leon, 'handle'>;
   /** Secret names due for rotation; supplied by Task B11. Absent: none. */
   secretsDue?: () => Promise<string[]>;
@@ -169,12 +164,8 @@ async function collectReady(
   return ready.sort((a, b) => a.priority - b.priority);
 }
 
-/**
- * A service without a per-service Keg token is not checked (and not unhealthy): the brief reports
- * one with no way to dispatch at all, and a minter-only service is simply not watched.
- */
+/** Every configured service is checked: through Keg with a per-service token, else its health URL (app wiring). */
 async function isServiceHealthy(deps: HeartbeatDeps, service: string): Promise<boolean> {
-  if (!(await deps.hasServiceKegToken(service))) return true;
   return (await deps.keg.serviceStatus(service)).healthy;
 }
 

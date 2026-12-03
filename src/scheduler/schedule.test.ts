@@ -119,3 +119,15 @@ test('bandAt 22:59 daytime, 23:00 overnight, 07:00 morning, 09:00 daytime', () =
   assert.equal(bandAt(at(8, 59), TORONTO), 'morning');
   assert.equal(bandAt(at(9, 0), TORONTO), 'daytime');
 });
+
+test('once: parses a real local date and fires only at or after it', () => {
+  assert.deepEqual(parseSchedule('once 2026-12-04 03:30'), { kind: 'once', year: 2026, month: 12, day: 4, hour: 3, minute: 30 });
+  assert.throws(() => parseSchedule('once 2026-02-30 03:30'), ScheduleError);
+  assert.throws(() => parseSchedule('once 2026-13-01 03:30'), ScheduleError);
+  assert.throws(() => parseSchedule('once 2026-12-04 3:30'), ScheduleError);
+  const once = parseSchedule('once 2026-12-04 03:30');
+  // 03:30 in Toronto (EST, UTC-5) is 08:30Z.
+  assert.equal(latestFireAtOrBefore(once, new Date('2026-12-04T08:29:00Z'), TORONTO), undefined);
+  assert.equal(latestFireAtOrBefore(once, new Date('2026-12-04T08:30:00Z'), TORONTO)?.toISOString(), '2026-12-04T08:30:00.000Z');
+  assert.equal(latestFireAtOrBefore(once, new Date('2026-12-09T00:00:00Z'), TORONTO)?.toISOString(), '2026-12-04T08:30:00.000Z');
+});

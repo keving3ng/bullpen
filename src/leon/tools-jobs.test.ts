@@ -11,7 +11,7 @@ import { createPromptRunner } from '../scheduler/prompt-runner.js';
 import { Scheduler } from '../scheduler/scheduler.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
-import { listJobs, seedBuiltinJobs } from '../store/jobs.js';
+import { insertJob, listJobs, seedBuiltinJobs } from '../store/jobs.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
 import { LeonTurnError } from './agent.js';
@@ -303,4 +303,25 @@ test('create_job refuses the reserved built-in job names', async () => {
     assert.match(result.text, /reserved built-in job name/, name);
   }
   assert.equal(listJobs(h.db, false).length, 0);
+});
+
+test('create_job: a one-off in the future is proposed with an Approve button; one in the past is refused', async () => {
+  const h = harness();
+  const past = await call(h, 'create_job', { name: 'kickoff-once-past', schedule: 'once 2020-01-01 03:30', prompt: 'Kick off the Ready queue', delivery: 'none' });
+  assert.match(past.text, /^refused: bad schedule.*not in the future/);
+  const ok = await call(h, 'create_job', { name: 'kickoff-once', schedule: 'once 2099-12-04 03:30', prompt: 'Kick off the Ready queue', delivery: 'none' });
+  assert.match(ok.text, /Approve button: tell him plainly that he must tap it/);
+  const request = h.notices.find((notice) => notice.kind === 'approval_request');
+  assert.ok(request?.buttons?.[0]?.data.startsWith('approve:'));
+  assert.equal(request?.buttons?.length, 1);
+});
+
+test('list_jobs: built-in jobs are approved and marked built_in, with the time zone', async () => {
+  const h = harness();
+  insertJob(h.db, { name: 'overnight-kickoff', kind: 'overnight_kickoff', schedule: 'daily 23:00', prompt: '', delivery: 'none', active: true, directiveId: undefined });
+  const listed = JSON.parse((await call(h, 'list_jobs', {})).text) as Record<string, unknown>[];
+  const kickoff = listed.find((job) => job['name'] === 'overnight-kickoff');
+  assert.equal(kickoff?.['approved'], true);
+  assert.equal(kickoff?.['built_in'], true);
+  assert.equal(kickoff?.['timezone'], TZ);
 });

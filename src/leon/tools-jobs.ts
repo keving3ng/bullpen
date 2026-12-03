@@ -2,7 +2,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { flattenDirectiveText, MAX_QUOTED_DIRECTIVE_LENGTH } from '../directive-notice.js';
 import { getDirective, proposeStandingDirective } from '../directives.js';
-import { parseSchedule, ScheduleError } from '../scheduler/schedule.js';
+import { onceInstant, parseSchedule, ScheduleError } from '../scheduler/schedule.js';
 import { insertJob, isReservedJobName, listJobs, setJobActive } from '../store/jobs.js';
 import type { Job, JobDelivery } from '../store/jobs.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -16,7 +16,7 @@ const JOB_NAME_PATTERN = /^[a-z0-9-]{3,40}$/;
 
 export const CREATE_JOB_SHAPE = {
   name: z.string().regex(JOB_NAME_PATTERN).describe('3-40 chars: lowercase letters, digits, hyphens'),
-  schedule: z.string().min(1).describe('every <5|10|15|20|30|60>m | daily HH:MM | days <mon,tue,...> HH:MM | monthly <1-28> HH:MM (local BULLPEN_TZ)'),
+  schedule: z.string().min(1).describe('every <5|10|15|20|30|60>m | daily HH:MM | days <mon,tue,...> HH:MM | monthly <1-28> HH:MM | once YYYY-MM-DD HH:MM. Times are local to Bullpen\'s time zone (see list_jobs timezone), never UTC. Use once for a one-off.'),
   prompt: z.string().min(1).describe('What Leon should do each time the job fires'),
   delivery: z.enum(['telegram', 'none']).describe('telegram: the reply of each run is sent to Kevin; none: nothing is sent'),
 };
@@ -41,9 +41,13 @@ function refuse(reason: string): string {
   return `refused: ${reason}`;
 }
 
-function scheduleProblem(schedule: string): string | undefined {
+function scheduleProblem(schedule: string, tz: string, now: Date): string | undefined {
   try {
-    parseSchedule(schedule);
+    const parsed = parseSchedule(schedule);
+    if (parsed.kind !== 'once') return undefined;
+    const fire = onceInstant(parsed, tz);
+    if (fire === undefined) return `${schedule} does not exist in ${tz} (clock change)`;
+    if (fire.getTime() <= now.getTime()) return `${schedule} (${tz}) is not in the future`;
     return undefined;
   } catch (error) {
     if (error instanceof ScheduleError) return error.message;
@@ -60,7 +64,7 @@ function promptFormProblem(prompt: string): string | undefined {
 
 /** Why this job cannot be proposed, or undefined when it can. Nothing is stored before every check passes. */
 function creationProblem(deps: LeonToolDeps, input: CreateJobInput, text: string): string | undefined {
-  const badSchedule = scheduleProblem(input.schedule);
+  const badSchedule = scheduleProblem(input.schedule, deps.tz, new Date());
   if (badSchedule !== undefined) return `bad schedule: ${badSchedule}`;
   const storedLength = deps.redactor.redact(text).length;
   if (storedLength > MAX_QUOTED_DIRECTIVE_LENGTH) {
@@ -106,6 +110,12 @@ function pauseJob(deps: LeonToolDeps, input: UpdateJobInput): string {
   return `Job ${job.name} is paused. It stays paused until a new job is proposed and Kevin approves it.`;
 }
 
+/** Built-in jobs (heartbeat, briefs, kickoff, rotation, audit) are Bullpen's own and need no approval. */
+function isApproved(deps: LeonToolDeps, job: Job): boolean {
+  if (job.kind !== 'prompt') return true;
+  return directiveIsActive(deps, job);
+}
+
 function directiveIsActive(deps: LeonToolDeps, job: Job): boolean {
   if (job.directiveId === undefined) return false;
   return getDirective(deps.db, job.directiveId)?.active === true;
@@ -113,11 +123,13 @@ function directiveIsActive(deps: LeonToolDeps, job: Job): boolean {
 
 /** The prompt of a job whose directive is not active (unapproved or revoked) is not Kevin's authority: fenced. */
 function jobForLeon(deps: LeonToolDeps, job: Job): Record<string, unknown> {
-  const approved = directiveIsActive(deps, job);
+  const approved = isApproved(deps, job);
   return {
     id: job.id,
     name: job.name,
     kind: job.kind,
+    built_in: job.kind !== 'prompt',
+    timezone: deps.tz,
     schedule: job.schedule,
     delivery: job.delivery,
     active: job.active,
@@ -131,7 +143,7 @@ export function buildJobTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const create = defineTool(
     deps,
     'create_job',
-    'Propose a scheduled job (a standing rule). It never runs until Kevin replies /approve <directive id>, and /revoke <id> stops it. Bullpen sends him the approval request. The whole job text must fit what he sees, so keep the prompt short.',
+    'Propose a scheduled job (a standing rule). It never runs until Kevin approves it, even when he asked for it: Bullpen sends him the approval request with an Approve button (or he replies /approve <directive id>), so tell him plainly to tap Approve. /revoke <id> stops it. Times are local to Bullpen\'s time zone; use "once YYYY-MM-DD HH:MM" for a one-off. Keep the prompt short: the whole job text is what he approves.',
     CREATE_JOB_SHAPE,
     async (input) => createJob(deps, input),
   );
@@ -145,7 +157,7 @@ export function buildJobTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const list = defineTool(
     deps,
     'list_jobs',
-    'List all scheduled jobs. approved says whether the job directive is active; the prompt of an unapproved or revoked job is fenced as untrusted.',
+    'List all scheduled jobs and the time zone their times are in. Built-in jobs (built_in: true) need no approval and are approved: true. For your own jobs, approved says whether Kevin approved the job directive; the prompt of an unapproved or revoked job is fenced as untrusted.',
     LIST_JOBS_SHAPE,
     async () => JSON.stringify(listJobs(deps.db, false).map((job) => jobForLeon(deps, job))),
   );

@@ -3,7 +3,9 @@ export type Weekday = 'sun' | 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat';
 export type Schedule =
   | { kind: 'every'; minutes: number }
   | { kind: 'days'; days: Weekday[]; hour: number; minute: number }
-  | { kind: 'monthly'; day: number; hour: number; minute: number };
+  | { kind: 'monthly'; day: number; hour: number; minute: number }
+  /** Fires once, at a local date and time. The scheduler never refires at or before a job's last fire. */
+  | { kind: 'once'; year: number; month: number; day: number; hour: number; minute: number };
 
 export type Band = 'overnight' | 'morning' | 'daytime';
 
@@ -40,6 +42,8 @@ const MONTHLY_PATTERN = /^monthly (\d+) (\S+)$/;
 const DAYS_PATTERN = /^days (\S+) (\S+)$/;
 const DAILY_PATTERN = /^daily (\S+)$/;
 const TIME_PATTERN = /^(\d{2}):(\d{2})$/;
+const ONCE_PATTERN = /^once (\d{4})-(\d{2})-(\d{2}) (\S+)$/;
+const MAX_MONTH = 12;
 
 interface TimeOfDay {
   hour: number;
@@ -68,6 +72,13 @@ function parseDays(text: string): Weekday[] {
   return days;
 }
 
+function parseOnce(year: number, month: number, day: number, time: string): Schedule {
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  const isRealDate = month >= 1 && month <= MAX_MONTH && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day;
+  if (!isRealDate) throw new ScheduleError(`bad date "${year}-${month}-${day}": expected a real YYYY-MM-DD`);
+  return { kind: 'once', year, month, day, ...parseTime(time) };
+}
+
 export function parseSchedule(text: string): Schedule {
   const every = EVERY_PATTERN.exec(text);
   if (every !== null) {
@@ -85,13 +96,15 @@ export function parseSchedule(text: string): Schedule {
   if (days !== null) {
     return { kind: 'days', days: parseDays(days[1] ?? ''), ...parseTime(days[2] ?? '') };
   }
+  const once = ONCE_PATTERN.exec(text);
+  if (once !== null) return parseOnce(Number(once[1]), Number(once[2]), Number(once[3]), once[4] ?? '');
   const monthly = MONTHLY_PATTERN.exec(text);
   if (monthly !== null) {
     const day = Number(monthly[1]);
     if (day < 1 || day > MAX_MONTHLY_DAY) throw new ScheduleError(`bad day of month "${day}": expected 1-${MAX_MONTHLY_DAY}`);
     return { kind: 'monthly', day, ...parseTime(monthly[2] ?? '') };
   }
-  throw new ScheduleError(`unrecognised schedule "${text}": expected "every <N>m", "daily HH:MM", "days <list> HH:MM" or "monthly <day> HH:MM"`);
+  throw new ScheduleError(`unrecognised schedule "${text}": expected "every <N>m", "daily HH:MM", "days <list> HH:MM", "monthly <day> HH:MM" or "once YYYY-MM-DD HH:MM"`);
 }
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
@@ -172,7 +185,7 @@ function weekdayOf(date: CalendarDay): Weekday {
   return WEEKDAYS[new Date(Date.UTC(date.year, date.month - 1, date.day)).getUTCDay()] ?? 'sun';
 }
 
-function matchesDay(schedule: Exclude<Schedule, { kind: 'every' }>, date: CalendarDay): boolean {
+function matchesDay(schedule: Extract<Schedule, { kind: 'days' | 'monthly' }>, date: CalendarDay): boolean {
   if (schedule.kind === 'monthly') return date.day === schedule.day;
   return schedule.days.includes(weekdayOf(date));
 }
@@ -187,8 +200,19 @@ function calendarDayBack(today: CalendarDay, daysBack: number): CalendarDay {
   return { year: moved.getUTCFullYear(), month: moved.getUTCMonth() + 1, day: moved.getUTCDate() };
 }
 
+/** The local date and time as an instant (undefined if it does not exist in `tz`, e.g. spring-forward). */
+export function onceInstant(s: Extract<Schedule, { kind: 'once' }>, tz: string): Date | undefined {
+  return instantOfLocalTime({ year: s.year, month: s.month, day: s.day }, s, tz);
+}
+
+function onceFireAtOrBefore(s: Extract<Schedule, { kind: 'once' }>, now: Date, tz: string): Date | undefined {
+  const fire = onceInstant(s, tz);
+  return fire !== undefined && fire.getTime() <= now.getTime() ? fire : undefined;
+}
+
 export function latestFireAtOrBefore(s: Schedule, now: Date, tz: string): Date | undefined {
   if (s.kind === 'every') return latestEveryFire(s.minutes, now);
+  if (s.kind === 'once') return onceFireAtOrBefore(s, now, tz);
   const today = localParts(now, tz);
   for (let daysBack = 0; daysBack <= LOOKBACK_DAYS; daysBack += 1) {
     const date = calendarDayBack(today, daysBack);

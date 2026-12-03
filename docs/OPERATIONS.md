@@ -39,7 +39,8 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
   credential per coordinator run for each service whose Keg catalog lists `deployers: ["bullpen"]`,
   and revokes it when the run ends. Never given to a coordinator. Rotated by hand (reminder only).
 - `keg-token-<service>` (optional): a per-service Keg token. When present it is used instead of
-  minting, and it is the only token Bullpen uses for Keg health reads of that service.
+  minting and for Keg health reads of that service. Without it (the normal case), health is read from
+  the project's `health_url` with an unauthenticated GET (200 = healthy).
 - `anthropic-overflow-key` (optional): a pay-as-you-go Anthropic API key used only by urgent
   directives while the subscription is paused (see "Overflow API key" below). When it is absent,
   overflow is off and paused dispatches are refused as usual.

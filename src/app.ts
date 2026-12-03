@@ -49,8 +49,9 @@ import { appendEvent } from './store/events.js';
 import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
-import { askTapText } from './messaging/ask-buttons.js';
+import { buttonTapText } from './messaging/ask-buttons.js';
 import { createTelegram } from './telegram.js';
+import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram } from './telegram.js';
@@ -193,8 +194,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
-  // Leon's status reads use the per-service token only: nothing is minted for a read.
-  const keg = createKegClient({
+  // Status reads use the per-service token when one exists; nothing is minted for a read.
+  const kegWithToken = createKegClient({
     baseUrl: config.kegUrl,
     agent: LEON_AGENT,
     getToken: async (service) => {
@@ -204,6 +205,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     fetch: deps.fetch,
   });
+  // Minted-only services (no per-service token) are read from the project's own health URL (BULLPEN-25).
+  const healthUrlByService = new Map(config.projects.map((project) => [project.kegService, project.healthUrl]));
+  const keg = {
+    serviceStatus: async (service: string) => {
+      if (await hasServiceKegToken(service)) return kegWithToken.serviceStatus(service);
+      const url = healthUrlByService.get(service);
+      if (url === undefined) throw new Error(`no health URL configured for ${service}`);
+      return healthUrlStatus(service, url, deps.fetch);
+    },
+  };
   // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
   const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });
   // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
@@ -295,7 +306,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     supervisor,
     pacer,
     hasKegToken: hasDispatchKegToken,
-    hasServiceKegToken,
     keg,
     leon,
     now,
@@ -400,9 +410,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
     onMessage: async (message) => enqueueMessage(message),
-    // A tap on an ask_kevin option becomes Kevin's message answering that question (never an owner command).
+    // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
+    // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
-      const text = askTapText(db, tap.data);
+      const text = buttonTapText(db, tap.data);
       if (text === undefined) {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_button', message: 'unknown button' } });
         return;

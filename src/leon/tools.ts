@@ -2,6 +2,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
+import { resolveAskOptions } from './ask-options.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
@@ -101,7 +102,7 @@ function buildServiceStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'service_status',
-    "Read a project's deployed service status from Keg.",
+    "Read a project's deployed service health: from Keg when Bullpen has a per-service token, otherwise from the project's own health URL (detail.source is health_url). Minted-only services need no token for this; never ask Kevin to add one.",
     SERVICE_STATUS_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
@@ -117,7 +118,9 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     'Ask Kevin a question on Telegram. The question is one short line. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
     ASK_KEVIN_SHAPE,
     async (input) => {
-      const options = input.options ?? [];
+      const resolved = resolveAskOptions(input.question, input.options);
+      if (!resolved.ok) return resolved.reason;
+      const options = resolved.options;
       // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
       const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question: input.question, options } });
       const notice: Notice = options.length === 0 ? { kind: 'question', text: input.question } : { kind: 'question', text: input.question, buttons: askButtons(askId, options) };
