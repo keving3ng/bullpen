@@ -16,6 +16,7 @@ import { proposeStanding } from './standing-proposal.js';
 import { buildJobTools } from './tools-jobs.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
+import { buildTriageTools } from './tools-triage.js';
 
 export type { LeonToolDeps } from './tool-kit.js';
 
@@ -174,7 +175,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** Leon's whole tool set. Plan B adds usage_status, the job tools and the memory tools. */
+/** Leon's whole tool set. Plan B adds usage_status, the job tools, the memory tools and the triage tools. */
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),
@@ -186,5 +187,6 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     buildUsageStatusTool(deps),
     ...buildJobTools(deps),
     ...buildMemoryTools(deps),
+    ...buildTriageTools(deps),
   ];
 }

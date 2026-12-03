@@ -51,6 +51,9 @@ import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText } from './messaging/ask-buttons.js';
 import { createTelegram } from './telegram.js';
+import { runTriageQuery } from './triage/agent.js';
+import { createRepoDocsReader } from './triage/repo-docs.js';
+import { createTriageRunner, runTriage } from './triage/runner.js';
 import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
@@ -63,6 +66,8 @@ const KEG_MINTER_AGENT = 'bullpen-supervisor';
 const AUDIT_AGENT = 'bullpen-audit';
 /** The blog drafter's Workbench identity: it only creates and submits review documents. */
 const BLOG_AGENT = 'bullpen-blog';
+/** Tess's Workbench identity: she lists tickets and moves backlog tickets to ready, cancelled or blocked. */
+const TRIAGE_AGENT = 'bullpen-triage';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
 const SHUTDOWN_WAIT_MS = 5_000;
@@ -144,7 +149,7 @@ interface AuditQueryDeps {
 }
 
 /**
- * The audit's (and the blog drafter's) SDK query: its own process on a freshly read OAuth token in Leon's env shape (never the
+ * The audit's (and the blog drafter's and Tess's) SDK query: its own process on a freshly read OAuth token in Leon's env shape (never the
  * overflow key), cwd the data dir. Its usage readings feed the pacer like Leon's.
  */
 function auditQuery(deps: AuditQueryDeps): QueryFn {
@@ -360,6 +365,20 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }),
     }),
   };
+  // Tess's backlog triage: a separate text-only query per ticket on a cheap model; code validates and applies.
+  const triage = createTriageRunner({
+    db,
+    redactor,
+    pacer,
+    activeRuns: () => supervisor.activeRuns().length,
+    triage: () => runTriage({
+      db,
+      redactor,
+      workbench: workbenchFor(TRIAGE_AGENT),
+      decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
+      repoDocs: createRepoDocsReader({ exec: createCoordExec(config.coordUser), dataDir: config.dataDir, projects: config.projects }),
+    }),
+  });
   // Only the canary is ever written (vault policy INFRA-55); Keg runs use minted credentials (INFRA-57).
   const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier, policies });
   const scheduler = new Scheduler({
@@ -375,6 +394,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       rotation,
       prompt: createPromptRunner({ leon, notifier, db }),
       audit,
+      triage,
       ...blogRunners,
     },
   });

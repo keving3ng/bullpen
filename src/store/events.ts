@@ -7,7 +7,7 @@ export type EventKind =
   | 'usage' | 'usage_pause' | 'ask' | 'answer' | 'run_start' | 'run_end'
   | 'telegram_rejected' | 'isolation_disabled' | 'error'
   | 'heartbeat' | 'job_run' | 'job_skipped' | 'usage_resume' | 'notice' | 'overflow_run' | 'rotation'
-  | 'memory_pruned' | 'audit' | 'blog_draft' | 'blog_rejected' | 'blog_published';
+  | 'memory_pruned' | 'audit' | 'blog_draft' | 'blog_rejected' | 'blog_published' | 'triage' | 'triage_skipped';
 
 export interface NewEvent {
   actor: string;

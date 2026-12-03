@@ -24,6 +24,7 @@ test('seed is idempotent and keeps a deactivated seed inactive', () => {
       ['secret-rotation', 'rotation', 'daily 03:30', 'none'],
       ['self-audit', 'audit', 'days sat 01:00', 'none'],
       ['self-audit-retry', 'audit', 'days sun,mon 01:00', 'none'],
+      ['backlog-triage', 'triage', 'every 30m', 'none'],
     ],
   );
   const brief = jobs.find((job) => job.name === 'morning-brief');
@@ -33,7 +34,7 @@ test('seed is idempotent and keeps a deactivated seed inactive', () => {
   const after = listJobs(db, false);
   assert.equal(after.find((job) => job.name === 'morning-brief')?.active, false);
   assert.equal(after.find((job) => job.name === 'heartbeat')?.schedule, 'every 10m');
-  assert.equal(listJobs(db, true).length, 6);
+  assert.equal(listJobs(db, true).length, 7);
   db.close();
 });
 
@@ -75,7 +76,7 @@ test('a Plan A shaped database migrates and then seeds and lists', () => {
     assert.equal(legacy?.kind, 'prompt');
     assert.equal(legacy?.delivery, 'none');
     assert.equal(legacy?.directiveId, undefined);
-    assert.equal(jobs.length, 8);
+    assert.equal(jobs.length, 9);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -115,4 +116,8 @@ test('isReservedJobName covers every built-in job name', () => {
     assert.equal(isReservedJobName(name), true, name);
   }
   assert.equal(isReservedJobName('news-check'), false);
+});
+
+test('backlog-triage is a reserved built-in name', () => {
+  assert.equal(isReservedJobName('backlog-triage'), true);
 });

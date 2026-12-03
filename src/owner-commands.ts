@@ -5,6 +5,7 @@ import { flattenDirectiveText } from './directive-notice.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
+import { handleTriageCommand, TRIAGE_SYNTAX_REPLY } from './triage-command.js';
 
 /**
  * Kevin's directive commands, handled in app code before Leon sees the message. Only exact
@@ -14,18 +15,20 @@ import type { Redactor } from './store/redact.js';
  * restores it. `/urgent` lets a directive's runs use the overflow API key while usage is paused.
  * `/publish <id>` approves blog draft #id (bound to its body hash) and, when publishing is configured,
  * publishes it through code; on an already approved post it only (re)publishes (Task B15).
+ * `/triage on` and `/triage off` resume or pause Tess's backlog triage (triage-command.ts).
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
 const URGENT_OFF_PATTERN = /^\/urgent (\d+) off$/;
 const PUBLISH_PATTERN = /^\/publish (\d+)$/;
-const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish)/i;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage)/i;
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
 const URGENT_COMMAND_WORD = 'urgent';
 const PUBLISH_COMMAND_WORD = 'publish';
+const TRIAGE_COMMAND_WORD = 'triage';
 const KEVIN_ACTOR = 'kevin';
 /** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
 const DIRECTIVE_ZERO_ID = 0;
@@ -60,6 +63,7 @@ function nearMissReply(text: string): string | undefined {
   const lower = word.toLowerCase();
   if (lower === URGENT_COMMAND_WORD) return URGENT_SYNTAX_REPLY;
   if (lower === PUBLISH_COMMAND_WORD) return PUBLISH_SYNTAX_REPLY;
+  if (lower === TRIAGE_COMMAND_WORD) return TRIAGE_SYNTAX_REPLY;
   return SYNTAX_REPLY;
 }
 
@@ -156,6 +160,8 @@ export async function handleOwnerCommand(
   text: string,
   publisher?: BlogPublisher,
 ): Promise<string | undefined> {
+  const triageReply = handleTriageCommand(db, redactor, text);
+  if (triageReply !== undefined) return triageReply;
   const parsed = parseCommand(text);
   if (parsed === undefined) return nearMissReply(text);
   const id = Number(parsed.digits);

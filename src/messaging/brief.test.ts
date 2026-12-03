@@ -213,3 +213,27 @@ test('brief still sends when the token check fails, without the line, and logs i
   assert.ok(!(h.sent[0] ?? '').includes('Skipped'));
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_keg_tokens'));
 });
+
+function insertTriageEvent(db: DatabaseSync, ts: string, ticket: string, payload: Record<string, unknown>): void {
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'triage', 'triage', 'pour', ?, ?)").run(ts, ticket, JSON.stringify(payload));
+}
+
+test('the brief has a triage line with totals since the previous brief and each blocked question', () => {
+  const db = seededDb();
+  insertTriageEvent(db, '2026-11-30T12:00:00Z', 'POUR-1', { action: 'ready' });
+  insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
+  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-3', { action: 'duplicate', duplicateOf: 'POUR-2' });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] });
+  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] });
+  const lines = text.split('\n');
+  const at = lines.indexOf('Triage: 1 to Ready · 1 cancelled as duplicate · 1 blocked with a question');
+  assert.ok(at > 0, text);
+  assert.equal(lines[at + 1], '- POUR-4: Postgres or SQLite?');
+});
+
+test('a brief with no coordinator runs still reports triage', () => {
+  const db = openDatabase(':memory:');
+  insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
+  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 3, held: [], openQuestions: 0, missingKegTokens: [] });
+  assert.equal(text, 'Morning brief: nothing ran since Mon 08:00. Queue: 3 Ready.\nTriage: 1 to Ready · 0 cancelled as duplicate · 0 blocked with a question');
+});

@@ -7,10 +7,12 @@ import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { blockedQuestionsSince, triageTotalsSince } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { Notice, Notifier } from './notifier.js';
+import { triageBriefLines } from './triage-lines.js';
 
 /** Untrusted reasons (coordinator or Workbench text) are shown on one line, at most this long. */
 export const MAX_REASON_LENGTH = 80;
@@ -209,11 +211,16 @@ function compact(lines: Array<string | undefined>): string[] {
   return lines.filter((line): line is string => line !== undefined);
 }
 
+/** What Tess did since the previous brief; no lines when she did nothing. */
+function triageLines(input: BriefInput): string[] {
+  return triageBriefLines(triageTotalsSince(input.db, input.since, input.now), blockedQuestionsSince(input.db, input.since, input.now));
+}
+
 function emptyBrief(input: BriefInput): string {
   const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
   const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
   const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...questions, ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
+  return [head, ...triageLines(input), ...questions, ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
 }
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -225,6 +232,7 @@ export function buildBrief(input: BriefInput): string {
     `Morning brief (since ${dayTime(input.since, input.tz)})`,
     `Done ${stats.done}${SEPARATOR}Blocked ${stats.blocked}${SEPARATOR}Stuck ${stats.stuck}`,
     ...projectLines,
+    ...triageLines(input),
     usageLine(input.readings, input.tz),
     queueLine(input.readyCount, input.openQuestions),
     ...missingTokenLines(input.missingKegTokens),

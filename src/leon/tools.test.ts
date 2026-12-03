@@ -112,6 +112,8 @@ function harness(): Harness {
     comment: notUsed,
     createDocument: notUsed,
     submitDocument: notUsed,
+    listProjects: notUsed,
+    listTasks: notUsed,
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
   const deps: LeonToolDeps = {
@@ -199,6 +201,7 @@ test('tool list names match exactly', () => {
     'service_status', 'ask_kevin', 'notify_kevin', 'usage_status',
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
+    'triage_status', 'pause_triage',
   ]);
 });
 
@@ -357,11 +360,11 @@ test('dispatch refuses directive #0 unless the ticket is Ready', async () => {
   assert.deepEqual(h.dispatched, []);
 });
 
-test('create_ticket refuses directive #0, which is reserved for tickets Kevin moved to Ready', async () => {
+test('create_ticket refuses directive #0, which is reserved for tickets moved to Ready by Kevin or triage', async () => {
   const h = harness();
   const result = await call(h, 'create_ticket', { project: 'overpour', title: 'x', description: 'd', acceptance: 'a', directive_id: 0 });
   assert.equal(result.isError, true);
-  assert.match(result.text, /directive #0 is reserved for tickets Kevin moved to Ready/);
+  assert.match(result.text, /directive #0 is reserved for tickets moved to Ready by Kevin or triage/);
   assert.equal(h.created.length, 0);
 });
 

@@ -25,7 +25,7 @@ function pickDirective(db: DatabaseSync, ticket: WorkbenchTicket, explicit: numb
 }
 
 /**
- * Directive #0 is Kevin's own authorization (he moved the ticket to Ready), so Leon may not use it
+ * Directive #0 is the Ready queue's authorization (Kevin or triage moved the ticket to Ready), so Leon may not use it
  * to self-authorize: refused unless the ticket is Ready, and an explicit #0 is refused when the
  * ticket is already linked to another directive. Returns the refusal reason, or undefined.
  */

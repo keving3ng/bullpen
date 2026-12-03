@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 export type JobKind =
-  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog';
+  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage';
 export type JobDelivery = 'telegram' | 'none';
 export type JobRunStatus = 'ok' | 'skipped' | 'error';
 
@@ -29,6 +29,8 @@ interface SeedJob {
 const HEARTBEAT_JOB_NAME = 'heartbeat';
 /** The seed job that runs the secret rotation runner (daily 03:30, and once after a fresh deploy). */
 export const ROTATION_JOB_NAME = 'secret-rotation';
+/** Tess's backlog triage: every 30 minutes, paused and resumed by Kevin's /triage off and /triage on. */
+export const TRIAGE_JOB_NAME = 'backlog-triage';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
   { name: 'morning-brief', kind: 'brief', schedule: 'days mon,tue,wed,thu,fri,sat 08:00', delivery: 'telegram' },
@@ -38,6 +40,7 @@ const SEED_JOBS: SeedJob[] = [
   // Task B14: the weekly audit, and its nightly retries (until Monday 07:00) after a pacer denial.
   { name: 'self-audit', kind: 'audit', schedule: 'days sat 01:00', delivery: 'none' },
   { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
+  { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 
@@ -112,6 +115,11 @@ export function insertJob(db: DatabaseSync, job: Omit<Job, 'id' | 'lastFireAt' |
 
 export function setJobActive(db: DatabaseSync, id: number, active: boolean): void {
   db.prepare('UPDATE jobs SET active = ? WHERE id = ?').run(active ? 1 : 0, id);
+}
+
+/** The built-in job of this name (kind-checked, so a same-named job of another kind never matches), or undefined. */
+export function findBuiltinJob(db: DatabaseSync, name: string, kind: JobKind): Job | undefined {
+  return listJobs(db, false).find((job) => job.name === name && job.kind === kind);
 }
 
 /** Records a fire time. `last_fire_at` only moves forward, so a slow older run cannot rewind a newer skipped fire. */

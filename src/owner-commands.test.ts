@@ -8,6 +8,7 @@ import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { openDatabase } from './store/db.js';
 import { listEvents } from './store/events.js';
+import { listJobs, seedBuiltinJobs } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import type { OwnerMessage } from './telegram.js';
@@ -347,4 +348,36 @@ test('a retried /publish after the body was edited is refused and sends nothing'
   const post = getBlogPost(db, id);
   assert.equal(post?.status, 'approved');
   assert.equal(post?.approvedSha256, approvedSha);
+});
+
+function triageActive(db: ReturnType<typeof openDatabase>): boolean | undefined {
+  return listJobs(db, false).find((job) => job.name === 'backlog-triage')?.active;
+}
+
+test('/triage off pauses and /triage on resumes the backlog-triage job, each logged as Kevin\'s answer', async () => {
+  const { db, redactor } = setup();
+  seedBuiltinJobs(db, 10);
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Backlog triage is off. Reply /triage on to resume it.');
+  assert.equal(triageActive(db), false);
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Backlog triage is already off.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Backlog triage is on: Tess triages the backlog every 30m.');
+  assert.equal(triageActive(db), true);
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Backlog triage is already on.');
+  const answers = listEvents(db, 0, 20).filter((event) => event.kind === 'answer');
+  assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'triage_off'], ['kevin', 'triage_on']]);
+});
+
+test('only the exact /triage on and /triage off act; near misses get the syntax and change nothing', async () => {
+  const { db, redactor } = setup();
+  seedBuiltinJobs(db, 10);
+  for (const text of ['/triage', '/triage of', '/Triage off', '/triage off now', ' /triage on', '/triage  off']) {
+    assert.equal(await handleOwnerCommand(db, redactor, text), 'Use exactly /triage on or /triage off.', text);
+  }
+  assert.equal(triageActive(db), true);
+  assert.equal(await handleOwnerCommand(db, redactor, 'please turn triage off'), undefined);
+});
+
+test('/triage without a seeded job says so', async () => {
+  const { db, redactor } = setup();
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'There is no backlog-triage job, so nothing changed.');
 });
