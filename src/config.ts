@@ -94,6 +94,8 @@ export interface AppConfig {
   blogSchedule: string | undefined;
   /** Origin of BULLPEN_BLOG_PUBLISH_URL (kgeng.dev). Undefined: `/publish` only approves (SITE-31 pending). */
   blogPublishUrl: string | undefined;
+  /** Origin of BULLPEN_PUBLIC_URL: the base of the `/web` login link. */
+  publicUrl: string;
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
   /** BULLPEN_SELF_TRUSTED_CREATORS: Workbench creators trusted for Bullpen self-improvement tickets, beyond the built-in ones. */
@@ -165,6 +167,9 @@ function isHttpsOrigin(value: string): boolean {
   return url.username === '' && url.password === '' && url.search === '' && url.hash === '' && url.pathname === '/';
 }
 
+/** Where Kevin reaches Bullpen's web UI (the Keg route); BULLPEN_PUBLIC_URL overrides it. */
+const DEFAULT_PUBLIC_URL = 'https://bullpen.keglab.dev';
+
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
@@ -191,6 +196,7 @@ const envSchema = z.object({
   ),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
+  BULLPEN_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').default(DEFAULT_PUBLIC_URL)),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
 });
@@ -336,6 +342,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     canaryMaxAgeDays: Number(values.BULLPEN_CANARY_MAX_AGE_DAYS),
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
+    publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
     projects,

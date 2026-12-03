@@ -8,6 +8,7 @@ import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
+import type { WebCommandDeps } from './web-command.js';
 
 export interface OwnerMessageRouterDeps {
   db: DatabaseSync;
@@ -18,6 +19,8 @@ export interface OwnerMessageRouterDeps {
   publishBlogPost?: BlogPublisher;
   /** BULLPEN_TZ, the clock and the Workbench ticket lookup, for `/hold`. */
   holds: HoldCommandDeps;
+  /** BULLPEN_PUBLIC_URL and the clock, for `/web`. */
+  web?: WebCommandDeps;
 }
 
 /**
@@ -27,7 +30,7 @@ export interface OwnerMessageRouterDeps {
  */
 export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<void> {
   return async (message) => {
-    const commandReply = await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds);
+    const commandReply = await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web);
     if (commandReply !== undefined) {
       await deps.notifier.notify({ kind: 'command_reply', text: commandReply });
       return;

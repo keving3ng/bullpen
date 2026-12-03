@@ -415,6 +415,7 @@ function makeHarness(options: FakeOptions): Harness {
     canaryMaxAgeDays: 7,
     blogSchedule: undefined,
     blogPublishUrl: undefined,
+    publicUrl: 'https://bullpen.keglab.dev',
     blogPrivateTerms: [],
     selfTrustedCreators: [],
     projects: [

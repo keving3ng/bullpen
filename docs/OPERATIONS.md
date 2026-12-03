@@ -22,6 +22,7 @@
 | `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
+| `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. Only the base of the `/web` login link. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets, beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `PORT` | no | Health server port, default `8410` |
@@ -284,6 +285,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Backlog triage (Tess)"). A near
     miss gets `Use exactly /triage on or /triage off.`
+  - `/web` replies with a one-time login link (see "Web access"). A near miss (`/web now`) gets
+    `Use exactly /web.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Directive #0 covers every Ready ticket**, whether Kevin or Tess (backlog triage) moved it there.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
@@ -776,6 +779,26 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   an `answer` event). Leon has `triage_status` (24 h counts by action, stuck count, last 10 decisions
   as ids) and `pause_triage` (pause only; logs `triage_paused`). Leon never triages and never moves
   tickets to Ready himself.
+
+## Web access
+
+Bullpen's HTTP server (port `8410`) serves a Kevin-only web UI beside `/healthz` and `/readyz`, which stay
+open and need no session. Everything else needs a session. The UI is read-only (Plan C); today `/` is a
+placeholder behind the login and later tasks add the pages and `/api/*` routes.
+
+- **Getting in:** send `/web` in Telegram. Bullpen (code, not Leon) replies
+  `Open <BULLPEN_PUBLIC_URL>/login?t=<token> within 10 minutes.` Open it once.
+- **Login token:** 32 random bytes, valid 10 minutes, single-use. `GET /login?t=` burns it, sets the
+  cookie and answers 303 to `/`. A bad, used or expired token gets a plain 401 page.
+- **Session cookie:** `bullpen_session`, a random 32-byte id, `Path=/; HttpOnly; Secure; SameSite=Strict`,
+  12 hours (`Max-Age=43200`). Without a valid cookie, `GET /` is a 401 page saying
+  `Send /web to Leon's bot to get a login link.`
+- **Storage:** table `web_sessions` in `bullpen.db` holds only SHA-256 hashes, never a raw token or id, so
+  a session survives a restart (and a self-deploy). Expired rows are deleted lazily when a token or session
+  is issued or exchanged. To end every session now, delete the rows
+  (`DELETE FROM web_sessions`); otherwise they lapse after 12 h.
+- **Reach:** the link needs `BULLPEN_PUBLIC_URL` to point at the route that fronts port 8410 over https; the
+  `Secure` cookie is not sent over plain http.
 
 ## Leon's blog
 

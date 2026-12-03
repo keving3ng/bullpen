@@ -94,7 +94,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'coordUser',
-  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
+  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
   'workbenchUrl',
 ];
 
@@ -216,6 +216,15 @@ test('blog settings are off by default', () => {
   assert.equal(empty.blogSchedule, undefined);
   assert.equal(empty.blogPublishUrl, undefined);
   assert.deepEqual(empty.blogPrivateTerms, []);
+});
+
+test('BULLPEN_PUBLIC_URL defaults to the Keg route and must be an https origin', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).publicUrl, 'https://bullpen.keglab.dev');
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: '' }, PROJECTS_JSON).publicUrl, 'https://bullpen.keglab.dev');
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: 'https://bullpen.example.test/' }, PROJECTS_JSON).publicUrl, 'https://bullpen.example.test');
+  for (const bad of ['http://bullpen.example.test', 'https://bullpen.example.test/ui', 'https://user:pw@bullpen.example.test', 'bullpen.example.test']) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: bad }, PROJECTS_JSON), ConfigError, bad);
+  }
 });
 
 test('BULLPEN_BLOG_SCHEDULE is validated with the schedule grammar', () => {

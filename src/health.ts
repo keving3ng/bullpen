@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
-import type { Server, ServerResponse } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { handleLogin, requireSession } from './web/auth.js';
+import type { WebAuthDeps } from './web/auth.js';
 
 export const READY_MAX_POLL_AGE_MS = 120_000;
 /** Three 60 s scheduler ticks: a missed tick or two is tolerated, a stalled loop is not. */
@@ -12,6 +14,9 @@ const READY_PATH = '/readyz';
 const DEEP_PARAM = 'deep';
 const DEEP_VALUE = '1';
 const QUERY_SEPARATOR = '?';
+const LOGIN_PATH = '/login';
+const HOME_PATH = '/';
+const HOME_PAGE = 'Bullpen web UI: signed in.\n';
 
 export interface HealthDeps {
   isDbOk(): boolean;
@@ -22,6 +27,8 @@ export interface HealthDeps {
   /** Epoch ms when this process started (reported by /readyz?deep=1). */
   startedAt: number;
   now(): number;
+  /** Web session auth. Absent: the server serves only the health routes. */
+  web?: WebAuthDeps;
 }
 
 /** The /readyz?deep=1 body (keg-config SELF-DEPLOY.md): epoch ms, null before the first tick or poll. */
@@ -84,7 +91,24 @@ function sendReadiness(deps: HealthDeps, res: ServerResponse, deep: boolean): vo
   return sendJson(res, body.ready ? HTTP_OK : HTTP_UNAVAILABLE, { ...body });
 }
 
-/** Serves only GET /healthz and GET /readyz (and /readyz?deep=1). Routes on the path; the caller calls `listen`. */
+function serveHome(req: IncomingMessage, res: ServerResponse, web: WebAuthDeps): void {
+  if (!requireSession(req, res, web)) return;
+  res.writeHead(HTTP_OK, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(HOME_PAGE);
+}
+
+/** The web routes (login, session-gated pages). Returns false when the path is not one of them. */
+function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebAuthDeps): boolean {
+  if (path === LOGIN_PATH) handleLogin(query, res, web);
+  else if (path === HOME_PATH) serveHome(req, res, web);
+  else return false;
+  return true;
+}
+
+/**
+ * Serves GET /healthz and GET /readyz (and /readyz?deep=1), open to all, plus the session-gated web routes
+ * when `deps.web` is set. Routes on the path; the caller calls `listen`.
+ */
 export function createHealthServer(deps: HealthDeps): Server {
   return createServer((req, res) => {
     if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
@@ -94,6 +118,7 @@ export function createHealthServer(deps: HealthDeps): Server {
       return sendJson(res, ok ? HTTP_OK : HTTP_UNAVAILABLE, { ok });
     }
     if (url.path === READY_PATH) return sendReadiness(deps, res, url.query.get(DEEP_PARAM) === DEEP_VALUE);
+    if (deps.web !== undefined && routeWeb(req, res, url.path, url.query, deps.web)) return;
     return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
   });
 }

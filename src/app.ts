@@ -436,7 +436,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     getSecret,
     now,
   }, id);
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) } });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now } });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
@@ -485,6 +485,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     startedAt: STARTED_AT,
     now: () => Date.now(),
+    web: { db, now },
   });
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();

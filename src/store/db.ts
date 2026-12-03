@@ -104,6 +104,12 @@ CREATE TABLE IF NOT EXISTS ticket_holds (
   set_at TEXT NOT NULL,
   until_iso TEXT
 );
+CREATE TABLE IF NOT EXISTS web_sessions (
+  id_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
