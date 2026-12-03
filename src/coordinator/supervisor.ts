@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { dirname } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
@@ -43,7 +44,8 @@ import { buildCoordinatorPrompt } from './prompt.js';
 import { readResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
-import { addToolWorktree, ensureToolRepo, prepareWorktree, removeToolWorktree, removeWorktree } from './worktree.js';
+import { KeyedLock } from './keyed-lock.js';
+import { addToolWorktree, ensureToolRepo, prepareWorktree, pruneAndDeleteBranch, removeToolWorktree, removeWorktree } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
 export type { ChildProcessLike } from './attempt.js';
@@ -276,7 +278,7 @@ export class Supervisor {
   private dispatching: Promise<unknown> = Promise.resolve();
   /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
   private readonly kegTokens: KegTokenResolver;
-  private toolRepoLock: Promise<void> = Promise.resolve();
+  private readonly repoLocks = new KeyedLock();
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
@@ -746,7 +748,7 @@ export class Supervisor {
     const { repoDir, worktreeDir, toolWorktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
     await this.prepareToolWorktree(toolWorktreeDir, gitEnv);
-    await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv);
+    await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
     return buildRunEnv({
       claudeAuth,
       githubToken,
@@ -768,26 +770,20 @@ export class Supervisor {
    * worktree of it at `<workDir>/jonas-config`, which is what the project's `../jonas-config/scripts/keg` resolves to.
    */
   private async prepareToolWorktree(toolWorktreeDir: string, gitEnv: Record<string, string>): Promise<void> {
-    const cacheDir = toolRepoDirFor(this.deps.config.dataDir);
-    await this.withToolRepoLock(async () => {
-      await ensureToolRepo(this.deps.git, cacheDir, this.deps.config.kegCliRepo, gitEnv);
-      await addToolWorktree(this.deps.git, cacheDir, toolWorktreeDir, gitEnv);
+    const { git, config } = this.deps;
+    const cacheDir = toolRepoDirFor(config.dataDir);
+    const cacheExists = existsSync(join(cacheDir, '.git'));
+    // A fetch of an existing cache runs outside the lock; only the first clone and the worktree add are serialised.
+    if (cacheExists) await ensureToolRepo(git, cacheDir, config.kegCliRepo, gitEnv);
+    await this.withRepoLock(cacheDir, async () => {
+      if (!cacheExists) await ensureToolRepo(git, cacheDir, config.kegCliRepo, gitEnv);
+      await addToolWorktree(git, cacheDir, toolWorktreeDir, gitEnv);
     });
   }
 
-  /** Serialises operations on the shared jonas-config clone (concurrent first clones, prune racing a worktree add). */
-  private async withToolRepoLock(operation: () => Promise<void>): Promise<void> {
-    const previous = this.toolRepoLock;
-    let release: () => void = () => undefined;
-    this.toolRepoLock = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      await operation();
-    } finally {
-      release();
-    }
+  /** Serialises operations on one repo directory (concurrent first clones, prune racing a worktree add or remove). */
+  private withRepoLock<T>(repoDir: string, operation: () => Promise<T>): Promise<T> {
+    return this.repoLocks.run(repoDir, operation);
   }
 
   /** An overflow run uses the API key it was admitted with and never reads the OAuth token. */
@@ -1081,19 +1077,42 @@ export class Supervisor {
 
   // ---- helpers ---------------------------------------------------------------------------------
 
-  /** Removes the run's work dir: the project worktree, the per-run jonas-config worktree, and everything else in it. */
+  /** A run's work dir is `${data}/repos/<project>--<ticket>`: anything else (empty, outside repos) is never deleted. */
+  private isRunWorkDir(project: string, workDir: string): boolean {
+    return dirname(workDir) === reposDirFor(this.deps.config.dataDir) && basename(workDir).startsWith(`${project}--`);
+  }
+
+  /**
+   * Removes the run's work dir: the project worktree, the per-run jonas-config worktree, then everything
+   * else in it. Each step runs and logs independently, so one failure never leaks the work dir.
+   */
   private async removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string): Promise<void> {
-    try {
-      const removeTree = async (path: string): Promise<void> => {
-        await this.removeTreeAsCoord(path);
-      };
-      const dataDir = this.deps.config.dataDir;
-      await removeWorktree(this.deps.git, repoDirFor(dataDir, project), projectWorktreeDirIn(workDir, project), ticketId, removeTree);
-      await this.withToolRepoLock(() => removeToolWorktree(this.deps.git, toolRepoDirFor(dataDir), toolWorktreeDirIn(workDir)));
-      await removeTree(workDir);
-    } catch (error) {
-      this.event('error', { project, ticket: ticketId, payload: { runId, message: `worktree removal failed: ${errorMessage(error)}` } });
+    const context = { project, ticket: ticketId };
+    if (!this.isRunWorkDir(project, workDir)) {
+      this.event('error', { ...context, payload: { runId, message: `refusing to clean up work dir outside repos: ${JSON.stringify(workDir)}` } });
+      return;
     }
+    const dataDir = this.deps.config.dataDir;
+    const git = this.deps.git;
+    const repoDir = repoDirFor(dataDir, project);
+    const cacheDir = toolRepoDirFor(dataDir);
+    const removeTree = async (path: string): Promise<void> => {
+      await this.removeTreeAsCoord(path);
+    };
+    const step = async (name: string, action: () => Promise<void>): Promise<void> => {
+      try {
+        await action();
+      } catch (error) {
+        this.event('error', { ...context, payload: { runId, message: `${name} failed: ${errorMessage(error)}` } });
+      }
+    };
+    await step('worktree removal', () => this.withRepoLock(repoDir, () => removeWorktree(git, repoDir, projectWorktreeDirIn(workDir, project), ticketId, removeTree)));
+    await step('jonas-config worktree removal', async () => {
+      const failures = await this.withRepoLock(cacheDir, () => removeToolWorktree(git, cacheDir, toolWorktreeDirIn(workDir)));
+      for (const failure of failures) this.event('error', { ...context, payload: { runId, message: `jonas-config worktree removal: ${failure}` } });
+    });
+    await step('work dir removal', () => removeTree(workDir));
+    await step('worktree prune', () => this.withRepoLock(repoDir, () => pruneAndDeleteBranch(git, repoDir, ticketId)));
   }
 
   /**

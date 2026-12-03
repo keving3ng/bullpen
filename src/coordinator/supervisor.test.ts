@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
@@ -92,6 +92,8 @@ interface FakeOptions {
   /** `fs.kind` throws for any path containing this text. */
   failKindFor?: string;
   failToolClone?: boolean;
+  /** Awaited at the start of every fake git call; may throw to simulate a git runner failure. */
+  onGit?: (args: string[], cwd: string) => Promise<void>;
   /** Tee the coordinator stream into `${dataDir}/transcripts`. */
   transcripts?: boolean;
   fixture?: string;
@@ -251,9 +253,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
   };
 }
 
-function makeFakeGit(calls: GitCall[], failToolClone: boolean): GitRunner {
+function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOptions['onGit']): GitRunner {
   return async (args, cwd, env) => {
     calls.push({ args, cwd, env });
+    await onGit?.(args, cwd);
     if (failToolClone && args[0] === 'clone' && args[1] === KEG_CLI_REPO) return { code: 128, stdout: '', stderr: 'fatal: repository not found' };
     if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'add' && args[2] === '--detach' && args[3] !== undefined) mkdirSync(args[3], { recursive: true });
@@ -439,7 +442,7 @@ function makeHarness(options: FakeOptions): Harness {
       if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
       return SECRETS[name] ?? 'unknown-secret-value';
     },
-    git: makeFakeGit(gitCalls, options.failToolClone === true),
+    git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit),
     spawnClaude,
     now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
     heartbeatMs: options.heartbeatMs ?? 60_000,
@@ -974,6 +977,44 @@ test('two concurrent runs on different projects each get their own jonas-config 
     assert.ok(h.gitCalls.some((c) => c.args[1] === 'remove' && c.args[3] === toolDir && c.cwd === cacheDir), 'worktree registration removed');
     assert.equal(existsSync(toolDir), false, 'per-run checkout removed at run end');
   }
+});
+
+test('a throwing worktree removal does not skip the jonas-config removal, the work-dir delete or the prune', async () => {
+  const h = makeHarness({
+    onGit: async (args) => {
+      if (args[0] === 'worktree' && args[1] === 'remove' && args[3]?.endsWith(`${sep}overpour`) === true) throw new Error('git runner crashed');
+    },
+  });
+  const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
+  const repoDir = join(h.dataDir, 'repos', 'overpour');
+  const workDir = join(h.dataDir, 'repos', 'overpour--POUR-3');
+  mkdirSync(join(cacheDir, '.git'), { recursive: true });
+  mkdirSync(join(repoDir, '.git'), { recursive: true });
+  mkdirSync(join(workDir, 'jonas-config'), { recursive: true });
+  h.db
+    .prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')")
+    .run(CLAIM_TOKEN, workDir);
+  await h.sup.reconcileOnStartup();
+  assert.ok(h.gitCalls.some((c) => c.args[1] === 'remove' && c.args[3] === join(workDir, 'jonas-config')), 'tool worktree removal still ran');
+  assert.equal(existsSync(workDir), false, 'work dir deleted');
+  assert.ok(h.gitCalls.some((c) => c.cwd === repoDir && c.args[0] === 'branch' && c.args[2] === 'bullpen/POUR-3'), 'branch cleanup ran');
+  assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('git runner crashed')));
+});
+
+test('orphan cleanup skips a work dir that is empty or outside repos, and logs it', async () => {
+  const h = makeHarness({});
+  const outside = mkdtempSync(join(tmpdir(), 'bullpen-outside-'));
+  mkdirSync(join(h.dataDir, 'repos'), { recursive: true });
+  for (const [id, workDir] of [['empty', ''], ['outside', outside]] as const) {
+    h.db
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES (?, 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')")
+      .run(id, CLAIM_TOKEN, workDir);
+  }
+  await h.sup.reconcileOnStartup();
+  assert.ok(existsSync(outside), 'a path outside repos is never deleted');
+  const refusals = h.events().filter((e) => e.kind === 'error' && String(e.payload['message']).includes('refusing to clean up'));
+  assert.equal(refusals.length, 2);
+  assert.equal(h.gitCalls.length, 0);
 });
 
 test('startup orphan cleanup removes the interrupted run\'s jonas-config worktree and work dir', async () => {

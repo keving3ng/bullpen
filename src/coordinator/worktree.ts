@@ -57,11 +57,23 @@ export async function addToolWorktree(git: GitRunner, toolRepoDir: string, toolW
   await runGit(git, ['worktree', 'add', '--detach', toolWorktreeDir, BASE_REF], toolRepoDir, env);
 }
 
-/** Best-effort: drops the run's jonas-config worktree registration (the directory itself goes with the run's work dir). */
-export async function removeToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string): Promise<void> {
-  if (!existsSync(toolRepoDir)) return;
-  await git(['worktree', 'remove', '--force', toolWorktreeDir], toolRepoDir);
-  await git(['worktree', 'prune'], toolRepoDir);
+/** Best-effort: drops the run's jonas-config worktree registration; returns a message per git failure so the caller can log it. */
+export async function removeToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string): Promise<string[]> {
+  if (!existsSync(toolRepoDir)) return [];
+  const failures: string[] = [];
+  const steps = [['worktree', 'remove', '--force', toolWorktreeDir], ['worktree', 'prune']];
+  for (const args of steps) {
+    const result = await git(args, toolRepoDir);
+    if (result.code !== 0) failures.push(`git ${args.slice(0, 2).join(' ')} exited ${result.code}: ${result.stderr.slice(0, MAX_STDERR_CHARS)}`);
+  }
+  return failures;
+}
+
+/** Best-effort: clears stale worktree registrations, then deletes the ticket's branch (which a registration would block). Failures are ignored. */
+export async function pruneAndDeleteBranch(git: GitRunner, repoDir: string, ticketId: string): Promise<void> {
+  if (!existsSync(repoDir)) return;
+  await git(['worktree', 'prune'], repoDir);
+  await git(['branch', '-D', branchName(ticketId)], repoDir);
 }
 
 /**
