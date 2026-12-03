@@ -39,8 +39,8 @@ export async function prepareWorktree(
 }
 
 /**
- * Keeps the tool-only checkout (jonas-config) current: clones it if missing, otherwise fetches and resets
- * hard to origin/main. It is never edited, so a hard reset is safe.
+ * Keeps the shared jonas-config clone current as a fetch cache: clones it if missing, otherwise only
+ * fetches. It is never reset or checked out, because runs read their own per-run worktrees of it.
  */
 export async function ensureToolRepo(git: GitRunner, toolRepoDir: string, repoUrl: string, env?: Record<string, string>): Promise<void> {
   if (!existsSync(join(toolRepoDir, '.git'))) {
@@ -49,7 +49,19 @@ export async function ensureToolRepo(git: GitRunner, toolRepoDir: string, repoUr
     return;
   }
   await runGit(git, ['fetch', 'origin'], toolRepoDir, env);
-  await runGit(git, ['reset', '--hard', BASE_REF], toolRepoDir, env);
+}
+
+/** Adds the run's own detached jonas-config worktree at origin/main, so no other run can rewrite what it executes. */
+export async function addToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string, env?: Record<string, string>): Promise<void> {
+  await runGit(git, ['worktree', 'prune'], toolRepoDir, env);
+  await runGit(git, ['worktree', 'add', '--detach', toolWorktreeDir, BASE_REF], toolRepoDir, env);
+}
+
+/** Best-effort: drops the run's jonas-config worktree registration (the directory itself goes with the run's work dir). */
+export async function removeToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string): Promise<void> {
+  if (!existsSync(toolRepoDir)) return;
+  await git(['worktree', 'remove', '--force', toolWorktreeDir], toolRepoDir);
+  await git(['worktree', 'prune'], toolRepoDir);
 }
 
 /**

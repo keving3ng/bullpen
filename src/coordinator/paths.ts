@@ -7,7 +7,12 @@ export interface RunPaths {
   resultFile: string;
   kegTokenFile: string;
   repoDir: string;
+  /** `${data}/repos/<project>--<ticket>`: the run's own directory, holding its project worktree and jonas-config copy; removed at run end. */
+  workDir: string;
+  /** The project worktree, `<workDir>/<project>`: the coordinator's cwd. */
   worktreeDir: string;
+  /** The run's own detached jonas-config worktree, `<workDir>/jonas-config`: the coordinator's `../jonas-config`. */
+  toolWorktreeDir: string;
 }
 
 /** `${data}/run`: root-owned, traversable but not listable, so a coordinator cannot enumerate other runs. */
@@ -31,9 +36,19 @@ export function reposDirFor(dataDir: string): string {
 
 const TOOL_REPO_NAME = 'jonas-config';
 
-/** The tool-only jonas-config checkout, sibling of every project clone so `../jonas-config/scripts/keg` resolves. */
+/** The shared jonas-config clone: a fetch cache only, never reset or run from (each run has its own worktree of it). */
 export function toolRepoDirFor(dataDir: string): string {
   return join(reposDirFor(dataDir), TOOL_REPO_NAME);
+}
+
+/** The project worktree inside a run's work dir (cwd of the coordinator). */
+export function projectWorktreeDirIn(workDir: string, project: string): string {
+  return join(workDir, project);
+}
+
+/** The per-run jonas-config worktree inside a run's work dir, so `../jonas-config/scripts/keg` resolves from the project worktree. */
+export function toolWorktreeDirIn(workDir: string): string {
+  return join(workDir, TOOL_REPO_NAME);
 }
 
 export function runsDirFor(dataDir: string): string {
@@ -54,13 +69,16 @@ export function kegTokenFileFor(dataDir: string, runId: string): string {
 
 export function runPaths(dataDir: string, project: string, ticketId: string, runId: string): RunPaths {
   const runDir = runDirFor(dataDir, runId);
+  const workDir = join(reposDirFor(dataDir), `${project}--${ticketId}`);
   return {
     runDir,
     homeDir: join(runDir, RUN_HOME_DIR_NAME),
     resultFile: join(runDir, RESULT_FILE_NAME),
     kegTokenFile: kegTokenFileFor(dataDir, runId),
     repoDir: repoDirFor(dataDir, project),
-    worktreeDir: join(reposDirFor(dataDir), `${project}--${ticketId}`),
+    workDir,
+    worktreeDir: projectWorktreeDirIn(workDir, project),
+    toolWorktreeDir: toolWorktreeDirIn(workDir),
   };
 }
 

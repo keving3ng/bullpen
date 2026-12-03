@@ -36,14 +36,14 @@ import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEven
 import type { Decision, Termination } from './finalize.js';
 import {
   COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, RUN_DIR_MODE, runDirFor, runPaths,
-  RUNS_DIR_MODE, toolRepoDirFor,
+  projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
 import { readResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
-import { ensureToolRepo, prepareWorktree, removeWorktree } from './worktree.js';
+import { addToolWorktree, ensureToolRepo, prepareWorktree, removeToolWorktree, removeWorktree } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
 export type { ChildProcessLike } from './attempt.js';
@@ -276,6 +276,7 @@ export class Supervisor {
   private dispatching: Promise<unknown> = Promise.resolve();
   /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
   private readonly kegTokens: KegTokenResolver;
+  private toolRepoLock: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
@@ -580,7 +581,7 @@ export class Supervisor {
     // The minted credential's id is durable with the row, so a restart can still revoke it.
     this.deps.db
       .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)")
-      .run(runId, project.name, ticketId, directive.id, paths.worktreeDir, startedAt, credential.mintedId ?? null);
+      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null);
     const agent = coordinatorAgent(project.name, ticketId);
     const run: ActiveRun = {
       runId,
@@ -742,9 +743,9 @@ export class Supervisor {
     const githubToken = await this.secret('github-token');
     this.prepareRunDir(run.paths, run.kegToken);
     this.ensureReposDir();
-    const { repoDir, worktreeDir } = run.paths;
+    const { repoDir, worktreeDir, toolWorktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
-    await ensureToolRepo(this.deps.git, toolRepoDirFor(this.deps.config.dataDir), this.deps.config.kegCliRepo, gitEnv);
+    await this.prepareToolWorktree(toolWorktreeDir, gitEnv);
     await prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv);
     return buildRunEnv({
       claudeAuth,
@@ -760,6 +761,33 @@ export class Supervisor {
       memorySharedDir: sharedAreaFor(this.deps.config.dataDir),
       processEnv: process.env,
     });
+  }
+
+  /**
+   * The shared jonas-config clone is only a fetch cache (never reset); the run gets its own detached
+   * worktree of it at `<workDir>/jonas-config`, which is what the project's `../jonas-config/scripts/keg` resolves to.
+   */
+  private async prepareToolWorktree(toolWorktreeDir: string, gitEnv: Record<string, string>): Promise<void> {
+    const cacheDir = toolRepoDirFor(this.deps.config.dataDir);
+    await this.withToolRepoLock(async () => {
+      await ensureToolRepo(this.deps.git, cacheDir, this.deps.config.kegCliRepo, gitEnv);
+      await addToolWorktree(this.deps.git, cacheDir, toolWorktreeDir, gitEnv);
+    });
+  }
+
+  /** Serialises operations on the shared jonas-config clone (concurrent first clones, prune racing a worktree add). */
+  private async withToolRepoLock(operation: () => Promise<void>): Promise<void> {
+    const previous = this.toolRepoLock;
+    let release: () => void = () => undefined;
+    this.toolRepoLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await previous;
+    try {
+      await operation();
+    } finally {
+      release();
+    }
   }
 
   /** An overflow run uses the API key it was admitted with and never reads the OAuth token. */
@@ -996,7 +1024,7 @@ export class Supervisor {
     const status = finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind];
     const outcome = finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind;
     this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
-    await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.worktreeDir, run.runId);
+    await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId);
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
@@ -1053,12 +1081,16 @@ export class Supervisor {
 
   // ---- helpers ---------------------------------------------------------------------------------
 
-  private async removeWorktreeLogged(project: string, ticketId: string, worktreeDir: string, runId: string): Promise<void> {
+  /** Removes the run's work dir: the project worktree, the per-run jonas-config worktree, and everything else in it. */
+  private async removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string): Promise<void> {
     try {
       const removeTree = async (path: string): Promise<void> => {
         await this.removeTreeAsCoord(path);
       };
-      await removeWorktree(this.deps.git, repoDirFor(this.deps.config.dataDir, project), worktreeDir, ticketId, removeTree);
+      const dataDir = this.deps.config.dataDir;
+      await removeWorktree(this.deps.git, repoDirFor(dataDir, project), projectWorktreeDirIn(workDir, project), ticketId, removeTree);
+      await this.withToolRepoLock(() => removeToolWorktree(this.deps.git, toolRepoDirFor(dataDir), toolWorktreeDirIn(workDir)));
+      await removeTree(workDir);
     } catch (error) {
       this.event('error', { project, ticket: ticketId, payload: { runId, message: `worktree removal failed: ${errorMessage(error)}` } });
     }

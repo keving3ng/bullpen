@@ -256,7 +256,8 @@ function makeFakeGit(calls: GitCall[], failToolClone: boolean): GitRunner {
     calls.push({ args, cwd, env });
     if (failToolClone && args[0] === 'clone' && args[1] === KEG_CLI_REPO) return { code: 128, stdout: '', stderr: 'fatal: repository not found' };
     if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
-    if (args[0] === 'worktree' && args[1] === 'add' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
+    if (args[0] === 'worktree' && args[1] === 'add' && args[2] === '--detach' && args[3] !== undefined) mkdirSync(args[3], { recursive: true });
+    if (args[0] === 'worktree' && args[1] === 'add' && args[2] === '-B' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'remove' && args[3] !== undefined) rmSync(args[3], { recursive: true, force: true });
     return { code: 0, stdout: '', stderr: '' };
   };
@@ -510,7 +511,7 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
   assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
   const spawned = h.spawns[0];
   assert.ok(spawned);
-  assert.equal(spawned.cwd, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`));
+  assert.equal(spawned.cwd, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'overpour'));
   assert.deepEqual(spawned.args.slice(0, 1), ['-p']);
   assert.deepEqual(spawned.args.slice(2), [
     '--output-format',
@@ -908,7 +909,7 @@ test('supervisor git operations authenticate via the credential helper env, neve
   await dispatchAndWait(h);
   const token = SECRETS['github-token'] ?? '';
   const networked = h.gitCalls.filter((c) => ['clone', 'fetch'].includes(c.args[0] ?? '') || c.args[1] === 'add');
-  assert.equal(networked.length, 4);
+  assert.equal(networked.length, 5);
   for (const call of networked) {
     assert.equal(call.env?.['GITHUB_TOKEN'], token);
     assert.equal(call.env?.['GIT_CONFIG_COUNT'], '1');
@@ -936,15 +937,62 @@ test('jonas-config is cloned (token-free args) before the coordinator spawns, an
   assert.ok(existsSync(join(toolDir, '.git')));
 });
 
-test('an existing jonas-config checkout is fetched and reset hard to origin/main', async () => {
+test('an existing jonas-config clone is only fetched (never reset), and the run gets its own detached worktree at origin/main', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
-  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
-  mkdirSync(join(toolDir, '.git'), { recursive: true });
+  const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
+  const toolWorktree = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'jonas-config');
+  mkdirSync(join(cacheDir, '.git'), { recursive: true });
   await dispatchAndWait(h);
   assert.deepEqual(h.gitCalls[0]?.args, ['fetch', 'origin']);
-  assert.equal(h.gitCalls[0]?.cwd, toolDir);
-  assert.deepEqual(h.gitCalls[1]?.args, ['reset', '--hard', 'origin/main']);
-  assert.equal(h.gitCalls[1]?.cwd, toolDir);
+  assert.equal(h.gitCalls[0]?.cwd, cacheDir);
+  assert.deepEqual(h.gitCalls[1]?.args, ['worktree', 'prune']);
+  assert.deepEqual(h.gitCalls[2]?.args, ['worktree', 'add', '--detach', toolWorktree, 'origin/main']);
+  assert.equal(h.gitCalls[2]?.cwd, cacheDir);
+  assert.equal(h.gitCalls.some((c) => c.args[0] === 'reset'), false);
+});
+
+test('two concurrent runs on different projects each get their own jonas-config checkout; the shared clone is never reset; both are removed at run end', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 300 });
+  const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
+  mkdirSync(join(cacheDir, '.git'), { recursive: true });
+  const first = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, ...QUEUE_DISPATCH });
+  const second = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  await waitFor(() => h.spawns.length === 2);
+  const toolDirs = h.spawns.map((spawned) => join(dirname(spawned.cwd), 'jonas-config'));
+  assert.equal(new Set(toolDirs).size, 2, 'each run has its own jonas-config checkout');
+  for (const toolDir of toolDirs) {
+    assert.notEqual(toolDir, cacheDir);
+    assert.ok(existsSync(toolDir), `${toolDir} exists while its run is active`);
+  }
+  await h.sup.whenIdle(first.runId ?? '');
+  await h.sup.whenIdle(second.runId ?? '');
+  assert.equal(h.gitCalls.some((c) => c.args[0] === 'reset'), false, 'no run resets the shared clone');
+  for (const toolDir of toolDirs) {
+    assert.ok(h.gitCalls.some((c) => c.args[1] === 'add' && c.args[3] === toolDir && c.cwd === cacheDir));
+    assert.ok(h.gitCalls.some((c) => c.args[1] === 'remove' && c.args[3] === toolDir && c.cwd === cacheDir), 'worktree registration removed');
+    assert.equal(existsSync(toolDir), false, 'per-run checkout removed at run end');
+  }
+});
+
+test('startup orphan cleanup removes the interrupted run\'s jonas-config worktree and work dir', async () => {
+  const h = makeHarness({});
+  const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
+  const workDir = join(h.dataDir, 'repos', 'overpour--POUR-3');
+  const toolWorktree = join(workDir, 'jonas-config');
+  mkdirSync(join(cacheDir, '.git'), { recursive: true });
+  mkdirSync(toolWorktree, { recursive: true });
+  mkdirSync(join(workDir, 'overpour'), { recursive: true });
+  h.db
+    .prepare(
+      "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at) VALUES ('old-run', 'overpour', 'POUR-3', 0, 'running', ?, ?, '2026-11-30T00:00:00Z')",
+    )
+    .run(CLAIM_TOKEN, workDir);
+  await h.sup.reconcileOnStartup();
+  assert.ok(h.gitCalls.some((c) => c.args[1] === 'remove' && c.args[3] === toolWorktree && c.cwd === cacheDir));
+  assert.equal(existsSync(toolWorktree), false);
+  assert.equal(existsSync(workDir), false);
 });
 
 test('a jonas-config setup failure blocks the ticket as setup_failed without spawning', async () => {
