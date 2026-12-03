@@ -9,6 +9,8 @@ export interface WorkbenchTicket {
   labels: string[];
   /** Workbench P0–P3 (0 is most urgent); missing or malformed reads as DEFAULT_PRIORITY. */
   priority: number;
+  /** Workbench `created_by` (the agent or human that created the ticket); '' when missing. */
+  createdBy: string;
 }
 
 export interface CreateTicketInput {
@@ -107,6 +109,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     version: typeof version === 'number' ? version : 0,
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
     priority: priorityField(raw['priority']),
+    createdBy: stringField(raw, 'created_by'),
   };
 }
 

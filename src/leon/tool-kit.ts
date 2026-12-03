@@ -36,6 +36,8 @@ export interface LeonToolDeps {
   pacer: Pick<Pacer, 'status'>;
   /** BULLPEN_TZ: shown to Kevin in the text of a proposed job, so he sees when it will run. */
   tz: string;
+  /** BULLPEN_SELF_TRUSTED_CREATORS: extra Workbench creators trusted for Bullpen self-improvement tickets. */
+  selfTrustedCreators: string[];
   /** The memory areas: Leon's own through no-follow fs ops, coord areas only through coordExec as coord. */
   memory: MemoryAccess;
 }

@@ -199,6 +199,7 @@ function makeTicket(): WorkbenchTicket {
     version: 3,
     labels: [],
     priority: 2,
+    createdBy: 'human',
   };
 }
 
@@ -369,6 +370,7 @@ function makeHarness(options: FakeOptions): Harness {
     blogSchedule: undefined,
     blogPublishUrl: undefined,
     blogPrivateTerms: [],
+    selfTrustedCreators: [],
     projects: [
       {
         name: 'overpour',

@@ -52,6 +52,7 @@ function harness(): Harness {
     turn: new TurnContext(),
     pacer: { status: unused },
     tz: 'America/Toronto',
+    selfTrustedCreators: [],
     memory: { dataDir, fs: realFsOps, exec: createCoordExec(undefined) },
   };
   return { dataDir, tools: buildLeonTools(deps) };

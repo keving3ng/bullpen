@@ -23,6 +23,7 @@
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
+| `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets, beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -186,6 +187,13 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
+- **Self-improvement tickets:** Bullpen may deploy itself, so a ticket in the Workbench project
+  `bullpen` (also matched by the Bullpen project name) is dispatched only when its Workbench
+  `created_by` is `human`, `claude-mac` or `bullpen-audit`, plus any names in
+  `BULLPEN_SELF_TRUSTED_CREATORS`. Otherwise Leon's `dispatch` tool refuses it (logged as a `refused`
+  event) and the Ready candidate list shows it as refused, both with
+  `self-improvement tickets need a ticket created by Kevin or the self-audit`. This matches Keg's
+  `self_deploy.trusted_creators` default. Other projects are unaffected.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a

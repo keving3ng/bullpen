@@ -62,6 +62,7 @@ function harness(): Harness {
     turn,
     pacer: { status: unused },
     tz: TZ,
+    selfTrustedCreators: [],
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: unused },
   };
   return { db, redactor, turn, tools: buildLeonTools(deps), notices };

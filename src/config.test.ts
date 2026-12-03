@@ -89,7 +89,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'coordUser',
-  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'rotationWrites', 'telegramOwnerId', 'tz',
+  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
   'workbenchUrl',
 ];
 
@@ -230,6 +230,12 @@ test('BULLPEN_BLOG_PUBLISH_URL must be an https origin', () => {
 test('BULLPEN_BLOG_PRIVATE_TERMS is comma-separated, trimmed, empty entries ignored', () => {
   const config = loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PRIVATE_TERMS: ' Acme Corp , ,secret-project,, ' }, PROJECTS_JSON);
   assert.deepEqual(config.blogPrivateTerms, ['Acme Corp', 'secret-project']);
+});
+
+test('BULLPEN_SELF_TRUSTED_CREATORS is comma-separated, trimmed, empty entries ignored; unset is empty', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).selfTrustedCreators, []);
+  const config = loadConfig({ ...FULL_ENV, BULLPEN_SELF_TRUSTED_CREATORS: ' nightly-bot , ,other,, ' }, PROJECTS_JSON);
+  assert.deepEqual(config.selfTrustedCreators, ['nightly-bot', 'other']);
 });
 
 test('the real config/projects.json parses with no problems', () => {

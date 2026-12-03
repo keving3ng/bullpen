@@ -34,7 +34,7 @@ const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 const LEON_REPLY = 'Dispatched P-1 because it is the oldest P2; leaving the rest.';
 
 function ticket(id: string, projectId: string, priority = 2, title = `title ${id}`): WorkbenchTicket {
-  return { id, projectId, title, description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority };
+  return { id, projectId, title, description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority, createdBy: 'human' };
 }
 
 /** Mutable world the fakes read on every call. */
@@ -108,6 +108,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     workbench: fakeWorkbench(world),
     supervisor: { activeRuns: () => world.active },
     pacer: { admit: async () => ALLOW },
+    selfTrustedCreators: [],
     hasKegToken: async (service) => {
       if (world.failingTokenCheck) throw new Error('vault unavailable');
       return !world.missingTokens.has(service);

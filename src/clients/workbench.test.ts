@@ -52,7 +52,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1,
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '',
   });
 });
 
@@ -61,6 +61,13 @@ test('ticket priority is the Workbench integer 0–3; anything else reads as 2',
     const ticket = await clientWith(makeFake(200, { ...TASK_JSON, priority: raw })).getTicket('T-1');
     assert.equal(ticket.priority, expected, `priority ${String(raw)}`);
   }
+});
+
+test('ticket createdBy is the Workbench created_by, empty when missing', async () => {
+  const known = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'bullpen-audit' })).getTicket('T-1');
+  assert.equal(known.createdBy, 'bullpen-audit');
+  const missing = await clientWith(makeFake(200, TASK_JSON)).getTicket('T-1');
+  assert.equal(missing.createdBy, '');
 });
 
 test('getTicket GETs the task by id', async () => {
