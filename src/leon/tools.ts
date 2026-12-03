@@ -43,7 +43,7 @@ export const ASK_MAX_OPTIONS = 4;
 export const ASK_KEVIN_SHAPE = {
   question: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
   options: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).min(2).max(ASK_MAX_OPTIONS).optional()
-    .describe('2-4 short answers Kevin can tap as buttons (e.g. "Ship it", "Hold"). Use whenever the answer is a choice.'),
+    .describe('2-4 short answers Kevin can tap as buttons (e.g. "Ship it", "Hold"). Required whenever the answer is a choice: put the choices here, never as a list in the question text.'),
 };
 
 export const USAGE_STATUS_SHAPE = {};
@@ -114,7 +114,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'ask_kevin',
-    'Ask Kevin a question on Telegram. Give options when the answer is a choice: they show as buttons he can tap. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
+    'Ask Kevin a question on Telegram. The question is one short line. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
     ASK_KEVIN_SHAPE,
     async (input) => {
       const options = input.options ?? [];

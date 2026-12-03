@@ -573,7 +573,7 @@ test('Kevin turns start with the status snapshot before pending asks; heartbeat 
 test('the persona sets phone rules, and its own example follows them', () => {
   assert.match(LEON_SYSTEM_PROMPT, /Kevin reads you on his phone/);
   assert.match(LEON_SYSTEM_PROMPT, /one fact per line/);
-  assert.match(LEON_SYSTEM_PROMPT, /ask_kevin with options/);
+  assert.match(LEON_SYSTEM_PROMPT, /choices in its options field/);
   assert.ok(LEON_SYSTEM_PROMPT.includes(PHONE_MESSAGE_EXAMPLE));
   assert.deepEqual(phoneFormatProblems(PHONE_MESSAGE_EXAMPLE), []);
   assert.equal(layoutForPhone(PHONE_MESSAGE_EXAMPLE), PHONE_MESSAGE_EXAMPLE);

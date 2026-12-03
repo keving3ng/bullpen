@@ -167,7 +167,7 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
 export const KEVIN_REPLY_FORMAT_REMINDER =
   'Reply format (Kevin reads this on his phone): first line is the answer in under 12 words. Then "- " bullets, one fact each, '
   + 'under 15 words. Blank line between sections. No **bold** or headings. Anything he must decide goes last under "Decision:", '
-  + 'and for a choice call ask_kevin with options so he can tap a button.';
+  + 'and for a choice call ask_kevin with the choices in its options field (buttons), never listed in the question text.';
 
 /** Questions Leon asked Kevin (`ask` events) since Kevin's last Telegram message. */
 export function pendingAskQuestions(db: DatabaseSync): string[] {
