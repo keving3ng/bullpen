@@ -40,6 +40,13 @@ export function issueLoginToken(db: DatabaseSync, now: Date): string {
   return token;
 }
 
+/** True for a valid, unused, unexpired login token. Reads only: showing the sign-in page must not burn it. */
+export function loginTokenUsable(db: DatabaseSync, token: string, now: Date): boolean {
+  const row = db.prepare('SELECT 1 AS found FROM web_sessions WHERE id_hash = ? AND kind = ? AND used = ? AND expires_at > ?')
+    .get(hashSecret(token), KIND_LOGIN, NOT_USED, now.toISOString());
+  return row !== undefined;
+}
+
 /** Burns a valid, unused login token and returns a new raw session id (valid 12 h); undefined for any other token. */
 export function exchangeLoginToken(db: DatabaseSync, token: string, now: Date): string | undefined {
   const burned = db.prepare('UPDATE web_sessions SET used = ? WHERE id_hash = ? AND kind = ? AND used = ? AND expires_at > ?')

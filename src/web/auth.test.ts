@@ -12,6 +12,7 @@ const STATUS_SEE_OTHER = 303;
 const STATUS_UNAUTHORIZED = 401;
 const STATUS_UNAVAILABLE = 503;
 const NO_LINK_PAGE = "Send /web to Leon's bot to get a login link.\n";
+const BAD_LINK_PAGE = "This login link is invalid, used or expired. Send /web to Leon's bot for a new one.\n";
 const SESSION_COOKIE_PATTERN = /^bullpen_session=[0-9a-f]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200$/;
 
 async function withServer(run: (base: string, db: ReturnType<typeof openDatabase>, setNow: (at: Date) => void) => Promise<void>): Promise<void> {
@@ -35,8 +36,19 @@ async function withServer(run: (base: string, db: ReturnType<typeof openDatabase
   }
 }
 
+const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
+
+/** POST /login with the form body the sign-in page submits. */
 async function login(base: string, token: string): Promise<Response> {
+  return fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': FORM_CONTENT_TYPE }, body: `t=${token}` });
+}
+
+async function loginPage(base: string, token: string): Promise<Response> {
   return fetch(`${base}/login?t=${token}`, { redirect: 'manual' });
+}
+
+function loginUsedFlag(db: ReturnType<typeof openDatabase>): unknown {
+  return db.prepare("SELECT used FROM web_sessions WHERE kind = 'login'").get()?.['used'];
 }
 
 function sessionCookieOf(response: Response): string {
@@ -125,5 +137,79 @@ test('web routes deny by default and send nosniff', async () => {
     const home = await fetch(`${base}/`, { headers: { cookie } });
     assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
     assert.equal((await fetch(`${base}/api/anything`, { headers: { cookie } })).status, 404);
+  });
+});
+
+test('GET /login shows a sign-in form and does not use up the token', async () => {
+  await withServer(async (base, db) => {
+    const token = issueLoginToken(db, NOW);
+    for (let fetchCount = 0; fetchCount < 3; fetchCount += 1) {
+      const page = await loginPage(base, token);
+      assert.equal(page.status, STATUS_OK);
+      assert.equal(page.headers.get('set-cookie'), null);
+      assert.equal(page.headers.get('cache-control'), 'no-store');
+      assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+      assert.match(page.headers.get('content-type') ?? '', /^text\/html/);
+      assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'none'.*form-action 'self'/);
+      const html = await page.text();
+      assert.match(html, /<form method="post" action="\/login">/);
+      assert.ok(html.includes(`name="t" value="${token}"`));
+    }
+    assert.equal(loginUsedFlag(db), 0);
+  });
+});
+
+test('GET then POST signs in; the token then fails on GET and POST', async () => {
+  await withServer(async (base, db) => {
+    const token = issueLoginToken(db, NOW);
+    assert.equal((await loginPage(base, token)).status, STATUS_OK);
+    const response = await login(base, token);
+    assert.equal(response.status, STATUS_SEE_OTHER);
+    assert.equal(response.headers.get('location'), '/');
+    assert.match(response.headers.get('set-cookie') ?? '', SESSION_COOKIE_PATTERN);
+    assert.equal(loginUsedFlag(db), 1);
+    assert.equal((await fetch(`${base}/`, { headers: { cookie: sessionCookieOf(response) } })).status, STATUS_OK);
+    assert.equal((await loginPage(base, token)).status, STATUS_UNAUTHORIZED);
+    const replay = await login(base, token);
+    assert.equal(replay.status, STATUS_UNAUTHORIZED);
+    assert.equal(replay.headers.get('set-cookie'), null);
+  });
+});
+
+test('GET and POST with an expired token are 401 pages', async () => {
+  await withServer(async (base, db, setNow) => {
+    const token = issueLoginToken(db, NOW);
+    setNow(new Date(NOW.getTime() + 10 * 60_000));
+    const page = await loginPage(base, token);
+    assert.equal(page.status, STATUS_UNAUTHORIZED);
+    assert.equal(await page.text(), BAD_LINK_PAGE);
+    assert.equal((await login(base, token)).status, STATUS_UNAUTHORIZED);
+  });
+});
+
+test('GET /login with a malformed token is a 401 page, with no markup echoed', async () => {
+  await withServer(async (base) => {
+    const page = await loginPage(base, encodeURIComponent('"><script>x</script>'));
+    assert.equal(page.status, STATUS_UNAUTHORIZED);
+    assert.equal(await page.text(), BAD_LINK_PAGE);
+  });
+});
+
+test('POST /login refuses non-form and oversized bodies without using up the token', async () => {
+  await withServer(async (base, db) => {
+    const token = issueLoginToken(db, NOW);
+    const json = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: token }) });
+    assert.equal(json.status, 415);
+    const huge = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': FORM_CONTENT_TYPE }, body: `t=${token}&pad=${'a'.repeat(4096)}` });
+    assert.equal(huge.status, 413);
+    assert.equal(loginUsedFlag(db), 0);
+    assert.equal((await login(base, token)).status, STATUS_SEE_OTHER);
+  });
+});
+
+test('POST to any path but /login stays 404', async () => {
+  await withServer(async (base) => {
+    assert.equal((await fetch(`${base}/`, { method: 'POST' })).status, 404);
+    assert.equal((await fetch(`${base}/api/anything`, { method: 'POST' })).status, 404);
   });
 });

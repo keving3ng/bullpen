@@ -3,7 +3,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { API_PREFIX } from './web/api.js';
 import type { ApiRouter } from './web/api.js';
-import { handleLogin, requireSession } from './web/auth.js';
+import { handleLoginPage, handleLoginSubmit, requireSession } from './web/auth.js';
 import type { WebAuthDeps } from './web/auth.js';
 import { isStaticPath, serveStatic } from './web/static.js';
 import type { StaticSite } from './web/static.js';
@@ -121,12 +121,12 @@ function serveHome(res: ServerResponse): void {
 }
 
 /**
- * The web routes. Deny by default: every path except /login needs a session before it is routed, so a route
+ * The web routes. Deny by default: every path except /login (GET shows the sign-in page; POST is routed above) needs a session before it is routed, so a route
  * added later cannot forget the check. Unknown paths with a session fall through to the 404.
  */
 function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebDeps): boolean {
   if (path === LOGIN_PATH) {
-    handleLogin(query, res, web);
+    handleLoginPage(query, res, web);
     return true;
   }
   if (!requireSession(req, res, web)) return true;
@@ -149,8 +149,10 @@ function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query
  */
 export function createHealthServer(deps: HealthDeps): Server {
   const server = createServer((req, res) => {
-    if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
     const url = splitTarget(req.url);
+    // POST /login is the one non-GET route: it is the only request that uses up a login token.
+    if (req.method === 'POST' && url.path === LOGIN_PATH && deps.web !== undefined) return handleLoginSubmit(req, res, deps.web);
+    if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
     if (url.path === HEALTH_PATH) {
       const ok = safeDbOk(deps);
       return sendJson(res, ok ? HTTP_OK : HTTP_UNAVAILABLE, { ok });

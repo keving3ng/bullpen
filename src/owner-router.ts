@@ -24,7 +24,7 @@ export interface OwnerMessageRouterDeps {
   web?: WebCommandDeps;
 }
 
-/** A login link goes out with link previews off (a preview fetch would burn the token) and is stored as a placeholder. */
+/** A login link goes out with link previews off (no preview card; GET /login never burns the token) and is stored as a placeholder. */
 function commandNotice(reply: string): Notice {
   if (!carriesLoginLink(reply)) return { kind: 'command_reply', text: reply };
   return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };

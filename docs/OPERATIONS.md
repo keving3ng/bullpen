@@ -801,9 +801,11 @@ open and need no session. Everything else needs a session, including every `/api
 `/api/stream` WebSocket. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
 - **Getting in:** send `/web` in Telegram. Bullpen (code, not Leon) replies
-  `Open <BULLPEN_PUBLIC_URL>/login?t=<token> within 10 minutes.` Open it once.
-- **Login token:** 32 random bytes, valid 10 minutes, single-use. `GET /login?t=` burns it, sets the
-  cookie and answers 303 to `/`. A bad, used or expired token gets a plain 401 page.
+  `Open <BULLPEN_PUBLIC_URL>/login?t=<token> within 10 minutes.` Open it and tap **Sign in**.
+- **Login token:** 32 random bytes, valid 10 minutes, single-use. `GET /login?t=` only shows a no-store
+  page with a **Sign in** button and never burns the token, because link prefetchers (Telegram's crawler,
+  iOS) fetch the link before Kevin taps it (BULLPEN-41). The button's `POST /login` (form body `t=`) burns
+  it, sets the cookie and answers 303 to `/`. A bad, used or expired token gets a plain 401 page on either.
 - **Session cookie:** `bullpen_session`, a random 32-byte id, `Path=/; HttpOnly; Secure; SameSite=Strict`,
   12 hours (`Max-Age=43200`). Without a valid cookie, `GET /` is a 401 page saying
   `Send /web to Leon's bot to get a login link.`
