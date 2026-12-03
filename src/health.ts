@@ -5,6 +5,8 @@ import { API_PREFIX } from './web/api.js';
 import type { ApiRouter } from './web/api.js';
 import { handleLogin, requireSession } from './web/auth.js';
 import type { WebAuthDeps } from './web/auth.js';
+import { isStaticPath, serveStatic } from './web/static.js';
+import type { StaticSite } from './web/static.js';
 import type { EventStream } from './web/stream.js';
 import { handleUpgrade } from './web/upgrade.js';
 
@@ -21,6 +23,7 @@ const DEEP_VALUE = '1';
 const QUERY_SEPARATOR = '?';
 const LOGIN_PATH = '/login';
 const HOME_PATH = '/';
+/** Served at `/` only when no built site is wired (tests that exercise auth alone). */
 const HOME_PAGE = 'Bullpen web UI: signed in.\n';
 
 export interface HealthDeps {
@@ -42,6 +45,8 @@ export interface WebDeps extends WebAuthDeps {
   api?: ApiRouter;
   /** The /api/stream WebSocket. Absent: upgrades are refused. */
   stream?: WebStreamDeps;
+  /** The built web UI at `/` and `/assets/*`. Absent: `/` is a plain signed-in page and `/assets/*` is 404. */
+  site?: StaticSite;
 }
 
 export interface WebStreamDeps {
@@ -127,6 +132,10 @@ function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query
   if (!requireSession(req, res, web)) return true;
   if (path.startsWith(API_PREFIX) && web.api !== undefined) {
     web.api.serve(res, path, query);
+    return true;
+  }
+  if (web.site !== undefined && isStaticPath(path)) {
+    serveStatic(res, web.site, path);
     return true;
   }
   if (path !== HOME_PATH) return false;

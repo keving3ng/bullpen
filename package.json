@@ -7,8 +7,8 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "tsc && node --disable-warning=ExperimentalWarning --test 'dist/**/*.test.js'",
+    "build": "tsc && tsc -p web/tsconfig.json && node scripts/build-web.mjs",
+    "test": "npm run build && tsc -p web/tsconfig.test.json && node --disable-warning=ExperimentalWarning --test 'dist/**/*.test.js'",
     "start": "node --disable-warning=ExperimentalWarning dist/main.js",
     "self-deploy": "tsc && node dist/selfdeploy/cli.js"
   },
@@ -20,6 +20,7 @@
   "devDependencies": {
     "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2",
     "typescript": "^5.9.3"
   }
 }

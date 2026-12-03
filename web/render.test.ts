@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { WebEvent } from './events.js';
+import { renderChatMessage } from './panels/chat.js';
+import { renderCoordinatorDetail } from './panels/coordinator-detail.js';
+import { renderCoordinators, toCoordinatorRuns } from './panels/coordinators.js';
+import { renderDirectives, UNTRUSTED_LABEL } from './panels/directives.js';
+import { renderHolds } from './panels/holds.js';
+import { renderJobs } from './panels/jobs.js';
+import { renderQueue } from './panels/queue.js';
+import { renderEventRow } from './panels/recent-events.js';
+import { renderServices } from './panels/services.js';
+import { renderUsage } from './panels/usage.js';
+import { allElements, asFake, installFakeDocument } from './testing/fake-dom.js';
+import type { FakeElement } from './testing/fake-dom.js';
+
+const HOSTILE = '<img src=x onerror=alert(1)>';
+const TS = '2026-12-03T19:00:00.000Z';
+const MARKUP_TAGS = ['IMG', 'SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'STYLE', 'A'];
+
+installFakeDocument();
+
+function event(overrides: Partial<WebEvent>): WebEvent {
+  return { id: 1, ts: TS, actor: 'leon', kind: 'message', project: 'vivi', ticket: 'VIVI-1', payload: {}, ...overrides };
+}
+
+/** The hostile text appears literally and no element it names was created. */
+function assertShownAsText(root: unknown, label: string): FakeElement {
+  const node = asFake(root);
+  assert.ok(node.textContent.includes(HOSTILE), `${label}: hostile text not shown literally`);
+  const tags = allElements(node).map((element) => element.tagName);
+  for (const tag of MARKUP_TAGS) assert.equal(tags.includes(tag), false, `${label}: created <${tag}>`);
+  return node;
+}
+
+test('ui escapes untrusted text in chat, events and the coordinator detail', () => {
+  assertShownAsText(renderChatMessage(event({ payload: { text: HOSTILE } })), 'chat');
+  assertShownAsText(renderEventRow(event({ kind: 'stuck', actor: HOSTILE, payload: { reason: HOSTILE } })), 'event row');
+  const runs = toCoordinatorRuns({ active: [{ runId: 'r1', project: 'vivi', ticket: HOSTILE, directiveId: 3, status: 'running', startedAt: TS }], ended: [] });
+  const run = runs.active[0];
+  assert.ok(run !== undefined);
+  assertShownAsText(renderCoordinatorDetail(run, [event({ ticket: HOSTILE, payload: { message: HOSTILE } })]), 'detail');
+});
+
+test('ui escapes untrusted text in every tab', () => {
+  const rendered: Array<[string, unknown]> = [
+    ['coordinators', renderCoordinators({ active: [], ended: [{ runId: 'r', project: 'p', ticket: 'T-1', directive: 0, status: 'blocked', outcome: 'x', startedAt: TS, endedAt: TS, reason: HOSTILE }] }, () => undefined)],
+    ['queue', renderQueue({ at: TS, ready: [{ project: 'p', ticket: 'T-2', title: HOSTILE, priority: 1, verdict: 'ok' }], stuck: [], endedBad: [] })],
+    ['directives', renderDirectives([{ id: 4, kind: 'standing', text: HOSTILE, createdAt: TS, active: false, urgent: false, untrusted: true }])],
+    ['jobs', renderJobs([{ id: 1, name: 'n', kind: 'prompt', schedule: '0 9 * * *', delivery: 'telegram', active: true, approved: true, prompt: HOSTILE }])],
+    ['usage', renderUsage({ band: 'daytime', windows: [], pausedUntil: 1_800_000_000, pauseReason: HOSTILE })],
+    ['services', renderServices({ at: TS, services: [{ service: HOSTILE, status: 'unhealthy', consecutiveFailures: 3 }] })],
+    ['holds', renderHolds([{ ticket: 'T-3', reason: HOSTILE, setBy: 'kevin', setAt: TS }])],
+  ];
+  for (const [label, root] of rendered) assertShownAsText(root, label);
+});
+
+test('untrusted directives are marked visibly; trusted ones are not', () => {
+  const marked = asFake(renderDirectives([{ id: 4, kind: 'standing', text: 'proposal', createdAt: TS, active: false, urgent: false, untrusted: true }]));
+  assert.ok(marked.textContent.includes(UNTRUSTED_LABEL));
+  assert.ok(allElements(marked).some((element) => element.className === 'untrusted'));
+  const plain = asFake(renderDirectives([{ id: 1, kind: 'direct', text: 'do it', createdAt: TS, active: true, urgent: false, untrusted: false }]));
+  assert.equal(plain.textContent.includes(UNTRUSTED_LABEL), false);
+});
+
+test('an unapproved job prompt is shown as withheld', () => {
+  const node = asFake(renderJobs([{ id: 2, name: 'n', kind: 'prompt', schedule: 's', delivery: 'telegram', active: true, approved: false }]));
+  assert.ok(node.textContent.includes('withheld'));
+});
+
+test('clicking a coordinator ticket selects that run', () => {
+  const selected: string[] = [];
+  const root = asFake(renderCoordinators({ active: [{ runId: 'r9', project: 'p', ticket: 'P-9', directiveId: 0, status: 'running', startedAt: TS }], ended: [] }, (run) => selected.push(run.runId)));
+  const button = allElements(root).find((element) => element.tagName === 'BUTTON');
+  assert.ok(button !== undefined);
+  button.click();
+  assert.deepEqual(selected, ['r9']);
+});
+
+test('chat bubbles are styled by speaker', () => {
+  assert.equal(asFake(renderChatMessage(event({ actor: 'kevin', payload: { text: 'hi' } }))).className, 'chat-msg chat-msg--kevin');
+  assert.equal(asFake(renderChatMessage(event({ actor: 'leon', payload: { text: 'hello' } }))).className, 'chat-msg chat-msg--leon');
+});

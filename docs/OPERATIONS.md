@@ -785,8 +785,7 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
 
 Bullpen's HTTP server (port `8410`) serves a Kevin-only web UI beside `/healthz` and `/readyz`, which stay
 open and need no session. Everything else needs a session, including every `/api/*` route and the
-`/api/stream` WebSocket. The UI is read-only (Plan C); today `/` is a placeholder behind the login and later
-tasks add the pages.
+`/api/stream` WebSocket. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
 - **Getting in:** send `/web` in Telegram. Bullpen (code, not Leon) replies
   `Open <BULLPEN_PUBLIC_URL>/login?t=<token> within 10 minutes.` Open it once.
@@ -850,6 +849,39 @@ tasks add the pages.
   id (`error` event, stage `web_stream bad_event`). If the event log cannot be read when the loop starts, no
   hello is sent and the client is closed with `1011`; the next client retries. Nothing in the loop can throw
   out of its timer: a failure is logged once as an `error` event (stage `web_stream`).
+- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; both need a session.
+  - **Layout:** the office on the left (a placeholder reading `Office coming soon` until the three.js office
+    lands in `#office`); on the right, the chat with Leon (a read-only mirror of `/api/chat`, oldest at the top,
+    newest at the bottom, Kevin's messages right-aligned in blue and Leon's left-aligned with a gold edge) and
+    "Now / recent events" (the newest 50, newest first, live from the stream). Below both, tabs: Coordinators
+    (`/api/runs`), Queue, Directives, Jobs, Usage, Services, Holds, each read from its API when opened and every
+    15 s while open. Clicking a coordinator's ticket opens a side panel with the run and that ticket's last 10
+    events (from the events the page holds: the 500 replayed on load plus everything live since, at most
+    1,000). An inactive standing directive (`untrusted: true`) is shown with an amber `untrusted: Leon's text`
+    label and a marked, italic text; an unapproved job's prompt shows as withheld. Under 800 px wide the page
+    is one column (office, chat, events, tabs).
+  - **Live updates:** on load the page reads `/api/events?limit=500` and `/api/chat`, then opens
+    `/api/stream`. After each `hello` it pages `/api/events?after=<newest id held>` (at most 5 pages) so a
+    reconnect leaves no gap; events are de-duplicated by id. A dropped stream reconnects after 1 s, doubling to
+    at most 30 s, reset by the next `hello`. The status pill in the header reads connecting, live or
+    reconnecting.
+  - **Session end:** on close code `4401`, or when any API call answers 401 (a refused upgrade reaches the
+    browser only as a 1006 close, so after every drop the page probes `/api/holds` first), the page stops the
+    stream and the tab refresh and shows `Session ended — send /web for a new link`.
+  - **Text only:** every value from the API or stream is put on the page with `textContent` or text nodes
+    through one helper (`web/escape.ts`); no markup-parsing DOM API (`innerHTML` and the like) appears in `web/`,
+    and a test fails the build if one does.
+  - **Headers:** every `/` and `/assets/*` response carries
+    `Content-Security-Policy: default-src 'self'; connect-src 'self' wss:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `X-Frame-Options: DENY`.
+    `index.html` is `Cache-Control: no-cache`; assets carry a content hash in their name and are
+    `private, max-age=31536000, immutable` (private: they sit behind the session).
+  - **Build:** `npm run build` runs `tsc`, type-checks `web/` (`web/tsconfig.json`, DOM types) and bundles it
+    with esbuild (`scripts/build-web.mjs`) into `dist/web/index.html` and `dist/web/assets/` (no source maps).
+    The image's build stage runs it, so the UI ships in `/app/dist/web`. At startup Bullpen reads
+    `index.html` and the `.js`/`.css` files directly in `assets/` into memory; only those exact names are
+    served, so any other `/assets/` path (including `..` and encoded forms) is a plain 404, never the page.
+    If `index.html` is missing, `/` answers 503 `The web UI is not built`.
 
 ## Leon's blog
 

@@ -69,6 +69,7 @@ import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
+import { defaultSiteDir, loadStaticSite } from './web/static.js';
 import { EventStream } from './web/stream.js';
 
 const LEON_AGENT = 'bullpen-leon';
@@ -529,7 +530,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     startedAt: STARTED_AT,
     now: () => Date.now(),
-    web: { db, now, api: webApi, stream: { events: eventStream, allowedOrigin: config.publicUrl } },
+    // The built web UI (BULLPEN-14), read once from dist/web at startup.
+    web: { db, now, api: webApi, stream: { events: eventStream, allowedOrigin: config.publicUrl }, site: loadStaticSite(defaultSiteDir()) },
   });
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();

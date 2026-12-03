@@ -15,12 +15,17 @@ RUN npm ci
 FROM deps AS build
 COPY tsconfig.json ./
 COPY src ./src
+# The browser UI (BULLPEN-14): npm run build bundles web/ into dist/web (index.html, assets/) with esbuild.
+COPY web ./web
+COPY scripts ./scripts
 RUN npm run build
 RUN npm prune --omit=dev
 
 FROM deps AS test
 COPY tsconfig.json Dockerfile ./
 COPY src ./src
+COPY web ./web
+COPY scripts ./scripts
 COPY test ./test
 COPY config ./config
 RUN npm test

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Bullpen</title>
+  <link rel="stylesheet" href="%STYLES_CSS%">
+  <script type="module" src="%APP_JS%"></script>
+</head>
+<body>
+  <div id="session-banner" class="banner" role="alert" hidden></div>
+  <header class="topbar">
+    <h1>Bullpen</h1>
+    <span id="stream-status" class="status status--connecting">connecting…</span>
+  </header>
+  <main class="layout">
+    <section id="office" class="office" aria-label="Office">
+      <p class="office-placeholder">Office coming soon</p>
+    </section>
+    <aside class="side">
+      <section class="panel" aria-labelledby="chat-title">
+        <h2 id="chat-title">Chat with Leon <span class="muted">(read-only, mirrors Telegram)</span></h2>
+        <div id="chat" class="panel-body"></div>
+      </section>
+      <section class="panel" aria-labelledby="recent-title">
+        <h2 id="recent-title">Now / recent events</h2>
+        <div id="recent" class="panel-body"></div>
+      </section>
+    </aside>
+    <section class="tabs-area" aria-label="Details">
+      <nav id="tabs" class="tabs" role="tablist"></nav>
+      <div id="tab-panel" class="tab-panel" role="tabpanel"></div>
+    </section>
+  </main>
+  <aside id="detail" class="detail" aria-label="Coordinator detail" hidden>
+    <div class="detail-head">
+      <h2>Coordinator</h2>
+      <button id="detail-close" class="link-button" type="button">Close</button>
+    </div>
+    <div id="detail-content"></div>
+  </aside>
+</body>
+</html>
