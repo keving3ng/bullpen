@@ -18,12 +18,12 @@ interface Calls {
 function fakeWorkbench(calls: Calls, status = 'blocked', failUpdate = false): TapWorkbench {
   return {
     async getTicket(id): Promise<WorkbenchTicket> {
-      return { id, projectId: 'pour', title: 't', description: '', acceptance: '', status, version: 9, labels: [], priority: 2 };
+      return { id, projectId: 'pour', title: 't', description: '', acceptance: '', status, version: 9, labels: [], priority: 2, createdBy: 'human' };
     },
     async updateTicket(id, version, patch): Promise<WorkbenchTicket> {
       if (failUpdate) throw new WorkbenchError('stale', 409, 'stale_version');
       calls.updates.push([id, version, patch]);
-      return { id, projectId: 'pour', title: 't', description: '', acceptance: '', status: String(patch['status']), version: 10, labels: [], priority: 2 };
+      return { id, projectId: 'pour', title: 't', description: '', acceptance: '', status: String(patch['status']), version: 10, labels: [], priority: 2, createdBy: 'human' };
     },
     async comment(id, body): Promise<void> {
       calls.comments.push([id, body]);

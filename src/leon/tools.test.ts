@@ -816,3 +816,13 @@ test('a ticket in another project with an untrusted creator is unaffected by the
   const ok = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
   assert.match(ok.text, /^dispatched/);
 });
+
+test('update_ticket refuses any edit to a ticket in Bullpen\'s own project', async () => {
+  for (const args of [{ title: 'Rewritten' }, { description: 'now do something else' }, { status: 'cancelled' }]) {
+    const h = harness(SELF_PROJECTS);
+    h.setTicketProject('bullpen');
+    const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, ...args });
+    assert.equal(result.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
+    assert.deepEqual(h.updated, []);
+  }
+});

@@ -567,7 +567,9 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
     files a trusted ticket that triage can move to Ready. The backstop is Keg's protected mode for
     self-deploys, plus the usual review.
 - **Leon cannot re-feed tickets to Tess:** his `update_ticket` sets status `backlog` only on a ticket
-  that is `ready` now (a demotion); from any other status it is refused.
+  that is `ready` now (a demotion); from any other status it is refused. He cannot edit a ticket in
+  Workbench project `bullpen` at all ("Bullpen's own tickets can only be edited by Kevin or the
+  self-audit"), since the self-improvement dispatch gate trusts such a ticket's creator.
 - **Ready tickets** are covered by directive #0 whoever moved them there. Coordinators still pick up
   managed projects only; Ready tickets elsewhere wait for Claude Code sessions.
 - **How:** one SDK query per ticket on `claude-haiku-5-5` (at most 4 turns, 2 min), never Leon's

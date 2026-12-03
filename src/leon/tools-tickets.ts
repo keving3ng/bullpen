@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { SELF_PROJECT } from '../dispatch-authority.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -13,6 +14,8 @@ const DEFAULT_NEW_STATUS = 'backlog';
 const READY_QUEUE_DIRECTIVE_ID = 0;
 const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets moved to Ready by Kevin or triage';
 const BACKLOG_STATUS = 'backlog';
+/** The dispatch gate trusts a Bullpen ticket's creator, so Leon must not be able to rewrite one and dispatch it. */
+const SELF_TICKET_EDIT_REFUSAL = "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit";
 const READY_STATUS = 'ready';
 
 export const CREATE_TICKET_SHAPE = {
@@ -106,6 +109,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
+      if (current.projectId === SELF_PROJECT) return SELF_TICKET_EDIT_REFUSAL;
       const refusal = backlogRefusal(current, input);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
