@@ -861,27 +861,31 @@ open and need no session. Everything else needs a session, including every `/api
     label and a marked, italic text; an unapproved job's prompt shows as withheld. Under 800 px wide the page
     is one column (office, chat, events, tabs).
   - **Live updates:** on load the page reads `/api/events?limit=500` and `/api/chat`, then opens
-    `/api/stream`. After each `hello` it pages `/api/events?after=<newest id held>` (at most 5 pages) so a
-    reconnect leaves no gap; events are de-duplicated by id. A dropped stream reconnects after 1 s, doubling to
+    `/api/stream`. After each `hello` it pages `/api/events?after=<newest id held>` (at most 5 pages; a `hello` during a
+    catch-up runs one more pass after it) so a reconnect leaves no gap; events are de-duplicated by id. If the
+    first history load fails (other than 401) it is retried after 2 s, doubling to at most 60 s. A dropped stream reconnects after 1 s, doubling to
     at most 30 s, reset by the next `hello`. The status pill in the header reads connecting, live or
     reconnecting.
   - **Session end:** on close code `4401`, or when any API call answers 401 (a refused upgrade reaches the
-    browser only as a 1006 close, so after every drop the page probes `/api/holds` first), the page stops the
+    browser only as a 1006 close, so after every drop the page probes `/api/holds` first; a
+    probe that fails or takes over 5 s counts as still signed in), the page stops the
     stream and the tab refresh and shows `Session ended — send /web for a new link`.
   - **Text only:** every value from the API or stream is put on the page with `textContent` or text nodes
     through one helper (`web/escape.ts`); no markup-parsing DOM API (`innerHTML` and the like) appears in `web/`,
     and a test fails the build if one does.
   - **Headers:** every `/` and `/assets/*` response carries
-    `Content-Security-Policy: default-src 'self'; connect-src 'self' wss:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    `Content-Security-Policy: default-src 'self'; connect-src 'self' wss://<host of BULLPEN_PUBLIC_URL>; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'`
+    (the `wss://` host is built once at startup from `BULLPEN_PUBLIC_URL`; no other WebSocket host is allowed),
     `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `X-Frame-Options: DENY`.
-    `index.html` is `Cache-Control: no-cache`; assets carry a content hash in their name and are
+    `index.html` is `Cache-Control: private, no-cache`; assets carry a content hash in their name and are
     `private, max-age=31536000, immutable` (private: they sit behind the session).
   - **Build:** `npm run build` runs `tsc`, type-checks `web/` (`web/tsconfig.json`, DOM types) and bundles it
     with esbuild (`scripts/build-web.mjs`) into `dist/web/index.html` and `dist/web/assets/` (no source maps).
     The image's build stage runs it, so the UI ships in `/app/dist/web`. At startup Bullpen reads
     `index.html` and the `.js`/`.css` files directly in `assets/` into memory; only those exact names are
     served, so any other `/assets/` path (including `..` and encoded forms) is a plain 404, never the page.
-    If `index.html` is missing, `/` answers 503 `The web UI is not built`.
+    If `index.html` is missing, startup logs an `error` event (stage `web_static`) and `/` answers 503
+    `The web UI is not built`.
 
 ## Leon's blog
 

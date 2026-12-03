@@ -88,7 +88,7 @@ h4 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); }
 .event-actor { color: var(--text); }
 .event-kind { color: var(--accent); }
 .event-text { font-size: 13px; }
-.event--stuck .event-kind, .event--error .event-kind { color: var(--bad); }
+.event--stuck .event-kind, .event--error .event-kind, .event--blocked .event-kind { color: var(--bad); }
 
 .tabs-area { grid-area: tabs; background: var(--panel); border: 1px solid var(--panel-edge); border-radius: var(--radius); min-width: 0; }
 .tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--panel-edge); }

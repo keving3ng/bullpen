@@ -11,7 +11,7 @@ import { openDatabase } from '../store/db.js';
 import { exchangeLoginToken, issueLoginToken, SESSION_COOKIE_NAME } from './sessions.js';
 import {
   ASSET_CACHE_CONTROL,
-  CONTENT_SECURITY_POLICY,
+  contentSecurityPolicy,
   defaultSiteDir,
   INDEX_CACHE_CONTROL,
   loadStaticSite,
@@ -23,7 +23,9 @@ const STATUS_OK = 200;
 const STATUS_UNAUTHORIZED = 401;
 const STATUS_NOT_FOUND = 404;
 const STATUS_UNAVAILABLE = 503;
-const EXPECTED_CSP = "default-src 'self'; connect-src 'self' wss:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+const PUBLIC_URL = 'https://bullpen.example.test';
+const EXPECTED_CSP =
+  "default-src 'self'; connect-src 'self' wss://bullpen.example.test; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 const INDEX_BODY = '<!doctype html><title>fixture index</title>';
 const APP_NAME = 'app-ABCD1234.js';
 const STYLES_NAME = 'styles-ABCD1234.css';
@@ -72,7 +74,7 @@ async function withSite(site: StaticSite, run: (harness: Harness) => Promise<voi
 async function withFixtureSite(run: (harness: Harness) => Promise<void>): Promise<void> {
   const dir = makeSiteDir();
   try {
-    await withSite(loadStaticSite(dir), run);
+    await withSite(loadStaticSite(dir, PUBLIC_URL), run);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -99,10 +101,11 @@ test('static serves with CSP: index has CSP, nosniff and no-cache', async () => 
     assert.equal(await response.text(), INDEX_BODY);
     assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
     assert.equal(response.headers.get('content-security-policy'), EXPECTED_CSP);
-    assert.equal(CONTENT_SECURITY_POLICY, EXPECTED_CSP);
+    assert.equal(contentSecurityPolicy(PUBLIC_URL), EXPECTED_CSP);
+    assert.doesNotMatch(EXPECTED_CSP, /wss:(?!\/\/)/);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(response.headers.get('cache-control'), INDEX_CACHE_CONTROL);
-    assert.equal(INDEX_CACHE_CONTROL, 'no-cache');
+    assert.equal(INDEX_CACHE_CONTROL, 'private, no-cache');
   });
 });
 
@@ -170,7 +173,7 @@ test('static requires a session', async () => {
 test('an unbuilt site answers 503 at / and 404 for assets', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-static-empty-'));
   try {
-    await withSite(loadStaticSite(dir), async ({ base, cookie }) => {
+    await withSite(loadStaticSite(dir, PUBLIC_URL), async ({ base, cookie }) => {
       assert.equal((await fetch(`${base}/`, { headers: { cookie } })).status, STATUS_UNAVAILABLE);
       assert.equal((await fetch(`${base}/assets/${APP_NAME}`, { headers: { cookie } })).status, STATUS_NOT_FOUND);
     });
@@ -181,7 +184,7 @@ test('an unbuilt site answers 503 at / and 404 for assets', async () => {
 
 test('npm run build produces dist/web/index.html that loads only whitelisted assets and has no inline code', () => {
   // npm test runs the build first; this reads the real output beside the compiled static.js.
-  const site = loadStaticSite(defaultSiteDir());
+  const site = loadStaticSite(defaultSiteDir(), PUBLIC_URL);
   const html = site.index?.toString('utf8');
   assert.ok(html !== undefined, 'dist/web/index.html is missing: run npm run build');
   const assetRefs = [...html.matchAll(/(?:src|href)="\/assets\/([^"]+)"/g)].map((match) => match[1] ?? '');

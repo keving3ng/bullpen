@@ -81,3 +81,9 @@ test('chat bubbles are styled by speaker', () => {
   assert.equal(asFake(renderChatMessage(event({ actor: 'kevin', payload: { text: 'hi' } }))).className, 'chat-msg chat-msg--kevin');
   assert.equal(asFake(renderChatMessage(event({ actor: 'leon', payload: { text: 'hello' } }))).className, 'chat-msg chat-msg--leon');
 });
+
+test('an event row class comes from a closed list of kinds, never the raw kind', () => {
+  assert.equal(asFake(renderEventRow(event({ kind: 'stuck' }))).className, 'event event--stuck');
+  assert.equal(asFake(renderEventRow(event({ kind: 'tool_use' }))).className, 'event event--other');
+  assert.equal(asFake(renderEventRow(event({ kind: 'x" onclick="y' }))).className, 'event event--other');
+});

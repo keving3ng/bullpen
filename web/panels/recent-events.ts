@@ -4,11 +4,28 @@ import { formatTime, summarizePayload } from '../format.js';
 
 /** Events shown in the "Now / recent events" column. */
 export const RECENT_EVENTS_SHOWN = 50;
+/** Event kinds with their own row style. The kind is never put into a class name directly. */
+const KIND_CLASSES = new Map<string, string>([
+  ['message', 'event--message'],
+  ['dispatch', 'event--dispatch'],
+  ['deploy', 'event--deploy'],
+  ['health', 'event--health'],
+  ['done', 'event--done'],
+  ['blocked', 'event--blocked'],
+  ['stuck', 'event--stuck'],
+  ['error', 'event--error'],
+]);
+const OTHER_KIND_CLASS = 'event--other';
+
+/** The row's style class for an event kind: a known kind's own class, anything else `event--other`. */
+export function eventKindClass(kind: string): string {
+  return KIND_CLASSES.get(kind) ?? OTHER_KIND_CLASS;
+}
 
 /** One event line: time, actor, kind, project/ticket, and the payload's gist, all as text. */
 export function renderEventRow(event: WebEvent): HTMLElement {
   const where = [event.project, event.ticket].filter((part) => part.length > 0).join(' · ');
-  return el('li', { className: `event event--${event.kind}` }, [
+  return el('li', { className: `event ${eventKindClass(event.kind)}` }, [
     el('div', { className: 'event-meta' }, [
       el('time', { text: formatTime(event.ts) }),
       el('span', { className: 'event-actor', text: event.actor }),

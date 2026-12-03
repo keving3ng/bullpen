@@ -8,11 +8,26 @@ export const INDEX_PATH = '/';
 export const ASSETS_PREFIX = '/assets/';
 export const INDEX_FILE = 'index.html';
 export const ASSETS_DIR = 'assets';
-/** No inline script or style, no framing, no plugins: data shown as text can never become code. */
-export const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; connect-src 'self' wss:; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+/**
+ * No inline script or style, no plugins, no forms, no framing: data shown as text can never become code. The
+ * stream may connect only to this origin (`'self'`) and to the exact wss:// host of BULLPEN_PUBLIC_URL.
+ */
+export function contentSecurityPolicy(publicUrl: string): string {
+  const streamOrigin = `wss://${new URL(publicUrl).host}`;
+  return [
+    "default-src 'self'",
+    `connect-src 'self' ${streamOrigin}`,
+    "img-src 'self'",
+    "style-src 'self'",
+    "script-src 'self'",
+    "object-src 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+    "base-uri 'none'",
+  ].join('; ');
+}
 /** index.html is revalidated on every load, so a deploy's new asset names are picked up at once. */
-export const INDEX_CACHE_CONTROL = 'no-cache';
+export const INDEX_CACHE_CONTROL = 'private, no-cache';
 /** Asset names carry a content hash, so a given name never changes. `private`: they sit behind the session. */
 export const ASSET_CACHE_CONTROL = 'private, max-age=31536000, immutable';
 const ASSET_CONTENT_TYPES = new Map<string, string>([
@@ -35,6 +50,8 @@ interface StaticFile {
 /** The built web UI, read once into memory: index.html plus the exact asset names found at load. */
 export interface StaticSite {
   index: Buffer | undefined;
+  /** The Content-Security-Policy every static response carries, built once from BULLPEN_PUBLIC_URL. */
+  csp: string;
   assets: ReadonlyMap<string, StaticFile>;
 }
 
@@ -58,10 +75,10 @@ function readAssets(assetsDir: string): Map<string, StaticFile> {
  * Loads the site from `dir` (index.html and the .js/.css files directly in assets/). The asset whitelist is
  * exactly the names present now, so a request can only ever name one of those files: no path is resolved.
  */
-export function loadStaticSite(dir: string): StaticSite {
+export function loadStaticSite(dir: string, publicUrl: string): StaticSite {
   const indexPath = join(dir, INDEX_FILE);
   const index = existsSync(indexPath) ? readFileSync(indexPath) : undefined;
-  return { index, assets: readAssets(join(dir, ASSETS_DIR)) };
+  return { index, csp: contentSecurityPolicy(publicUrl), assets: readAssets(join(dir, ASSETS_DIR)) };
 }
 
 /** True for the paths the static site answers: `/` and anything under `/assets/` (unknown names are 404). */
@@ -69,32 +86,32 @@ export function isStaticPath(path: string): boolean {
   return path === INDEX_PATH || path.startsWith(ASSETS_PREFIX);
 }
 
-function securityHeaders(contentType: string, cacheControl: string): Record<string, string> {
+function securityHeaders(site: StaticSite, contentType: string, cacheControl: string): Record<string, string> {
   return {
     'content-type': contentType,
     'cache-control': cacheControl,
-    'content-security-policy': CONTENT_SECURITY_POLICY,
+    'content-security-policy': site.csp,
     'x-content-type-options': 'nosniff',
     'referrer-policy': 'no-referrer',
     'x-frame-options': 'DENY',
   };
 }
 
-function sendPlain(res: ServerResponse, status: number, body: string): void {
-  res.writeHead(status, securityHeaders(PLAIN_CONTENT_TYPE, 'no-store'));
+function sendPlain(res: ServerResponse, site: StaticSite, status: number, body: string): void {
+  res.writeHead(status, securityHeaders(site, PLAIN_CONTENT_TYPE, 'no-store'));
   res.end(body);
 }
 
 function serveIndex(res: ServerResponse, site: StaticSite): void {
-  if (site.index === undefined) return sendPlain(res, HTTP_UNAVAILABLE, NOT_BUILT_PAGE);
-  res.writeHead(HTTP_OK, securityHeaders(HTML_CONTENT_TYPE, INDEX_CACHE_CONTROL));
+  if (site.index === undefined) return sendPlain(res, site, HTTP_UNAVAILABLE, NOT_BUILT_PAGE);
+  res.writeHead(HTTP_OK, securityHeaders(site, HTML_CONTENT_TYPE, INDEX_CACHE_CONTROL));
   res.end(site.index);
 }
 
 function serveAsset(res: ServerResponse, site: StaticSite, name: string): void {
   const file = site.assets.get(name);
-  if (file === undefined) return sendPlain(res, HTTP_NOT_FOUND, NOT_FOUND_PAGE);
-  res.writeHead(HTTP_OK, securityHeaders(file.contentType, ASSET_CACHE_CONTROL));
+  if (file === undefined) return sendPlain(res, site, HTTP_NOT_FOUND, NOT_FOUND_PAGE);
+  res.writeHead(HTTP_OK, securityHeaders(site, file.contentType, ASSET_CACHE_CONTROL));
   res.end(file.body);
 }
 

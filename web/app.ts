@@ -28,6 +28,10 @@ const EVENTS_AFTER_PATH = '/api/events?limit=500&after=';
 const SESSION_PROBE_PATH = '/api/holds';
 /** Catch-up after a reconnect pages forward at most this many times (2,500 events); the stream carries on from there. */
 const MAX_CATCH_UP_PAGES = 5;
+/** A failed history load (not a 401) is retried after 2 s, doubling to at most 60 s. */
+const HISTORY_RETRY_INITIAL_MS = 2_000;
+const HISTORY_RETRY_MAX_MS = 60_000;
+const HISTORY_RETRY_FACTOR = 2;
 const SESSION_ENDED_TEXT = 'Session ended — send /web for a new link';
 const STATUS_TEXT = new Map<StreamStatus, string>([
   ['connecting', 'connecting…'],
@@ -76,6 +80,9 @@ class BullpenApp {
   private selectedRun: CoordinatorRun | undefined;
   private sessionEnded = false;
   private catchingUp = false;
+  /** A hello arrived during a catch-up: run one more pass when it finishes. */
+  private catchUpAgain = false;
+  private historyRetryMs = HISTORY_RETRY_INITIAL_MS;
 
   constructor(private readonly page: PageElements) {
     this.chat = new ChatPanel(page.chat);
@@ -114,21 +121,43 @@ class BullpenApp {
       this.chat.setHistory(isRecord(chat) ? toWebEvents(chat['events']) : []);
       this.ingest(isRecord(events) ? toWebEvents(events['events']) : []);
       this.renderRecent();
+      this.hideError();
     } catch (error) {
       this.handleError(error, 'Could not load history');
+      this.scheduleHistoryRetry();
     }
   }
 
-  /** After each hello, pages /api/events forward from the newest id held, so a reconnect leaves no gap. */
+  /** Retries the history load with backoff, so a failed first load does not leave the page empty for good. */
+  private scheduleHistoryRetry(): void {
+    if (this.sessionEnded) return;
+    const delay = this.historyRetryMs;
+    this.historyRetryMs = Math.min(HISTORY_RETRY_MAX_MS, this.historyRetryMs * HISTORY_RETRY_FACTOR);
+    window.setTimeout(() => void this.loadHistory(), delay);
+  }
+
+  /**
+   * After each hello, pages /api/events forward from the newest id held, so a reconnect leaves no gap. A hello
+   * during a running catch-up is not dropped: one more pass runs when the current one ends.
+   */
   private async catchUp(): Promise<void> {
-    if (this.catchingUp) return;
+    if (this.catchingUp) {
+      this.catchUpAgain = true;
+      return;
+    }
     this.catchingUp = true;
+    do {
+      this.catchUpAgain = false;
+      await this.catchUpOnce();
+    } while (this.catchUpAgain && !this.sessionEnded);
+    this.catchingUp = false;
+  }
+
+  private async catchUpOnce(): Promise<void> {
     try {
       await this.pageForward(this.log.maxId());
     } catch (error) {
       this.handleError(error, 'Could not catch up');
-    } finally {
-      this.catchingUp = false;
     }
   }
 
@@ -183,6 +212,11 @@ class BullpenApp {
     replaceContent(this.page.banner, [el('span', { text: `${context}: ${String(error)}` })]);
     this.page.banner.className = 'banner banner--error';
     this.page.banner.hidden = false;
+  }
+
+  private hideError(): void {
+    if (this.sessionEnded) return;
+    this.page.banner.hidden = true;
   }
 
   /** The session is over (stream close 4401 or any 401): stop everything and say how to get back in. */

@@ -524,6 +524,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
   });
+  const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
+  if (webSite.index === undefined) {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_static', message: 'dist/web has no index.html: the web UI is not built' } });
+  }
   const server = createHealthServer({
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),
@@ -531,7 +535,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     startedAt: STARTED_AT,
     now: () => Date.now(),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
-    web: { db, now, api: webApi, stream: { events: eventStream, allowedOrigin: config.publicUrl }, site: loadStaticSite(defaultSiteDir()) },
+    web: { db, now, api: webApi, stream: { events: eventStream, allowedOrigin: config.publicUrl }, site: webSite },
   });
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();
