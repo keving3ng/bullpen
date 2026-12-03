@@ -205,7 +205,7 @@ interface RunKegCredential {
 }
 
 /** The credential of a run with no Keg access (`push` and `none` projects): an empty token, nothing to revoke. */
-const NO_KEG_CREDENTIAL: RunKegCredential = { token: '', mintedId: undefined };
+const NO_KEG_CREDENTIAL: Readonly<RunKegCredential> = Object.freeze({ token: '', mintedId: undefined });
 
 type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable';
 

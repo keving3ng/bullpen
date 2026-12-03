@@ -54,9 +54,17 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 
 ## Managed projects
 
-`config/projects.json` lists the projects coordinators work on: `overpour`, `vivisualizer` and
-`vball-tracker`. Each deploys through Keg with a credential minted per run (its Keg catalog entry
-lists `deployers: ["bullpen"]`); no per-project secret is needed.
+`config/projects.json` lists the projects coordinators work on. Each entry has `name`,
+`workbench_project`, `repo`, `test_command`, an optional `health_url`, and `deploy`, which is one of:
+- `{"kind": "keg", "keg_service": "...", "command": [...]}`: the coordinator runs `command` with a
+  Keg credential minted per run. Without a `health_url` the heartbeat does not check it. The service's Keg catalog entry must list `deployers: ["bullpen"]`.
+  No per-project secret is needed.
+- `{"kind": "push"}`: merging to main is the deploy (CI or Cloudflare Pages). Nothing is minted.
+  When `health_url` is set, the heartbeat checks it.
+- `{"kind": "none"}`: a library or other project with no deploy. It is never health-checked. Any `health_url` on it is ignored.
+
+The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup. Today
+`overpour`, `vivisualizer` and `vball-tracker` are `keg` projects.
 
 ## Coordinator isolation (Ruling R16)
 

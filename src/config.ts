@@ -33,13 +33,22 @@ export function kegServiceOf(project: ProjectConfig): string | undefined {
   return project.deploy.kind === 'keg' ? project.deploy.kegService : undefined;
 }
 
+/** The Keg services of the `keg` projects, in order (push and none have none). */
+export function kegServicesOf(projects: ProjectConfig[]): string[] {
+  return projects.flatMap((project) => (project.deploy.kind === 'keg' ? [project.deploy.kegService] : []));
+}
+
+/** Prefix of a push project's synthetic health key; such keys go to the health_url map, never to Keg tokens. */
+export const PUSH_HEALTH_KEY_PREFIX = 'push:';
+
 /**
- * The key the heartbeat and `service_status` check health under: the Keg service for `keg`, the project name
- * (synthetic) for a `push` project with a health_url, undefined otherwise (`none` is never checked).
+ * The key the heartbeat and `service_status` check health under: the Keg service for a `keg` project with a
+ * health_url, `push:<name>` for a `push` project with a health_url, undefined otherwise (never checked).
  */
 export function healthServiceKey(project: ProjectConfig): string | undefined {
+  if (project.healthUrl === undefined) return undefined;
   if (project.deploy.kind === 'keg') return project.deploy.kegService;
-  if (project.deploy.kind === 'push' && project.healthUrl !== undefined) return project.name;
+  if (project.deploy.kind === 'push') return `${PUSH_HEALTH_KEY_PREFIX}${project.name}`;
   return undefined;
 }
 
@@ -189,9 +198,9 @@ const LEGACY_FLAT_MESSAGE =
   'the flat form (keg_service, deploy_command) is no longer supported; use "deploy": {"kind": "keg", "keg_service": "...", "command": [...]}, {"kind": "push"} or {"kind": "none"}';
 
 const deploySchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('keg'), keg_service: requiredString, command: commandSchema }),
-  z.object({ kind: z.literal('push') }),
-  z.object({ kind: z.literal('none') }),
+  z.object({ kind: z.literal('keg'), keg_service: requiredString, command: commandSchema }).strict(),
+  z.object({ kind: z.literal('push') }).strict(),
+  z.object({ kind: z.literal('none') }).strict(),
 ]);
 
 const projectSchema = z

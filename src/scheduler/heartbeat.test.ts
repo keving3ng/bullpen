@@ -386,10 +386,34 @@ test('heartbeat checks push projects with health_url only', async () => {
     { name: 'lib', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' }, healthUrl: 'https://lib.invalid/' },
     ...PROJECTS,
   ];
-  h.world.unhealthy.add('site');
+  h.world.unhealthy.add('push:site');
   const result = await runHeartbeat({ ...h.deps, projects });
-  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'site', 'vivi-svc']);
-  assert.ok(result.changes.some((change) => change.kind === 'service_unhealthy' && change.ref === 'site'));
+  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:site', 'vivi-svc']);
+  assert.ok(result.changes.some((change) => change.kind === 'service_unhealthy' && change.ref === 'push:site'));
+});
+
+test('a push project named like another keg service keeps both checks distinct', async () => {
+  const h = harness();
+  const projects: ProjectConfig[] = [
+    { name: 'pour-svc', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    ...PROJECTS,
+  ];
+  h.world.unhealthy.add('push:pour-svc');
+  const result = await runHeartbeat({ ...h.deps, projects });
+  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:pour-svc', 'vivi-svc']);
+  assert.deepEqual(result.changes.filter((change) => change.kind === 'service_unhealthy').map((change) => change.ref), ['push:pour-svc']);
+});
+
+test('a keg project without health_url is not checked and never fails', async () => {
+  const h = harness();
+  const projects: ProjectConfig[] = [
+    { name: 'nohealth', workbenchProject: 'n', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'n-svc', deployCommand: ['d'] } },
+    ...PROJECTS,
+  ];
+  h.world.failingKeg.add('n-svc');
+  const result = await runHeartbeat({ ...h.deps, projects });
+  assert.ok(!h.world.statusCalls.includes('n-svc'));
+  assert.ok(!result.changes.some((change) => change.kind === 'check_failing'));
 });
 
 test('a failing Workbench project keeps its last candidates and does not hide the others', async () => {

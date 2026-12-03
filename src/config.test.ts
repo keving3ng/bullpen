@@ -240,7 +240,7 @@ test('parses keg, push and none', () => {
   assert.deepEqual(projects[1]?.deploy, { kind: 'push' });
   assert.deepEqual(projects[2]?.deploy, { kind: 'none' });
   assert.deepEqual(projects.map(kegServiceOf), ['a-svc', undefined, undefined]);
-  assert.deepEqual(projects.map(healthServiceKey), ['a-svc', 'b', undefined]);
+  assert.deepEqual(projects.map(healthServiceKey), ['a-svc', 'push:b', undefined]);
 });
 
 test('keg requires keg_service and command', () => {
@@ -267,4 +267,10 @@ test('health_url is optional', () => {
 test('test_command is required', () => {
   const { test_command: _unused, ...withoutTest } = BASE_PROJECT;
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...withoutTest, deploy: { kind: 'none' } }])), ConfigError);
+});
+
+test('deploy variants reject unknown keys', () => {
+  const deploy = { kind: 'keg', keg_service: 'x', comand: ['d'], command: ['d'] };
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy }])), ConfigError);
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push', command: ['d'] } }])), ConfigError);
 });

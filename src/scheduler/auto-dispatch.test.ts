@@ -27,7 +27,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[] }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[] }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -56,7 +56,7 @@ function setup(): Setup {
       const decision = options.decision ?? (() => ALLOW);
       return readyCandidates({
         db,
-        projects: PROJECTS,
+        projects: options.projects ?? PROJECTS,
         workbench,
         supervisor: { activeRuns: () => options.active ?? [] },
         pacer: { admit: async (input) => { admitted.push(input.priority); return decision(input.priority); } },
@@ -144,4 +144,14 @@ test('a project without a Keg token is skipped before Workbench and the pacer', 
   assert.deepEqual(s.admitted, [2]);
   const none = await s.run({ ready: both, missing: ['overpour', 'vivisualizer'] });
   assert.deepEqual(none, []);
+});
+
+test('push and none projects are offered even when no Keg token exists', async () => {
+  const s = setup();
+  const projects: ProjectConfig[] = [
+    { name: 'site', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
+    { name: 'lib', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
+  ];
+  const candidates = await s.run({ projects, ready: { site: [ticket('S-1', 'site', 2)], lib: [ticket('L-1', 'lib', 2)] }, missing: ['site', 'lib'] });
+  assert.deepEqual(candidates.map((candidate) => candidate.project).sort(), ['lib', 'site']);
 });
