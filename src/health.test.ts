@@ -85,14 +85,22 @@ test('readyz?deep=1 reports the signals in epoch ms, with the same verdict as re
   });
 });
 
-test('the Dockerfile builds from source and runs the tests in its build stage', async () => {
+test('the Dockerfile builds from source, tests in a separate stage, and ships only the build stage', async () => {
   const { readFile } = await import('node:fs/promises');
   // dist/health.test.js -> repo root (the build stage copies the Dockerfile in for this test).
   const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
-  assert.match(dockerfile, /^FROM node:24-bookworm-slim AS build$/m);
   assert.match(dockerfile, /^RUN npm ci$/m);
-  assert.match(dockerfile, /^RUN npm test$/m);
+  // build compiles without ever seeing test/; test runs the suite in its own stage.
+  const build = stageBody(dockerfile, 'build');
+  const testStage = stageBody(dockerfile, 'test');
+  assert.match(build, /^RUN npm run build$/m);
+  assert.doesNotMatch(build, /test/);
+  assert.match(testStage, /^RUN npm test$/m);
+  // The final image takes code only from build, and only a marker from test (so a failing test fails the build).
   assert.match(dockerfile, /^COPY --from=build \/src\/dist \.\/dist$/m);
+  assert.match(dockerfile, /^COPY --from=build \/src\/node_modules \.\/node_modules$/m);
+  assert.match(dockerfile, /^COPY --from=test \/tmp\/tests-passed \/tmp\/tests-passed$/m);
+  assert.equal((dockerfile.match(/--from=test/g) ?? []).length, 1);
   assert.doesNotMatch(dockerfile, /^COPY dist /m);
 });
 
@@ -112,3 +120,12 @@ test('a malformed request target gets a 404 and the server keeps serving', async
     assert.equal((await fetch(`${base}/healthz`)).status, 200);
   });
 });
+
+/** The lines of one named stage (`FROM ... AS <name>` up to the next FROM). */
+function stageBody(dockerfile: string, name: string): string {
+  const start = dockerfile.search(new RegExp(`^FROM .* AS ${name}$`, 'm'));
+  assert.ok(start >= 0, `stage ${name} missing`);
+  const rest = dockerfile.slice(start + 1);
+  const next = rest.search(/^FROM /m);
+  return next === -1 ? rest : rest.slice(0, next);
+}
