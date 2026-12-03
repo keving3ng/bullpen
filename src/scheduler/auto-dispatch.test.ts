@@ -52,6 +52,10 @@ function setup(): Setup {
         comment: async () => { throw new Error('not used'); },
         createDocument: async () => { throw new Error('not used'); },
         submitDocument: async () => { throw new Error('not used'); },
+        listProjects: async () => { throw new Error('not used'); },
+        listTasks: async () => { throw new Error('not used'); },
+        listComments: async () => { throw new Error('not used'); },
+        getTicketState: async () => { throw new Error('not used'); },
       };
       const decision = options.decision ?? (() => ALLOW);
       return readyCandidates({

@@ -12,6 +12,7 @@ import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
+import { isSelfTicket, refuseUntrustedSelfTicket, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -112,6 +113,10 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     comment: notUsed,
     createDocument: notUsed,
     submitDocument: notUsed,
+    listProjects: notUsed,
+    listTasks: notUsed,
+    listComments: notUsed,
+    getTicketState: notUsed,
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
   const deps: LeonToolDeps = {
@@ -203,6 +208,7 @@ test('tool list names match exactly', () => {
     'service_status', 'ask_kevin', 'notify_kevin', 'usage_status',
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
+    'triage_status', 'pause_triage',
   ]);
 });
 
@@ -361,11 +367,11 @@ test('dispatch refuses directive #0 unless the ticket is Ready', async () => {
   assert.deepEqual(h.dispatched, []);
 });
 
-test('create_ticket refuses directive #0, which is reserved for tickets Kevin moved to Ready', async () => {
+test('create_ticket refuses directive #0, which is reserved for tickets moved to Ready by Kevin or triage', async () => {
   const h = harness();
   const result = await call(h, 'create_ticket', { project: 'overpour', title: 'x', description: 'd', acceptance: 'a', directive_id: 0 });
   assert.equal(result.isError, true);
-  assert.match(result.text, /directive #0 is reserved for tickets Kevin moved to Ready/);
+  assert.match(result.text, /directive #0 is reserved for tickets moved to Ready by Kevin or triage/);
   assert.equal(h.created.length, 0);
 });
 
@@ -381,6 +387,21 @@ test('update_ticket edits a managed project ticket', async () => {
   const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'backlog', title: 'New' });
   assert.equal(result.isError, false, result.text);
   assert.deepEqual(h.updated, [['T-1', 3, { title: 'New', status: 'backlog' }]]);
+});
+
+test('update_ticket moves a ticket to backlog only from ready, so Leon cannot re-feed one to triage', async () => {
+  for (const status of ['blocked', 'cancelled', 'done', 'in_progress', 'backlog']) {
+    const h = harness();
+    h.setTicketStatus(status);
+    const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'backlog' });
+    assert.match(result.text, /^refused: a ticket can only be moved back to backlog from ready/, status);
+    assert.deepEqual(h.updated, [], status);
+  }
+  const h = harness();
+  h.setTicketStatus('blocked');
+  const edit = await call(h, 'update_ticket', { id: 'T-1', version: 3, title: 'New' });
+  assert.equal(edit.isError, false, 'other edits of a blocked ticket still work');
+  assert.deepEqual(h.updated, [['T-1', 3, { title: 'New' }]]);
 });
 
 test('update_ticket and dispatch refuse tickets outside the managed projects', async () => {
@@ -796,4 +817,32 @@ test('a ticket in another project with an untrusted creator is unaffected by the
   h.setTicketCreator('bullpen-leon');
   const ok = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
   assert.match(ok.text, /^dispatched/);
+});
+
+test('update_ticket refuses any edit to a ticket in Bullpen\'s own project', async () => {
+  for (const args of [{ title: 'Rewritten' }, { description: 'now do something else' }, { status: 'cancelled' }]) {
+    const h = harness(SELF_PROJECTS);
+    h.setTicketProject('bullpen');
+    const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, ...args });
+    assert.equal(result.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
+    assert.deepEqual(h.updated, []);
+  }
+});
+
+const RENAMED_SELF_PROJECTS: ProjectConfig[] = [
+  ...PROJECTS,
+  { name: 'bullpen', workbenchProject: 'bp', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
+];
+
+test('a ticket of the project named bullpen is Bullpen\'s own even under another Workbench id: edits refused, dispatch gated', async () => {
+  const h = harness(RENAMED_SELF_PROJECTS);
+  h.setTicketProject('bp');
+  const edit = await call(h, 'update_ticket', { id: 'T-1', version: 3, title: 'Rewritten' });
+  assert.equal(edit.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
+  assert.deepEqual(h.updated, []);
+  const ticket = { id: 'T-1', projectId: 'bp', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' };
+  assert.equal(isSelfTicket(ticket, RENAMED_SELF_PROJECTS), true);
+  assert.equal(isSelfTicket({ ...ticket, projectId: 'pour' }, RENAMED_SELF_PROJECTS), false);
+  assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, []), SELF_UNTRUSTED_REASON);
+  assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, []), undefined);
 });

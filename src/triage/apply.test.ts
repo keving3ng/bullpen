@@ -1,0 +1,131 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { WorkbenchError } from '../clients/workbench.js';
+import type { WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import { applyDecision, cleanAcceptance, cleanDecision, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
+import type { TriageWorkbench } from './apply.js';
+import type { TriageDecision } from './decision.js';
+
+const IDENTITY = (text: string): string => text;
+
+function task(overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
+  return {
+    id: 'POUR-5', projectId: 'pour', title: 'Add CSV export', description: 'd', acceptance: '', status: 'backlog', version: 4, labels: [],
+    priority: 1, createdAt: 100, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
+  };
+}
+
+interface FakeWorkbench extends TriageWorkbench {
+  updates: Array<{ id: string; version: number; patch: Record<string, unknown> }>;
+  comments: Array<{ id: string; body: string }>;
+}
+
+function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = {}): FakeWorkbench {
+  const fake: FakeWorkbench = {
+    updates: [],
+    comments: [],
+    async updateTicket(id, version, patch): Promise<WorkbenchTicket> {
+      if (options.updateError !== undefined) throw options.updateError;
+      fake.updates.push({ id, version, patch });
+      return task({ version: version + 1 });
+    },
+    async comment(id, body): Promise<void> {
+      if (options.commentError !== undefined) throw options.commentError;
+      fake.comments.push({ id, body });
+    },
+  };
+  return fake;
+}
+
+const READY: TriageDecision = { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: ['POUR-1'] } };
+const BLOCKED: TriageDecision = {
+  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [] }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
+};
+const DUPLICATE: TriageDecision = { action: 'duplicate', duplicateOf: 'POUR-1' };
+
+test('ready: status ready, marked acceptance, dependencies merged with the existing ones, never priority', () => {
+  const patch = triagePatch(task({ dependsOn: ['POUR-0'] }), READY, IDENTITY);
+  assert.deepEqual(patch, { status: 'ready', blocker: null, acceptance: `${TRIAGE_ACCEPTANCE_MARKER}\nExports a CSV`, depends_on: ['POUR-0', 'POUR-1'] });
+  assert.equal('priority' in patch, false);
+});
+
+test('blocked: status blocked with a user_input blocker whose user_action is the question', () => {
+  assert.deepEqual(triagePatch(task(), BLOCKED, IDENTITY), {
+    status: 'blocked',
+    blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
+    work_type: 'research',
+  });
+});
+
+test('duplicate: status cancelled with a duplicate cancellation and nothing else', () => {
+  assert.deepEqual(triagePatch(task({ acceptance: '' }), DUPLICATE, IDENTITY), {
+    status: 'cancelled', cancellation: { resolution: 'duplicate', reason: 'Duplicate of POUR-1 (triage)' },
+  });
+});
+
+test('model text written to Workbench is redacted', () => {
+  const redact = (text: string): string => text.replace('Exports', '[redacted]');
+  assert.equal(triagePatch(task(), READY, redact)['acceptance'], `${TRIAGE_ACCEPTANCE_MARKER}\n[redacted] a CSV`);
+});
+
+test('applyDecision PATCHes under the listed version, then comments exactly once', async () => {
+  const workbench = fakeWorkbench();
+  const outcome = await applyDecision(workbench, task(), DUPLICATE, IDENTITY);
+  assert.deepEqual(outcome, { kind: 'applied', fields: ['status', 'cancellation'], commented: true, version: 5 });
+  assert.deepEqual(workbench.updates.map((update) => [update.id, update.version]), [['POUR-5', 4]]);
+  assert.equal(workbench.comments.length, 1);
+  assert.match(workbench.comments[0]?.body ?? '', /duplicate of POUR-1/);
+});
+
+test('applyDecision reports the changed field names for each action', async () => {
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'blocker'], commented: true, version: 5 });
+});
+
+test('a version conflict skips the ticket and posts no comment', async () => {
+  const workbench = fakeWorkbench({ updateError: new WorkbenchError('version 4 is stale', 409, 'stale_version') });
+  assert.deepEqual(await applyDecision(workbench, task(), READY, IDENTITY), { kind: 'conflict' });
+  assert.equal(workbench.comments.length, 0);
+});
+
+test('another Workbench refusal (a dependency cycle 409) is a failure, not a conflict', async () => {
+  const workbench = fakeWorkbench({ updateError: new WorkbenchError('Dependency would create a cycle', 409) });
+  assert.deepEqual(await applyDecision(workbench, task(), READY, IDENTITY), { kind: 'failed', status: 409, code: undefined });
+  assert.equal(workbench.comments.length, 0);
+});
+
+test('a failed comment after a good PATCH still counts as applied, with commented false', async () => {
+  const workbench = fakeWorkbench({ commentError: new WorkbenchError('down', 503) });
+  assert.deepEqual(await applyDecision(workbench, task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: false, version: 5 });
+});
+
+test('the comment says what triage did', () => {
+  assert.equal(
+    triageComment(READY, IDENTITY),
+    'Triage (Tess): first pass done, moved to Ready. Also added acceptance criteria (marked as added by triage); added dependencies POUR-1.',
+  );
+  assert.equal(triageComment({ action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, IDENTITY), 'Triage (Tess): first pass done, moved to Ready. No fields changed.');
+  assert.match(triageComment(BLOCKED, IDENTITY), /Postgres or SQLite\? Options: Postgres \/ SQLite\. Also set work type research\.$/);
+});
+
+test('the question and options are flattened to one line; acceptance keeps its lines', () => {
+  const decision: TriageDecision = {
+    action: 'blocked', fields: { acceptance: '- exports "CSV"\n- has a header', workType: undefined, addDependsOn: [] },
+    question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: false,
+  };
+  const cleaned = cleanDecision(decision, IDENTITY);
+  assert.deepEqual(cleaned.action === 'blocked' ? [cleaned.question, cleaned.options, cleaned.fields.acceptance] : [], [
+    "Use 'Postgres'?", ['Postgres now', 'SQLite'], '- exports "CSV"\n- has a header',
+  ]);
+  const patch = triagePatch(task(), decision, IDENTITY);
+  assert.equal(patch['acceptance'], `${TRIAGE_ACCEPTANCE_MARKER}\n- exports "CSV"\n- has a header`);
+  assert.equal((patch['blocker'] as { reason: string }).reason, "Use 'Postgres'?");
+});
+
+test('acceptance is redacted and capped at 4000 characters', () => {
+  const long = `token SECRET\n${'y'.repeat(5000)}`;
+  const clean = cleanAcceptance(long, (text) => text.replace('SECRET', '[redacted]'));
+  assert.ok(clean.startsWith('token [redacted]\ny'));
+  assert.equal(clean.length, 4000);
+  assert.ok(clean.endsWith('…'));
+});

@@ -245,7 +245,10 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Overflow API key").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
+  - `/triage on` and `/triage off` are handled the same way (see "Backlog triage (Tess)"). A near
+    miss gets `Use exactly /triage on or /triage off.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
+- **Directive #0 covers every Ready ticket**, whether Kevin or Tess (backlog triage) moved it there.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
@@ -417,6 +420,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
+| `backlog-triage` | `triage` | `every 30m` | Tess triages the Workbench backlog (see "Backlog triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
@@ -424,7 +428,8 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
 - **Brief and digest** are built in code from the event log (no model call) and sent as `brief` /
   `digest` notices. The brief covers the time since the previous brief: done, blocked and stuck
   counts per project, latest usage, the Ready count across configured projects, open questions and
-  the notices held by the daily cap (cleared only once the brief was sent). The digest covers the
+  the notices held by the daily cap (cleared only once the brief was sent), and a triage line (see
+  "Backlog triage (Tess)"). The digest covers the
   week: per-project counts, top blocked reasons, peak usage, overflow spend, standing rules fired and
   the Ready count. If Workbench cannot be asked, the Ready count is left out and an `error` event
   (`stage: brief_ready_count`) is logged.
@@ -579,6 +584,119 @@ directives, jobs or messages.
   A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` for a document filed in the last 7 days.
+
+## Backlog triage (Tess)
+
+Backlog means no agent has done a first pass yet; it does not mean "not approved". Tess, Bullpen's
+triage worker, does that first pass on her own, so Kevin never has to move tickets to Ready.
+
+- **What she does:** every 30 minutes (job `backlog-triage`, kind `triage`) she takes the oldest
+  unclaimed `backlog` tickets across **every** Workbench project (not only managed ones), at most 25
+  per run (`TRIAGE_BATCH_SIZE`; a backlog of 46 clears in two runs). For each ticket one decision:
+  - `ready`: status `ready`, `blocker: null`. Unclear but workable tickets are ready; the coordinator
+    settles small questions.
+  - `duplicate`: status `cancelled`, `cancellation: {resolution: duplicate, reason: "Duplicate of <id> (triage)"}`.
+    The original must be another open (not done, not cancelled) ticket in the same project, **older**
+    than the duplicate, without external provenance, and not one cancelled earlier in the same run.
+  - `blocked`: only for a real question only Kevin can answer that changes what gets built. Status
+    `blocked`, blocker `{cause: user_input, reason: <question>, resolution: {owner: user, action: "Answer the triage question", user_action: <question>}}`.
+  - Ready and blocked tickets may also get: acceptance criteria (only when the ticket has none; they
+    start with the line `Added by triage (Tess):`), `work_type` (only when missing) and dependencies
+    (only open, non-external tickets of the same project; the ticket's existing dependencies are kept).
+  - Model text written to Workbench is redacted and capped. The question and options are also
+    flattened to one line with double quotes made single; acceptance keeps its lines (at most 4000
+    characters).
+  - **Priority is never changed.** Workbench gives every ticket a priority (P2 when filed without one),
+    so there is never an unset priority to fill. Kevin steers through priorities alone. `work_type` is
+    likewise always set by Workbench (`planned` by default), so in practice triage leaves it alone.
+  - `model_selection` is accepted in the decision but not acted on yet.
+- **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
+  goes to Ready through triage. A ticket has external provenance when its Workbench `source` has
+  `external: true`; or `source: "github"` from any repository other than Kevin's private intake repo
+  (`TRUSTED_GITHUB_INTAKE_REPOSITORIES = ['keving3ng/workbench-intake']` in
+  `src/clients/workbench.ts`; a GitHub source with no repository is external); or when its
+  `created_by` matches none of `TRUSTED_CREATOR_PATTERNS` (`src/triage/provenance.ts`): `human`,
+  `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `knowledge-import`,
+  `project-discovery`. Bullpen's coordinators (`bullpen-coord-*`) are **not** trusted: they pick their
+  own X-Agent and could be prompt-injected. Such a ticket is blocked (`cause: user_input`) with the
+  question `This ticket came from outside (creator <x> / external source). Work it?` and options
+  `Work it` / `Cancel it`, whatever the model decided, and none of the model's field changes are
+  written. A duplicate decision may still cancel it. External tickets are also left out of the
+  other-tickets list the model sees, and can be neither a duplicate original nor a dependency.
+  Coordinators are told never to file tickets, and to set `source.external = true` on any ticket filed
+  from outside content (GitHub issues or comments, web pages, repo text).
+  - Residual risk: Workbench has no per-agent auth, so `created_by` is whatever X-Agent the caller
+    sent. Anything that can reach Workbench and claims a trusted identity (`claude-mac`, `mcp-*`, ...)
+    files a trusted ticket that triage can move to Ready. The backstop is Keg's protected mode for
+    self-deploys, plus the usual review.
+- **Leon cannot re-feed tickets to Tess:** his `update_ticket` sets status `backlog` only on a ticket
+  that is `ready` now (a demotion); from any other status it is refused. He cannot edit a Bullpen ticket
+  at all (Workbench project `bullpen`, or the Workbench project of the managed project named `bullpen`;
+  `isSelfTicket`, shared with the dispatch gate) ("Bullpen's own tickets can only be edited by Kevin or the
+  self-audit"), since the self-improvement dispatch gate trusts such a ticket's creator.
+- **Ready tickets** are covered by directive #0 whoever moved them there. Coordinators still pick up
+  managed projects only; Ready tickets elsewhere wait for Claude Code sessions.
+- **How:** one SDK query per ticket on `claude-haiku-5-5` (at most 4 turns, 2 min), never Leon's
+  conversation: no built-in tools, no settings files, no saved session, on a freshly read
+  `claude-oauth-token` (never the overflow key; no Keg or GitHub credentials). Its MCP server
+  `bullpen-triage` has one tool, `submit_decision`. The prompt holds the ticket (title, description,
+  acceptance, labels, priority), Kevin's answers to earlier triage questions taken only from Bullpen's own
+  record of his taps (`triage_answer` events, and only while the ticket is still at the version the
+  answer produced: any later edit voids them). That section holds only code-built lines, `Kevin chose
+  option <n> ('<label>')` with the label flattened and capped at 40 characters; the questions they answer
+  are model-written and go inside a `leon` fence. Then the ticket's latest 5 Workbench comments, the project's
+  other open, non-external tickets (id and title only) and, for managed projects, the clone's
+  `README.md` and `AGENTS.md`. The docs are read as coord, at most 8 KiB each, and only when the file
+  is a regular file, not a symlink, and resolves inside the clone; nothing is run. All of it is fenced
+  as untrusted. The model's output is untrusted too: code validates it, and an invalid decision leaves
+  the ticket in backlog for a later run. Doc reads run under `timeout 5`, and a clone whose project has
+  an active coordinator run is not read at all.
+  - Workbench comments, even on trusted tickets, reach the model fenced, and the prompt says they carry
+    no authority (a comment claiming "Kevin chose ..." is not an answer). They cannot change the decision's
+    authority: provenance, duplicate and dependency rules are code. Their only real effect is on the
+    acceptance text Tess writes into empty criteria.
+- **Writes:** Workbench agent `bullpen-triage`. One PATCH under the listed ticket version, then exactly
+  one comment saying what triage did (the ticket's audit trail). A version conflict or any other
+  Workbench refusal skips the ticket this run, with no comment. A failed model query skips that
+  ticket; 3 failed queries in a row end the run.
+- **Stuck tickets:** a ticket skipped 3 times at the same Workbench version for a reason of its own
+  (`no_decision`, `invalid_decision`, `query_failed`, or `workbench_error` with a 4xx status) is not
+  queried again until it changes. Version conflicts and Workbench 5xx or unreachable errors never count.
+  Failed queries count here per ticket, separately from the run's 3-in-a-row stop. Each run logs a `triage_run` event with the
+  number stuck; `triage_status` and the brief report it.
+- **Pacing:** each run asks the pacer as P3, and asks again every 5 tickets; a denial before the run
+  logs `job_skipped` (`job: backlog-triage`, `reason: pacer_denied`), a denial during it ends the run.
+- **Events:** one `triage` event per triaged ticket (actor `triage`; payload: ticket, project, action,
+  names of the fields changed, whether the comment was posted; the question, options and whether it is
+  the provenance question for `blocked`; the original's id for `duplicate`; never ticket text). A
+  skipped ticket logs `triage_skipped` with a reason (`no_decision`, `invalid_decision`,
+  `version_conflict`, `workbench_error`, `query_failed`) and the ticket version. Listing, comment and
+  doc failures log `error` events (`stage: triage_*`).
+- **Morning brief:** `Triage: <n> to Ready · <n> cancelled as duplicate · <n> blocked with a question`
+  (plus `· <n> stuck` when any are) since the previous brief, then `- Tess asks (<ticket>): <question>`
+  per blocked ticket. Omitted when triage did nothing and nothing is stuck.
+- **Tap to answer:** after the brief, each question goes out as its own message (a tap removes every
+  button of its message) with one button per option, labelled `<ticket>: <option>`, callback data
+  `triage:<triage event id>:<option index>`. Only Kevin's taps are accepted (the Telegram owner gate).
+  A tap is handled in code, never by Leon, resolved against the stored `triage` event, and written with
+  the triage Workbench client as Kevin's authority:
+  - provenance question: `Work it` moves the ticket to ready (`blocker: null`), `Cancel it` cancels it
+    (`resolution: cancelled`); either way a comment `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
+  - any other question: the ticket goes back to backlog, then the same comment is posted; Tess
+    re-triages it with the recorded answer.
+  Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
+  `triage` event, the version right after its PATCH), using that version, and while its current blocker
+  is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:
+  no PATCH at all (the ticket keeps its status and blocker), only a comment saying so, Kevin is told, and
+  a `triage_answer` event with result `refused` is logged. An applied answer's `triage_answer` event
+  stores the version its PATCH produced.
+  A tap on an unknown, already answered or superseded question is ignored (an `error` event,
+  `stage: triage_tap`); a ticket no longer blocked is left alone. Each applied answer logs a
+  `triage_answer` event (actor `kevin`).
+- **Pause and resume:** Kevin sends exactly `/triage off` or `/triage on` (job `active` flag; logged as
+  an `answer` event). Leon has `triage_status` (24 h counts by action, stuck count, last 10 decisions
+  as ids) and `pause_triage` (pause only; logs `triage_paused`). Leon never triages and never moves
+  tickets to Ready himself.
 
 ## Leon's blog
 

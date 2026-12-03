@@ -7,10 +7,13 @@ import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { blockedQuestionsSince, latestStuckCount, triageTotalsSince } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { Notice, Notifier } from './notifier.js';
+import { triageButtons } from './triage-buttons.js';
+import { tessAsksLine, triageBriefLines } from './triage-lines.js';
 
 /** Untrusted reasons (coordinator or Workbench text) are shown on one line, at most this long. */
 export const MAX_REASON_LENGTH = 80;
@@ -209,11 +212,17 @@ function compact(lines: Array<string | undefined>): string[] {
   return lines.filter((line): line is string => line !== undefined);
 }
 
+/** What Tess did since the previous brief; no lines when she did nothing. */
+function triageLines(input: BriefInput): string[] {
+  const totals = triageTotalsSince(input.db, input.since, input.now);
+  return triageBriefLines(totals, blockedQuestionsSince(input.db, input.since, input.now), latestStuckCount(input.db, input.now));
+}
+
 function emptyBrief(input: BriefInput): string {
   const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
   const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
   const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...questions, ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
+  return [head, ...triageLines(input), ...questions, ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
 }
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -225,6 +234,7 @@ export function buildBrief(input: BriefInput): string {
     `Morning brief (since ${dayTime(input.since, input.tz)})`,
     `Done ${stats.done}${SEPARATOR}Blocked ${stats.blocked}${SEPARATOR}Stuck ${stats.stuck}`,
     ...projectLines,
+    ...triageLines(input),
     usageLine(input.readings, input.tz),
     queueLine(input.readyCount, input.openQuestions),
     ...missingTokenLines(input.missingKegTokens),
@@ -330,14 +340,29 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
   appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage, message } });
 }
 
+/**
+ * After the brief: one message per Tess question in the window, with a tap button per option. One message
+ * each, because a tap removes every button of its message. A failed send is logged; the brief stands.
+ */
+async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
+  for (const question of blockedQuestionsSince(deps.db, since, now)) {
+    try {
+      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), buttons: triageButtons(question) });
+    } catch (error) {
+      logSendFailure(deps, 'brief_triage_question_send', error);
+    }
+  }
+}
+
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
+    const since = previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS);
     const held = deps.notifier.takeHeld();
     const text = buildBrief({
       db: deps.db,
-      since: previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS),
+      since,
       now,
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
@@ -353,6 +378,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       return 'error';
     }
     held.clear();
+    await sendTriageQuestions(deps, since, now);
     return 'ok';
   };
 }

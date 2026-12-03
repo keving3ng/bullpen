@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { isSelfTicket } from '../dispatch-authority.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -9,9 +10,13 @@ import type { LeonToolDeps } from './tool-kit.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'backlog';
-/** Directive #0 ("work the Ready queue") covers only tickets Kevin himself moved to Ready. */
+/** Directive #0 ("work the Ready queue") covers Ready tickets (moved there by Kevin or by triage), never ones Leon creates. */
 const READY_QUEUE_DIRECTIVE_ID = 0;
-const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets Kevin moved to Ready';
+const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets moved to Ready by Kevin or triage';
+const BACKLOG_STATUS = 'backlog';
+/** The dispatch gate trusts a Bullpen ticket's creator, so Leon must not be able to rewrite one and dispatch it. */
+const SELF_TICKET_EDIT_REFUSAL = "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit";
+const READY_STATUS = 'ready';
 
 export const CREATE_TICKET_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
@@ -55,6 +60,15 @@ function requireActiveDirective(deps: LeonToolDeps, directiveId: number): void {
   if (!directive.active) throw new Error(`directive ${directiveId} is not active`);
 }
 
+/**
+ * Moving a ticket to backlog hands it to Tess for triage, so Leon may only demote a Ready ticket: he can
+ * never re-feed a blocked, cancelled or done ticket (or one from outside) to triage. Returns the refusal.
+ */
+function backlogRefusal(ticket: WorkbenchTicket, input: UpdateTicketInput): string | undefined {
+  if (input.status !== BACKLOG_STATUS || ticket.status === READY_STATUS) return undefined;
+  return `refused: a ticket can only be moved back to backlog from ready (ticket is ${fenceUntrusted('workbench', ticket.status)}); backlog tickets are re-triaged`;
+}
+
 function buildPatch(input: UpdateTicketInput): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   if (input.title !== undefined) patch['title'] = input.title;
@@ -91,10 +105,13 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed ticket in a managed project (title, description, acceptance, or status backlog/cancelled). Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, or status backlog/cancelled). Status backlog only demotes a ready ticket. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
-      await requireManagedTicket(deps, input.id);
+      const current = await requireManagedTicket(deps, input.id);
+      if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
+      const refusal = backlogRefusal(current, input);
+      if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);
     },

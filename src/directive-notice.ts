@@ -9,11 +9,11 @@ const WHITESPACE_RUN = /\s+/g;
 const DOUBLE_QUOTES = /["“”]/g;
 const SINGLE_QUOTE = "'";
 
-/** One line, double quotes turned into single quotes, at most MAX_QUOTED_DIRECTIVE_LENGTH chars (ellipsis included). */
-export function flattenDirectiveText(text: string): string {
+/** One line, double quotes turned into single quotes, at most `max` chars (ellipsis included; default MAX_QUOTED_DIRECTIVE_LENGTH). */
+export function flattenDirectiveText(text: string, max: number = MAX_QUOTED_DIRECTIVE_LENGTH): string {
   const flat = text.replace(WHITESPACE_RUN, ' ').replace(DOUBLE_QUOTES, SINGLE_QUOTE).trim();
-  if (flat.length <= MAX_QUOTED_DIRECTIVE_LENGTH) return flat;
-  return `${flat.slice(0, MAX_QUOTED_DIRECTIVE_LENGTH - ELLIPSIS.length)}${ELLIPSIS}`;
+  if (flat.length <= max) return flat;
+  return `${flat.slice(0, max - ELLIPSIS.length)}${ELLIPSIS}`;
 }
 
 export function standingRuleNotice(id: number, text: string): string {

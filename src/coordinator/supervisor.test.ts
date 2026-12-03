@@ -252,6 +252,18 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
       async submitDocument() {
         throw new Error('not used');
       },
+      async listProjects() {
+        throw new Error('not used');
+      },
+      async listTasks() {
+        throw new Error('not used');
+      },
+      async listComments() {
+        throw new Error('not used');
+      },
+      async getTicketState() {
+        throw new Error('not used');
+      },
     };
   };
 }

@@ -1,0 +1,153 @@
+import { WorkbenchError } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { flattenDirectiveText } from '../directive-notice.js';
+import { MAX_ACCEPTANCE_CHARS } from './decision.js';
+import type { DecisionFields, TriageDecision } from './decision.js';
+
+/**
+ * Applies a validated triage decision to Workbench: one PATCH under the ticket's version, then exactly one
+ * comment saying what triage did (the ticket's audit trail). Nothing is commented when the PATCH fails.
+ */
+
+/** First line of acceptance criteria that triage wrote, so Kevin and coordinators can tell them apart. */
+export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
+const BLOCKER_ACTION = 'Answer the triage question';
+const COMMENT_PREFIX = 'Triage (Tess):';
+const OPTION_SEPARATOR = ' / ';
+const VERSION_CONFLICT_STATUS = 409;
+const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_required'];
+
+export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
+
+/** Workbench field names this triage changed (for the event; never their values). */
+export type ChangedField = 'status' | 'acceptance' | 'work_type' | 'depends_on' | 'blocker' | 'cancellation';
+
+export type ApplyOutcome =
+  /** `version` is the ticket's Workbench version right after triage's PATCH (a comment does not change it). */
+  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; version: number }
+  | { kind: 'conflict' }
+  | { kind: 'failed'; status: number; code: string | undefined };
+
+type Patch = Record<string, unknown>;
+
+/** A question or option goes to Workbench redacted, on one line, with double quotes made single, and capped. */
+export function cleanModelText(text: string, redact: (text: string) => string, max?: number): string {
+  return flattenDirectiveText(redact(text), max);
+}
+
+const ELLIPSIS = '…';
+
+/** Acceptance criteria keep their lines (they are usually a list): redacted, trimmed and capped only. */
+export function cleanAcceptance(text: string, redact: (text: string) => string): string {
+  const clean = redact(text).trim();
+  if (clean.length <= MAX_ACCEPTANCE_CHARS) return clean;
+  return `${clean.slice(0, MAX_ACCEPTANCE_CHARS - ELLIPSIS.length)}${ELLIPSIS}`;
+}
+
+/** The decision with its model text cleaned as it will be written (so events and the brief match Workbench). */
+export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
+  if (decision.action === 'duplicate') return decision;
+  const acceptance = decision.fields.acceptance === undefined ? undefined : cleanAcceptance(decision.fields.acceptance, redact);
+  const fields = { ...decision.fields, acceptance };
+  if (decision.action === 'ready') return { ...decision, fields };
+  return {
+    ...decision,
+    fields,
+    question: cleanModelText(decision.question, redact),
+    options: decision.options.map((option) => cleanModelText(option, redact)),
+  };
+}
+
+function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact: (text: string) => string): Patch {
+  const patch: Patch = {};
+  if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanAcceptance(fields.acceptance, redact)}`;
+  if (fields.workType !== undefined) patch['work_type'] = fields.workType;
+  // Workbench replaces the whole dependency list, so the ticket's own dependencies are always kept.
+  if (fields.addDependsOn.length > 0) patch['depends_on'] = [...ticket.dependsOn, ...fields.addDependsOn];
+  return patch;
+}
+
+function blockerFor(question: string): Record<string, unknown> {
+  return { cause: 'user_input', reason: question, resolution: { owner: 'user', action: BLOCKER_ACTION, user_action: question } };
+}
+
+function duplicateReason(original: string): string {
+  return `Duplicate of ${original} (triage)`;
+}
+
+/** The PATCH body (without version) for this decision. Never contains priority. */
+export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecision, redact: (text: string) => string): Patch {
+  if (decision.action === 'duplicate') {
+    return { status: 'cancelled', cancellation: { resolution: 'duplicate', reason: duplicateReason(decision.duplicateOf) } };
+  }
+  const fields = fieldPatch(ticket, decision.fields, redact);
+  if (decision.action === 'ready') return { status: 'ready', blocker: null, ...fields };
+  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
+}
+
+function fieldNotes(fields: DecisionFields): string[] {
+  const notes: string[] = [];
+  if (fields.acceptance !== undefined) notes.push('added acceptance criteria (marked as added by triage)');
+  if (fields.workType !== undefined) notes.push(`set work type ${fields.workType}`);
+  if (fields.addDependsOn.length > 0) notes.push(`added dependencies ${fields.addDependsOn.join(', ')}`);
+  return notes;
+}
+
+function notesSentence(fields: DecisionFields): string {
+  const notes = fieldNotes(fields);
+  return notes.length === 0 ? 'No fields changed.' : `Also ${notes.join('; ')}.`;
+}
+
+/** The one comment triage leaves on the ticket. */
+export function triageComment(decision: TriageDecision, redact: (text: string) => string): string {
+  if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
+  if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, moved to Ready. ${notesSentence(decision.fields)}`;
+  const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
+}
+
+function changedFields(patch: Patch): ChangedField[] {
+  const order: ChangedField[] = ['status', 'acceptance', 'work_type', 'depends_on', 'blocker', 'cancellation'];
+  return order.filter((field) => field in patch && patch[field] !== null);
+}
+
+function isVersionConflict(error: WorkbenchError): boolean {
+  return error.status === VERSION_CONFLICT_STATUS && error.code !== undefined && VERSION_CONFLICT_CODES.includes(error.code);
+}
+
+function failureOf(error: unknown): ApplyOutcome {
+  if (!(error instanceof WorkbenchError)) throw error;
+  if (isVersionConflict(error)) return { kind: 'conflict' };
+  return { kind: 'failed', status: error.status, code: error.code };
+}
+
+async function commentOrFalse(workbench: TriageWorkbench, id: string, body: string): Promise<boolean> {
+  try {
+    await workbench.comment(id, body);
+    return true;
+  } catch (error) {
+    if (error instanceof WorkbenchError) return false;
+    throw error;
+  }
+}
+
+/**
+ * PATCHes the ticket under its listed version, then comments once. A version conflict (someone changed the
+ * ticket since it was listed) or any other Workbench refusal leaves the ticket for a later run.
+ */
+export async function applyDecision(
+  workbench: TriageWorkbench,
+  ticket: WorkbenchTaskDetail,
+  decision: TriageDecision,
+  redact: (text: string) => string,
+): Promise<ApplyOutcome> {
+  const patch = triagePatch(ticket, decision, redact);
+  let version: number;
+  try {
+    version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
+  } catch (error) {
+    return failureOf(error);
+  }
+  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact));
+  return { kind: 'applied', fields: changedFields(patch), commented, version };
+}

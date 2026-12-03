@@ -13,6 +13,49 @@ export interface WorkbenchTicket {
   createdBy: string;
 }
 
+/** A listed task with the fields backlog triage needs on top of WorkbenchTicket. */
+export interface WorkbenchTaskDetail extends WorkbenchTicket {
+  /** Epoch seconds (Workbench `created_at`); 0 when missing. */
+  createdAt: number;
+  /** True while a claim lease is live (Workbench `claim_active`). */
+  claimActive: boolean;
+  /** Workbench `work_type`; '' when missing. */
+  workType: string;
+  /** Upper-case ids this task depends on (Workbench `depends_on`). */
+  dependsOn: string[];
+  /**
+   * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
+   * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
+   */
+  externalSource: boolean;
+}
+
+/** A task's structured blocker, as far as triage needs it (Workbench `blocker.cause` and `blocker.reason`). */
+export interface TicketBlocker {
+  cause: string;
+  reason: string;
+}
+
+/** A ticket with its current blocker (undefined when it has none). */
+export interface TicketState {
+  ticket: WorkbenchTicket;
+  blocker: TicketBlocker | undefined;
+}
+
+/** One comment on a task (a Workbench `comment` event). */
+export interface WorkbenchComment {
+  actor: string;
+  body: string;
+}
+
+export interface WorkbenchProject {
+  id: string;
+  name: string;
+}
+
+/** Status filter of GET /api/tasks: one status, or `active` (every status but done and cancelled). */
+export type TaskListStatus = 'backlog' | 'active';
+
 export interface CreateTicketInput {
   projectId: string;
   title: string;
@@ -45,6 +88,14 @@ export interface WorkbenchClientOptions {
 
 export interface WorkbenchClient {
   listReady(projectId: string): Promise<WorkbenchTicket[]>;
+  /** GET /api/projects: every Workbench project. */
+  listProjects(): Promise<WorkbenchProject[]>;
+  /** GET /api/tasks for one project and status filter, every page (Workbench order: priority, then age). */
+  listTasks(projectId: string, status: TaskListStatus): Promise<WorkbenchTaskDetail[]>;
+  /** GET /api/tasks/{id}: the ticket and its current blocker. */
+  getTicketState(id: string): Promise<TicketState>;
+  /** The task's latest `limit` comments, oldest first (from GET /api/tasks/{id}, whose `events` include comments). */
+  listComments(id: string, limit: number): Promise<WorkbenchComment[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
@@ -76,6 +127,10 @@ const MAX_PRIORITY = 3;
 const DEFAULT_PRIORITY = 2;
 const STATUS_UNREACHABLE = 0;
 const STATUS_BAD_RESPONSE = 502;
+/** Workbench's largest page for GET /api/tasks. */
+const TASK_PAGE_SIZE = 500;
+/** Stops paging a runaway listing: 20 pages of 500 is far beyond any real project. */
+const MAX_TASK_PAGES = 20;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -111,6 +166,71 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
   };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
+  const ticket = ticketFromJson(raw);
+  const record = isRecord(raw) ? raw : {};
+  const createdAt = record['created_at'];
+  return {
+    ...ticket,
+    createdAt: typeof createdAt === 'number' ? createdAt : 0,
+    claimActive: record['claim_active'] === true,
+    workType: stringField(record, 'work_type'),
+    dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
+    externalSource: isExternalSource(record['source']),
+  };
+}
+
+const GITHUB_SOURCE = 'github';
+/** Kevin's private intake repo, where he files his own ideas: Workbench intake imports from it (intake.py). */
+export const TRUSTED_GITHUB_INTAKE_REPOSITORIES: readonly string[] = ['keving3ng/workbench-intake'];
+
+function isUntrustedGithubSource(source: Record<string, unknown>): boolean {
+  if (source['source'] !== GITHUB_SOURCE) return false;
+  const repository = source['repository'];
+  return typeof repository !== 'string' || !TRUSTED_GITHUB_INTAKE_REPOSITORIES.includes(repository);
+}
+
+function isExternalSource(source: unknown): boolean {
+  if (!isRecord(source)) return false;
+  return source['external'] === true || isUntrustedGithubSource(source);
+}
+
+const COMMENT_EVENT_KIND = 'comment';
+
+function blockerFromJson(raw: unknown): TicketBlocker | undefined {
+  if (!isRecord(raw)) return undefined;
+  return { cause: stringField(raw, 'cause'), reason: stringField(raw, 'reason') };
+}
+
+function ticketStateFromJson(raw: unknown): TicketState {
+  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined) };
+}
+
+function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
+  const events = isRecord(raw) ? raw['events'] : undefined;
+  if (!Array.isArray(events)) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
+  return events
+    .filter((event): event is JsonRecord => isRecord(event) && event['kind'] === COMMENT_EVENT_KIND)
+    .map((event) => ({ actor: stringField(event, 'actor'), body: stringField(event, 'body') }));
+}
+
+function projectFromJson(raw: unknown): WorkbenchProject {
+  if (!isRecord(raw)) throw new WorkbenchError('workbench returned a non-object project', STATUS_BAD_RESPONSE);
+  const id = stringField(raw, 'id');
+  if (id === '') throw new WorkbenchError('workbench project had no id', STATUS_BAD_RESPONSE);
+  return { id, name: stringField(raw, 'name') };
+}
+
+function itemsOf(payload: unknown, what: string): unknown[] {
+  const items = isRecord(payload) ? payload['items'] : undefined;
+  if (!Array.isArray(items)) throw new WorkbenchError(`workbench ${what} list missing items`, STATUS_BAD_RESPONSE);
+  return items;
 }
 
 function createTicketBody(input: CreateTicketInput): JsonRecord {
@@ -175,6 +295,28 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
         throw new WorkbenchError('workbench task list missing items', STATUS_BAD_RESPONSE);
       }
       return items.map(ticketFromJson);
+    },
+    async listProjects() {
+      return itemsOf(await request('GET', '/api/projects'), 'project').map(projectFromJson);
+    },
+    async listTasks(projectId, status) {
+      const tasks: WorkbenchTaskDetail[] = [];
+      for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
+        const query = new URLSearchParams({
+          project_id: projectId, status, limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE),
+        });
+        const items = itemsOf(await request('GET', `/api/tasks?${query.toString()}`), 'task');
+        tasks.push(...items.map(taskDetailFromJson));
+        if (items.length < TASK_PAGE_SIZE) return tasks;
+      }
+      throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+    },
+    async getTicketState(id) {
+      return ticketStateFromJson(await request('GET', taskPath(id)));
+    },
+    async listComments(id, limit) {
+      const comments = commentsFromTaskJson(await request('GET', taskPath(id)));
+      return limit <= 0 ? [] : comments.slice(-limit);
     },
     async getTicket(id) {
       return ticketFromJson(await request('GET', taskPath(id)));

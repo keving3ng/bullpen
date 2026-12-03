@@ -188,3 +188,78 @@ test('createDocument rejects a response without id, version or revision', async 
     (error: unknown) => error instanceof WorkbenchError && error.status === 502,
   );
 });
+
+test('listProjects GETs every Workbench project and keeps id and name', async () => {
+  const fake = makeFake(200, { items: [{ id: 'pour', name: 'Overpour', locations: {} }, { id: 'infra', name: 'Infra' }] });
+  const projects = await clientWith(fake).listProjects();
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/projects');
+  assert.deepEqual(projects, [{ id: 'pour', name: 'Overpour' }, { id: 'infra', name: 'Infra' }]);
+});
+
+test('listTasks maps created_at, claim_active, work_type and upper-cases depends_on', async () => {
+  const raw = { ...TASK_JSON, status: 'backlog', created_at: 1700000000.5, claim_active: true, work_type: 'research', depends_on: ['t-2', 'T-3'] };
+  const fake = makeFake(200, { items: [raw] });
+  const tasks = await clientWith(fake).listTasks('pour', 'active');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
+  assert.deepEqual(tasks[0], {
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'backlog', version: 3, labels: ['a'], priority: 1,
+    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', externalSource: false,
+  });
+});
+
+test('listTasks reads created_by and only a literal source.external true as external', async () => {
+  const items = [
+    { ...TASK_JSON, created_by: 'github-sync', source: { external: true } },
+    { ...TASK_JSON, created_by: 'human', source: { external: 'yes' } },
+    { ...TASK_JSON, source: null },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', url: 'https://github.com/x/y/issues/1' } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', issue_number: 4 } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'someone/else', issue_number: 4 } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', external: true } },
+  ];
+  const tasks = await clientWith(makeFake(200, { items })).listTasks('pour', 'active');
+  assert.deepEqual(tasks.map((task) => task.externalSource), [true, false, false, true, false, true, true]);
+});
+
+test('listTasks reads every page until a short one', async () => {
+  const calls: string[] = [];
+  const fullPage = Array.from({ length: 500 }, (_, index) => ({ ...TASK_JSON, id: `T-${index}` }));
+  const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+    calls.push(String(input));
+    const items = calls.length === 1 ? fullPage : [{ ...TASK_JSON, id: 'T-LAST' }];
+    return new Response(JSON.stringify({ items }), { status: 200 });
+  }) as typeof fetch;
+  const tasks = await clientWith({ fetch: fakeFetch }).listTasks('pour', 'backlog');
+  assert.equal(tasks.length, 501);
+  assert.deepEqual(calls, [
+    'http://wb.test/api/tasks?project_id=pour&status=backlog&limit=500&offset=0',
+    'http://wb.test/api/tasks?project_id=pour&status=backlog&limit=500&offset=500',
+  ]);
+});
+
+test('listTasks without items throws', async () => {
+  await assert.rejects(clientWith(makeFake(200, {})).listTasks('pour', 'active'), WorkbenchError);
+});
+
+test('listComments reads the task detail and keeps the latest comments, oldest first', async () => {
+  const events = [
+    { kind: 'created', actor: 'human', body: '{}' },
+    { kind: 'comment', actor: 'human', body: 'one' },
+    { kind: 'comment', actor: 'bullpen-triage', body: 'two' },
+    { kind: 'updated', actor: 'human', body: '{}' },
+    { kind: 'comment', actor: 'human', body: 'three' },
+  ];
+  const fake = makeFake(200, { ...TASK_JSON, events });
+  const comments = await clientWith(fake).listComments('T-1', 2);
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1');
+  assert.deepEqual(comments, [{ actor: 'bullpen-triage', body: 'two' }, { actor: 'human', body: 'three' }]);
+  await assert.rejects(clientWith(makeFake(200, TASK_JSON)).listComments('T-1', 2), WorkbenchError);
+});
+
+test('getTicketState reads the ticket and its blocker cause and reason', async () => {
+  const blocker = { cause: 'user_input', reason: 'A or B?', resolution: { owner: 'user', action: 'x', user_action: 'A or B?', task_id: '', url: '' } };
+  const state = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'human', blocker })).getTicketState('T-1');
+  assert.equal(state.ticket.id, 'T-1');
+  assert.deepEqual(state.blocker, { cause: 'user_input', reason: 'A or B?' });
+  assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, blocker: null })).getTicketState('T-1')).blocker, undefined);
+});

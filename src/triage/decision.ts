@@ -1,0 +1,134 @@
+import { z } from 'zod';
+import type { WorkbenchTaskDetail } from '../clients/workbench.js';
+import { hasExternalProvenance } from './provenance.js';
+
+/**
+ * Tess's decision for one backlog ticket. The model submits it through submit_decision; it is untrusted.
+ * Code validates it here against Workbench's own state and only a valid decision is applied (apply.ts).
+ *
+ * Priority: Workbench stores a priority on every ticket (create defaults it to P2 and validation requires
+ * 0-3), so there is never an unset priority and triage never changes one. A submitted priority is checked
+ * for shape and otherwise ignored. Work type: Workbench defaults it to `planned` and rejects anything else,
+ * so the "set only when missing" rule below only acts on a malformed record.
+ *
+ * Duplicate and dependency targets must be open tickets of the same project without external provenance
+ * (outside text must not steer another ticket), and a duplicate's original must be older than the ticket.
+ */
+
+export const TRIAGE_ACTIONS = ['ready', 'duplicate', 'blocked'] as const;
+export const TRIAGE_WORK_TYPES = ['planned', 'experimental', 'research', 'proposal'] as const;
+export const MAX_ACCEPTANCE_CHARS = 4000;
+export const MAX_QUESTION_CHARS = 300;
+export const MAX_OPTION_CHARS = 40;
+export const MIN_OPTIONS = 2;
+export const MAX_OPTIONS = 4;
+const MAX_TICKET_ID_CHARS = 100;
+const MAX_DEPENDENCIES = 20;
+const MAX_MODEL_SELECTION_CHARS = 500;
+const MIN_PRIORITY = 0;
+const MAX_PRIORITY = 3;
+
+export type TriageAction = (typeof TRIAGE_ACTIONS)[number];
+export type TriageWorkType = (typeof TRIAGE_WORK_TYPES)[number];
+
+export const SUBMIT_DECISION_SHAPE = {
+  action: z.enum(TRIAGE_ACTIONS).describe('ready: first pass done; duplicate: an exact duplicate of another open ticket; blocked: only a real question that only Kevin can answer'),
+  duplicate_of: z.string().min(1).max(MAX_TICKET_ID_CHARS).optional().describe('Required for duplicate: the id of the older open ticket this one duplicates'),
+  acceptance: z.string().max(MAX_ACCEPTANCE_CHARS).optional().describe('Acceptance criteria; used only when the ticket has none'),
+  priority: z.number().int().min(MIN_PRIORITY).max(MAX_PRIORITY).optional().describe('0-3; Bullpen never changes a priority already set'),
+  work_type: z.enum(TRIAGE_WORK_TYPES).optional(),
+  depends_on: z.array(z.string().min(1).max(MAX_TICKET_ID_CHARS)).max(MAX_DEPENDENCIES).optional().describe('Ids of open tickets in this project that must be done first'),
+  question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
+  options: z.array(z.string().min(1).max(MAX_OPTION_CHARS)).min(MIN_OPTIONS).max(MAX_OPTIONS).optional().describe('Required for blocked: 2-4 short answer labels'),
+  model_selection: z.string().max(MAX_MODEL_SELECTION_CHARS).optional().describe('Optional note on which model should work this; not acted on yet'),
+};
+const SUBMIT_DECISION_SCHEMA = z.object(SUBMIT_DECISION_SHAPE);
+
+/** Ticket fields a ready or blocked decision may fill in. Undefined or empty means "leave as is". */
+export interface DecisionFields {
+  acceptance: string | undefined;
+  workType: TriageWorkType | undefined;
+  /** New dependency ids only (upper case), never ones the ticket already has. */
+  addDependsOn: string[];
+}
+
+export type TriageDecision =
+  | { action: 'ready'; fields: DecisionFields }
+  /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. */
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean }
+  | { action: 'duplicate'; duplicateOf: string };
+
+/** Category names only: no model text is kept for a rejected decision. */
+export type InvalidDecisionReason = 'schema' | 'duplicate_target' | 'missing_question';
+
+export type DecisionValidation = { ok: true; decision: TriageDecision } | { ok: false; reason: InvalidDecisionReason };
+
+export interface DecisionContext {
+  ticket: WorkbenchTaskDetail;
+  /** The project's open tickets (not done, not cancelled, not cancelled earlier in this run), by upper-case id. */
+  openTickets: ReadonlyMap<string, WorkbenchTaskDetail>;
+}
+
+type ParsedDecision = z.output<typeof SUBMIT_DECISION_SCHEMA>;
+
+function isWorkType(value: string): value is TriageWorkType {
+  return (TRIAGE_WORK_TYPES as readonly string[]).includes(value);
+}
+
+/** Another open ticket of the same project whose own content did not come from outside. */
+function trustedOtherTicket(context: DecisionContext, id: string): WorkbenchTaskDetail | undefined {
+  if (id === context.ticket.id.toUpperCase()) return undefined;
+  const other = context.openTickets.get(id);
+  if (other === undefined || hasExternalProvenance(other)) return undefined;
+  return other;
+}
+
+function acceptanceToAdd(context: DecisionContext, parsed: ParsedDecision): string | undefined {
+  if (context.ticket.acceptance.trim() !== '') return undefined;
+  const acceptance = parsed.acceptance?.trim() ?? '';
+  return acceptance === '' ? undefined : acceptance;
+}
+
+function workTypeToSet(context: DecisionContext, parsed: ParsedDecision): TriageWorkType | undefined {
+  if (isWorkType(context.ticket.workType)) return undefined;
+  return parsed.work_type;
+}
+
+/** Unknown, closed, external, other-project, self and already-present ids are dropped. */
+function dependenciesToAdd(context: DecisionContext, parsed: ParsedDecision): string[] {
+  const existing = new Set(context.ticket.dependsOn);
+  const requested = (parsed.depends_on ?? []).map((id) => id.trim().toUpperCase());
+  return [...new Set(requested)].filter((id) => trustedOtherTicket(context, id) !== undefined && !existing.has(id));
+}
+
+function fieldsOf(context: DecisionContext, parsed: ParsedDecision): DecisionFields {
+  return {
+    acceptance: acceptanceToAdd(context, parsed),
+    workType: workTypeToSet(context, parsed),
+    addDependsOn: dependenciesToAdd(context, parsed),
+  };
+}
+
+/** The original must be an older, trusted, open ticket of the same project. */
+function duplicateDecision(context: DecisionContext, parsed: ParsedDecision): DecisionValidation {
+  const target = parsed.duplicate_of?.trim().toUpperCase() ?? '';
+  const original = trustedOtherTicket(context, target);
+  if (original === undefined || original.createdAt >= context.ticket.createdAt) return { ok: false, reason: 'duplicate_target' };
+  return { ok: true, decision: { action: 'duplicate', duplicateOf: target } };
+}
+
+function blockedDecision(context: DecisionContext, parsed: ParsedDecision): DecisionValidation {
+  const question = parsed.question?.trim() ?? '';
+  const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
+  if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false } };
+}
+
+/** Validates the model's raw submission for this ticket. Never throws. */
+export function validateDecision(raw: unknown, context: DecisionContext): DecisionValidation {
+  const parsed = SUBMIT_DECISION_SCHEMA.safeParse(raw);
+  if (!parsed.success) return { ok: false, reason: 'schema' };
+  if (parsed.data.action === 'duplicate') return duplicateDecision(context, parsed.data);
+  if (parsed.data.action === 'blocked') return blockedDecision(context, parsed.data);
+  return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed.data) } };
+}
