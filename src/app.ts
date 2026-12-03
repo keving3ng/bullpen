@@ -37,6 +37,7 @@ import { createSnapshotPusher, pushAfterJob } from './office/snapshot-push.js';
 import type { SnapshotPusher } from './office/snapshot-push.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { createOwnerMessageRouter } from './owner-router.js';
+import { workbenchTicketLookup } from './hold-command.js';
 import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
 import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
@@ -463,7 +464,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     getSecret,
     now,
   }, id);
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) } });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();

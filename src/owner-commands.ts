@@ -1,8 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { approveBlogPost } from './blog/publish.js';
 import type { PublishOutcome } from './blog/publish.js';
+import { DEFAULT_TZ } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
+import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
+import type { HoldCommandDeps } from './hold-command.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { handleTriageCommand, TRIAGE_SYNTAX_REPLY } from './triage-command.js';
@@ -16,19 +19,23 @@ import { handleTriageCommand, TRIAGE_SYNTAX_REPLY } from './triage-command.js';
  * `/publish <id>` approves blog draft #id (bound to its body hash) and, when publishing is configured,
  * publishes it through code; on an already approved post it only (re)publishes (Task B15).
  * `/triage on` and `/triage off` resume or pause Tess's backlog triage (triage-command.ts).
+ * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
 const URGENT_OFF_PATTERN = /^\/urgent (\d+) off$/;
 const PUBLISH_PATTERN = /^\/publish (\d+)$/;
-const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage)/i;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release)/i;
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
 const URGENT_COMMAND_WORD = 'urgent';
 const PUBLISH_COMMAND_WORD = 'publish';
 const TRIAGE_COMMAND_WORD = 'triage';
+const HOLD_COMMAND_WORDS: readonly string[] = ['hold', 'release'];
+/** Used when the caller passes no hold deps (tests); the app always passes BULLPEN_TZ and a Workbench lookup. */
+const DEFAULT_HOLD_DEPS: HoldCommandDeps = { tz: DEFAULT_TZ, now: () => new Date(), lookupTicket: async () => 'unknown' };
 const KEVIN_ACTOR = 'kevin';
 /** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
 const DIRECTIVE_ZERO_ID = 0;
@@ -64,6 +71,7 @@ function nearMissReply(text: string): string | undefined {
   if (lower === URGENT_COMMAND_WORD) return URGENT_SYNTAX_REPLY;
   if (lower === PUBLISH_COMMAND_WORD) return PUBLISH_SYNTAX_REPLY;
   if (lower === TRIAGE_COMMAND_WORD) return TRIAGE_SYNTAX_REPLY;
+  if (HOLD_COMMAND_WORDS.includes(lower)) return HOLD_SYNTAX_REPLY;
   return SYNTAX_REPLY;
 }
 
@@ -153,15 +161,19 @@ const HANDLERS: Record<DirectiveCommand, (db: DatabaseSync, redactor: Redactor, 
 /**
  * Returns the reply to send Kevin when `text` is (or looks like) an owner command, or undefined to pass
  * it to Leon. `publisher` is undefined while blog publishing is not configured: `/publish` then only approves.
+ * `holdDeps` gives `/hold` its zone, time and Workbench ticket lookup.
  */
 export async function handleOwnerCommand(
   db: DatabaseSync,
   redactor: Redactor,
   text: string,
   publisher?: BlogPublisher,
+  holdDeps: HoldCommandDeps = DEFAULT_HOLD_DEPS,
 ): Promise<string | undefined> {
   const triageReply = handleTriageCommand(db, redactor, text);
   if (triageReply !== undefined) return triageReply;
+  const holdReply = await handleHoldCommand(db, redactor, text, holdDeps);
+  if (holdReply !== undefined) return holdReply;
   const parsed = parseCommand(text);
   if (parsed === undefined) return nearMissReply(text);
   const id = Number(parsed.digits);

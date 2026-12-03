@@ -9,7 +9,8 @@ const ROTATION_WRITES_OFF_VALUE = '0';
 const DEFAULT_CANARY_MAX_AGE_DAYS = '7';
 /** A plain positive decimal: digits with an optional fraction (no sign, exponent, unit or Infinity). */
 const POSITIVE_DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
-const DEFAULT_TZ = 'America/Toronto';
+/** BULLPEN_TZ when unset. */
+export const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 

@@ -4,6 +4,7 @@ import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
@@ -75,6 +76,11 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
       const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators);
       if (selfRefusal !== undefined) {
         candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: selfRefusal });
+        continue;
+      }
+      const holdRefusal = refuseHeldTicket(deps.db, ticket.id, deps.now());
+      if (holdRefusal !== undefined) {
+        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: holdRefusal });
         continue;
       }
       const directive = resolveDispatchDirective(deps.db, ticket, undefined);

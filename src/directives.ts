@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { refuseHeldTicket } from './holds.js';
+import type { HeldRefusal } from './holds.js';
 import type { Redactor } from './store/redact.js';
 import type { PacerDenial } from './usage/pacer.js';
 
@@ -17,7 +19,7 @@ export type KegProvenanceRefusal = 'keg_provenance_required' | 'keg_provenance_u
 
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal };
 
 export interface DispatchInput {
   project: string;
@@ -156,6 +158,9 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
   if (!input.knownProjects.includes(input.project)) {
     return { ok: false, reason: 'unknown_project' };
   }
+  // Rechecked here, right before the run is inserted, whatever path asked (BULLPEN-37).
+  const holdRefusal = refuseHeldTicket(db, input.ticket, new Date());
+  if (holdRefusal !== undefined) return { ok: false, reason: holdRefusal };
   if (input.directiveId === undefined) {
     return { ok: false, reason: 'no_directive' };
   }

@@ -2,11 +2,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { KEG_MINTER_NAME } from '../clients/keg.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
+import { holdUntilText } from '../holds.js';
 import { KEG_MINTER_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
 import { pendingAskQuestions } from '../leon/agent.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
+import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { blockedQuestionsSince, latestStuckCount, triageTotalsSince } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
@@ -193,6 +195,14 @@ function heldLines(held: Notice[]): string[] {
   return ['Held exceptions:', ...held.map((notice) => `- ${flatten(notice.text, MAX_HELD_LINE_LENGTH)}`)];
 }
 
+/** Kevin's holds in force at brief time; no lines when there are none. */
+function holdLines(input: BriefInput): string[] {
+  const holds = listActiveHolds(input.db, input.now);
+  if (holds.length === 0) return [];
+  const lines = holds.map((hold) => `- ${hold.ticket} ${holdUntilText(hold, input.tz)}: ${flatten(hold.reason, MAX_REASON_LENGTH)}`);
+  return ['On hold:', ...lines];
+}
+
 function briefProjectLine(project: string, stats: ProjectStats): string {
   const parts: string[] = [];
   if (stats.done > 0) parts.push(`${stats.done} done`);
@@ -235,7 +245,7 @@ function emptyBrief(input: BriefInput): string {
   const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
   const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
   const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...triageLines(input), ...questions, ...parkedSelfDeployLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
+  return [head, ...triageLines(input), ...questions, ...holdLines(input), ...parkedSelfDeployLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
 }
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -250,6 +260,7 @@ export function buildBrief(input: BriefInput): string {
     ...triageLines(input),
     usageLine(input.readings, input.tz),
     queueLine(input.readyCount, input.openQuestions),
+    ...holdLines(input),
     ...parkedSelfDeployLines(input),
     ...missingTokenLines(input.missingKegTokens),
     ...heldLines(input.held),

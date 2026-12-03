@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
+import { activeHold } from '../store/holds.js';
 import { TRIAGE_JOB_NAME } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
@@ -43,6 +44,8 @@ export interface TriageRunDeps {
   /** Asked again every PACER_RECHECK_EVERY tickets; false ends the run. Absent: never re-asked. */
   mayContinue?: () => Promise<boolean>;
   batchSize?: number;
+  /** For Kevin's holds (a held ticket is never triaged). Absent: the system clock. */
+  now?: () => Date;
 }
 
 export interface TriageRunSummary {
@@ -192,7 +195,9 @@ async function triageBatch(deps: TriageRunDeps, state: RunState, batch: TriageCa
 export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> {
   const gathered = await gatherOpenTickets(deps.workbench);
   logListingFailures(deps, gathered.failures);
-  const candidates = backlogCandidates(gathered.projects);
+  const now = deps.now?.() ?? new Date();
+  // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
+  const candidates = backlogCandidates(gathered.projects).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE);
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };

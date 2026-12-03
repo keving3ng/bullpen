@@ -5,6 +5,7 @@ import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notifier } from './messaging/notifier.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
+import type { HoldCommandDeps } from './hold-command.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
 
@@ -15,6 +16,8 @@ export interface OwnerMessageRouterDeps {
   notifier: Pick<Notifier, 'notify'>;
   /** Set only when BULLPEN_BLOG_PUBLISH_URL is: `/publish` then publishes after approving. */
   publishBlogPost?: BlogPublisher;
+  /** BULLPEN_TZ, the clock and the Workbench ticket lookup, for `/hold`. */
+  holds: HoldCommandDeps;
 }
 
 /**
@@ -24,7 +27,7 @@ export interface OwnerMessageRouterDeps {
  */
 export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<void> {
   return async (message) => {
-    const commandReply = await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost);
+    const commandReply = await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds);
     if (commandReply !== undefined) {
       await deps.notifier.notify({ kind: 'command_reply', text: commandReply });
       return;

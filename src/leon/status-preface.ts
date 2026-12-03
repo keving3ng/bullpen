@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { listActiveHolds } from '../store/holds.js';
 import { listRecentRuns } from '../store/runs.js';
 import { fenceUntrusted } from '../untrusted.js';
 
@@ -76,16 +77,24 @@ function noticesSection(db: DatabaseSync, since: string | undefined): string {
   return `Alerts sent to Kevin since his last message (from heartbeat or job turns he did not see you handle):\n${fenceUntrusted('leon', JSON.stringify(notices))}`;
 }
 
+/** Kevin's holds in force now (until is an ISO instant, null: until released). Reasons are Leon's or code's text: fenced. */
+function holdsSection(db: DatabaseSync, now: Date): string {
+  const holds = listActiveHolds(db, now).map((hold) => ({ ticket: hold.ticket, reason: hold.reason, setBy: hold.setBy, until: hold.untilIso ?? null }));
+  if (holds.length === 0) return 'Tickets on hold: none.';
+  return `Tickets on hold (dispatch refuses them; release_hold only when Kevin lifts one):\n${fenceUntrusted('leon', JSON.stringify(holds))}`;
+}
+
 /**
  * The snapshot that starts every Kevin turn. `kevinSince` must be read before Kevin's new message
  * is logged, so the notices he has not yet answered are kept.
  */
-export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly string[], kevinSince: string | undefined): string {
+export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly string[], kevinSince: string | undefined, now: Date = new Date()): string {
   return [
     'Bullpen status, read from its database just now. It is current: trust it over anything earlier in this conversation, and check the queue of every project (list_queue takes one project) before saying a queue is empty.',
     `Managed projects: ${projectNames.join(', ')}.`,
     runningSection(db),
     recentRunsSection(db),
     noticesSection(db, kevinSince),
+    holdsSection(db, now),
   ].join('\n');
 }

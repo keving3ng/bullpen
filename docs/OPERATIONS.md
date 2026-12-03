@@ -487,6 +487,48 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
   directives: `/revoke <id>` each one to stop it.
 - To stop everything, including scheduled jobs, stop the container (see "Stopping coordinators").
 
+## Ticket holds (BULLPEN-37)
+
+A hold stops one ticket from being dispatched, by anyone, until it is released or its time runs out.
+Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
+
+- **Kevin's commands** (exact text; anything else starting `/hold` or `/release` gets the syntax and
+  never reaches Leon):
+  - `/hold <TICKET>`: hold until released, e.g. `/hold VIVI-73`.
+  - `/hold <TICKET> until HH:MM`: hold until the next time the `BULLPEN_TZ` clock reads HH:MM (today if
+    still ahead, else tomorrow), e.g. `/hold VIVI-73 until 23:00` to wait for the overnight kickoff.
+    A hold ends exactly at that time, so the 23:00 kickoff already sees the ticket as free.
+    Daylight saving: a time that does not exist that day (inside the spring-forward gap) rolls to the
+    next day on which it exists; a time that occurs twice (fall-back) means its earlier occurrence.
+  - `/release <TICKET>`: lift the hold (Kevin can lift any hold, his own or Leon's).
+  - `/hold` asks Workbench for the ticket first: when Workbench says it does not exist (404) the
+    reply is `No such ticket <id>` and nothing is held; when Workbench cannot answer, the ticket is
+    held anyway and the reply says Bullpen couldn't verify it exists.
+  - The ticket id is upper case as Workbench shows it. `/hold` holds carry the reason `set with /hold`.
+    Holding a held ticket again replaces its reason and end time.
+- **Leon's tools:** `hold_ticket {ticket, reason, until?}` and `release_hold {ticket}` work only in a
+  turn Kevin started (his Telegram message; the turn origin, like a direct directive) and are refused,
+  with a `refused` event, in heartbeat, job and system turns. Leon may change or release only a hold he set: on a
+  hold Kevin set with `/hold`, `hold_ticket` is refused with `only Kevin can change this hold: /hold or
+  /release` and `release_hold` with `only Kevin can release this hold: reply /release <ticket>`, each
+  logged as `refused` (expiry by `until` is unchanged). A tap on an `ask_kevin` button arrives as
+  Kevin's message, so it is Kevin's turn too: a tap can let Leon set or release his own holds. `hold_ticket` checks the ticket is in a
+  managed project. `list_holds` works in any turn. Leon's prompt tells him to record a hold whenever
+  Kevin says to hold, pause or wait on specific tickets.
+- **Enforcement:** a held ticket is refused with `held by Kevin: <reason>` (or `held by Leon: <reason>`
+  for a hold Leon set) by Leon's `dispatch` tool
+  (in every turn, Kevin's included: lifting a hold is `/release` or `release_hold`, never a dispatch) and
+  by the Ready candidate list (verdict `refused`, before the pacer is asked), so the heartbeat and the
+  overnight kickoff never offer it. The supervisor's dispatch guard checks again right before the
+  run is inserted, so a hold set while a dispatch is in flight still stops it, whatever the caller. Tess skips held backlog tickets (not counted as stuck). Expired
+  holds are ignored everywhere; when one expires the ticket reappears as admissible and wakes Leon.
+- **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
+  and the morning brief ("On hold:"). When Leon dispatches a ticket that was held since its last dispatch
+  (the hold has expired or was released), the dispatch result tells him to say so in his reply (once per hold).
+- **Storage:** reasons are redacted before they are stored.
+- **Events:** `hold` and `hold_released`, actor `kevin` or `leon`, with the ticket, reason and `until`
+  (ISO time, or null for until released). Releasing a ticket with no active hold logs nothing.
+
 ## Heartbeat
 
 Every `BULLPEN_HEARTBEAT_MINUTES` (job `heartbeat`) Bullpen checks its state in code: the Ready

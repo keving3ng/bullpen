@@ -34,7 +34,7 @@ function setup(): Setup {
       return 'sent';
     },
   };
-  return { db, redactor, calls, notices, route: createOwnerMessageRouter({ db, redactor, leon, notifier }) };
+  return { db, redactor, calls, notices, route: createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' } }) };
 }
 
 test('/approve is answered by Bullpen and never reaches Leon', async () => {
@@ -75,9 +75,20 @@ test('/publish is answered by Bullpen with the configured publisher and never re
     leon: { handle: async (text: string): Promise<string> => { calls.push(text); return 'leon reply'; } },
     notifier: { notify: async (notice: Notice): Promise<'sent'> => { notices.push(notice); return 'sent'; } },
     publishBlogPost: async (publishId) => { published.push(publishId); return 'published'; },
+    holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' },
   });
   await route({ text: `/publish ${id}`, messageId: 9 });
   assert.deepEqual(published, [id]);
   assert.deepEqual(notices, [{ kind: 'command_reply', text: `Blog post #${id} is published on kgeng.dev.` }]);
   assert.deepEqual(calls, []);
+});
+
+test('/hold and its near misses are answered by Bullpen and never reach Leon', async () => {
+  const s = setup();
+  await s.route({ text: '/hold VIVI-73', messageId: 1 });
+  await s.route({ text: '/hold VIVI-73 tonight', messageId: 2 });
+  assert.deepEqual(s.calls, []);
+  assert.equal(s.notices.length, 2);
+  assert.match(s.notices[0]?.text ?? '', /^VIVI-73 is on hold until released/);
+  assert.match(s.notices[1]?.text ?? '', /^Use exactly \/hold/);
 });

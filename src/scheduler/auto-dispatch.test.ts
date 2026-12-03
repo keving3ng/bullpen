@@ -7,6 +7,7 @@ import type { RunSummary } from '../coordinator/supervisor.js';
 import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
+import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { readyCandidates } from './auto-dispatch.js';
@@ -172,4 +173,14 @@ test('push and none projects are offered even when no Keg token exists', async (
   ];
   const candidates = await s.run({ projects, ready: { site: [ticket('S-1', 'site', 2)], lib: [ticket('L-1', 'lib', 2)] }, missing: ['site', 'lib'] });
   assert.deepEqual(candidates.map((candidate) => candidate.project).sort(), ['lib', 'site']);
+});
+
+test('a held Ready ticket is refused with the hold reason, before the pacer; an expired hold is ignored', async () => {
+  const s = setup();
+  placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'hold on the kickoff', actor: 'kevin', until: undefined, now: NOW });
+  const [held] = await s.run();
+  assert.deepEqual(held, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, directiveId: undefined, verdict: 'refused', reason: 'held by Kevin: hold on the kickoff' });
+  assert.equal(s.admitted.length, 0);
+  placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'until now', actor: 'kevin', until: NOW, now: NOW });
+  assert.equal((await s.run())[0]?.verdict, 'admissible');
 });
