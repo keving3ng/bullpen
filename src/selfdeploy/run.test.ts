@@ -112,7 +112,7 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
   assert.match(fake.reviewerPrompts[0] ?? '', /Brief lists self-deploys/);
 });
 
-test('tests and reviewer run at the same time', async () => {
+test('tests and reviewer run at the same time', { timeout: 5_000 }, async () => {
   const fake = makeFake();
   let release: () => void = () => undefined;
   const testsBlocked = new Promise<void>((resolve) => { release = resolve; });

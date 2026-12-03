@@ -90,8 +90,9 @@ Flow for a bullpen ticket:
    - picks the diff base: the newest `succeeded` entry of `GET /api/services/bullpen/self-deploys?limit=20`
      when that commit is an ancestor of HEAD, otherwise `HEAD~1`. This diff only feeds the reviewer;
      Keg classifies against its own recorded live commit;
-   - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, given only the
-     diff and the ticket text, fenced as untrusted) at the same time. A test failure, any critical or
+   - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, no MCP, in an
+     empty temp directory with an empty config dir, given only the diff and the ticket text, fenced as
+     untrusted) at the same time. A test failure, any critical or
      important finding, or unparseable reviewer output exits non-zero without calling Keg;
    - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
      `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`

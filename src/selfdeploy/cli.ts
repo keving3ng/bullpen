@@ -4,15 +4,19 @@
  * Every printed line goes through a redactor holding the Keg token.
  */
 import { execFile, spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Redactor } from '../store/redact.js';
 import { EXIT_FAIL, runSelfDeploy } from './run.js';
 
 const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const REVIEWER_TIMEOUT_MS = 15 * 60 * 1000;
 const REVIEWER_MODEL = 'opus';
-/** No tools: the reviewer reads the prompt and answers, nothing else. */
-const REVIEWER_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--model', REVIEWER_MODEL];
+/** No tools and no MCP servers: the reviewer reads the prompt and answers, nothing else. */
+const REVIEWER_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL];
+const REVIEWER_DIR_PREFIX = 'bullpen-reviewer-';
+const CLAUDE_CONFIG_DIR_NAME = '.claude';
 const TEST_COMMAND = 'npm';
 const TEST_ARGS = ['test'];
 /** Test output goes to stderr so stdout carries only this script's own lines. */
@@ -44,9 +48,11 @@ function runTests(): Promise<boolean> {
   });
 }
 
-function runClaude(prompt: string): Promise<string> {
+function spawnReviewer(prompt: string, dir: string): Promise<string> {
+  // Auth stays CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY from the env; settings, hooks and CLAUDE.md come from nowhere.
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(dir, CLAUDE_CONFIG_DIR_NAME) };
   return new Promise((resolve, reject) => {
-    const child = spawn('claude', REVIEWER_ARGS, { stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS });
+    const child = spawn('claude', REVIEWER_ARGS, { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS });
     const stdout: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
     child.on('error', (error) => reject(error));
@@ -61,6 +67,19 @@ function runClaude(prompt: string): Promise<string> {
     });
     child.stdin.end(prompt);
   });
+}
+
+/**
+ * The reviewer runs in a fresh empty directory with a fresh config dir, so the change under review
+ * cannot steer it through the worktree's CLAUDE.md, .claude settings, hooks or .mcp.json.
+ */
+async function runClaude(prompt: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), REVIEWER_DIR_PREFIX));
+  try {
+    return await spawnReviewer(prompt, dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 runSelfDeploy({
