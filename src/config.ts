@@ -98,7 +98,7 @@ export interface AppConfig {
   publicUrl: string;
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
-  /** BULLPEN_PUBLIC_PROJECTS: Bullpen project names the public office snapshot may name. Empty: none. */
+  /** BULLPEN_PUBLIC_PROJECTS: Bullpen project names the public office snapshot may name. Empty: none. `all`: every project in projects.json. */
   publicProjects: string[];
   /** BULLPEN_SELF_TRUSTED_CREATORS: Workbench creators trusted for Bullpen self-improvement tickets, beyond the built-in ones. */
   selfTrustedCreators: string[];
@@ -314,6 +314,15 @@ function parseCommaList(raw: string | undefined): string[] {
   return raw.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
 }
 
+/** The BULLPEN_PUBLIC_PROJECTS value meaning every configured project, including ones added later. */
+export const ALL_PUBLIC_PROJECTS = 'all';
+
+/** Names the public snapshot may show: the listed ones, or every configured project for `all` (any case). */
+function resolvePublicProjects(raw: string | undefined, projects: readonly ProjectConfig[]): string[] {
+  if (raw !== undefined && raw.trim().toLowerCase() === ALL_PUBLIC_PROJECTS) return projects.map((project) => project.name);
+  return parseCommaList(raw);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
   const problems: string[] = [];
   const envResult = envSchema.safeParse(env);
@@ -347,7 +356,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
-    publicProjects: parseCommaList(values.BULLPEN_PUBLIC_PROJECTS),
+    publicProjects: resolvePublicProjects(values.BULLPEN_PUBLIC_PROJECTS, projects),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
     projects,
   };
