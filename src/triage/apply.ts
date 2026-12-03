@@ -1,5 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { flattenDirectiveText } from '../directive-notice.js';
+import { MAX_ACCEPTANCE_CHARS } from './decision.js';
 import type { DecisionFields, TriageDecision } from './decision.js';
 
 /**
@@ -27,9 +29,28 @@ export type ApplyOutcome =
 
 type Patch = Record<string, unknown>;
 
+/** Model text goes to Workbench redacted, on one line, with double quotes made single, and capped. */
+export function cleanModelText(text: string, redact: (text: string) => string, max?: number): string {
+  return flattenDirectiveText(redact(text), max);
+}
+
+/** The decision with its model text cleaned as it will be written (so events and the brief match Workbench). */
+export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
+  if (decision.action === 'duplicate') return decision;
+  const acceptance = decision.fields.acceptance === undefined ? undefined : cleanModelText(decision.fields.acceptance, redact, MAX_ACCEPTANCE_CHARS);
+  const fields = { ...decision.fields, acceptance };
+  if (decision.action === 'ready') return { ...decision, fields };
+  return {
+    ...decision,
+    fields,
+    question: cleanModelText(decision.question, redact),
+    options: decision.options.map((option) => cleanModelText(option, redact)),
+  };
+}
+
 function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact: (text: string) => string): Patch {
   const patch: Patch = {};
-  if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${redact(fields.acceptance)}`;
+  if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanModelText(fields.acceptance, redact, MAX_ACCEPTANCE_CHARS)}`;
   if (fields.workType !== undefined) patch['work_type'] = fields.workType;
   // Workbench replaces the whole dependency list, so the ticket's own dependencies are always kept.
   if (fields.addDependsOn.length > 0) patch['depends_on'] = [...ticket.dependsOn, ...fields.addDependsOn];
@@ -50,8 +71,8 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
     return { status: 'cancelled', cancellation: { resolution: 'duplicate', reason: duplicateReason(decision.duplicateOf) } };
   }
   const fields = fieldPatch(ticket, decision.fields, redact);
-  if (decision.action === 'ready') return { status: 'ready', ...fields };
-  return { status: 'blocked', blocker: blockerFor(redact(decision.question)), ...fields };
+  if (decision.action === 'ready') return { status: 'ready', blocker: null, ...fields };
+  return { status: 'blocked', blocker: blockerFor(cleanModelText(decision.question, redact)), ...fields };
 }
 
 function fieldNotes(fields: DecisionFields): string[] {
@@ -71,13 +92,13 @@ function notesSentence(fields: DecisionFields): string {
 export function triageComment(decision: TriageDecision, redact: (text: string) => string): string {
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
   if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, moved to Ready. ${notesSentence(decision.fields)}`;
-  const options = decision.options.map(redact).join(OPTION_SEPARATOR);
-  return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${redact(decision.question)} Options: ${options}. ${notesSentence(decision.fields)}`;
+  const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
+  return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
 
 function changedFields(patch: Patch): ChangedField[] {
   const order: ChangedField[] = ['status', 'acceptance', 'work_type', 'depends_on', 'blocker', 'cancellation'];
-  return order.filter((field) => field in patch);
+  return order.filter((field) => field in patch && patch[field] !== null);
 }
 
 function isVersionConflict(error: WorkbenchError): boolean {

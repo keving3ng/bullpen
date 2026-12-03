@@ -228,7 +228,7 @@ test('the brief has a triage line with totals since the previous brief and each 
   const lines = text.split('\n');
   const at = lines.indexOf('Triage: 1 to Ready · 1 cancelled as duplicate · 1 blocked with a question');
   assert.ok(at > 0, text);
-  assert.equal(lines[at + 1], '- POUR-4: Postgres or SQLite?');
+  assert.equal(lines[at + 1], '- Tess asks (POUR-4): Postgres or SQLite?');
 });
 
 test('a brief with no coordinator runs still reports triage', () => {
@@ -236,4 +236,21 @@ test('a brief with no coordinator runs still reports triage', () => {
   insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
   const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 3, held: [], openQuestions: 0, missingKegTokens: [] });
   assert.equal(text, 'Morning brief: nothing ran since Mon 08:00. Queue: 3 Ready.\nTriage: 1 to Ready · 0 cancelled as duplicate · 0 blocked with a question');
+});
+
+test('after the brief, each Tess question goes out as its own message with a tap button per option', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: Array<{ text: string; buttons: unknown }> = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text, opts) => { sent.push({ text, buttons: opts.buttons }); } });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  const eventId = Number(db.prepare("SELECT id FROM events WHERE kind = 'triage'").get()?.['id']);
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0]?.buttons, undefined);
+  assert.deepEqual(sent[1], {
+    text: 'Tess asks (POUR-4): Postgres or SQLite?',
+    buttons: [{ label: 'POUR-4: Postgres', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
+  });
 });

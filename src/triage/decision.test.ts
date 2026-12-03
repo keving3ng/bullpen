@@ -11,8 +11,12 @@ function task(overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail
   };
 }
 
-function context(overrides: Partial<WorkbenchTaskDetail> = {}, open: string[] = ['POUR-5', 'POUR-1', 'POUR-2']): DecisionContext {
-  return { ticket: task(overrides), openTicketIds: new Set(open) };
+function context(overrides: Partial<WorkbenchTaskDetail> = {}, open: string[] = ['POUR-5', 'POUR-1', 'POUR-2'], others: WorkbenchTaskDetail[] = []): DecisionContext {
+  const ticket = task(overrides);
+  const openTickets = new Map<string, WorkbenchTaskDetail>(open.map((id) => [id, task({ id, createdAt: 10 })]));
+  openTickets.set(ticket.id, ticket);
+  for (const other of others) openTickets.set(other.id, other);
+  return { ticket, openTickets };
 }
 
 function decisionOf(validation: DecisionValidation): TriageDecision {
@@ -65,6 +69,7 @@ test('a duplicate of a ticket cancelled earlier in the run (no longer open) is r
 test('blocked requires a question and 2-4 options', () => {
   const ok = decisionOf(validateDecision({ action: 'blocked', question: ' Postgres or SQLite? ', options: ['Postgres', 'SQLite'] }, context()));
   assert.equal(ok.action, 'blocked');
+  assert.equal(ok.action === 'blocked' ? ok.provenance : true, false);
   assert.equal(ok.action === 'blocked' ? ok.question : '', 'Postgres or SQLite?');
   assert.deepEqual(validateDecision({ action: 'blocked', options: ['a', 'b'] }, context()), { ok: false, reason: 'missing_question' });
   assert.deepEqual(validateDecision({ action: 'blocked', question: '   ', options: ['a', 'b'] }, context()), { ok: false, reason: 'missing_question' });
@@ -82,4 +87,22 @@ test('malformed model output is invalid, never thrown', () => {
 test('model_selection is accepted and not acted on', () => {
   const decision = decisionOf(validateDecision({ action: 'ready', model_selection: 'haiku implements, opus reviews' }, context()));
   assert.deepEqual(decision, { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } });
+});
+
+test('duplicate_of must be older than the ticket being cancelled', () => {
+  const newer = task({ id: 'POUR-1', createdAt: 500 });
+  assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-1' }, context({ createdAt: 100 }, [], [newer])), { ok: false, reason: 'duplicate_target' });
+  const sameAge = task({ id: 'POUR-1', createdAt: 100 });
+  assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-1' }, context({ createdAt: 100 }, [], [sameAge])), { ok: false, reason: 'duplicate_target' });
+});
+
+test('a ticket with external provenance can be neither a duplicate target nor a dependency', () => {
+  const external = task({ id: 'POUR-1', createdAt: 10, externalSource: true });
+  const unknownCreator = task({ id: 'POUR-2', createdAt: 10, createdBy: 'github-sync' });
+  const trusted = task({ id: 'POUR-3', createdAt: 10 });
+  const ctx = context({}, [], [external, unknownCreator, trusted]);
+  assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-1' }, ctx), { ok: false, reason: 'duplicate_target' });
+  assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-2' }, ctx), { ok: false, reason: 'duplicate_target' });
+  const decision = decisionOf(validateDecision({ action: 'ready', depends_on: ['POUR-1', 'POUR-2', 'POUR-3'] }, ctx));
+  assert.deepEqual(decision.action === 'ready' ? decision.fields.addDependsOn : [], ['POUR-3']);
 });

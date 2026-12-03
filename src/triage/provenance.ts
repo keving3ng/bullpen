@@ -10,7 +10,8 @@ import type { TriageDecision } from './decision.js';
  * A ticket has external provenance when its Workbench `source` has `external: true`, or when its
  * `created_by` is not one of Kevin's own identities below. Identities observed in the live Workbench
  * (2026-12-03): claude-mac, mcp-<host>-<pid>, codex-*, keg-config, knowledge-import, project-discovery,
- * and coordinator-antigravity-1 (not trusted: not one of Kevin's listed identities).
+ * and coordinator-antigravity-1 (not trusted: not one of Kevin's listed identities). Bullpen's own coordinators
+ * (`bullpen-coord-*`) are not trusted either: they choose their own X-Agent and could be prompt-injected.
  */
 export const TRUSTED_CREATOR_PATTERNS: readonly RegExp[] = [
   /^human$/,
@@ -18,7 +19,8 @@ export const TRUSTED_CREATOR_PATTERNS: readonly RegExp[] = [
   /^mcp-/,
   /^codex-/,
   /^keg-/,
-  /^bullpen-/,
+  /^bullpen-leon$/,
+  /^bullpen-audit$/,
   // Workbench's own importers: repository knowledge import and project discovery/onboarding.
   /^knowledge-import$/,
   /^project-discovery$/,
@@ -66,5 +68,6 @@ export function enforceProvenance(ticket: WorkbenchTaskDetail, decision: TriageD
     fields: { acceptance: undefined, workType: undefined, addDependsOn: [] },
     question: provenanceQuestion(ticket),
     options: [WORK_IT_OPTION, CANCEL_IT_OPTION],
+    provenance: true,
   };
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
-import { applyDecision, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
+import { applyDecision, cleanDecision, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
 import type { TriageDecision } from './decision.js';
 
@@ -39,13 +39,13 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
 
 const READY: TriageDecision = { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: ['POUR-1'] } };
 const BLOCKED: TriageDecision = {
-  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [] }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'],
+  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [] }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
 };
 const DUPLICATE: TriageDecision = { action: 'duplicate', duplicateOf: 'POUR-1' };
 
 test('ready: status ready, marked acceptance, dependencies merged with the existing ones, never priority', () => {
   const patch = triagePatch(task({ dependsOn: ['POUR-0'] }), READY, IDENTITY);
-  assert.deepEqual(patch, { status: 'ready', acceptance: `${TRIAGE_ACCEPTANCE_MARKER}\nExports a CSV`, depends_on: ['POUR-0', 'POUR-1'] });
+  assert.deepEqual(patch, { status: 'ready', blocker: null, acceptance: `${TRIAGE_ACCEPTANCE_MARKER}\nExports a CSV`, depends_on: ['POUR-0', 'POUR-1'] });
   assert.equal('priority' in patch, false);
 });
 
@@ -106,4 +106,18 @@ test('the comment says what triage did', () => {
   );
   assert.equal(triageComment({ action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, IDENTITY), 'Triage (Tess): first pass done, moved to Ready. No fields changed.');
   assert.match(triageComment(BLOCKED, IDENTITY), /Postgres or SQLite\? Options: Postgres \/ SQLite\. Also set work type research\.$/);
+});
+
+test('model text is flattened to one line with single quotes before it is written', () => {
+  const decision: TriageDecision = {
+    action: 'blocked', fields: { acceptance: '- exports "CSV"\n- has a header', workType: undefined, addDependsOn: [] },
+    question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: false,
+  };
+  const cleaned = cleanDecision(decision, IDENTITY);
+  assert.deepEqual(cleaned.action === 'blocked' ? [cleaned.question, cleaned.options, cleaned.fields.acceptance] : [], [
+    "Use 'Postgres'?", ['Postgres now', 'SQLite'], "- exports 'CSV' - has a header",
+  ]);
+  const patch = triagePatch(task(), decision, IDENTITY);
+  assert.equal(patch['acceptance'], `${TRIAGE_ACCEPTANCE_MARKER}\n- exports 'CSV' - has a header`);
+  assert.equal((patch['blocker'] as { reason: string }).reason, "Use 'Postgres'?");
 });

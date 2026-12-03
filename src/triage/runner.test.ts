@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
@@ -36,6 +36,8 @@ interface HarnessOptions {
   decide?: (ticketId: string) => TriageQueryResult;
   updateError?: (id: string) => Error | undefined;
   batchSize?: number;
+  comments?: Record<string, WorkbenchComment[]>;
+  mayContinue?: () => Promise<boolean>;
 }
 
 function ticketIdIn(prompt: string): string {
@@ -61,6 +63,9 @@ function harness(options: HarnessOptions): Harness {
     async comment(id, body): Promise<void> {
       h.comments.push({ id, body });
     },
+    async listComments(id): Promise<WorkbenchComment[]> {
+      return options.comments?.[id] ?? [];
+    },
   };
   h.deps = {
     db,
@@ -76,6 +81,7 @@ function harness(options: HarnessOptions): Harness {
       return [];
     },
     ...(options.batchSize === undefined ? {} : { batchSize: options.batchSize }),
+    ...(options.mayContinue === undefined ? {} : { mayContinue: options.mayContinue }),
   };
   return h;
 }
@@ -92,7 +98,7 @@ test('every Workbench project is triaged, oldest first, and claimed or non-backl
     },
   });
   const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 3, skipped: 0, stopped: false });
+  assert.deepEqual(summary, { triaged: 3, skipped: 0, stuck: 0, stopped: false });
   assert.deepEqual(h.updates.map((update) => update.id), ['POUR-1', 'INFRA-7', 'POUR-2']);
   assert.ok(h.updates.every((update) => update.version === 7 && update.patch['status'] === 'ready'));
   assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-1', 'INFRA-7', 'POUR-2']);
@@ -127,9 +133,9 @@ test('invalid model output skips the ticket without touching Workbench', async (
     decide: (id) => ({ submitted: id === 'POUR-1' ? { action: 'duplicate', duplicate_of: 'VIVI-9' } : { action: 'ready' }, failure: undefined }),
   });
   const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 1, skipped: 1, stopped: false });
+  assert.deepEqual(summary, { triaged: 1, skipped: 1, stuck: 0, stopped: false });
   assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2']);
-  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'invalid_decision', detail: 'duplicate_target' });
+  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'invalid_decision', version: 7, detail: 'duplicate_target' });
 });
 
 test('two tickets cannot cancel each other as duplicates in one run', async () => {
@@ -138,8 +144,8 @@ test('two tickets cannot cancel each other as duplicates in one run', async () =
     decide: (id) => ({ submitted: { action: 'duplicate', duplicate_of: id === 'POUR-1' ? 'POUR-2' : 'POUR-1' }, failure: undefined }),
   });
   await runTriage(h.deps);
-  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'cancelled']]);
-  assert.deepEqual(events(h.db, 'triage_skipped').map((event) => event.ticket), ['POUR-2']);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-2', 'cancelled']]);
+  assert.deepEqual(events(h.db, 'triage_skipped').map((event) => event.ticket), ['POUR-1'], 'the older ticket cannot be the duplicate');
 });
 
 test('a version conflict skips that ticket only', async () => {
@@ -148,8 +154,8 @@ test('a version conflict skips that ticket only', async () => {
     updateError: (id) => (id === 'POUR-1' ? new WorkbenchError('stale', 409, 'stale_version') : undefined),
   });
   const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 1, skipped: 1, stopped: false });
-  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'version_conflict' });
+  assert.deepEqual(summary, { triaged: 1, skipped: 1, stuck: 0, stopped: false });
+  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'version_conflict', version: 7 });
   assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-2']);
 });
 
@@ -158,21 +164,21 @@ test('one failed model query skips that ticket and the run goes on', async () =>
     projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] },
     decide: (id) => (id === 'POUR-1' ? { submitted: undefined, failure: 'error_max_turns' } : { submitted: { action: 'ready' }, failure: undefined }),
   });
-  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 1, stopped: false });
-  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'query_failed' });
+  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 1, stuck: 0, stopped: false });
+  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'query_failed', version: 7 });
   assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2']);
 });
 
 test('three failed model queries in a row end the run', async () => {
   const open = Array.from({ length: 6 }, (_, index) => task(`POUR-${index + 1}`, index));
   const h = harness({ projects: { pour: open }, decide: () => ({ submitted: undefined, failure: 'rate limited' }) });
-  assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 3, stopped: true });
+  assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 3, stuck: 0, stopped: true });
   assert.equal(h.prompts.length, MAX_CONSECUTIVE_QUERY_FAILURES);
 });
 
 test('a query that ends without a decision skips the ticket and goes on', async () => {
   const h = harness({ projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] }, decide: () => ({ submitted: undefined, failure: undefined }) });
-  assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 2, stopped: false });
+  assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 2, stuck: 0, stopped: false });
 });
 
 test('a blocked decision records the question and options for the brief', async () => {
@@ -183,7 +189,7 @@ test('a blocked decision records the question and options for the brief', async 
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
   assert.deepEqual(events(h.db, 'triage')[0]?.payload, {
-    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'],
+    ticket: 'POUR-1', project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
   });
 });
 
@@ -199,7 +205,7 @@ test('the runner asks the pacer at P3 and logs a denial as job_skipped pacer_den
     redactor: new Redactor(),
     pacer: { admit: async (input) => { asked.push(input); return deny; } },
     activeRuns: () => 2,
-    triage: async () => { ran += 1; return { triaged: 0, skipped: 0, stopped: false }; },
+    triage: async () => { ran += 1; return { triaged: 0, skipped: 0, stuck: 0, stopped: false }; },
   });
   assert.equal(await runner(JOB, new Date('2026-12-03T10:00:00Z')), 'skipped');
   assert.deepEqual(asked, [{ priority: 3, activeRuns: 2 }]);
@@ -215,7 +221,7 @@ test('the runner triages when the pacer allows', async () => {
     redactor: new Redactor(),
     pacer: { admit: async () => ({ allow: true, band: 'overnight' }) },
     activeRuns: () => 0,
-    triage: async () => { ran += 1; return { triaged: 1, skipped: 0, stopped: false }; },
+    triage: async () => { ran += 1; return { triaged: 1, skipped: 0, stuck: 0, stopped: false }; },
   });
   assert.equal(await runner(JOB, new Date()), 'ok');
   assert.equal(ran, 1);
@@ -271,4 +277,51 @@ test('provenance: a duplicate decision still cancels an untrusted ticket', async
   });
   await runTriage(h.deps);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'cancelled']]);
+});
+
+test('a ticket cancelled as a duplicate leaves the other-tickets list for the rest of the run', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2), task('POUR-3', 3)] },
+    decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'duplicate', duplicate_of: 'POUR-1' } : { action: 'ready' }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  const lastPrompt = h.prompts[2] ?? '';
+  assert.equal(lastPrompt.includes('"id":"POUR-2"'), false);
+  assert.ok(lastPrompt.includes('"id":"POUR-1"'));
+});
+
+test('the ticket\'s latest comments reach the prompt', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 1)] }, comments: { 'POUR-1': [{ actor: 'bullpen-triage', body: 'Kevin chose: SQLite' }] } });
+  await runTriage(h.deps);
+  assert.match(h.prompts[0] ?? '', /Kevin chose: SQLite/);
+});
+
+test('a ticket skipped 3 times at one version is left alone until it changes, and counted as stuck', async () => {
+  const projects = { pour: [task('POUR-1', 1), task('POUR-2', 2)] };
+  const decide = (id: string): TriageQueryResult => ({ submitted: id === 'POUR-1' ? { action: 'maybe' } : undefined, failure: undefined });
+  const h = harness({ projects, decide });
+  for (let run = 0; run < 3; run += 1) await runTriage(h.deps);
+  assert.equal(h.prompts.length, 6);
+  const fourth = await runTriage(h.deps);
+  assert.deepEqual(fourth, { triaged: 0, skipped: 0, stuck: 2, stopped: false });
+  assert.equal(h.prompts.length, 6, 'stuck tickets are not queried again');
+  assert.deepEqual(events(h.db, 'triage_run').at(-1)?.payload, { triaged: 0, skipped: 0, stuck: 2, stopped: false });
+  h.deps.workbench.listTasks = async () => [task('POUR-1', 1, { version: 8 })];
+  await runTriage(h.deps);
+  assert.equal(h.prompts.length, 7, 'a new version is tried again');
+});
+
+test('version conflicts and failed queries never make a ticket stuck', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 1)] }, updateError: () => new WorkbenchError('stale', 409, 'stale_version') });
+  for (let run = 0; run < 4; run += 1) await runTriage(h.deps);
+  assert.equal(h.prompts.length, 4);
+});
+
+test('the pacer is asked again every 5 tickets and a denial ends the run', async () => {
+  const open = Array.from({ length: 12 }, (_, index) => task(`POUR-${index + 1}`, index));
+  let asked = 0;
+  const h = harness({ projects: { pour: open }, mayContinue: async () => { asked += 1; return asked < 2; } });
+  const summary = await runTriage(h.deps);
+  assert.equal(asked, 2);
+  assert.deepEqual(summary, { triaged: 10, skipped: 0, stuck: 0, stopped: true });
 });

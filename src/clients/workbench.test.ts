@@ -206,9 +206,12 @@ test('listTasks reads created_by and only a literal source.external true as exte
     { ...TASK_JSON, created_by: 'human', source: { external: 'yes' } },
     { ...TASK_JSON, source: null },
     { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', url: 'https://github.com/x/y/issues/1' } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', issue_number: 4 } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'someone/else', issue_number: 4 } },
+    { ...TASK_JSON, created_by: 'claude-mac', source: { source: 'github', repository: 'keving3ng/workbench-intake', external: true } },
   ];
   const tasks = await clientWith(makeFake(200, { items })).listTasks('pour', 'active');
-  assert.deepEqual(tasks.map((task) => [task.createdBy, task.externalSource]), [['github-sync', true], ['human', false], ['', false], ['claude-mac', true]]);
+  assert.deepEqual(tasks.map((task) => task.externalSource), [true, false, false, true, false, true, true]);
 });
 
 test('listTasks reads every page until a short one', async () => {
@@ -229,4 +232,19 @@ test('listTasks reads every page until a short one', async () => {
 
 test('listTasks without items throws', async () => {
   await assert.rejects(clientWith(makeFake(200, {})).listTasks('pour', 'active'), WorkbenchError);
+});
+
+test('listComments reads the task detail and keeps the latest comments, oldest first', async () => {
+  const events = [
+    { kind: 'created', actor: 'human', body: '{}' },
+    { kind: 'comment', actor: 'human', body: 'one' },
+    { kind: 'comment', actor: 'bullpen-triage', body: 'two' },
+    { kind: 'updated', actor: 'human', body: '{}' },
+    { kind: 'comment', actor: 'human', body: 'three' },
+  ];
+  const fake = makeFake(200, { ...TASK_JSON, events });
+  const comments = await clientWith(fake).listComments('T-1', 2);
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1');
+  assert.deepEqual(comments, [{ actor: 'bullpen-triage', body: 'two' }, { actor: 'human', body: 'three' }]);
+  await assert.rejects(clientWith(makeFake(200, TASK_JSON)).listComments('T-1', 2), WorkbenchError);
 });

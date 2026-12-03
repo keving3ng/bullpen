@@ -52,9 +52,12 @@ import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText } from './messaging/ask-buttons.js';
 import { createTelegram } from './telegram.js';
+import { parseTriageTap } from './messaging/triage-buttons.js';
+import type { TriageTap } from './messaging/triage-buttons.js';
 import { runTriageQuery } from './triage/agent.js';
 import { createRepoDocsReader } from './triage/repo-docs.js';
-import { createTriageRunner, runTriage } from './triage/runner.js';
+import { createTriageRunner, runTriage, TRIAGE_PRIORITY } from './triage/runner.js';
+import { createTriageTapHandler } from './triage/tap.js';
 import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
@@ -374,6 +377,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     }),
   };
   // Tess's backlog triage: a separate text-only query per ticket on a cheap model; code validates and applies.
+  const triageWorkbench = workbenchFor(TRIAGE_AGENT);
   const triage = createTriageRunner({
     db,
     redactor,
@@ -382,7 +386,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     triage: () => runTriage({
       db,
       redactor,
-      workbench: workbenchFor(TRIAGE_AGENT),
+      workbench: triageWorkbench,
+      mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
       repoDocs: createRepoDocsReader({ exec: createCoordExec(config.coordUser), dataDir: config.dataDir, projects: config.projects }),
     }),
@@ -433,6 +438,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }
     });
   };
+  // Kevin's tap on a Tess question: Kevin-authority Workbench writes made in code, never a Leon turn.
+  const handleTriageTap = createTriageTapHandler({ db, redactor, workbench: triageWorkbench, notifier });
+  const enqueueTriageTap = (tap: TriageTap): void => {
+    turns = turns.then(() => handleTriageTap(tap));
+  };
   const telegram = createTelegram({
     token: telegramToken,
     ownerId: config.telegramOwnerId,
@@ -441,6 +451,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
     // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
+      const triageTap = parseTriageTap(tap.data);
+      if (triageTap !== undefined) {
+        enqueueTriageTap(triageTap);
+        return;
+      }
       const text = buttonTapText(db, tap.data);
       if (text === undefined) {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_button', message: 'unknown button' } });

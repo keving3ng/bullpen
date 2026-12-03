@@ -83,6 +83,7 @@ function fakeWorkbench(world: World): WorkbenchClient {
     submitDocument: async () => { throw new Error('not used'); },
     listProjects: async () => { throw new Error('not used'); },
     listTasks: async () => { throw new Error('not used'); },
+    listComments: async () => { throw new Error('not used'); },
   };
 }
 

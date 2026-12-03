@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { realFsOps } from '../fs-ops.js';
 import { openDatabase } from '../store/db.js';
-import { appendEvent } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { insertJob, listJobs, seedBuiltinJobs } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
 import { LEON_SYSTEM_PROMPT } from './persona.js';
@@ -28,7 +28,7 @@ function harness(): Harness {
     db,
     redactor: new Redactor(),
     projects: [],
-    workbench: { listReady: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused },
+    workbench: { listReady: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused, listComments: unused },
     keg: { serviceStatus: unused },
     supervisor: { dispatch: unused, stop: unused, message: unused, activeRuns: () => [] },
     notify: unused,
@@ -62,9 +62,11 @@ test('triage_status reports on/off, 24 h counts by action and the last 10 decisi
   triageEvent(h, 'POUR-12', 'duplicate', { duplicateOf: 'POUR-1' });
   triageEvent(h, 'POUR-13', 'blocked', { question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] });
   appendEvent(h.db, new Redactor(), { actor: 'triage', kind: 'triage_skipped', project: 'pour', ticket: 'POUR-14', payload: { reason: 'version_conflict' } });
+  appendEvent(h.db, new Redactor(), { actor: 'triage', kind: 'triage_run', payload: { triaged: 13, skipped: 1, stuck: 2, stopped: false } });
   const result = await call(h, 'triage_status');
   assert.equal(result.isError, false);
-  const status = JSON.parse(result.text) as { active: boolean; schedule: string; last_24h: Record<string, number>; recent: Array<Record<string, string>> };
+  const status = JSON.parse(result.text) as { active: boolean; schedule: string; stuck: number; last_24h: Record<string, number>; recent: Array<Record<string, string>> };
+  assert.equal(status.stuck, 2);
   assert.equal(status.active, true);
   assert.equal(status.schedule, 'every 30m');
   assert.deepEqual(status.last_24h, { ready: 11, duplicate: 1, blocked: 1, skipped: 1 });
@@ -79,6 +81,8 @@ test('pause_triage pauses the backlog-triage job and cannot resume it', async ()
   const paused = await call(h, 'pause_triage');
   assert.match(paused.text, /Triage is paused/);
   assert.equal(triageJobActive(h.db), false);
+  const logged = listEvents(h.db, 0, 50).filter((event) => event.kind === 'triage_paused');
+  assert.deepEqual(logged.map((event) => [event.actor, event.payload]), [['leon', { job: 'backlog-triage' }]]);
   const again = await call(h, 'pause_triage');
   assert.match(again.text, /already paused/);
   assert.equal(triageJobActive(h.db), false);

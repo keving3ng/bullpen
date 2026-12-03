@@ -54,6 +54,7 @@ function setup(): Setup {
         submitDocument: async () => { throw new Error('not used'); },
         listProjects: async () => { throw new Error('not used'); },
         listTasks: async () => { throw new Error('not used'); },
+        listComments: async () => { throw new Error('not used'); },
       };
       const decision = options.decision ?? (() => ALLOW);
       return readyCandidates({

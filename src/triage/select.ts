@@ -49,10 +49,19 @@ function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
   return a.ticket.id.localeCompare(b.ticket.id);
 }
 
-/** Unclaimed backlog tickets across all projects, oldest first (creation time, then id), at most `size`. */
-export function pickBatch(projects: readonly ProjectTickets[], size: number): TriageCandidate[] {
-  const candidates = projects.flatMap((project) => project.open
+/** Every unclaimed backlog ticket across all projects. */
+export function backlogCandidates(projects: readonly ProjectTickets[]): TriageCandidate[] {
+  return projects.flatMap((project) => project.open
     .filter(isUnclaimedBacklog)
     .map((ticket) => ({ projectId: project.projectId, ticket })));
-  return candidates.sort(oldestFirst).slice(0, size);
+}
+
+/** The oldest candidates first (creation time, then id), at most `size`. */
+export function oldestBatch(candidates: readonly TriageCandidate[], size: number): TriageCandidate[] {
+  return [...candidates].sort(oldestFirst).slice(0, size);
+}
+
+/** Unclaimed backlog tickets across all projects, oldest first (creation time, then id), at most `size`. */
+export function pickBatch(projects: readonly ProjectTickets[], size: number): TriageCandidate[] {
+  return oldestBatch(backlogCandidates(projects), size);
 }

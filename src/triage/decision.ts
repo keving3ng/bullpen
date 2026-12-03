@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { WorkbenchTaskDetail } from '../clients/workbench.js';
+import { hasExternalProvenance } from './provenance.js';
 
 /**
  * Tess's decision for one backlog ticket. The model submits it through submit_decision; it is untrusted.
@@ -9,6 +10,9 @@ import type { WorkbenchTaskDetail } from '../clients/workbench.js';
  * 0-3), so there is never an unset priority and triage never changes one. A submitted priority is checked
  * for shape and otherwise ignored. Work type: Workbench defaults it to `planned` and rejects anything else,
  * so the "set only when missing" rule below only acts on a malformed record.
+ *
+ * Duplicate and dependency targets must be open tickets of the same project without external provenance
+ * (outside text must not steer another ticket), and a duplicate's original must be older than the ticket.
  */
 
 export const TRIAGE_ACTIONS = ['ready', 'duplicate', 'blocked'] as const;
@@ -29,7 +33,7 @@ export type TriageWorkType = (typeof TRIAGE_WORK_TYPES)[number];
 
 export const SUBMIT_DECISION_SHAPE = {
   action: z.enum(TRIAGE_ACTIONS).describe('ready: first pass done; duplicate: an exact duplicate of another open ticket; blocked: only a real question that only Kevin can answer'),
-  duplicate_of: z.string().min(1).max(MAX_TICKET_ID_CHARS).optional().describe('Required for duplicate: the id of the open ticket this one duplicates'),
+  duplicate_of: z.string().min(1).max(MAX_TICKET_ID_CHARS).optional().describe('Required for duplicate: the id of the older open ticket this one duplicates'),
   acceptance: z.string().max(MAX_ACCEPTANCE_CHARS).optional().describe('Acceptance criteria; used only when the ticket has none'),
   priority: z.number().int().min(MIN_PRIORITY).max(MAX_PRIORITY).optional().describe('0-3; Bullpen never changes a priority already set'),
   work_type: z.enum(TRIAGE_WORK_TYPES).optional(),
@@ -50,7 +54,8 @@ export interface DecisionFields {
 
 export type TriageDecision =
   | { action: 'ready'; fields: DecisionFields }
-  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[] }
+  /** `provenance` marks the code-written "came from outside" question (provenance.ts), not the model's. */
+  | { action: 'blocked'; fields: DecisionFields; question: string; options: string[]; provenance: boolean }
   | { action: 'duplicate'; duplicateOf: string };
 
 /** Category names only: no model text is kept for a rejected decision. */
@@ -60,8 +65,8 @@ export type DecisionValidation = { ok: true; decision: TriageDecision } | { ok: 
 
 export interface DecisionContext {
   ticket: WorkbenchTaskDetail;
-  /** Upper-case ids of the project's open tickets (not done, not cancelled, not cancelled earlier in this run). */
-  openTicketIds: ReadonlySet<string>;
+  /** The project's open tickets (not done, not cancelled, not cancelled earlier in this run), by upper-case id. */
+  openTickets: ReadonlyMap<string, WorkbenchTaskDetail>;
 }
 
 type ParsedDecision = z.output<typeof SUBMIT_DECISION_SCHEMA>;
@@ -70,9 +75,12 @@ function isWorkType(value: string): value is TriageWorkType {
   return (TRIAGE_WORK_TYPES as readonly string[]).includes(value);
 }
 
-/** An open ticket of the same project, never the ticket itself. */
-function isOtherOpenTicket(context: DecisionContext, id: string): boolean {
-  return id !== context.ticket.id.toUpperCase() && context.openTicketIds.has(id);
+/** Another open ticket of the same project whose own content did not come from outside. */
+function trustedOtherTicket(context: DecisionContext, id: string): WorkbenchTaskDetail | undefined {
+  if (id === context.ticket.id.toUpperCase()) return undefined;
+  const other = context.openTickets.get(id);
+  if (other === undefined || hasExternalProvenance(other)) return undefined;
+  return other;
 }
 
 function acceptanceToAdd(context: DecisionContext, parsed: ParsedDecision): string | undefined {
@@ -86,11 +94,11 @@ function workTypeToSet(context: DecisionContext, parsed: ParsedDecision): Triage
   return parsed.work_type;
 }
 
-/** Unknown, closed, other-project, self and already-present ids are dropped. */
+/** Unknown, closed, external, other-project, self and already-present ids are dropped. */
 function dependenciesToAdd(context: DecisionContext, parsed: ParsedDecision): string[] {
   const existing = new Set(context.ticket.dependsOn);
   const requested = (parsed.depends_on ?? []).map((id) => id.trim().toUpperCase());
-  return [...new Set(requested)].filter((id) => isOtherOpenTicket(context, id) && !existing.has(id));
+  return [...new Set(requested)].filter((id) => trustedOtherTicket(context, id) !== undefined && !existing.has(id));
 }
 
 function fieldsOf(context: DecisionContext, parsed: ParsedDecision): DecisionFields {
@@ -101,9 +109,11 @@ function fieldsOf(context: DecisionContext, parsed: ParsedDecision): DecisionFie
   };
 }
 
+/** The original must be an older, trusted, open ticket of the same project. */
 function duplicateDecision(context: DecisionContext, parsed: ParsedDecision): DecisionValidation {
   const target = parsed.duplicate_of?.trim().toUpperCase() ?? '';
-  if (!isOtherOpenTicket(context, target)) return { ok: false, reason: 'duplicate_target' };
+  const original = trustedOtherTicket(context, target);
+  if (original === undefined || original.createdAt >= context.ticket.createdAt) return { ok: false, reason: 'duplicate_target' };
   return { ok: true, decision: { action: 'duplicate', duplicateOf: target } };
 }
 
@@ -111,7 +121,7 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   const question = parsed.question?.trim() ?? '';
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
-  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options } };
+  return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false } };
 }
 
 /** Validates the model's raw submission for this ticket. Never throws. */

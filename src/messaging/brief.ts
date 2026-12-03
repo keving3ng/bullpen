@@ -7,12 +7,13 @@ import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { blockedQuestionsSince, triageTotalsSince } from '../triage/events.js';
+import { blockedQuestionsSince, latestStuckCount, triageTotalsSince } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { Notice, Notifier } from './notifier.js';
-import { triageBriefLines } from './triage-lines.js';
+import { triageButtons } from './triage-buttons.js';
+import { tessAsksLine, triageBriefLines } from './triage-lines.js';
 
 /** Untrusted reasons (coordinator or Workbench text) are shown on one line, at most this long. */
 export const MAX_REASON_LENGTH = 80;
@@ -213,7 +214,8 @@ function compact(lines: Array<string | undefined>): string[] {
 
 /** What Tess did since the previous brief; no lines when she did nothing. */
 function triageLines(input: BriefInput): string[] {
-  return triageBriefLines(triageTotalsSince(input.db, input.since, input.now), blockedQuestionsSince(input.db, input.since, input.now));
+  const totals = triageTotalsSince(input.db, input.since, input.now);
+  return triageBriefLines(totals, blockedQuestionsSince(input.db, input.since, input.now), latestStuckCount(input.db, input.now));
 }
 
 function emptyBrief(input: BriefInput): string {
@@ -338,14 +340,29 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
   appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage, message } });
 }
 
+/**
+ * After the brief: one message per Tess question in the window, with a tap button per option. One message
+ * each, because a tap removes every button of its message. A failed send is logged; the brief stands.
+ */
+async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
+  for (const question of blockedQuestionsSince(deps.db, since, now)) {
+    try {
+      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), buttons: triageButtons(question) });
+    } catch (error) {
+      logSendFailure(deps, 'brief_triage_question_send', error);
+    }
+  }
+}
+
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
+    const since = previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS);
     const held = deps.notifier.takeHeld();
     const text = buildBrief({
       db: deps.db,
-      since: previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS),
+      since,
       now,
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
@@ -361,6 +378,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       return 'error';
     }
     held.clear();
+    await sendTriageQuestions(deps, since, now);
     return 'ok';
   };
 }

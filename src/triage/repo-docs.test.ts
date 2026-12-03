@@ -1,29 +1,53 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ProjectConfig } from '../config.js';
+import { createCoordExec } from '../coordinator/coord-exec.js';
 import type { CoordExec } from '../coordinator/coord-exec.js';
-import { createRepoDocsReader, DOC_READ_BYTES, readDocCommand } from './repo-docs.js';
+import { createRepoDocsReader, DOC_READ_BYTES, readDocCommand, READ_DOC_SCRIPT } from './repo-docs.js';
 
 const PROJECTS: ProjectConfig[] = [{
   name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git',
-  testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
+  deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] },
+  testCommand: ['npm', 'test'], healthUrl: 'https://example.invalid/',
 }];
 
-test('docs are read as coord with head -c, never followed or run', () => {
-  assert.deepEqual(readDocCommand('/data/repos/overpour/README.md'), ['head', '-c', String(DOC_READ_BYTES), '--', '/data/repos/overpour/README.md']);
+test('docs are read as coord through a script that refuses symlinks and paths outside the repo', () => {
+  assert.deepEqual(readDocCommand('/data/repos/overpour/README.md', '/data/repos/overpour'), ['sh', '-c', READ_DOC_SCRIPT, 'sh', '/data/repos/overpour/README.md', '/data/repos/overpour']);
+  assert.match(READ_DOC_SCRIPT, new RegExp(`head -c ${DOC_READ_BYTES}`));
 });
 
 test('a managed project gets its README and AGENTS from the local clone; a missing one is left out', async () => {
   const commands: string[][] = [];
   const exec: CoordExec = async (args) => {
     commands.push(args);
-    const path = args[args.length - 1] ?? '';
+    const path = args[args.length - 2] ?? '';
     if (path.endsWith('AGENTS.md')) return { code: 1, stdout: '', stderr: 'No such file' };
     return { code: 0, stdout: '# Overpour', stderr: '' };
   };
   const docs = await createRepoDocsReader({ exec, dataDir: '/data', projects: PROJECTS })('pour');
   assert.deepEqual(docs, [{ name: 'README.md', text: '# Overpour' }]);
-  assert.deepEqual(commands.map((args) => args[args.length - 1]), ['/data/repos/overpour/README.md', '/data/repos/overpour/AGENTS.md']);
+  assert.deepEqual(commands.map((args) => args[args.length - 2]), ['/data/repos/overpour/README.md', '/data/repos/overpour/AGENTS.md']);
+});
+
+test('the real script reads a plain doc and refuses a symlink, a FIFO and a file outside the repo', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-docs-'));
+  const repo = join(dataDir, 'repos', 'overpour');
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(join(dataDir, 'secret'), 'root-only secret');
+  const exec = createCoordExec(undefined);
+  const read = createRepoDocsReader({ exec, dataDir, projects: PROJECTS });
+  writeFileSync(join(repo, 'README.md'), '# Overpour');
+  symlinkSync(join(dataDir, 'secret'), join(repo, 'AGENTS.md'));
+  assert.deepEqual(await read('pour'), [{ name: 'README.md', text: '# Overpour' }]);
+  const fifoRepo = join(dataDir, 'fifo');
+  mkdirSync(fifoRepo);
+  execFileSync('mkfifo', [join(fifoRepo, 'README.md')]);
+  assert.notEqual((await exec(readDocCommand(join(fifoRepo, 'README.md'), fifoRepo), '/')).code, 0);
+  assert.notEqual((await exec(readDocCommand(join(dataDir, 'secret'), repo), '/')).code, 0);
 });
 
 test('a project Bullpen does not manage has no docs and reads nothing', async () => {

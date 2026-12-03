@@ -112,6 +112,7 @@ function harness(): Harness {
     submitDocument: notUsed,
     listProjects: notUsed,
     listTasks: notUsed,
+    listComments: notUsed,
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
   const deps: LeonToolDeps = {
@@ -378,6 +379,21 @@ test('update_ticket edits a managed project ticket', async () => {
   const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'backlog', title: 'New' });
   assert.equal(result.isError, false, result.text);
   assert.deepEqual(h.updated, [['T-1', 3, { title: 'New', status: 'backlog' }]]);
+});
+
+test('update_ticket moves a ticket to backlog only from ready, so Leon cannot re-feed one to triage', async () => {
+  for (const status of ['blocked', 'cancelled', 'done', 'in_progress', 'backlog']) {
+    const h = harness();
+    h.setTicketStatus(status);
+    const result = await call(h, 'update_ticket', { id: 'T-1', version: 3, status: 'backlog' });
+    assert.match(result.text, /^refused: a ticket can only be moved back to backlog from ready/, status);
+    assert.deepEqual(h.updated, [], status);
+  }
+  const h = harness();
+  h.setTicketStatus('blocked');
+  const edit = await call(h, 'update_ticket', { id: 'T-1', version: 3, title: 'New' });
+  assert.equal(edit.isError, false, 'other edits of a blocked ticket still work');
+  assert.deepEqual(h.updated, [['T-1', 3, { title: 'New' }]]);
 });
 
 test('update_ticket and dispatch refuse tickets outside the managed projects', async () => {

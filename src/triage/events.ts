@@ -6,11 +6,17 @@ import type { TriageAction, TriageDecision } from './decision.js';
 
 /**
  * Tess's event log: one `triage` event per triaged ticket (ids, action and the names of the fields changed;
- * never ticket text) and a `triage_skipped` event per ticket left for a later run. The blocked question
- * (Tess's own text, capped by the decision schema) is kept so the morning brief can list it.
+ * never ticket text), a `triage_skipped` event per ticket left for a later run (with the ticket version, so
+ * a ticket that keeps failing at one version is recognised as stuck) and one `triage_run` summary per run.
+ * The blocked question and options (Tess's or code's text, flattened and capped) are kept so the morning
+ * brief can list them and Kevin's tap can be resolved against this record.
  */
 
 export const TRIAGE_ACTOR = 'triage';
+/** Skips at one ticket version after which the ticket is not queried again until it changes. */
+export const STUCK_SKIP_COUNT = 3;
+/** Skip reasons that say the ticket itself cannot be triaged as it stands (not a conflict or an outage). */
+const STUCK_REASONS: readonly TriageSkipReason[] = ['no_decision', 'invalid_decision', 'workbench_error'];
 
 /** Why a ticket was left in backlog this run. Category names only. */
 export type TriageSkipReason = 'no_decision' | 'invalid_decision' | 'version_conflict' | 'workbench_error' | 'query_failed';
@@ -18,6 +24,7 @@ export type TriageSkipReason = 'no_decision' | 'invalid_decision' | 'version_con
 export interface TriagedTicket {
   projectId: string;
   ticketId: string;
+  version: number;
 }
 
 export interface TriageTotals {
@@ -26,9 +33,13 @@ export interface TriageTotals {
   blocked: number;
 }
 
+/** A blocked triage question as stored: the event id names it in tap buttons. */
 export interface BlockedQuestion {
+  eventId: number;
   ticket: string;
   question: string;
+  options: string[];
+  provenance: boolean;
 }
 
 export interface RecentTriageDecision {
@@ -38,9 +49,16 @@ export interface RecentTriageDecision {
   action: string;
 }
 
+export interface TriageRunRecord {
+  triaged: number;
+  skipped: number;
+  stuck: number;
+  stopped: boolean;
+}
+
 function decisionDetail(decision: TriageDecision): Record<string, unknown> {
   if (decision.action === 'duplicate') return { duplicateOf: decision.duplicateOf };
-  if (decision.action === 'blocked') return { question: decision.question, options: decision.options };
+  if (decision.action === 'blocked') return { question: decision.question, options: decision.options, provenance: decision.provenance };
   return {};
 }
 
@@ -55,28 +73,38 @@ export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: Tria
 }
 
 export function recordSkipped(db: DatabaseSync, redactor: Redactor, ticket: TriagedTicket, reason: TriageSkipReason, detail?: string): void {
-  appendEvent(db, redactor, {
-    actor: TRIAGE_ACTOR,
-    kind: 'triage_skipped',
-    project: ticket.projectId,
-    ticket: ticket.ticketId,
-    payload: detail === undefined ? { reason } : { reason, detail },
-  });
+  const payload: Record<string, unknown> = { reason, version: ticket.version };
+  if (detail !== undefined) payload['detail'] = detail;
+  appendEvent(db, redactor, { actor: TRIAGE_ACTOR, kind: 'triage_skipped', project: ticket.projectId, ticket: ticket.ticketId, payload });
+}
+
+export function recordRun(db: DatabaseSync, redactor: Redactor, run: TriageRunRecord): void {
+  appendEvent(db, redactor, { actor: TRIAGE_ACTOR, kind: 'triage_run', payload: { ...run } });
+}
+
+/** True once the ticket was skipped STUCK_SKIP_COUNT times at this version for a reason of its own. */
+export function isStuck(db: DatabaseSync, ticketId: string, version: number): boolean {
+  const placeholders = STUCK_REASONS.map(() => '?').join(', ');
+  const row = db
+    .prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'triage_skipped' AND ticket = ?
+      AND json_extract(payload, '$.version') = ? AND json_extract(payload, '$.reason') IN (${placeholders})`)
+    .get(ticketId, version, ...STUCK_REASONS);
+  return Number(row?.['n'] ?? 0) >= STUCK_SKIP_COUNT;
 }
 
 function stringOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function triageRows(db: DatabaseSync, since: Date, now: Date): Record<string, unknown>[] {
-  return db
-    .prepare("SELECT ticket, payload FROM events WHERE kind = 'triage' AND ts > ? AND ts <= ? ORDER BY id")
-    .all(since.toISOString(), now.toISOString());
-}
-
 function payloadOf(row: Record<string, unknown>): Record<string, unknown> {
   const parsed: unknown = JSON.parse(String(row['payload']));
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+}
+
+function triageRows(db: DatabaseSync, since: Date, now: Date): Record<string, unknown>[] {
+  return db
+    .prepare("SELECT id, ticket, payload FROM events WHERE kind = 'triage' AND ts > ? AND ts <= ? ORDER BY id")
+    .all(since.toISOString(), now.toISOString());
 }
 
 function isTriageAction(value: string): value is TriageAction {
@@ -93,12 +121,24 @@ export function triageTotalsSince(db: DatabaseSync, since: Date, now: Date): Tri
   return totals;
 }
 
+function blockedQuestionOf(id: number, ticket: string, payload: Record<string, unknown>): BlockedQuestion | undefined {
+  const options = payload['options'];
+  if (payload['action'] !== 'blocked' || !Array.isArray(options)) return undefined;
+  return { eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true };
+}
+
 /** The questions of tickets blocked in (since, now], oldest first. */
 export function blockedQuestionsSince(db: DatabaseSync, since: Date, now: Date): BlockedQuestion[] {
   return triageRows(db, since, now)
-    .map((row) => ({ ticket: stringOf(row['ticket']), payload: payloadOf(row) }))
-    .filter((row) => row.payload['action'] === 'blocked')
-    .map((row) => ({ ticket: row.ticket, question: stringOf(row.payload['question']) }));
+    .map((row) => blockedQuestionOf(Number(row['id']), stringOf(row['ticket']), payloadOf(row)))
+    .filter((question): question is BlockedQuestion => question !== undefined);
+}
+
+/** The stored blocked question of one `triage` event, or undefined (unknown id, or not a blocked decision). */
+export function storedBlockedQuestion(db: DatabaseSync, eventId: number): BlockedQuestion | undefined {
+  const row = db.prepare("SELECT id, ticket, payload FROM events WHERE id = ? AND kind = 'triage'").get(eventId);
+  if (row === undefined) return undefined;
+  return blockedQuestionOf(Number(row['id']), stringOf(row['ticket']), payloadOf(row));
 }
 
 /** The latest triage decisions, newest first: ids and actions only. */
@@ -118,4 +158,12 @@ export function skippedCountSince(db: DatabaseSync, since: Date, now: Date): num
     .prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'triage_skipped' AND ts > ? AND ts <= ?")
     .get(since.toISOString(), now.toISOString());
   return Number(row?.['n'] ?? 0);
+}
+
+/** Backlog tickets the latest run at or before `now` left alone as stuck; 0 before any run. */
+export function latestStuckCount(db: DatabaseSync, now: Date): number {
+  const row = db.prepare("SELECT payload FROM events WHERE kind = 'triage_run' AND ts <= ? ORDER BY id DESC LIMIT 1").get(now.toISOString());
+  if (row === undefined) return 0;
+  const stuck = payloadOf(row)['stuck'];
+  return typeof stuck === 'number' ? stuck : 0;
 }

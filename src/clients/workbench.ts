@@ -25,9 +25,15 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
   createdBy: string;
   /**
    * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
-   * it was imported from GitHub (`source.source: 'github'`, Workbench intake), where anyone can open an issue.
+   * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
    */
   externalSource: boolean;
+}
+
+/** One comment on a task (a Workbench `comment` event). */
+export interface WorkbenchComment {
+  actor: string;
+  body: string;
 }
 
 export interface WorkbenchProject {
@@ -74,6 +80,8 @@ export interface WorkbenchClient {
   listProjects(): Promise<WorkbenchProject[]>;
   /** GET /api/tasks for one project and status filter, every page (Workbench order: priority, then age). */
   listTasks(projectId: string, status: TaskListStatus): Promise<WorkbenchTaskDetail[]>;
+  /** The task's latest `limit` comments, oldest first (from GET /api/tasks/{id}, whose `events` include comments). */
+  listComments(id: string, limit: number): Promise<WorkbenchComment[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
@@ -165,10 +173,28 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
 }
 
 const GITHUB_SOURCE = 'github';
+/** Kevin's private intake repo, where he files his own ideas: Workbench intake imports from it (intake.py). */
+export const TRUSTED_GITHUB_INTAKE_REPOSITORIES: readonly string[] = ['keving3ng/workbench-intake'];
+
+function isUntrustedGithubSource(source: Record<string, unknown>): boolean {
+  if (source['source'] !== GITHUB_SOURCE) return false;
+  const repository = source['repository'];
+  return typeof repository !== 'string' || !TRUSTED_GITHUB_INTAKE_REPOSITORIES.includes(repository);
+}
 
 function isExternalSource(source: unknown): boolean {
   if (!isRecord(source)) return false;
-  return source['external'] === true || source['source'] === GITHUB_SOURCE;
+  return source['external'] === true || isUntrustedGithubSource(source);
+}
+
+const COMMENT_EVENT_KIND = 'comment';
+
+function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
+  const events = isRecord(raw) ? raw['events'] : undefined;
+  if (!Array.isArray(events)) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
+  return events
+    .filter((event): event is JsonRecord => isRecord(event) && event['kind'] === COMMENT_EVENT_KIND)
+    .map((event) => ({ actor: stringField(event, 'actor'), body: stringField(event, 'body') }));
 }
 
 function projectFromJson(raw: unknown): WorkbenchProject {
@@ -261,6 +287,10 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
         if (items.length < TASK_PAGE_SIZE) return tasks;
       }
       throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+    },
+    async listComments(id, limit) {
+      const comments = commentsFromTaskJson(await request('GET', taskPath(id)));
+      return limit <= 0 ? [] : comments.slice(-limit);
     },
     async getTicket(id) {
       return ticketFromJson(await request('GET', taskPath(id)));
