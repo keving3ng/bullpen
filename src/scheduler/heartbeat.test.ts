@@ -484,6 +484,22 @@ test('after a run ends overnight, a heartbeat restricted to its project runs and
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
 });
 
+test('after a run ends overnight, Leon is woken for already-seen admissible tickets of that repo (BULLPEN-28)', async () => {
+  const h = harness({ world: emptyWorld(OVERNIGHT_NOW) });
+  h.world.ready = { vivi: [ticket('V-1', 'vivi'), ticket('V-2', 'vivi')] };
+  await runHeartbeat(h.deps);
+  assert.equal(h.prompts.length, 1);
+  // Nothing new appears, but the repo is free again: Leon must be offered the next ticket.
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'vivisualizer', 'V-0', OVERNIGHT_NOW));
+  assert.equal(h.prompts.length, 2);
+  assert.match(h.prompts[1] ?? '', /V-1/);
+  // An ordinary beat with nothing new stays quiet, and a run end with no admissible ticket does not wake.
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  h.world.ready = { vivi: [] };
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-2', 'vivisualizer', 'V-1', OVERNIGHT_NOW));
+  assert.equal(h.prompts.length, 2);
+});
+
 test('after a run ends in the daytime, no heartbeat runs', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   h.world.ready = { pour: [ticket('P-1', 'pour')] };

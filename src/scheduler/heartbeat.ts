@@ -61,6 +61,11 @@ export interface HeartbeatOptions {
   only?: string[];
   /** Wake Leon even when nothing changed (the overnight kickoff). */
   alwaysWake?: boolean;
+  /**
+   * Wake Leon when any `only` project has an admissible Ready ticket, even if none is new: after a run
+   * ends overnight its repo is free, and already-seen tickets are not a change (BULLPEN-28).
+   */
+  wakeIfAdmissible?: boolean;
   reason?: WakeReason;
 }
 
@@ -459,12 +464,18 @@ async function wakeLeon(deps: HeartbeatDeps, prompt: string): Promise<boolean> {
   }
 }
 
+function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions): boolean {
+  if (options.wakeIfAdmissible !== true || options.only === undefined) return false;
+  const projects = options.only;
+  return snapshot.ready.some((candidate) => candidate.verdict === 'admissible' && projects.includes(candidate.project));
+}
+
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   const now = deps.now();
   const previous = readStoredState(deps);
   const next = await collectState(deps, now, previous, options.only);
   const changes = diffSnapshots(previous?.snapshot, next.snapshot);
-  const shouldWake = changes.length > 0 || options.alwaysWake === true;
+  const shouldWake = changes.length > 0 || options.alwaysWake === true || hasAdmissibleIn(next.snapshot, options);
   const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, next.snapshot, options.reason)) : false;
   const wakeFailed = shouldWake && !wokeLeon;
   // Persisted only once Leon has seen it (or there was nothing to show him).
@@ -489,7 +500,7 @@ export async function runHeartbeat(deps: HeartbeatDeps, options: HeartbeatOption
 export async function heartbeatAfterRunEnd(deps: HeartbeatDeps, run: Pick<RunSummary, 'project'>): Promise<void> {
   if (bandAt(deps.now(), deps.tz) !== 'overnight') return;
   try {
-    await runHeartbeat(deps, { only: [run.project] });
+    await runHeartbeat(deps, { only: [run.project], wakeIfAdmissible: true });
   } catch (error) {
     logError(deps, 'heartbeat_after_run_end', error);
   }
