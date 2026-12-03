@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import type { GitIdentity } from '../config.js';
+import { REVIEWER_AUTH_FILE_ENV } from '../selfdeploy/reviewer-env.js';
 
 /** Git credential helper that reads the token from the env at call time, so the token never appears on a command line. */
 export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
@@ -18,6 +19,8 @@ export interface RunEnvInput {
   kegTokenFile: string;
   /** Where the self-deploy script records Keg's self_deploy_id, in the run's own dir (a volume). */
   selfDeployFile: string;
+  /** Self-deploy project only: the file holding the reviewer's Claude credential (see reviewer-auth.ts). Undefined for every other project. */
+  reviewerAuthFile?: string;
   agent: string;
   ticketId: string;
   resultFile: string;
@@ -108,5 +111,6 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     BULLPEN_MEMORY_PROJECT: input.memoryProjectDir,
     BULLPEN_MEMORY_SHARED: input.memorySharedDir,
   };
+  if (input.reviewerAuthFile !== undefined) env[REVIEWER_AUTH_FILE_ENV] = input.reviewerAuthFile;
   return env;
 }

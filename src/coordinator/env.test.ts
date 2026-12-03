@@ -125,3 +125,10 @@ test('buildTicketEnv strips control characters except newline and caps both valu
   assert.ok(env['BULLPEN_TICKET_ACCEPTANCE']?.startsWith('line 1\nline 2y'));
   assert.equal(env['BULLPEN_TICKET_ACCEPTANCE']?.length, MAX_TICKET_ACCEPTANCE_ENV_CHARS);
 });
+
+test('buildRunEnv adds BULLPEN_REVIEWER_AUTH_FILE only when a reviewer-auth file is given', () => {
+  assert.equal('BULLPEN_REVIEWER_AUTH_FILE' in buildRunEnv(BASE), false);
+  const env = buildRunEnv({ ...BASE, reviewerAuthFile: '/data/run/r1/reviewer-auth' });
+  assert.equal(env['BULLPEN_REVIEWER_AUTH_FILE'], '/data/run/r1/reviewer-auth');
+  assert.equal(Object.keys(env).length, Object.keys(buildRunEnv(BASE)).length + 1);
+});

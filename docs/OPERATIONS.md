@@ -96,7 +96,9 @@ Flow for a bullpen ticket:
      This diff only feeds the reviewer; Keg classifies against its own recorded live commit;
    - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, no MCP, in an
      empty temp directory, with only PATH, a temp HOME and config dir, and the Claude credential in
-     its env, given only the diff and the ticket text, fenced as untrusted) at the same time. A test failure, any critical or important finding, or unparseable
+     its env, given only the diff and the ticket text, fenced as untrusted) at the same time. Claude Code does not pass its own
+     auth env vars to the tool subprocesses that run this script, so the reviewer's credential comes from
+     `$BULLPEN_REVIEWER_AUTH_FILE` (see Reviewer credential below) unless the process env already has one. A test failure, any critical or important finding, or unparseable
      reviewer output exits 1 without calling Keg;
    - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
      `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
@@ -107,6 +109,17 @@ Flow for a bullpen ticket:
      deploys or 20 requests in 24 h), `provenance_mismatch` or `self_deploy_not_enabled`;
    - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
      build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
+
+Reviewer credential: for the self-deploy project only, the supervisor writes `${data}/run/<runId>/reviewer-auth`
+(0600, one line `CLAUDE_CODE_OAUTH_TOKEN=<token>` or `ANTHROPIC_API_KEY=<key>`, matching the auth the run started
+with: the subscription token, or the overflow key for an overflow run) and sets `BULLPEN_REVIEWER_AUTH_FILE` to it in the
+coordinator env. It is created exclusively and chowned to coord before the run dir is handed over (a planted path or symlink
+fails setup), and goes with the run dir at run end, orphan cleanup and restart reconcile. `npm run self-deploy` uses a credential
+from its own env first, else reads that file (O_NOFOLLOW, at most 4 KB, exactly one line, an allowed key, a non-empty value),
+registers the value with its redactor before starting the reviewer, and never prints it. When neither source has a credential
+the failure names both ("neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is in the environment, and BULLPEN_REVIEWER_AUTH_FILE is not set").
+Other projects get neither the file nor the variable.
+
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
    States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
