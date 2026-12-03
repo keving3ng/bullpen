@@ -45,7 +45,8 @@ function readBoundedRegularFile(fd: number): string | undefined {
   return buffer.subarray(0, total).toString('utf8');
 }
 
-function readJson(path: string): unknown {
+/** Reads a JSON file a coordinator wrote: bounded, no symlinks, no FIFOs; undefined for anything unreadable. */
+export function readCoordinatorJson(path: string): unknown {
   let fd: number | undefined;
   try {
     fd = openSync(path, READ_SAFELY);
@@ -65,7 +66,7 @@ function hasReleaseEvidence(result: CoordinatorResult): boolean {
 
 /** Returns undefined when the file is missing, unparseable, off-schema, or a `done` without release evidence. */
 export function readResult(path: string): CoordinatorResult | undefined {
-  const parsed = CoordinatorResult.safeParse(readJson(path));
+  const parsed = CoordinatorResult.safeParse(readCoordinatorJson(path));
   if (!parsed.success) return undefined;
   if (parsed.data.status === 'done' && !hasReleaseEvidence(parsed.data)) return undefined;
   return parsed.data;

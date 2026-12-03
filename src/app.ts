@@ -43,6 +43,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
+import { getSelfDeploy } from './selfdeploy/submit.js';
 import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
@@ -250,6 +251,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     heartbeatMs: HEARTBEAT_MS,
     transcriptsDir,
     kegMinter,
+    // A bullpen run whose container was replaced by its own self-deploy is finished from Keg's record.
+    kegSelfDeploys: {
+      getSelfDeploy: (id, minterToken) => getSelfDeploy({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token: minterToken }, id, deps.fetch),
+    },
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {
       const heartbeat = late.heartbeat;

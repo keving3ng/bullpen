@@ -124,6 +124,26 @@ Flow for a bullpen ticket:
    - `1`, still running after 15 minutes: `self-deploy still <state> after 15 min: <id>`. Blocked
      (cause `verification`).
    A coordinator result may set `blocker_cause` to `user_input` or `verification` (the default).
+5. Keg's deploy replaces the container the coordinator runs in, so the run usually dies before the
+   script's poll sees the outcome. Right after the 202, before polling, the script writes
+   `{"self_deploy_id", "ticket", "commit_sha"}` to `$BULLPEN_SELF_DEPLOY_FILE`
+   (`/data/run/<runId>/self-deploy.json`, the run's own coord-owned dir on the volume). On a graceful
+   shutdown the supervisor copies the id onto the run row (`runs.self_deploy_id`) before removing the
+   run dir; after a hard kill it reads the file at startup.
+   At startup, a `running` row of the bullpen project with a recorded id is not interrupted. It
+   becomes `awaiting_deploy` (`runs.self_deploy_since` is when that started) and the supervisor reads
+   `GET /api/services/bullpen/self-deploys/<id>` with the minter token. Keg's `workbench_task_id` must
+   match the row's ticket, or the ticket is blocked.
+   - `succeeded`: done, with Keg's `release_id` and `watch <result>` as evidence.
+   - `pending_approval`: blocked, cause `user_input`, the keg-stamper reason.
+   - `rejected`, `rolled_back`, `failed`, `superseded`: blocked (`verification`) with Keg's code and reason.
+   - Any other state (`queued`, `building`, `deploying`, `watching`, ...): the row is kept, the claim
+     renewed, and Keg is asked again every supervisor heartbeat (10 minutes) until it decides.
+   - Keg or the vault unreachable: retried every heartbeat; after an hour, blocked (`verification`).
+   Once finished, the run dir and work dir are removed and the minted credential is revoked, as for
+   any run. While a row is `awaiting_deploy` the bullpen repo counts as busy, its credential is not
+   revoked by the startup sweep, and its worktree stays. A row with no recorded id keeps the plain
+   interrupted behaviour.
 
 The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` and
 `BULLPEN_TICKET_ACCEPTANCE`, which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.

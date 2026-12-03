@@ -4,7 +4,7 @@
  * Every printed line goes through a redactor holding the Keg token.
  */
 import { execFile, spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Redactor } from '../store/redact.js';
@@ -89,6 +89,7 @@ runSelfDeploy({
   fetch,
   env: process.env,
   readTextFile: (path) => readFile(path, 'utf8'),
+  writeTextFile: (path, content) => writeFile(path, content, 'utf8'),
   registerSecret: (value) => redactor.register(value),
   print,
 }).then(

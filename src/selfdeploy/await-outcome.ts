@@ -27,7 +27,7 @@ export type SelfDeployOutcome =
   | { kind: 'failed'; status: SelfDeployStatus }
   | { kind: 'timed_out'; lastState: string };
 
-function outcomeOf(status: SelfDeployStatus): SelfDeployOutcome | undefined {
+export function outcomeOf(status: SelfDeployStatus): SelfDeployOutcome | undefined {
   if (status.state === SUCCEEDED) return { kind: 'succeeded', status };
   if (status.state === PENDING_APPROVAL) return { kind: 'pending_approval', status };
   if (FAILED_STATES.includes(status.state)) return { kind: 'failed', status };

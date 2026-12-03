@@ -123,6 +123,8 @@ export function refusalReason(error: unknown): string {
 export interface SelfDeployStatus {
   id: string;
   state: string;
+  workbench_task_id: string | null;
+  commit_sha: string | null;
   release_id: string | null;
   watch_result: string | null;
   watch_reason: string | null;
@@ -136,7 +138,7 @@ function stringOrNull(value: unknown): string | null {
 
 function parseStatus(payload: unknown): SelfDeployStatus {
   if (!isRecord(payload)) throw new KegError('keg returned a non-object self-deploy status', STATUS_BAD_RESPONSE);
-  const { id, state, release_id: releaseId, watch, error, code } = payload;
+  const { id, state, workbench_task_id: taskId, commit_sha: commitSha, release_id: releaseId, watch, error, code } = payload;
   if (typeof id !== 'string' || typeof state !== 'string' || state === '') {
     throw new KegError('keg returned a malformed self-deploy status', STATUS_BAD_RESPONSE);
   }
@@ -144,6 +146,8 @@ function parseStatus(payload: unknown): SelfDeployStatus {
   return {
     id,
     state,
+    workbench_task_id: stringOrNull(taskId),
+    commit_sha: stringOrNull(commitSha),
     release_id: stringOrNull(releaseId),
     watch_result: stringOrNull(watchRecord['result']),
     watch_reason: stringOrNull(watchRecord['reason']),

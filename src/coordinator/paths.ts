@@ -6,6 +6,8 @@ export interface RunPaths {
   homeDir: string;
   resultFile: string;
   kegTokenFile: string;
+  /** `${data}/run/<runId>/self-deploy.json`: where `npm run self-deploy` records Keg's id (coord-written, untrusted). */
+  selfDeployFile: string;
   repoDir: string;
   /** `${data}/repos/<project>--<ticket>`: the run's own directory, holding its project worktree and jonas-config copy; removed at run end. */
   workDir: string;
@@ -29,6 +31,7 @@ const REPOS_DIR_NAME = 'repos';
 const RUN_DIR_NAME = 'run';
 const RUN_HOME_DIR_NAME = 'home';
 const KEG_TOKEN_FILE_NAME = 'keg-token';
+const SELF_DEPLOY_FILE_NAME = 'self-deploy.json';
 
 export function reposDirFor(dataDir: string): string {
   return join(dataDir, REPOS_DIR_NAME);
@@ -67,6 +70,10 @@ export function kegTokenFileFor(dataDir: string, runId: string): string {
   return join(runDirFor(dataDir, runId), KEG_TOKEN_FILE_NAME);
 }
 
+export function selfDeployFileFor(dataDir: string, runId: string): string {
+  return join(runDirFor(dataDir, runId), SELF_DEPLOY_FILE_NAME);
+}
+
 export function runPaths(dataDir: string, project: string, ticketId: string, runId: string): RunPaths {
   const runDir = runDirFor(dataDir, runId);
   const workDir = join(reposDirFor(dataDir), `${project}--${ticketId}`);
@@ -75,6 +82,7 @@ export function runPaths(dataDir: string, project: string, ticketId: string, run
     homeDir: join(runDir, RUN_HOME_DIR_NAME),
     resultFile: join(runDir, RESULT_FILE_NAME),
     kegTokenFile: kegTokenFileFor(dataDir, runId),
+    selfDeployFile: selfDeployFileFor(dataDir, runId),
     repoDir: repoDirFor(dataDir, project),
     workDir,
     worktreeDir: projectWorktreeDirIn(workDir, project),

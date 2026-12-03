@@ -16,6 +16,8 @@ export interface SelfDeployDeps {
   fetch: typeof fetch;
   env: Record<string, string | undefined>;
   readTextFile: (path: string) => Promise<string>;
+  /** Writes (replacing) a small file: the self-deploy record. */
+  writeTextFile: (path: string, content: string) => Promise<void>;
   /** Registers the Keg token with the caller's redactor before anything can print it. */
   registerSecret: (value: string) => void;
   print: (line: string) => void;
@@ -40,6 +42,8 @@ interface RunSettings {
   kegUrl: string;
   agent: string;
   tokenFile: string;
+  /** BULLPEN_SELF_DEPLOY_FILE: unset outside a coordinator run, where there is no supervisor to read it. */
+  recordFile: string | undefined;
 }
 
 class Refusal extends Error {
@@ -95,7 +99,14 @@ function settingsFrom(env: Record<string, string | undefined>): RunSettings {
   const givenTitle = env['BULLPEN_TICKET_TITLE']?.trim() ?? '';
   const title = givenTitle === '' ? id : givenTitle;
   const ticket = { id, title: title.slice(0, MAX_TITLE_CHARS), acceptance: env['BULLPEN_TICKET_ACCEPTANCE'] ?? '' };
-  return { ticket, kegUrl: required(env, 'KEG_URL'), agent: required(env, 'KEG_AGENT'), tokenFile: required(env, 'KEG_TOKEN_FILE') };
+  const recordFile = env['BULLPEN_SELF_DEPLOY_FILE']?.trim();
+  return {
+    ticket,
+    kegUrl: required(env, 'KEG_URL'),
+    agent: required(env, 'KEG_AGENT'),
+    tokenFile: required(env, 'KEG_TOKEN_FILE'),
+    recordFile: recordFile === '' ? undefined : recordFile,
+  };
 }
 
 /** Keg deploys only commits on main: the tree must be clean and HEAD must be origin/main. */
@@ -152,6 +163,25 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewT
   return review;
 }
 
+/**
+ * Records Keg's id where the supervisor finds it after a restart (the run dir is on the /data volume):
+ * Keg's deploy replaces the container this script runs in, so the supervisor may finish the run.
+ * A failed write is reported but does not stop the wait: Keg already has the self-deploy.
+ */
+async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string): Promise<void> {
+  if (settings.recordFile === undefined) {
+    deps.print('self-deploy: BULLPEN_SELF_DEPLOY_FILE is not set; not recording the self_deploy_id');
+    return;
+  }
+  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha };
+  try {
+    await deps.writeTextFile(settings.recordFile, `${JSON.stringify(record)}\n`);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    deps.print(`self-deploy: could not record the self_deploy_id: ${reason}`);
+  }
+}
+
 async function submitOrRefuse(connection: KegConnection, submission: SelfDeploySubmission, fetchFn: typeof fetch): Promise<SelfDeployAccepted> {
   try {
     return await submitSelfDeploy(connection, submission, fetchFn);
@@ -174,6 +204,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
+  await recordSelfDeploy(deps, settings, accepted, commitSha);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

@@ -29,6 +29,8 @@ export interface DispatchInput {
 const DIRECTIVE_ZERO_ID = 0;
 const DIRECTIVE_ZERO_TEXT = 'Work the Ready queue';
 const RUNNING_STATUS = 'running';
+/** Mirrors coordinator/self-deploy-record.ts AWAITING_DEPLOY_STATUS (no import: directives stays free of coordinator code). */
+const AWAITING_DEPLOY_STATUS = 'awaiting_deploy';
 
 interface DirectiveRow {
   id: number;
@@ -144,7 +146,8 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
 }
 
 function isRepoBusy(db: DatabaseSync, project: string): boolean {
-  const row = db.prepare('SELECT 1 AS busy FROM runs WHERE project = ? AND status = ? LIMIT 1').get(project, RUNNING_STATUS);
+  // A bullpen run awaiting Keg's self-deploy outcome still holds its repo: Keg allows one self-deploy in flight.
+  const row = db.prepare('SELECT 1 AS busy FROM runs WHERE project = ? AND status IN (?, ?) LIMIT 1').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
   return row !== undefined;
 }
 

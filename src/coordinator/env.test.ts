@@ -9,6 +9,7 @@ const BASE = {
   githubToken: 'github-token-value',
   kegUrl: 'https://keg.test',
   kegTokenFile: '/data/run/r1/keg-token',
+  selfDeployFile: '/data/run/r1/self-deploy.json',
   agent: 'bullpen-coord-overpour-POUR-7',
   ticketId: 'POUR-7',
   resultFile: '/data/run/r1/result.json',
@@ -28,7 +29,7 @@ const BASE = {
 test('buildRunEnv contains exactly the allowlisted keys', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
-    'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
@@ -89,7 +90,7 @@ test('env holds exactly one claude credential', () => {
   assert.deepEqual(Object.keys(apiKey).filter((key) => credentialKeys.includes(key)), ['ANTHROPIC_API_KEY']);
   assert.equal(apiKey['ANTHROPIC_API_KEY'], 'overflow-key-value');
   assert.deepEqual(Object.keys(apiKey).sort(), [
-    'ANTHROPIC_API_KEY', 'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
+    'ANTHROPIC_API_KEY', 'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
     'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
     'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);

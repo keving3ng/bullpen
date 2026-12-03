@@ -12,6 +12,7 @@ const ENV = {
   KEG_URL: 'http://keg.test',
   KEG_AGENT: 'bullpen-coord-bullpen-BULLPEN-31',
   KEG_TOKEN_FILE: '/run/keg-token',
+  BULLPEN_SELF_DEPLOY_FILE: '/run/self-deploy.json',
   BULLPEN_TICKET_TITLE: 'Fix the brief',
   BULLPEN_TICKET_ACCEPTANCE: 'Brief lists self-deploys',
 };
@@ -48,6 +49,7 @@ interface Fake {
   reviewerPrompts: string[];
   pollUrls: string[];
   sleeps: number[];
+  writes: { path: string; content: string; atPoll: number }[];
 }
 
 function makeFake(options: FakeOptions = {}): Fake {
@@ -59,6 +61,7 @@ function makeFake(options: FakeOptions = {}): Fake {
   const reviewerPrompts: string[] = [];
   const pollUrls: string[] = [];
   const sleeps: number[] = [];
+  const writes: { path: string; content: string; atPoll: number }[] = [];
   const polls = options.polls ?? [SUCCEEDED_VIEW];
   let clock = 0;
   const git = async (args: string[]): Promise<string> => {
@@ -92,6 +95,7 @@ function makeFake(options: FakeOptions = {}): Fake {
     fetch: fakeFetch,
     env: ENV,
     readTextFile: async () => `${TOKEN}\n`,
+    writeTextFile: async (path, content) => { writes.push({ path, content, atPoll: pollUrls.length }); },
     registerSecret: (value) => registered.push(value),
     print: (line) => printed.push(line),
     poll: {
@@ -101,7 +105,7 @@ function makeFake(options: FakeOptions = {}): Fake {
       now: () => clock,
     },
   };
-  return { deps, gitCalls, printed, posts, order, registered, reviewerPrompts, pollUrls, sleeps };
+  return { deps, gitCalls, printed, posts, order, registered, reviewerPrompts, pollUrls, sleeps, writes };
 }
 
 test('script refuses a dirty tree before fetching, testing or calling Keg', async () => {
@@ -230,4 +234,16 @@ test('still running after 15 minutes exits 1 naming the last state', async () =>
   assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
   assert.equal(fake.printed.at(-1), `self-deploy still watching after 15 min: ${DEPLOY_ID}`);
   assert.equal(fake.sleeps.reduce((sum, ms) => sum + ms, 0), POLL_TIMEOUT_MS);
+});
+
+test('the self_deploy_id is recorded for the supervisor right after the 202, before any poll', async () => {
+  const fake = makeFake();
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.deepEqual(fake.writes.map((w) => ({ path: w.path, record: JSON.parse(w.content), atPoll: w.atPoll })), [
+    { path: '/run/self-deploy.json', record: { self_deploy_id: DEPLOY_ID, ticket: 'BULLPEN-31', commit_sha: HEAD }, atPoll: 0 },
+  ]);
+  const failing = makeFake();
+  failing.deps.writeTextFile = async () => { throw new Error('EACCES'); };
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_OK, 'a failed record does not stop the wait');
+  assert.ok(failing.printed.some((line) => line.includes('could not record the self_deploy_id: EACCES')));
 });

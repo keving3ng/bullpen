@@ -115,6 +115,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'directives', column: 'urgent', definition: 'INTEGER NOT NULL DEFAULT 0' },
   // INFRA-57: the id (never the token) of the Keg credential minted for the run; NULL once revoked or when none was minted.
   { table: 'runs', column: 'keg_credential_id', definition: 'TEXT' },
+  // B3: a bullpen run's Keg self-deploy id, and when Bullpen first found it awaiting (startup reconcile).
+  { table: 'runs', column: 'self_deploy_id', definition: 'TEXT' },
+  { table: 'runs', column: 'self_deploy_since', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

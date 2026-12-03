@@ -16,6 +16,8 @@ export interface RunEnvInput {
   githubToken: string;
   kegUrl: string;
   kegTokenFile: string;
+  /** Where the self-deploy script records Keg's self_deploy_id, in the run's own dir (a volume). */
+  selfDeployFile: string;
   agent: string;
   ticketId: string;
   resultFile: string;
@@ -90,6 +92,7 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,
     KEG_AGENT: input.agent,
+    BULLPEN_SELF_DEPLOY_FILE: input.selfDeployFile,
     WORKBENCH_TASK_ID: input.ticketId,
     BULLPEN_RESULT_FILE: input.resultFile,
     BULLPEN_MEMORY_PROJECT: input.memoryProjectDir,
