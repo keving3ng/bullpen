@@ -26,8 +26,26 @@ test('loads a full env', () => {
   assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
 });
 
-test('configured projects are overpour, vivisualizer and vball-tracker (Workbench excluded)', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).projects.map((project) => project.name), ['overpour', 'vivisualizer', 'vball-tracker']);
+test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
+  const expected: Record<string, 'keg' | 'push' | 'none'> = {
+    overpour: 'keg',
+    vivisualizer: 'keg',
+    'vball-tracker': 'keg',
+    'kgeng.dev': 'push',
+    matchamap: 'push',
+    'keg-discord': 'push',
+    'partiful-api': 'none',
+    'keg-watch': 'none',
+    'tv-but-better': 'none',
+  };
+  const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
+  assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
+  for (const project of projects) {
+    assert.equal(project.deploy.kind, expected[project.name], project.name);
+    assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
+    assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
+  }
+  assert.equal(projects.find((project) => project.name === 'kgeng.dev')?.healthUrl, 'https://kgeng.dev');
 });
 
 test('BULLPEN_GIT_NAME and BULLPEN_GIT_EMAIL are required and non-empty', () => {
@@ -218,7 +236,6 @@ test('the real config/projects.json parses with no problems', () => {
   const config = loadConfig(FULL_ENV, PROJECTS_JSON);
   assert.ok(config.projects.length > 0);
   for (const project of config.projects) {
-    assert.equal(project.deploy.kind, 'keg');
     assert.notEqual(project.workbenchProject, '');
   }
 });

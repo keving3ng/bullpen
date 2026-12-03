@@ -64,7 +64,7 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `{"kind": "none"}`: a library or other project with no deploy. It is never health-checked. Any `health_url` on it is ignored.
 
 The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup. Today
-`overpour`, `vivisualizer` and `vball-tracker` are `keg` projects.
+`overpour`, `vivisualizer` and `vball-tracker` are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
 
 ## Coordinator isolation (Ruling R16)
 
