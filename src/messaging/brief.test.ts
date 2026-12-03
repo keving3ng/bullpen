@@ -9,6 +9,7 @@ import type { Notice } from './notifier.js';
 import type { Job } from '../store/jobs.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
+import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { WindowReading } from '../usage/readings.js';
 
@@ -253,4 +254,18 @@ test('after the brief, each Tess question goes out as its own message with a tap
     text: 'Tess asks (POUR-4): Postgres or SQLite?',
     buttons: [{ label: 'POUR-4: Postgres', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
   });
+});
+
+test('the brief lists active holds with reason and until, in both shapes', () => {
+  const holdsDb = (db: DatabaseSync): DatabaseSync => {
+    placeHold(db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'leon', until: new Date('2026-12-02T04:00:00Z'), now: BRIEF_SINCE });
+    placeHold(db, new Redactor(), { ticket: 'VIVI-74', reason: 'set with /hold', actor: 'kevin', until: undefined, now: BRIEF_SINCE });
+    placeHold(db, new Redactor(), { ticket: 'VIVI-70', reason: 'expired', actor: 'kevin', until: BRIEF_NOW, now: BRIEF_SINCE });
+    return db;
+  };
+  const base = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] };
+  const holdLines = ['On hold:', '- VIVI-73 until Tue 23:00: hold on the kickoff', '- VIVI-74 until released: set with /hold'].join('\n');
+  assert.ok(buildBrief({ ...base, db: holdsDb(seededDb()) }).includes(holdLines));
+  const empty = buildBrief({ ...base, db: holdsDb(openDatabase(':memory:')) });
+  assert.equal(empty, `Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.\n${holdLines}`);
 });

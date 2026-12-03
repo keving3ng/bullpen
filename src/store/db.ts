@@ -97,6 +97,13 @@ CREATE TABLE IF NOT EXISTS blog_posts (
   approved_at TEXT,
   published_at TEXT
 );
+CREATE TABLE IF NOT EXISTS ticket_holds (
+  ticket TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  until_iso TEXT
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

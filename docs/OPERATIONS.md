@@ -387,6 +387,36 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
   directives: `/revoke <id>` each one to stop it.
 - To stop everything, including scheduled jobs, stop the container (see "Stopping coordinators").
 
+## Ticket holds (BULLPEN-37)
+
+A hold stops one ticket from being dispatched, by anyone, until it is released or its time runs out.
+Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
+
+- **Kevin's commands** (exact text; anything else starting `/hold` or `/release` gets the syntax and
+  never reaches Leon):
+  - `/hold <TICKET>`: hold until released, e.g. `/hold VIVI-73`.
+  - `/hold <TICKET> until HH:MM`: hold until the next time the `BULLPEN_TZ` clock reads HH:MM (today if
+    still ahead, else tomorrow), e.g. `/hold VIVI-73 until 23:00` to wait for the overnight kickoff.
+    A hold ends exactly at that time, so the 23:00 kickoff already sees the ticket as free.
+  - `/release <TICKET>`: lift the hold.
+  - The ticket id is upper case as Workbench shows it. `/hold` holds carry the reason `set with /hold`.
+    Holding a held ticket again replaces its reason and end time.
+- **Leon's tools:** `hold_ticket {ticket, reason, until?}` and `release_hold {ticket}` work only in a
+  turn Kevin started (his Telegram message; the turn origin, like a direct directive) and are refused,
+  with a `refused` event, in heartbeat, job and system turns. `hold_ticket` checks the ticket is in a
+  managed project. `list_holds` works in any turn. Leon's prompt tells him to record a hold whenever
+  Kevin says to hold, pause or wait on specific tickets.
+- **Enforcement:** a held ticket is refused with `held by Kevin: <reason>` by Leon's `dispatch` tool
+  (in every turn, Kevin's included: lifting a hold is `/release` or `release_hold`, never a dispatch) and
+  by the Ready candidate list (verdict `refused`, before the pacer is asked), so the heartbeat and the
+  overnight kickoff never offer it. Tess skips held backlog tickets (not counted as stuck). Expired
+  holds are ignored everywhere; when one expires the ticket reappears as admissible and wakes Leon.
+- **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
+  and the morning brief ("On hold:"). When Leon dispatches a ticket that was once held (the hold has
+  expired or was released), the dispatch result tells him to say so in his reply.
+- **Events:** `hold` and `hold_released`, actor `kevin` or `leon`, with the ticket, reason and `until`
+  (ISO time, or null for until released). Releasing a ticket with no active hold logs nothing.
+
 ## Heartbeat
 
 Every `BULLPEN_HEARTBEAT_MINUTES` (job `heartbeat`) Bullpen checks its state in code: the Ready

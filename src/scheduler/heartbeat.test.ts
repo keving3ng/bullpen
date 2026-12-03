@@ -14,6 +14,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
+import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import {
@@ -624,4 +625,26 @@ test('diffSnapshots reports appearances only', () => {
   assert.deepEqual(diffSnapshots(full, empty), []);
   assert.deepEqual(diffSnapshots(full, full), []);
   assert.equal(diffSnapshots(empty, full).length, 4);
+});
+
+test('a held ticket is refused, not offered; the wake prompt lists the hold; its expiry wakes Leon', async () => {
+  const h = harness();
+  const until = new Date(DAYTIME_NOW.getTime() + 60 * MINUTE_MS);
+  placeHold(h.db, h.redactor, { ticket: 'V-1', reason: 'hold on the kickoff', actor: 'leon', until, now: DAYTIME_NOW });
+  h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  const first = await runHeartbeat(h.deps);
+  assert.deepEqual(first.changes, [{ kind: 'ready_changed', ref: 'overpour:P-1' }]);
+  const prompt = h.prompts[0] ?? '';
+  const admissible = prompt.split('Admissible Ready tickets')[1]?.split('\n\n')[0] ?? '';
+  assert.doesNotMatch(admissible, /V-1/);
+  assert.match(prompt, /On hold by Kevin \(dispatch refuses these; only Kevin lifts a hold\):\n- V-1 until Wed 13:00: <untrusted source="leon">hold on the kickoff<\/untrusted>/);
+  h.world.now = until;
+  const after = await runHeartbeat(h.deps);
+  assert.deepEqual(after.changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
+  assert.doesNotMatch(h.prompts[1] ?? '', /On hold by Kevin[^\n]*\n- V-1/);
+});
+
+test('buildWakePrompt shows no holds as none', () => {
+  const snapshot: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
+  assert.match(buildWakePrompt([], snapshot), /On hold by Kevin[^\n]*\n- \(none\)/);
 });

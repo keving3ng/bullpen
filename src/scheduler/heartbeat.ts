@@ -3,10 +3,13 @@ import type { KegClient } from '../clients/keg.js';
 import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
+import { holdUntilText } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { appendEvent } from '../store/events.js';
+import { listActiveHolds } from '../store/holds.js';
+import type { TicketHold } from '../store/holds.js';
 import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -389,15 +392,29 @@ function candidateLine(candidate: ReadyCandidate): string {
   return `${candidate.project} P${candidate.priority} ${directive}: ${fenceUntrusted('workbench', `${candidate.ticket} ${candidate.title}`)}`;
 }
 
+/** Hold reasons were written by Leon or by code: fenced like Leon's other stored text. */
+function holdLine(hold: TicketHold, tz: string): string {
+  return `${hold.ticket} ${holdUntilText(hold, tz)}: ${fenceUntrusted('leon', hold.reason)}`;
+}
+
 function section(title: string, lines: string[]): string[] {
   return ['', title, ...bulletList(lines)];
 }
 
+/** Active holds, for the wake prompt: rendered when Leon is woken, never stored in the snapshot. */
+export interface WakeHolds {
+  holds: TicketHold[];
+  tz: string;
+}
+
+const NO_HOLDS: WakeHolds = { holds: [], tz: 'UTC' };
+
 /**
  * The prompt for Leon. Only admissible and capped candidates are listed: a refused ticket (revoked
- * directive, pacer refusal) is never offered. Every Workbench, Keg and coordinator string is fenced.
+ * directive, pacer refusal, Kevin's hold) is never offered. Active holds are listed so Leon sees them.
+ * Every Workbench, Keg and coordinator string is fenced.
  */
-export function buildWakePrompt(changes: HeartbeatChange[], snapshot: HeartbeatSnapshot, reason: WakeReason = 'heartbeat'): string {
+export function buildWakePrompt(changes: HeartbeatChange[], snapshot: HeartbeatSnapshot, reason: WakeReason = 'heartbeat', holds: WakeHolds = NO_HOLDS): string {
   const admissible = snapshot.ready.filter((candidate) => candidate.verdict === 'admissible');
   const capped = snapshot.ready.filter((candidate) => candidate.verdict === 'capped');
   return [
@@ -406,6 +423,7 @@ export function buildWakePrompt(changes: HeartbeatChange[], snapshot: HeartbeatS
     ...section('Changes since the last heartbeat:', changes.map((change) => `${change.kind}: ${renderRef(change)}`)),
     ...section('Admissible Ready tickets (you may dispatch these now):', admissible.map(candidateLine)),
     ...section('At the autonomous dispatch cap (3 in 24 h; do not dispatch, report as stuck):', capped.map(candidateLine)),
+    ...section('On hold by Kevin (dispatch refuses these; only Kevin lifts a hold):', holds.holds.map((hold) => holdLine(hold, holds.tz))),
     ...section('Stuck runs (no event for 30 min):', snapshot.stuck.map((runId) => fenceUntrusted('coordinator', runId))),
     ...section('Runs that ended badly:', snapshot.endedBad.map((run) => fenceUntrusted('coordinator', `${run.runId} ${run.status}`))),
     ...section('Unhealthy services:', snapshot.unhealthy.map((service) => fenceUntrusted('keg', service))),
@@ -481,7 +499,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const next = await collectState(deps, now, previous, options.only);
   const changes = diffSnapshots(previous?.snapshot, next.snapshot);
   const shouldWake = changes.length > 0 || options.alwaysWake === true || hasAdmissibleIn(next.snapshot, options);
-  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, next.snapshot, options.reason)) : false;
+  const wokeLeon = shouldWake ? await wakeLeon(deps, buildWakePrompt(changes, next.snapshot, options.reason, { holds: listActiveHolds(deps.db, now), tz: deps.tz })) : false;
   const wakeFailed = shouldWake && !wokeLeon;
   // Persisted only once Leon has seen it (or there was nothing to show him).
   saveStoredState(deps.db, wakeFailed ? stateAfterFailedWake(previous, next, now) : next);

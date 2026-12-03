@@ -430,7 +430,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     getSecret,
     now,
   }, id);
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holdClock: { tz: config.tz, now } });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
+import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
 
@@ -54,4 +55,15 @@ test("lastKevinMessageAt reads only Kevin's messages", () => {
   appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'reply' } });
   const kevinTs = String(db.prepare("SELECT ts FROM events WHERE actor = 'kevin'").get()?.['ts']);
   assert.equal(lastKevinMessageAt(db), kevinTs);
+});
+
+test('active holds appear in the snapshot, fenced; expired ones do not', () => {
+  const db = openDatabase(':memory:');
+  const now = new Date('2026-12-03T19:00:00Z');
+  assert.match(bullpenStatusPreface(db, PROJECTS, undefined, now), /Tickets on hold: none\./);
+  placeHold(db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'leon', until: new Date('2026-12-04T04:00:00Z'), now });
+  placeHold(db, new Redactor(), { ticket: 'VIVI-70', reason: 'old', actor: 'kevin', until: now, now });
+  const preface = bullpenStatusPreface(db, PROJECTS, undefined, now);
+  assert.match(preface, /Tickets on hold \(dispatch refuses them; release_hold only when Kevin lifts one\):\n<untrusted source="leon">\[\{"ticket":"VIVI-73","reason":"hold on the kickoff","setBy":"leon","until":"2026-12-04T04:00:00.000Z"\}\]<\/untrusted>/);
+  assert.doesNotMatch(preface, /VIVI-70/);
 });

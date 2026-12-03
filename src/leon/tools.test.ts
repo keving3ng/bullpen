@@ -16,6 +16,8 @@ import { isSelfTicket, refuseUntrustedSelfTicket, SELF_UNTRUSTED_REASON } from '
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
+import { placeHold } from '../holds.js';
+import { listActiveHolds } from '../store/holds.js';
 import type { StoredEvent } from '../store/events.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
@@ -209,6 +211,7 @@ test('tool list names match exactly', () => {
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
     'triage_status', 'pause_triage',
+    'hold_ticket', 'release_hold', 'list_holds',
   ]);
 });
 
@@ -845,4 +848,105 @@ test('a ticket of the project named bullpen is Bullpen\'s own even under another
   assert.equal(isSelfTicket({ ...ticket, projectId: 'pour' }, RENAMED_SELF_PROJECTS), false);
   assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, []), SELF_UNTRUSTED_REASON);
   assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, []), undefined);
+});
+
+// ---- holds (BULLPEN-37) -------------------------------------------------------------------------
+
+const HOUR_MS = 60 * 60 * 1000;
+
+test('dispatch refuses a held ticket in every turn, Kevin\'s included, and never reaches the supervisor', async () => {
+  const h = harness();
+  placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'leon', until: undefined, now: new Date() });
+  h.setTicketProject('vivi');
+  const autonomous = await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-73' });
+  assert.equal(autonomous.text, 'refused: held by Kevin: hold on the kickoff');
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'dispatch VIVI-73' });
+  const kevin = await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-73' });
+  h.turn.end();
+  assert.equal(kevin.text, 'refused: held by Kevin: hold on the kickoff');
+  assert.deepEqual(h.dispatched, []);
+  const refusals = events(h.db).filter((event) => event.kind === 'refused');
+  assert.deepEqual(refusals.map((event) => [event.ticket, event.payload['reason']]), [
+    ['VIVI-73', 'held by Kevin: hold on the kickoff'],
+    ['VIVI-73', 'held by Kevin: hold on the kickoff'],
+  ]);
+});
+
+test('an expired hold is not enforced, and the dispatch result tells Leon to mention it', async () => {
+  const h = harness();
+  const past = new Date(Date.now() - 2 * HOUR_MS);
+  placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'kevin', until: new Date(past.getTime() + HOUR_MS), now: past });
+  h.setTicketProject('vivi');
+  const result = await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-73' });
+  assert.match(result.text, /^dispatched: run run-1 on VIVI-73/);
+  assert.match(result.text, /note: Kevin earlier held VIVI-73 \(<untrusted source="leon">hold on the kickoff<\/untrusted>\); .* Say so plainly in your reply\./);
+  assert.equal(h.dispatched.length, 1);
+});
+
+test('a dispatch of a never-held ticket carries no hold note', async () => {
+  const h = harness();
+  const result = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1' });
+  assert.equal(result.text, 'dispatched: run run-1 on T-1 under directive 0');
+});
+
+test('hold_ticket and release_hold are refused outside Kevin\'s turn and change nothing', async () => {
+  const h = harness();
+  for (const origin of [undefined, { kind: 'heartbeat' as const }, { kind: 'job' as const, jobId: 1, directiveId: 0 }]) {
+    if (origin !== undefined) h.turn.begin(origin);
+    const held = await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'wait' });
+    const released = await call(h, 'release_hold', { ticket: 'VIVI-73' });
+    h.turn.end();
+    assert.match(held.text, /^refused: holds can only be set or released while handling a message from Kevin/);
+    assert.match(released.text, /^refused: holds can only be set or released while handling a message from Kevin/);
+  }
+  assert.deepEqual(listActiveHolds(h.db, new Date()), []);
+  const refused = events(h.db).filter((event) => event.kind === 'refused').map((event) => event.payload['tool']);
+  assert.deepEqual(refused, ['hold_ticket', 'release_hold', 'hold_ticket', 'release_hold', 'hold_ticket', 'release_hold']);
+  assert.equal(events(h.db).filter((event) => event.kind === 'hold' || event.kind === 'hold_released').length, 0);
+});
+
+test('in Kevin\'s turn hold_ticket holds (with until) and release_hold releases, each logged as leon', async () => {
+  const h = harness();
+  h.setTicketProject('vivi');
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold on the kickoff for VIVI-73 until 23:00' });
+  const held = await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'hold on the kickoff', until: '23:00' });
+  assert.match(held.text, /^held: VIVI-73 until \w{3} 23:00$/);
+  const [hold] = listActiveHolds(h.db, new Date());
+  assert.equal(hold?.reason, 'hold on the kickoff');
+  assert.equal(hold?.setBy, 'leon');
+  assert.ok(hold?.untilIso !== undefined && new Date(hold.untilIso).getTime() > Date.now());
+  const released = await call(h, 'release_hold', { ticket: 'VIVI-73' });
+  assert.equal(released.text, 'released: VIVI-73');
+  assert.equal((await call(h, 'release_hold', { ticket: 'VIVI-73' })).text, 'no active hold on VIVI-73');
+  h.turn.end();
+  const logged = events(h.db).filter((event) => event.kind === 'hold' || event.kind === 'hold_released');
+  assert.deepEqual(logged.map((event) => [event.kind, event.actor, event.ticket, event.payload['reason']]), [
+    ['hold', 'leon', 'VIVI-73', 'hold on the kickoff'],
+    ['hold_released', 'leon', 'VIVI-73', 'hold on the kickoff'],
+  ]);
+});
+
+test('hold_ticket rejects a bad until and an unmanaged ticket', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'hold VIVI-73' });
+  h.setTicketProject('vivi');
+  const badTime = await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'r', until: '7pm' });
+  h.setTicketProject('elsewhere');
+  const unmanaged = await call(h, 'hold_ticket', { ticket: 'X-1', reason: 'r' });
+  h.turn.end();
+  assert.equal(badTime.isError, true);
+  assert.equal(unmanaged.isError, true);
+  assert.deepEqual(listActiveHolds(h.db, new Date()), []);
+});
+
+test('list_holds works in any turn and lists only active holds, fenced', async () => {
+  const h = harness();
+  const now = new Date();
+  placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'kevin', until: undefined, now });
+  placeHold(h.db, new Redactor(), { ticket: 'VIVI-74', reason: 'old', actor: 'kevin', until: new Date(now.getTime() - HOUR_MS), now });
+  h.turn.begin({ kind: 'heartbeat' });
+  const result = await call(h, 'list_holds', {});
+  h.turn.end();
+  const holds = JSON.parse(unfence(result.text, 'leon')) as Array<Record<string, unknown>>;
+  assert.deepEqual(holds.map((hold) => [hold['ticket'], hold['reason'], hold['until']]), [['VIVI-73', 'hold on the kickoff', 'until released']]);
 });

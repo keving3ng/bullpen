@@ -5,6 +5,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
+import { placeHold } from '../holds.js';
 import type { StoredEvent } from '../store/events.js';
 import type { Job } from '../store/jobs.js';
 import { Redactor } from '../store/redact.js';
@@ -348,4 +349,17 @@ test('stuck rule: failed queries and 4xx Workbench refusals count; 5xx outages d
   const outage = harness({ projects: { pour: [task('POUR-1', 1)] }, updateError: () => new WorkbenchError('down', 503) });
   for (let run = 0; run < 4; run += 1) await runTriage(outage.deps);
   assert.equal(outage.prompts.length, 4);
+});
+
+test('Tess skips a held ticket (not counted as stuck) and triages it once the hold expires', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 10), task('POUR-2', 20)] } });
+  const now = new Date('2026-12-03T19:00:00Z');
+  const until = new Date('2026-12-04T04:00:00Z');
+  placeHold(h.db, new Redactor(), { ticket: 'POUR-1', reason: 'wait', actor: 'kevin', until, now });
+  h.deps.now = () => now;
+  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 0, stuck: 0, stopped: false });
+  assert.deepEqual(h.prompts.map(ticketIdIn), ['POUR-2']);
+  h.deps.now = () => until;
+  await runTriage(h.deps);
+  assert.ok(h.prompts.map(ticketIdIn).includes('POUR-1'));
 });

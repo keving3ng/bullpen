@@ -229,3 +229,25 @@ export function bandAt(at: Date, tz: string): Band {
   if (hour < DAYTIME_START_HOUR) return 'morning';
   return 'daytime';
 }
+
+/** Parses a local `HH:MM` (00:00-23:59); throws ScheduleError otherwise. */
+export function parseTimeOfDay(text: string): { hour: number; minute: number } {
+  return parseTime(text);
+}
+
+/** Days tried for the next occurrence of a local time: today, tomorrow, and one more for a DST gap. */
+const NEXT_LOCAL_TIME_DAYS = 3;
+
+/**
+ * The first instant strictly after `now` at which the local clock in `tz` reads `time`: today if
+ * that is still ahead, otherwise tomorrow. A day where the time does not exist (spring-forward) is skipped.
+ */
+export function nextLocalTime(time: { hour: number; minute: number }, now: Date, tz: string): Date {
+  const today = localParts(now, tz);
+  for (let daysAhead = 0; daysAhead < NEXT_LOCAL_TIME_DAYS; daysAhead += 1) {
+    const date = calendarDayBack(today, -daysAhead);
+    const instant = instantOfLocalTime(date, time, tz);
+    if (instant !== undefined && instant.getTime() > now.getTime()) return instant;
+  }
+  throw new ScheduleError(`no upcoming ${time.hour}:${time.minute} in ${tz}`);
+}
