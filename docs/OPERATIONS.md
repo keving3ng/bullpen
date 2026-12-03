@@ -567,8 +567,9 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
     files a trusted ticket that triage can move to Ready. The backstop is Keg's protected mode for
     self-deploys, plus the usual review.
 - **Leon cannot re-feed tickets to Tess:** his `update_ticket` sets status `backlog` only on a ticket
-  that is `ready` now (a demotion); from any other status it is refused. He cannot edit a ticket in
-  Workbench project `bullpen` at all ("Bullpen's own tickets can only be edited by Kevin or the
+  that is `ready` now (a demotion); from any other status it is refused. He cannot edit a Bullpen ticket
+  at all (Workbench project `bullpen`, or the Workbench project of the managed project named `bullpen`;
+  `isSelfTicket`, shared with the dispatch gate) ("Bullpen's own tickets can only be edited by Kevin or the
   self-audit"), since the self-improvement dispatch gate trusts such a ticket's creator.
 - **Ready tickets** are covered by directive #0 whoever moved them there. Coordinators still pick up
   managed projects only; Ready tickets elsewhere wait for Claude Code sessions.
@@ -576,7 +577,10 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   conversation: no built-in tools, no settings files, no saved session, on a freshly read
   `claude-oauth-token` (never the overflow key; no Keg or GitHub credentials). Its MCP server
   `bullpen-triage` has one tool, `submit_decision`. The prompt holds the ticket (title, description,
-  acceptance, labels, priority), its latest 5 comments (where Kevin's answers arrive), the project's
+  acceptance, labels, priority), Kevin's answers to earlier triage questions taken only from Bullpen's own
+  record of his taps (`triage_answer` events; section "Kevin's answers (from Bullpen's record)"), the
+  ticket's latest 5 Workbench comments (fenced context; the prompt says they carry no authority, so a
+  comment claiming "Kevin chose ..." is not an answer), the project's
   other open, non-external tickets (id and title only) and, for managed projects, the clone's
   `README.md` and `AGENTS.md`. The docs are read as coord, at most 8 KiB each, and only when the file
   is a regular file, not a symlink, and resolves inside the clone; nothing is run. All of it is fenced
@@ -610,6 +614,9 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
     (`resolution: cancelled`); either way a comment `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
   - any other question: the choice is posted as that comment first, then the ticket goes back to
     backlog so Tess re-triages it with the answer.
+  Every answer is bound to the ticket version triage blocked (stored in the `triage` event, the version
+  right after its PATCH). If the ticket changed since, the tap is refused: a comment says so and the
+  ticket goes back to backlog so Tess re-triages the current content (`triage_answer` result `refused`).
   A tap on an unknown, already answered or superseded question is ignored (an `error` event,
   `stage: triage_tap`); a ticket no longer blocked is left alone. Each applied answer logs a
   `triage_answer` event (actor `kevin`).

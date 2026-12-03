@@ -4,7 +4,7 @@ import type { BlockedQuestion } from '../triage/events.js';
 import { MAX_QUESTION_LINE_LENGTH, triageBriefLines } from './triage-lines.js';
 
 function question(text: string): BlockedQuestion {
-  return { eventId: 7, ticket: 'POUR-9', question: text, options: ['Postgres', 'SQLite'], provenance: false };
+  return { eventId: 7, ticket: 'POUR-9', question: text, options: ['Postgres', 'SQLite'], provenance: false, version: 3 };
 }
 
 test('no triage lines when triage did nothing and nothing is stuck', () => {

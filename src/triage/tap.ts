@@ -16,6 +16,8 @@ import { CANCEL_IT_OPTION, WORK_IT_OPTION } from './provenance.js';
  * - the provenance question: "Work it" moves the ticket to Ready, "Cancel it" cancels it;
  * - any other question: Kevin's choice is posted as a comment and the ticket goes back to backlog, so Tess
  *   re-triages it with the answer in front of her.
+ * Kevin's answer is bound to the ticket version triage blocked: if the ticket changed since (or the version is
+ * unknown), the tap is refused, a comment says so and the ticket goes back to backlog for a fresh first pass.
  * A tap on an unknown, already answered or superseded question is ignored (undefined).
  */
 
@@ -32,7 +34,7 @@ export interface TriageTapDeps {
   workbench: TapWorkbench;
 }
 
-type TapResult = 'ready' | 'cancelled' | 'backlog';
+type TapResult = 'ready' | 'cancelled' | 'backlog' | 'refused';
 
 interface Answer {
   question: BlockedQuestion;
@@ -63,36 +65,49 @@ function choiceComment(answer: Answer): string {
   return `Kevin chose: ${answer.option} ${VIA_TAP}. Question: ${answer.question.question}`;
 }
 
-async function workIt(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer): Promise<TapResult> {
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'ready', blocker: null });
+/** Every write of an applied answer names `boundVersion`: the version triage blocked, checked equal to the current one. */
+async function workIt(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer, boundVersion: number): Promise<TapResult> {
+  await deps.workbench.updateTicket(ticket.id, boundVersion, { status: 'ready', blocker: null });
   await deps.workbench.comment(ticket.id, choiceComment(answer));
   return 'ready';
 }
 
-async function cancelIt(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer): Promise<TapResult> {
+async function cancelIt(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer, boundVersion: number): Promise<TapResult> {
   const cancellation = { resolution: 'cancelled', reason: `Kevin chose: ${CANCEL_IT_OPTION} ${VIA_TAP}` };
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'cancelled', cancellation });
+  await deps.workbench.updateTicket(ticket.id, boundVersion, { status: 'cancelled', cancellation });
   await deps.workbench.comment(ticket.id, choiceComment(answer));
   return 'cancelled';
 }
 
 /** The answer goes on the ticket first, then the ticket goes back to backlog for Tess. */
-async function answerAndRetriage(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer): Promise<TapResult> {
+async function answerAndRetriage(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer, boundVersion: number): Promise<TapResult> {
   await deps.workbench.comment(ticket.id, choiceComment(answer));
-  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'backlog', blocker: null });
+  await deps.workbench.updateTicket(ticket.id, boundVersion, { status: 'backlog', blocker: null });
   return 'backlog';
 }
 
+/** The ticket changed after triage asked: the answer is not applied and the ticket is triaged afresh. */
+async function refuseChanged(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer): Promise<TapResult> {
+  const asked = answer.question.version === undefined ? 'unknown' : String(answer.question.version);
+  const body = `Triage (Tess): Kevin's tap "${answer.option}" was not applied: the ticket changed after triage asked (version ${asked}, now ${ticket.version}). Back to backlog for a fresh first pass.`;
+  await deps.workbench.comment(ticket.id, body);
+  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: 'backlog', blocker: null });
+  return 'refused';
+}
+
 function applyAnswer(deps: TriageTapDeps, ticket: WorkbenchTicket, answer: Answer): Promise<TapResult> {
-  if (answer.question.provenance && answer.option === WORK_IT_OPTION) return workIt(deps, ticket, answer);
-  if (answer.question.provenance && answer.option === CANCEL_IT_OPTION) return cancelIt(deps, ticket, answer);
-  return answerAndRetriage(deps, ticket, answer);
+  const boundVersion = answer.question.version;
+  if (boundVersion === undefined || boundVersion !== ticket.version) return refuseChanged(deps, ticket, answer);
+  if (answer.question.provenance && answer.option === WORK_IT_OPTION) return workIt(deps, ticket, answer, boundVersion);
+  if (answer.question.provenance && answer.option === CANCEL_IT_OPTION) return cancelIt(deps, ticket, answer, boundVersion);
+  return answerAndRetriage(deps, ticket, answer, boundVersion);
 }
 
 const RESULT_TEXT: Record<TapResult, string> = {
   ready: 'Moved to Ready.',
   cancelled: 'Cancelled.',
   backlog: 'Answer posted; Tess will triage it again.',
+  refused: 'Not applied: the ticket changed after Tess asked, so it goes back to triage.',
 };
 
 async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promise<string> {
@@ -103,7 +118,7 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
     actor: KEVIN_ACTOR,
     kind: 'triage_answer',
     ticket: ticket.id,
-    payload: { triageEventId: answer.eventId, ticket: ticket.id, option: answer.option, result },
+    payload: { triageEventId: answer.eventId, ticket: ticket.id, question: answer.question.question, option: answer.option, result },
   });
   return `${ticket.id}: ${answer.option}. ${RESULT_TEXT[result]}`;
 }

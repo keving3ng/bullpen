@@ -31,10 +31,10 @@ function fakeWorkbench(calls: Calls, status = 'blocked', failUpdate = false): Ta
   };
 }
 
-function blockedEvent(db: DatabaseSync, ticket: string, question: string, options: string[], provenance: boolean): number {
+function blockedEvent(db: DatabaseSync, ticket: string, question: string, options: string[], provenance: boolean, version = 9): number {
   return appendEvent(db, new Redactor(), {
     actor: 'triage', kind: 'triage', project: 'pour', ticket,
-    payload: { ticket, project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, question, options, provenance },
+    payload: { ticket, project: 'pour', action: 'blocked', fields: ['status', 'blocker'], commented: true, version, question, options, provenance },
   });
 }
 
@@ -53,7 +53,7 @@ test('provenance question, Work it: the ticket goes to Ready with no blocker, an
   assert.match(calls.comments[0]?.[1] ?? '', /^Kevin chose: Work it \(via Telegram, on Kevin's tap\)/);
   const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
   assert.equal(answer?.actor, 'kevin');
-  assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', option: 'Work it', result: 'ready' });
+  assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option: 'Work it', result: 'ready' });
 });
 
 test('provenance question, Cancel it: the ticket is cancelled with resolution cancelled', async () => {
@@ -113,4 +113,27 @@ test('the handler replies to Kevin, logs an ignored tap and reports a Workbench 
   await createTriageTapHandler({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls), notifier })({ eventId: 4242, optionIndex: 0 });
   assert.equal(notices.length, 1);
   assert.equal(listEvents(db, 0, 20).filter((event) => event.kind === 'error' && event.payload['stage'] === 'triage_tap').length, 1);
+});
+
+test('a ticket edited after triage blocked it is not made ready by Work it: refused, commented and sent back to backlog', async () => {
+  for (const optionIndex of [0, 1]) {
+    const { db, calls } = setup();
+    const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, ['Work it', 'Cancel it'], true, 8);
+    const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls) }, { eventId: id, optionIndex });
+    assert.match(reply ?? '', /Not applied: the ticket changed after Tess asked/);
+    assert.deepEqual(calls.updates, [['POUR-4', 9, { status: 'backlog', blocker: null }]]);
+    assert.match(calls.comments[0]?.[1] ?? '', /was not applied: the ticket changed after triage asked \(version 8, now 9\)/);
+    const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
+    assert.equal(answer?.payload['result'], 'refused');
+  }
+});
+
+test('a question stored without a version is never applied', async () => {
+  const { db, calls } = setup();
+  const id = appendEvent(db, new Redactor(), {
+    actor: 'triage', kind: 'triage', project: 'pour', ticket: 'POUR-4',
+    payload: { ticket: 'POUR-4', action: 'blocked', question: PROVENANCE_QUESTION, options: ['Work it', 'Cancel it'], provenance: true },
+  });
+  await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls) }, { eventId: id, optionIndex: 0 });
+  assert.equal(calls.updates[0]?.[2]['status'], 'backlog');
 });

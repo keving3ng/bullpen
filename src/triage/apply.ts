@@ -23,7 +23,8 @@ export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
 export type ChangedField = 'status' | 'acceptance' | 'work_type' | 'depends_on' | 'blocker' | 'cancellation';
 
 export type ApplyOutcome =
-  | { kind: 'applied'; fields: ChangedField[]; commented: boolean }
+  /** `version` is the ticket's Workbench version right after triage's PATCH (a comment does not change it). */
+  | { kind: 'applied'; fields: ChangedField[]; commented: boolean; version: number }
   | { kind: 'conflict' }
   | { kind: 'failed'; status: number; code: string | undefined };
 
@@ -132,11 +133,12 @@ export async function applyDecision(
   redact: (text: string) => string,
 ): Promise<ApplyOutcome> {
   const patch = triagePatch(ticket, decision, redact);
+  let version: number;
   try {
-    await workbench.updateTicket(ticket.id, ticket.version, patch);
+    version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
   } catch (error) {
     return failureOf(error);
   }
   const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact));
-  return { kind: 'applied', fields: changedFields(patch), commented };
+  return { kind: 'applied', fields: changedFields(patch), commented, version };
 }

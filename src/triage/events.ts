@@ -40,6 +40,14 @@ export interface BlockedQuestion {
   question: string;
   options: string[];
   provenance: boolean;
+  /** The ticket version right after triage blocked it; undefined for events written before versions were stored. */
+  version: number | undefined;
+}
+
+/** One of Kevin's answers as Bullpen recorded it on his tap (a `triage_answer` event). */
+export interface KevinAnswer {
+  question: string;
+  answer: string;
 }
 
 export interface RecentTriageDecision {
@@ -62,13 +70,24 @@ function decisionDetail(decision: TriageDecision): Record<string, unknown> {
   return {};
 }
 
-export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: TriagedTicket, decision: TriageDecision, fields: ChangedField[], commented: boolean): void {
+/** What triage wrote: the changed field names, whether the comment was posted, and the version after its PATCH. */
+export interface TriageWrite {
+  fields: ChangedField[];
+  commented: boolean;
+  version: number;
+}
+
+/** For a blocked ticket, `version` is the version Kevin's answer is bound to: a later edit voids the question. */
+export function recordTriaged(db: DatabaseSync, redactor: Redactor, ticket: TriagedTicket, decision: TriageDecision, write: TriageWrite): void {
   appendEvent(db, redactor, {
     actor: TRIAGE_ACTOR,
     kind: 'triage',
     project: ticket.projectId,
     ticket: ticket.ticketId,
-    payload: { ticket: ticket.ticketId, project: ticket.projectId, action: decision.action, fields, commented, ...decisionDetail(decision) },
+    payload: {
+      ticket: ticket.ticketId, project: ticket.projectId, action: decision.action, fields: write.fields, commented: write.commented,
+      version: write.version, ...decisionDetail(decision),
+    },
   });
 }
 
@@ -124,7 +143,11 @@ export function triageTotalsSince(db: DatabaseSync, since: Date, now: Date): Tri
 function blockedQuestionOf(id: number, ticket: string, payload: Record<string, unknown>): BlockedQuestion | undefined {
   const options = payload['options'];
   if (payload['action'] !== 'blocked' || !Array.isArray(options)) return undefined;
-  return { eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true };
+  const version = payload['version'];
+  return {
+    eventId: id, ticket, question: stringOf(payload['question']), options: options.map(String), provenance: payload['provenance'] === true,
+    version: typeof version === 'number' ? version : undefined,
+  };
 }
 
 /** The questions of tickets blocked in (since, now], oldest first. */
@@ -166,4 +189,15 @@ export function latestStuckCount(db: DatabaseSync, now: Date): number {
   if (row === undefined) return 0;
   const stuck = payloadOf(row)['stuck'];
   return typeof stuck === 'number' ? stuck : 0;
+}
+
+/** Kevin's applied answers for one ticket, oldest first, from Bullpen's own `triage_answer` record (never from comments). */
+export function kevinAnswersFor(db: DatabaseSync, ticketId: string, limit: number): KevinAnswer[] {
+  const rows = db
+    .prepare("SELECT payload FROM events WHERE kind = 'triage_answer' AND actor = 'kevin' AND ticket = ? AND json_extract(payload, '$.result') != 'refused' ORDER BY id DESC LIMIT ?")
+    .all(ticketId, limit);
+  return rows.reverse().map((row) => {
+    const payload = payloadOf(row);
+    return { question: stringOf(payload['question']), answer: stringOf(payload['option']) };
+  });
 }

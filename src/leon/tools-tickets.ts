@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { SELF_PROJECT } from '../dispatch-authority.js';
+import { isSelfTicket } from '../dispatch-authority.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
@@ -109,7 +109,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
-      if (current.projectId === SELF_PROJECT) return SELF_TICKET_EDIT_REFUSAL;
+      if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const refusal = backlogRefusal(current, input);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));

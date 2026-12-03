@@ -72,7 +72,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
     for (const ticket of tickets) {
       const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };
-      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.selfTrustedCreators);
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators);
       if (selfRefusal !== undefined) {
         candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: selfRefusal });
         continue;

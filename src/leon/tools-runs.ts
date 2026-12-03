@@ -72,7 +72,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         const owner = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);
         return refuseDispatch(deps, project.name, ticket.id, `ticket ${ticket.id} belongs to project ${owner?.name ?? ticket.projectId}, not ${project.name}`);
       }
-      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.selfTrustedCreators);
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators);
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
       const resolution = resolveDispatchDirective(deps.db, ticket, input.directive_id);
       // With no directive at all the supervisor's guard gives the refusal (and logs it), as before.

@@ -9,9 +9,9 @@ import type { DecideTicket } from './agent.js';
 import { applyDecision, cleanDecision } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
 import { validateDecision } from './decision.js';
-import { isStuck, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR } from './events.js';
+import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR } from './events.js';
 import type { TriagedTicket } from './events.js';
-import { buildTriagePrompt, TRIAGE_COMMENT_LIMIT } from './prompt.js';
+import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
 import { enforceProvenance } from './provenance.js';
 import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
 import { backlogCandidates, gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE } from './select.js';
@@ -114,7 +114,8 @@ async function promptFor(deps: TriageRunDeps, state: RunState, candidate: Triage
   const docs = await docsFor(deps, state, candidate.projectId);
   const comments = await commentsFor(deps, candidate.ticket.id);
   const openTickets = [...openTicketsOf(state, candidate.projectId).values()];
-  return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, docs });
+  const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, KEVIN_ANSWER_LIMIT);
+  return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs });
 }
 
 function ref(candidate: TriageCandidate): TriagedTicket {
@@ -155,7 +156,7 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());
   if (!outcome.commented) logError(deps, 'triage_comment', 'the triage comment could not be posted', { ticket: candidate.ticket.id });
-  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, outcome.fields, outcome.commented);
+  recordTriaged(deps.db, deps.redactor, ref(candidate), decision, { fields: outcome.fields, commented: outcome.commented, version: outcome.version });
   return 'triaged';
 }
 

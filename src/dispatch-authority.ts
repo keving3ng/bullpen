@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchTicket } from './clients/workbench.js';
+import type { ProjectConfig } from './config.js';
 import { getTicketDirective } from './directives.js';
 import { fenceUntrusted } from './untrusted.js';
 
@@ -67,13 +68,27 @@ export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date
 }
 
 /**
+ * A ticket of Bullpen itself: in Workbench project SELF_PROJECT, or in the Workbench project of the managed
+ * project named SELF_PROJECT (whatever its Workbench id). Shared by the dispatch gate and Leon's edit refusal.
+ */
+export function isSelfTicket(ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): boolean {
+  if (ticket.projectId === SELF_PROJECT) return true;
+  return projects.some((project) => project.workbenchProject === ticket.projectId && project.name === SELF_PROJECT);
+}
+
+/**
  * Bullpen may deploy itself, so a ticket in the Bullpen project is dispatched only when its Workbench
  * `created_by` is trusted (SELF_TRUSTED_CREATORS plus BULLPEN_SELF_TRUSTED_CREATORS). Keyed on the ticket's
  * Workbench project and on the Bullpen project name, so it holds whichever the dispatch path sees.
  * Returns the refusal reason, or undefined (other projects are unaffected).
  */
-export function refuseUntrustedSelfTicket(ticket: WorkbenchTicket, projectName: string, extraTrustedCreators: readonly string[]): string | undefined {
-  if (ticket.projectId !== SELF_PROJECT && projectName !== SELF_PROJECT) return undefined;
+export function refuseUntrustedSelfTicket(
+  ticket: WorkbenchTicket,
+  projectName: string,
+  projects: readonly ProjectConfig[],
+  extraTrustedCreators: readonly string[],
+): string | undefined {
+  if (!isSelfTicket(ticket, projects) && projectName !== SELF_PROJECT) return undefined;
   if (SELF_TRUSTED_CREATORS.includes(ticket.createdBy) || extraTrustedCreators.includes(ticket.createdBy)) return undefined;
   return SELF_UNTRUSTED_REASON;
 }

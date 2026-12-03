@@ -27,7 +27,7 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
     async updateTicket(id, version, patch): Promise<WorkbenchTicket> {
       if (options.updateError !== undefined) throw options.updateError;
       fake.updates.push({ id, version, patch });
-      return task();
+      return task({ version: version + 1 });
     },
     async comment(id, body): Promise<void> {
       if (options.commentError !== undefined) throw options.commentError;
@@ -71,15 +71,15 @@ test('model text written to Workbench is redacted', () => {
 test('applyDecision PATCHes under the listed version, then comments exactly once', async () => {
   const workbench = fakeWorkbench();
   const outcome = await applyDecision(workbench, task(), DUPLICATE, IDENTITY);
-  assert.deepEqual(outcome, { kind: 'applied', fields: ['status', 'cancellation'], commented: true });
+  assert.deepEqual(outcome, { kind: 'applied', fields: ['status', 'cancellation'], commented: true, version: 5 });
   assert.deepEqual(workbench.updates.map((update) => [update.id, update.version]), [['POUR-5', 4]]);
   assert.equal(workbench.comments.length, 1);
   assert.match(workbench.comments[0]?.body ?? '', /duplicate of POUR-1/);
 });
 
 test('applyDecision reports the changed field names for each action', async () => {
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true });
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'blocker'], commented: true });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'blocker'], commented: true, version: 5 });
 });
 
 test('a version conflict skips the ticket and posts no comment', async () => {
@@ -96,7 +96,7 @@ test('another Workbench refusal (a dependency cycle 409) is a failure, not a con
 
 test('a failed comment after a good PATCH still counts as applied, with commented false', async () => {
   const workbench = fakeWorkbench({ commentError: new WorkbenchError('down', 503) });
-  assert.deepEqual(await applyDecision(workbench, task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: false });
+  assert.deepEqual(await applyDecision(workbench, task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: false, version: 5 });
 });
 
 test('the comment says what triage did', () => {

@@ -12,6 +12,7 @@ import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
+import { isSelfTicket, refuseUntrustedSelfTicket, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -825,4 +826,22 @@ test('update_ticket refuses any edit to a ticket in Bullpen\'s own project', asy
     assert.equal(result.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
     assert.deepEqual(h.updated, []);
   }
+});
+
+const RENAMED_SELF_PROJECTS: ProjectConfig[] = [
+  ...PROJECTS,
+  { name: 'bullpen', workbenchProject: 'bp', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
+];
+
+test('a ticket of the project named bullpen is Bullpen\'s own even under another Workbench id: edits refused, dispatch gated', async () => {
+  const h = harness(RENAMED_SELF_PROJECTS);
+  h.setTicketProject('bp');
+  const edit = await call(h, 'update_ticket', { id: 'T-1', version: 3, title: 'Rewritten' });
+  assert.equal(edit.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
+  assert.deepEqual(h.updated, []);
+  const ticket = { id: 'T-1', projectId: 'bp', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' };
+  assert.equal(isSelfTicket(ticket, RENAMED_SELF_PROJECTS), true);
+  assert.equal(isSelfTicket({ ...ticket, projectId: 'pour' }, RENAMED_SELF_PROJECTS), false);
+  assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, []), SELF_UNTRUSTED_REASON);
+  assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, []), undefined);
 });
