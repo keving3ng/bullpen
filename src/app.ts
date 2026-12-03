@@ -276,6 +276,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     getSecret,
     buildEnv: buildLeonEnv,
     cwd: config.dataDir,
+    projectNames: config.projects.map((project) => project.name),
     onRateLimit: (info) => pacer.observe(readingsFromRateLimitInfo(info, 'leon', new Date().toISOString())),
   });
 

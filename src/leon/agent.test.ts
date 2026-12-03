@@ -550,3 +550,21 @@ test('pending asks preface lists a heartbeat-turn question, fenced', async () =>
   await leon.handle('thanks', kevin('thanks'));
   assert.equal(prompts[1], 'thanks');
 });
+
+test('Kevin turns start with the status snapshot before pending asks; heartbeat turns do not', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Which fix?' } });
+  const fake = fakeQuery([[successResult('ok', 's-1')], [successResult('ok', 's-2')]]);
+  const prompts: string[] = [];
+  const recording: QueryFn = (params) => {
+    prompts.push(String(params.prompt));
+    return fake.fn(params);
+  };
+  const leon = createLeon({ query: recording, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), projectNames: ['overpour', 'vivisualizer'] });
+  await leon.handle('what now', kevin('what now'));
+  assert.ok(prompts[0]?.startsWith('Bullpen status, read from its database just now.'));
+  assert.match(prompts[0] ?? '', /Managed projects: overpour, vivisualizer\.[\s\S]*\n\nQuestions you asked Kevin[\s\S]*\n\nwhat now$/);
+  await leon.handle('[Heartbeat] tick', { kind: 'heartbeat' });
+  assert.equal(prompts[1], '[Heartbeat] tick');
+});

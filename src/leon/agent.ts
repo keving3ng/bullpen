@@ -6,6 +6,7 @@ import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { Redactor } from '../store/redact.js';
 import { LEON_SYSTEM_PROMPT } from './persona.js';
+import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
 import { LEON_ACTOR } from './tool-kit.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
 
@@ -69,6 +70,8 @@ export interface LeonDeps {
   onRateLimit?: (info: unknown) => void;
   /** Shared with Leon's tools: holds the running turn's origin. */
   turn: TurnContext;
+  /** Managed project names. When set, every Kevin turn starts with a code-built status snapshot (status-preface.ts). */
+  projectNames?: readonly string[];
 }
 
 export interface Leon {
@@ -251,11 +254,20 @@ export function createLeon(deps: LeonDeps): Leon {
     throw new LeonTurnError(reason, `Leon ${origin.kind} turn failed (${reason})`);
   }
 
+  /** Status snapshot first, then questions awaiting Kevin's answer. Read before his message is logged. */
+  function kevinTurnPrefaces(): string[] {
+    const prefaces: string[] = [];
+    if (deps.projectNames !== undefined) prefaces.push(bullpenStatusPreface(deps.db, deps.projectNames, lastKevinMessageAt(deps.db)));
+    const asks = pendingAsksPreface(deps.db, new Date());
+    if (asks !== undefined) prefaces.push(asks);
+    return prefaces;
+  }
+
   async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
     // Computed before logging so Kevin's own message does not hide the asks it answers.
-    const preface = origin.kind === 'kevin_telegram' ? pendingAsksPreface(deps.db, new Date()) : undefined;
+    const prefaces = origin.kind === 'kevin_telegram' ? kevinTurnPrefaces() : [];
     logIncoming(text, origin);
-    const outcome = await runTurn(preface === undefined ? text : `${preface}\n\n${text}`, origin);
+    const outcome = await runTurn([...prefaces, text].join('\n\n'), origin);
     if (!outcome.ok && isAuthFailure(outcome)) {
       // The event carries no error text: the token is never logged, even redacted.
       log(LEON_ACTOR, 'error', { stage: 'claude_auth', message: 'Claude rejected the OAuth token' });

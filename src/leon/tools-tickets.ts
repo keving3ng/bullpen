@@ -103,7 +103,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const listQueue = defineTool(
     deps,
     'list_queue',
-    "List a project's Ready tickets in Workbench.",
+    "List one project's Ready tickets in Workbench. Call it once per project to see every queue.",
     LIST_QUEUE_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);

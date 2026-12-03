@@ -107,7 +107,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const listRuns = defineTool(
     deps,
     'list_runs',
-    'List running coordinators (runId, project, ticket, directiveId, status, startedAt).',
+    'List coordinators running right now (runId, project, ticket, directiveId, status, startedAt). Ended runs are not listed here: use recent_runs for them.',
     LIST_RUNS_SHAPE,
     async () => JSON.stringify(deps.supervisor.activeRuns()),
   );
