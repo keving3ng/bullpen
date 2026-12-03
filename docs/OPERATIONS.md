@@ -65,7 +65,106 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `{"kind": "none"}`: a library or other project with no deploy. It is never health-checked. Any `health_url` on it is ignored.
 
 The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup. Today
-`overpour`, `vivisualizer` and `vball-tracker` are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
+`overpour`, `vivisualizer`, `vball-tracker` and `bullpen` (gated self-deploy: see Self-deploy) are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
+
+## Self-deploy
+
+Bullpen is one of its own managed projects (`bullpen`, Keg service `bullpen`, deploy command
+`npm run self-deploy`). It never deploys itself with `keg deploy`: Keg's gated self-deploy is the
+security gate, and Bullpen cannot change it. The binding interface is the keg-infra session's
+`keg-self-deploy-contract.md`.
+
+Flow for a bullpen ticket:
+1. Dispatch mints the run's Keg credential with `workbench_task_id` set to the run's ticket
+   (`POST /api/minted-credentials`). Keg records the ticket's provenance on the credential; a ticket
+   from an untrusted creator makes every self-deploy under it need Kevin's tap. Keg's provenance
+   refusals refuse the dispatch with their own reason, and log a `keg_mint` error carrying Keg's code:
+   400 `provenance_required` → `keg_provenance_required`, 409 `provenance_unavailable` →
+   `keg_provenance_unavailable`, 403 `provenance_mismatch` → `keg_provenance_mismatch`.
+   Other services' mint requests are unchanged.
+   Presence and dispatch count `bullpen` as mintable only when its catalog entry (in `/api/context`)
+   lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
+2. The coordinator implements the ticket, merges and pushes to main, then runs `npm run self-deploy`
+   (`tsc && node dist/selfdeploy/cli.js`), which:
+   - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
+     commits on main);
+   - reads the minted token from `$KEG_TOKEN_FILE` and never prints it;
+   - picks the diff base: the newest `succeeded` entry of `GET /api/services/bullpen/self-deploys?limit=20`
+     (`{"items": [...]}`, newest first) when that commit is an ancestor of HEAD, otherwise `HEAD~1`.
+     This diff only feeds the reviewer; Keg classifies against its own recorded live commit;
+   - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, no MCP, in an
+     empty temp directory, with only PATH, a temp HOME and config dir, and the Claude credential in
+     its env, given only the diff and the ticket text, fenced as untrusted) at the same time. A test failure, any critical or important finding, or unparseable
+     reviewer output exits 1 without calling Keg;
+   - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
+     `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
+     (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
+     there were minor findings) and `reviewer_summary` (at most 500 characters), and prints Keg's
+     202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal exits 1 with Keg's
+     code: `self_deploy_frozen`, `self_deploy_in_flight`, `self_deploy_rate_limited` (6 routine
+     deploys or 20 requests in 24 h), `provenance_mismatch` or `self_deploy_not_enabled`;
+   - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
+     build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
+3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
+   and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
+   States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
+   `watching`, then one terminal state: `succeeded`, `rejected`, `rolled_back`, `failed` or
+   `superseded`. Keg watches health for 5 minutes (including `/readyz?deep=1`) and rolls back on
+   its own. A frozen routine self-deploy ends `failed` with code `self_deploy_frozen`; a deploy whose
+   base moved fails with `stale_base`.
+4. Done means live and healthy, and Bullpen decides it from Keg, never from the coordinator's word.
+   The script prints by exit code (`0` succeeded, `3` waiting for Kevin, `1` anything else), and
+   writes `{"self_deploy_id", "ticket", "commit_sha"}` to `$BULLPEN_SELF_DEPLOY_FILE`
+   (`/data/run/<runId>/self-deploy.json`, the run's coord-owned dir on the volume) right after the
+   202, before polling. When a bullpen run ends, the supervisor:
+   - coordinator `done` with no record: blocked (verification), "no self-deploy recorded";
+   - coordinator `done` or `blocked` with a record: reads `GET /api/services/bullpen/self-deploys/<id>`
+     with the minter token. The view must name the run's ticket (`workbench_task_id`), the recorded
+     `commit_sha`, and a `created_at` at or after the run's start, or the ticket is blocked;
+   - `succeeded` with `watch.result == "passed"` and a `release_id`: done with Keg's `release_id`
+     and `watch passed` as evidence (for a coordinator `done`; a coordinator `blocked` stays blocked);
+     `succeeded` without a passed watch: blocked;
+   - `rejected`, `rolled_back`, `failed`, `superseded`: blocked (`verification`) with Keg's code and
+     reason (a coordinator `blocked` keeps its own reason);
+   - `pending_approval`, a state still in progress, or Keg unreachable: the run is handed to the
+     awaiting-deploy lifecycle below instead of being finalized.
+   Only the bullpen project may set `blocker_cause` in its result (`user_input` or `verification`);
+   other projects' causes are ignored (verification), and an unknown value never invalidates a result.
+5. Awaiting deploy (`src/coordinator/awaiting-deploy.ts`). The row's status is `awaiting_deploy`;
+   `runs.self_deploy_id`, `self_deploy_commit` and `self_deploy_since` hold the record and when the
+   wait began. The run dir and token file are removed and the coordinator's minted credential is
+   revoked at once; the worktree stays and the repo counts as busy. Every supervisor heartbeat
+   (10 minutes) Bullpen reads Keg with the minter token:
+   - `succeeded`, a failure state, or a view that is not this run's: finished as in step 4;
+   - `pending_approval`: the ticket is blocked once with cause `user_input` and
+     `self-deploy waiting for Kevin's approval (keg-stamper): <id>` (blocking releases the claim;
+     a failed block keeps renewing the claim and is retried), the in-progress clock is cleared,
+     and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
+     The morning brief lists each parked self-deploy. After Kevin's tap the ticket is finished when
+     Keg decides. Before any write, Bullpen re-reads the ticket and writes only if it is still blocked
+     with that exact `user_input` reason; otherwise it logs, writes nothing and ends the row
+     `ticket_changed`. A blocked ticket cannot be claimed in Workbench, so a done is sent with
+     `retroactive_reason` (Workbench's route for completing without a claim, logged as
+     `completed_retroactively`);
+   - `queued`, `fetching`, `building`, `classified`, `approved`, `deploying`, `watching`: the claim
+     is renewed; 2 hours after the in-progress clock started (it restarts at the first in-progress
+     view after a park), blocked (`verification`);
+   - any other state: blocked (`verification`);
+   - Keg or the vault unreachable: retried; an hour after Keg first stopped answering, blocked.
+   Finishing writes Workbench, removes the work dir, ends the row and calls the run-end hook.
+   After a restart: Keg's deploy replaces the container, so the coordinator usually dies mid-poll.
+   On a graceful shutdown the supervisor copies the record onto the row before removing the run dir;
+   after a hard kill it reads the file. Startup only marks such a row `awaiting_deploy` (no Keg call,
+   so `/healthz` is never held up); the checks start after the HTTP server listens, and
+   `stopBackgroundChecks()` stops them (waiting at most the shutdown wait for one in flight) before
+   the database closes. Handing a live run to this lifecycle also prunes its memory areas and records
+   its usage delta, as a finished run does.
+   A bullpen row with no record keeps the plain interrupted behaviour.
+
+The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` (at most 120 characters)
+and `BULLPEN_TICKET_ACCEPTANCE` (at most 4000), control characters other than newline removed,
+which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.
+It never calls Workbench.
 
 ## Coordinator isolation (Ruling R16)
 

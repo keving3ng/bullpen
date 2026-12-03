@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
-import type { CoordinatorResult } from './result.js';
+import type { BlockerCause, CoordinatorResult } from './result.js';
 
 /** Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). */
 export type Termination =
@@ -13,7 +13,7 @@ export type Termination =
 /** What finalize must do with the ticket. `setup_failed.message` must already be redacted. */
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string }
   | Termination;
@@ -21,11 +21,17 @@ export type Decision =
 export interface FinalizeTarget {
   wb: WorkbenchClient;
   ticketId: string;
-  claimToken: string;
+  /** Undefined for a ticket whose claim was already released (blocked while its self-deploy awaited Kevin). */
+  claimToken: string | undefined;
   /** Applied to every string sent to Workbench. */
   redact: (text: string) => string;
   /** Base backoff between updateTicket attempts; attempt n waits n × this. */
   retryDelayMs: number;
+  /**
+   * Sent as Workbench's `retroactive_reason` with a done that has no claim to complete under (a parked
+   * self-deploy's ticket: blocked tickets cannot be claimed). Workbench records it as a retroactive completion.
+   */
+  retroactiveReason?: string;
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
@@ -33,6 +39,7 @@ export const NO_RESULT_REASON = 'coordinator produced no valid result';
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
+const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const STOPPED_STATUS = 'backlog';
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
@@ -48,10 +55,13 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
   timed_out: 'blocked',
 };
 
-export function decisionFromResult(result: CoordinatorResult | undefined): Decision {
+/** `acceptsCause`: only the self-deploy project may name a blocker cause; elsewhere it is ignored (verification). */
+export function decisionFromResult(result: CoordinatorResult | undefined, acceptsCause: boolean): Decision {
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
-  return { kind: 'blocked', reason: result.blocker_reason ?? result.summary };
+  const reason = result.blocker_reason ?? result.summary;
+  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason };
+  return { kind: 'blocked', reason, cause: result.blocker_cause };
 }
 
 function setupFailureReason(message: string): string {
@@ -69,7 +79,7 @@ function blockedPatch(cause: string, reason: string): Record<string, unknown> {
 /** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing. */
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', result: formatDoneResult(decision.result) };
-  if (decision.kind === 'blocked') return blockedPatch('verification', decision.reason);
+  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason);
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   return undefined;
@@ -117,6 +127,7 @@ async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Pro
   try {
     await updateWithRetry(target, { status: STOPPED_STATUS });
   } catch {
+    if (target.claimToken === undefined) return;
     await target.wb.release(target.ticketId, target.claimToken, target.redact(reason));
   }
 }
@@ -125,10 +136,11 @@ async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Pro
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   const patch = ticketPatchFor(decision);
   if (patch !== undefined) {
-    await updateWithRetry(target, patch);
+    const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
+    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : patch);
     return;
   }
-  if (decision.kind === 'limit_hit') await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
+  if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
   if (decision.kind === 'stopped') await moveStoppedToBacklog(target, decision.reason);
 }
 

@@ -26,6 +26,11 @@ export interface KegMintRequest {
   /** Recorded by Keg as `<minter>:<subject>`; 1-80 of A-Z a-z 0-9 @ _ . : - */
   subject: string;
   ttlSeconds: number;
+  /**
+   * The run's Workbench ticket. Keg requires it when minting for a service with `self_deploy`
+   * (bullpen itself) and records the ticket's provenance on the credential. Sent only when set.
+   */
+  workbenchTaskId?: string;
 }
 
 /** A short-lived service credential Keg minted; `token` is a secret, `id` (64 hex) only names it. */
@@ -75,6 +80,8 @@ const STATUS_BAD_RESPONSE = 502;
 const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
 const RUNNING_STATE = 'running';
+/** Keg's only self-deploy mode: a service may list itself in `deployers` only with this mode. */
+const SELF_DEPLOY_GATED_MODE = 'gated';
 const MINTED_ID_PATTERN = /^[a-f0-9]{64}$/;
 const MINTED_CREDENTIALS_PATH = '/api/minted-credentials';
 const CONTEXT_PATH = '/api/context';
@@ -112,19 +119,46 @@ export function classifyMintFailure(error: unknown): MintFailureKind {
   return 'unavailable';
 }
 
+/** Keg's refusals of a self-deploy mint over the ticket's provenance (keg-self-deploy-contract.md §1). */
+export type MintProvenanceCode = 'provenance_required' | 'provenance_unavailable' | 'provenance_mismatch';
+
+const PROVENANCE_CODES: readonly MintProvenanceCode[] = ['provenance_required', 'provenance_unavailable', 'provenance_mismatch'];
+/** Status each provenance code arrives with: 400 required, 409 unavailable, 403 mismatch. */
+const PROVENANCE_STATUS: Record<MintProvenanceCode, number> = {
+  provenance_required: 400,
+  provenance_unavailable: 409,
+  provenance_mismatch: 403,
+};
+
+/** The provenance code of a mint refusal, or undefined when it is any other failure. */
+export function mintProvenanceCode(error: unknown): MintProvenanceCode | undefined {
+  if (!(error instanceof KegError) || error.code === undefined) return undefined;
+  const code = PROVENANCE_CODES.find((candidate) => candidate === error.code);
+  if (code === undefined || error.status !== PROVENANCE_STATUS[code]) return undefined;
+  return code;
+}
+
 /** A revoke 404: the credential is already gone (revoked, expired and swept, or never ours). */
 export function isAlreadyRevoked(error: unknown): boolean {
   return error instanceof KegError && error.status === HTTP_NOT_FOUND;
 }
 
+/** Keg's self-minter exception: a service's catalog entry has `self_deploy.mode == "gated"`. */
+function hasGatedSelfDeploy(config: JsonRecord): boolean {
+  const selfDeploy = config['self_deploy'];
+  return isRecord(selfDeploy) && selfDeploy['mode'] === SELF_DEPLOY_GATED_MODE;
+}
+
 /**
  * Whether Keg would mint for `service` to `minter`, from the catalog alone: the same rules as Keg's
- * require_mint_permitted, so presence and dispatch agree.
+ * require_mint_permitted, so presence and dispatch agree. A minter may mint for itself only when the
+ * service's catalog has gated self-deploy (bullpen deploying bullpen through Keg's commit endpoint).
  */
 export function isMintableBy(service: string, catalog: KegServiceCatalog, minter: string): boolean {
-  if (PROTECTED_MINT_SERVICES.includes(service) || service === minter) return false;
+  if (PROTECTED_MINT_SERVICES.includes(service)) return false;
   const config = catalog[service];
   if (config === undefined) return false;
+  if (service === minter && !hasGatedSelfDeploy(config)) return false;
   const deployers = config['deployers'];
   return Array.isArray(deployers) && deployers.includes(minter);
 }
@@ -154,15 +188,18 @@ function parseCatalog(payload: unknown): KegServiceCatalog {
   return catalog;
 }
 
-interface KegRequest {
+export interface KegRequest {
   method: 'GET' | 'POST' | 'DELETE';
   path: string;
   token: string;
   body?: JsonRecord;
 }
 
-/** One authenticated JSON request; resolves to the parsed body of a 2xx, else rejects with a KegError. */
-function createRequester(baseUrl: string, agent: string, fetchFn: typeof fetch): (request: KegRequest) => Promise<unknown> {
+/**
+ * One authenticated JSON request; resolves to the parsed body of a 2xx, else rejects with a KegError.
+ * The token travels only in the Authorization header: no error message ever carries it.
+ */
+export function createKegRequester(baseUrl: string, agent: string, fetchFn: typeof fetch): (request: KegRequest) => Promise<unknown> {
   const root = baseUrl.replace(/\/+$/, '');
   return async (request) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${request.token}`, 'X-Agent': agent };
@@ -186,7 +223,7 @@ function createRequester(baseUrl: string, agent: string, fetchFn: typeof fetch):
 }
 
 export function createKegClient(opts: KegClientOptions): KegClient {
-  const send = createRequester(opts.baseUrl, opts.agent, opts.fetch);
+  const send = createKegRequester(opts.baseUrl, opts.agent, opts.fetch);
   return {
     async serviceStatus(service) {
       const token = await opts.getToken(service);
@@ -198,10 +235,11 @@ export function createKegClient(opts: KegClientOptions): KegClient {
 }
 
 export function createKegMinterClient(opts: KegMinterClientOptions): KegMinterClient {
-  const send = createRequester(opts.baseUrl, opts.agent, opts.fetch);
+  const send = createKegRequester(opts.baseUrl, opts.agent, opts.fetch);
   return {
     async mintCredential(request, minterToken) {
-      const body = { service: request.service, subject: request.subject, ttl_seconds: request.ttlSeconds };
+      const body: JsonRecord = { service: request.service, subject: request.subject, ttl_seconds: request.ttlSeconds };
+      if (request.workbenchTaskId !== undefined) body['workbench_task_id'] = request.workbenchTaskId;
       return parseMinted(await send({ method: 'POST', path: MINTED_CREDENTIALS_PATH, token: minterToken, body }));
     },
     async revokeCredential(id, minterToken) {

@@ -2,6 +2,7 @@ import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
 import { MAX_AREA_BYTES, MAX_FILE_BYTES, MAX_FILES } from '../memory/areas.js';
+import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { neutraliseTag } from '../untrusted.js';
 
 const RESULT_SCHEMA = `{
@@ -38,8 +39,26 @@ function fenceSafe(text: string): string {
 /** A "done" result still needs release_id and health evidence, and a project with no Keg release has none to report. */
 const NO_KEG_EVIDENCE = 'In the result, set evidence.release_id to the pushed commit SHA and evidence.health to a short note (for example "no deploy" or the health check outcome).';
 
+/**
+ * Bullpen deploys itself only through Keg's gated commit endpoint (`npm run self-deploy`), which waits
+ * for Keg's outcome. Done means live and healthy: only a succeeded self-deploy is reported done.
+ */
+function selfDeploySteps(deployCommand: string): string {
+  return `5. Deploy with: \`${deployCommand}\`, only after your commit is pushed to main and your worktree is clean (WORKBENCH_TASK_ID, KEG_URL, KEG_TOKEN_FILE and KEG_AGENT are already set; do not change them).
+   It runs the tests and a reviewer pass, asks Keg to deploy the main commit, then waits up to 15 minutes for Keg's build, deploy and health watch.
+   Never run \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command yourself, and never call Keg's API directly.
+6. Report by its exit code and its last line:
+   - Exit 0: the last line is \`{"self_deploy_id", "state": "succeeded", "release_id", "watch"}\`. Write a "done" result with evidence.commit set to the main commit, evidence.release_id set to that release_id, and evidence.health set to "watch <watch>" (for example "watch passed").
+   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with the last line as blocker_reason and an extra field "blocker_cause": "user_input".
+   - Any other non-zero exit: write a "blocked" result with the last line as blocker_reason (it names Keg's state and code, for example self_deploy_frozen or stale_base, or the tests or reviewer that failed).
+   Never report "done" for a self-deploy that has not succeeded.`;
+}
+
 /** Lifecycle steps 5 and 6: Keg projects deploy with their command; push projects ship on merge; none never deploy. */
 function deployAndVerifySteps(project: ProjectConfig): string {
+  if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
+    return selfDeploySteps(project.deploy.deployCommand.join(' '));
+  }
   if (project.deploy.kind === 'keg') {
     const deployCommand = project.deploy.deployCommand.join(' ');
     const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;

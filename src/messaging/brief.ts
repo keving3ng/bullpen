@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { KEG_MINTER_NAME } from '../clients/keg.js';
+import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import { holdUntilText } from '../holds.js';
 import { KEG_MINTER_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
@@ -218,6 +219,18 @@ function missingTokenLines(services: string[]): string[] {
   return [`Skipped (no Keg token): ${named} — needs ${KEG_MINTER_TOKEN_VAULT_PATH} and deployers ${JSON.stringify([KEG_MINTER_NAME])} in Keg`];
 }
 
+const MS_PER_HOUR = 60 * 60 * 1000;
+/** Enough of a self_deploy_id to find it in keg-stamper. */
+const SHORT_ID_LENGTH = 8;
+
+/** One line per self-deploy whose ticket waits for Kevin's keg-stamper tap. */
+function parkedSelfDeployLines(input: BriefInput): string[] {
+  return parkedSelfDeploys(input.db).map((parked) => {
+    const hours = Math.max(0, Math.floor((input.now.getTime() - Date.parse(parked.parkedAt)) / MS_PER_HOUR));
+    return `Waiting for your keg-stamper tap: ${flatten(parked.ticket, MAX_REASON_LENGTH)} (self-deploy ${parked.selfDeployId.slice(0, SHORT_ID_LENGTH)}, ${hours} h)`;
+  });
+}
+
 function compact(lines: Array<string | undefined>): string[] {
   return lines.filter((line): line is string => line !== undefined);
 }
@@ -232,7 +245,7 @@ function emptyBrief(input: BriefInput): string {
   const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
   const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
   const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...triageLines(input), ...questions, ...holdLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
+  return [head, ...triageLines(input), ...questions, ...holdLines(input), ...parkedSelfDeployLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
 }
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -248,6 +261,7 @@ export function buildBrief(input: BriefInput): string {
     usageLine(input.readings, input.tz),
     queueLine(input.readyCount, input.openQuestions),
     ...holdLines(input),
+    ...parkedSelfDeployLines(input),
     ...missingTokenLines(input.missingKegTokens),
     ...heldLines(input.held),
   ]).join('\n');

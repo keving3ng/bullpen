@@ -1,0 +1,249 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_OK, FALLBACK_DIFF_BASE, runSelfDeploy } from './run.js';
+import type { SelfDeployDeps } from './run.js';
+
+const TOKEN = 'minted-keg-token-value';
+const HEAD = 'a'.repeat(40);
+const LIVE = 'c'.repeat(40);
+const DEPLOY_ID = 'b'.repeat(32);
+const ENV = {
+  WORKBENCH_TASK_ID: 'BULLPEN-31',
+  KEG_URL: 'http://keg.test',
+  KEG_AGENT: 'bullpen-coord-bullpen-BULLPEN-31',
+  KEG_TOKEN_FILE: '/run/keg-token',
+  BULLPEN_SELF_DEPLOY_FILE: '/run/self-deploy.json',
+  BULLPEN_TICKET_TITLE: 'Fix the brief',
+  BULLPEN_TICKET_ACCEPTANCE: 'Brief lists self-deploys',
+};
+const PASSING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [] }) });
+
+interface FakeOptions {
+  status?: string;
+  mainSha?: string;
+  testsPass?: boolean;
+  review?: string;
+  recent?: { status: number; payload: unknown };
+  submit?: { status: number; payload: unknown };
+  liveIsAncestor?: boolean;
+  /** Bodies of successive `GET .../self-deploys/<id>` polls; the last one repeats. */
+  polls?: unknown[];
+}
+
+const POLL_INTERVAL_MS = 20_000;
+const POLL_TIMEOUT_MS = 15 * 60 * 1000;
+
+function deployView(state: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id: DEPLOY_ID, state, release_id: null, watch: { result: null, reason: null }, error: null, code: null, ...extra };
+}
+
+const SUCCEEDED_VIEW = deployView('succeeded', { release_id: 'rel-42', watch: { result: 'passed', reason: null } });
+
+interface Fake {
+  deps: SelfDeployDeps;
+  gitCalls: string[][];
+  printed: string[];
+  posts: string[];
+  order: string[];
+  registered: string[];
+  reviewerPrompts: string[];
+  pollUrls: string[];
+  sleeps: number[];
+  writes: { path: string; content: string; atPoll: number }[];
+}
+
+function makeFake(options: FakeOptions = {}): Fake {
+  const gitCalls: string[][] = [];
+  const printed: string[] = [];
+  const posts: string[] = [];
+  const order: string[] = [];
+  const registered: string[] = [];
+  const reviewerPrompts: string[] = [];
+  const pollUrls: string[] = [];
+  const sleeps: number[] = [];
+  const writes: { path: string; content: string; atPoll: number }[] = [];
+  const polls = options.polls ?? [SUCCEEDED_VIEW];
+  let clock = 0;
+  const git = async (args: string[]): Promise<string> => {
+    gitCalls.push(args);
+    if (args[0] === 'status') return options.status ?? '';
+    if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? HEAD : options.mainSha ?? HEAD;
+    if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
+    if (args[0] === 'diff') return '+const x = 1;';
+    return '';
+  };
+  const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const method = init?.method ?? 'GET';
+    if (method === 'GET' && String(input).includes('?limit=')) {
+      const recent = options.recent ?? { status: 200, payload: { items: [{ state: 'succeeded', commit_sha: LIVE }] } };
+      return new Response(JSON.stringify(recent.payload), { status: recent.status });
+    }
+    if (method === 'GET') {
+      pollUrls.push(String(input));
+      const body = polls[Math.min(pollUrls.length - 1, polls.length - 1)];
+      return new Response(JSON.stringify(body), { status: 200 });
+    }
+    order.push('submit');
+    posts.push(typeof init?.body === 'string' ? init.body : '');
+    const submit = options.submit ?? { status: 202, payload: { self_deploy_id: DEPLOY_ID, state: 'queued' } };
+    return new Response(JSON.stringify(submit.payload), { status: submit.status });
+  }) as typeof fetch;
+  const deps: SelfDeployDeps = {
+    git,
+    runTests: async () => { order.push('tests'); return options.testsPass ?? true; },
+    claude: async (prompt) => { order.push('review'); reviewerPrompts.push(prompt); return options.review ?? PASSING_REVIEW; },
+    fetch: fakeFetch,
+    env: ENV,
+    readTextFile: async () => `${TOKEN}\n`,
+    writeTextFile: async (path, content) => { writes.push({ path, content, atPoll: pollUrls.length }); },
+    registerSecret: (value) => registered.push(value),
+    print: (line) => printed.push(line),
+    poll: {
+      intervalMs: POLL_INTERVAL_MS,
+      timeoutMs: POLL_TIMEOUT_MS,
+      sleep: async (ms) => { sleeps.push(ms); clock += ms; },
+      now: () => clock,
+    },
+  };
+  return { deps, gitCalls, printed, posts, order, registered, reviewerPrompts, pollUrls, sleeps, writes };
+}
+
+test('script refuses a dirty tree before fetching, testing or calling Keg', async () => {
+  const fake = makeFake({ status: ' M src/x.ts' });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
+  assert.deepEqual(fake.gitCalls, [['status', '--porcelain']]);
+  assert.deepEqual(fake.order, []);
+  assert.match(fake.printed.join('\n'), /not clean/);
+});
+
+test('script refuses a HEAD that is not origin/main after fetching', async () => {
+  const fake = makeFake({ mainSha: 'd'.repeat(40) });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
+  assert.ok(fake.gitCalls.some((args) => args[0] === 'fetch'));
+  assert.deepEqual(fake.order, []);
+  assert.match(fake.printed.join('\n'), /push to main first/);
+});
+
+test('a passing run tests and reviews, then submits and prints the self_deploy id and state', async () => {
+  const fake = makeFake();
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.deepEqual(fake.order.slice(-1), ['submit']);
+  assert.deepEqual(new Set(fake.order.slice(0, 2)), new Set(['tests', 'review']));
+  assert.ok(fake.gitCalls.some((args) => args[0] === 'diff' && args[1] === `${LIVE}..HEAD`), 'diffs against the live commit');
+  assert.deepEqual(JSON.parse(fake.posts[0] ?? ''), {
+    commit_sha: HEAD,
+    workbench_task_id: 'BULLPEN-31',
+    idempotency_key: `BULLPEN-31-${HEAD}`,
+    title: 'Fix the brief',
+    reviewer_verdict: 'pass',
+    reviewer_summary: 'reviewer: no findings',
+  });
+  assert.ok(fake.printed.includes(JSON.stringify({ self_deploy_id: DEPLOY_ID, state: 'queued' })), 'prints the 202');
+  assert.deepEqual(JSON.parse(fake.printed.at(-1) ?? ''), { self_deploy_id: DEPLOY_ID, state: 'succeeded', release_id: 'rel-42', watch: 'passed' });
+  assert.deepEqual(fake.pollUrls, [`http://keg.test/api/services/bullpen/self-deploys/${DEPLOY_ID}`]);
+  assert.deepEqual(fake.registered, [TOKEN]);
+  assert.ok(!fake.printed.join('\n').includes(TOKEN), 'token printed');
+  assert.match(fake.reviewerPrompts[0] ?? '', /Brief lists self-deploys/);
+});
+
+test('tests and reviewer run at the same time', { timeout: 5_000 }, async () => {
+  const fake = makeFake();
+  let release: () => void = () => undefined;
+  const testsBlocked = new Promise<void>((resolve) => { release = resolve; });
+  let reviewStarted = false;
+  fake.deps.runTests = async () => { await testsBlocked; return true; };
+  const claude = fake.deps.claude;
+  fake.deps.claude = async (prompt) => { reviewStarted = true; release(); return claude(prompt); };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.ok(reviewStarted);
+});
+
+test('a test failure or a reviewer block exits non-zero without submitting', async () => {
+  const failing = makeFake({ testsPass: false });
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_FAIL);
+  assert.equal(failing.posts.length, 0);
+  assert.match(failing.printed.join('\n'), /tests failed/);
+  const blocking = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'important', text: 'misses acceptance' }] }) }) });
+  assert.equal(await runSelfDeploy(blocking.deps), EXIT_FAIL);
+  assert.equal(blocking.posts.length, 0);
+  assert.match(blocking.printed.join('\n'), /reviewer important: misses acceptance/);
+});
+
+test('a Keg 409 exits non-zero with the code as the reason', async () => {
+  const fake = makeFake({ submit: { status: 409, payload: { error: 'frozen', code: 'self_deploy_frozen' } } });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
+  assert.equal(fake.printed.at(-1), 'self-deploy failed: keg refused: self_deploy_frozen');
+});
+
+test('the diff base falls back to HEAD~1 when Keg has no succeeded self-deploy or it is not an ancestor', async () => {
+  const cases: FakeOptions[] = [
+    { recent: { status: 404, payload: { error: 'Endpoint not found' } } },
+    { recent: { status: 200, payload: { items: [] } } },
+    { recent: { status: 200, payload: [{ state: 'succeeded', commit_sha: LIVE }] } },
+    { liveIsAncestor: false },
+  ];
+  for (const options of cases) {
+    const fake = makeFake(options);
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+    assert.ok(fake.gitCalls.some((args) => args[0] === 'diff' && args[1] === `${FALLBACK_DIFF_BASE}..HEAD`), JSON.stringify(options));
+  }
+});
+
+test('missing coordinator env refuses; a missing title falls back to the ticket id', async () => {
+  const missing = makeFake();
+  missing.deps.env = { ...ENV, KEG_TOKEN_FILE: undefined };
+  assert.equal(await runSelfDeploy(missing.deps), EXIT_FAIL);
+  assert.match(missing.printed.join('\n'), /KEG_TOKEN_FILE is not set/);
+  const untitled = makeFake();
+  untitled.deps.env = { ...ENV, BULLPEN_TICKET_TITLE: undefined };
+  assert.equal(await runSelfDeploy(untitled.deps), EXIT_OK);
+  assert.equal(JSON.parse(untitled.posts[0] ?? '{}').title, 'BULLPEN-31');
+});
+
+test('polls every interval until succeeded, then exits 0 with Keg\'s release_id', async () => {
+  const fake = makeFake({ polls: [deployView('building'), { error: 'keg restarting' }, deployView('watching'), SUCCEEDED_VIEW] });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal(fake.pollUrls.length, 4);
+  assert.ok(fake.sleeps.every((ms) => ms === POLL_INTERVAL_MS));
+  assert.equal(JSON.parse(fake.printed.at(-1) ?? '{}').release_id, 'rel-42');
+});
+
+test('pending_approval exits 3 with the keg-stamper message', async () => {
+  const fake = makeFake({ polls: [deployView('classified'), deployView('pending_approval')] });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_AWAITING_APPROVAL);
+  assert.equal(fake.printed.at(-1), `self-deploy waiting for Kevin's approval (keg-stamper): ${DEPLOY_ID}`);
+});
+
+test('each terminal failure exits 1 with its state, code and reason', async () => {
+  const cases = [
+    { view: deployView('rejected'), expected: `self-deploy rejected: no reason given (${DEPLOY_ID})` },
+    { view: deployView('rolled_back', { watch: { result: 'failed', reason: 'readyz 503 twice' } }), expected: `self-deploy rolled_back: readyz 503 twice (${DEPLOY_ID})` },
+    { view: deployView('failed', { code: 'self_deploy_frozen' }), expected: `self-deploy failed: self_deploy_frozen (${DEPLOY_ID})` },
+    { view: deployView('failed', { code: 'stale_base', error: 'live release moved' }), expected: `self-deploy failed: stale_base: live release moved (${DEPLOY_ID})` },
+    { view: deployView('superseded'), expected: `self-deploy superseded: no reason given (${DEPLOY_ID})` },
+  ];
+  for (const { view, expected } of cases) {
+    const fake = makeFake({ polls: [view] });
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL, String(view['state']));
+    assert.equal(fake.printed.at(-1), expected);
+  }
+});
+
+test('still running after 15 minutes exits 1 naming the last state', async () => {
+  const fake = makeFake({ polls: [deployView('deploying'), deployView('watching')] });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
+  assert.equal(fake.printed.at(-1), `self-deploy still watching after 15 min: ${DEPLOY_ID}`);
+  assert.equal(fake.sleeps.reduce((sum, ms) => sum + ms, 0), POLL_TIMEOUT_MS);
+});
+
+test('the self_deploy_id is recorded for the supervisor right after the 202, before any poll', async () => {
+  const fake = makeFake();
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.deepEqual(fake.writes.map((w) => ({ path: w.path, record: JSON.parse(w.content), atPoll: w.atPoll })), [
+    { path: '/run/self-deploy.json', record: { self_deploy_id: DEPLOY_ID, ticket: 'BULLPEN-31', commit_sha: HEAD }, atPoll: 0 },
+  ]);
+  const failing = makeFake();
+  failing.deps.writeTextFile = async () => { throw new Error('EACCES'); };
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_OK, 'a failed record does not stop the wait');
+  assert.ok(failing.printed.some((line) => line.includes('could not record the self_deploy_id: EACCES')));
+});

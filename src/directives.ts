@@ -12,9 +12,12 @@ export interface Directive {
   urgent: boolean;
 }
 
+/** Keg refused to mint for Bullpen itself over the ticket's provenance (400 required, 409 unavailable, 403 mismatch). */
+export type KegProvenanceRefusal = 'keg_provenance_required' | 'keg_provenance_unavailable' | 'keg_provenance_mismatch';
+
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | PacerDenial };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial };
 
 export interface DispatchInput {
   project: string;
@@ -26,6 +29,8 @@ export interface DispatchInput {
 const DIRECTIVE_ZERO_ID = 0;
 const DIRECTIVE_ZERO_TEXT = 'Work the Ready queue';
 const RUNNING_STATUS = 'running';
+/** Mirrors coordinator/self-deploy-record.ts AWAITING_DEPLOY_STATUS (no import: directives stays free of coordinator code). */
+const AWAITING_DEPLOY_STATUS = 'awaiting_deploy';
 
 interface DirectiveRow {
   id: number;
@@ -141,7 +146,8 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
 }
 
 function isRepoBusy(db: DatabaseSync, project: string): boolean {
-  const row = db.prepare('SELECT 1 AS busy FROM runs WHERE project = ? AND status = ? LIMIT 1').get(project, RUNNING_STATUS);
+  // A bullpen run awaiting Keg's self-deploy outcome still holds its repo: Keg allows one self-deploy in flight.
+  const row = db.prepare('SELECT 1 AS busy FROM runs WHERE project = ? AND status IN (?, ?) LIMIT 1').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
   return row !== undefined;
 }
 
