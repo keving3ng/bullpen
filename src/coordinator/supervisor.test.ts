@@ -586,6 +586,20 @@ test('blocked result → ticket blocked with the coordinator reason', async () =
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
+test('a blocked result naming user_input blocks with that cause; without one the cause is verification', async () => {
+  const waiting = makeHarness({
+    fixture: 'stream-ok.jsonl',
+    result: { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'self-deploy waiting for Kevin\'s approval (keg-stamper): x', blocker_cause: 'user_input' },
+  });
+  await dispatchAndWait(waiting);
+  const waitingPatch = waiting.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.equal((waitingPatch['blocker'] as Record<string, unknown>)['cause'], 'user_input');
+  const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail' } });
+  await dispatchAndWait(plain);
+  const plainPatch = plain.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
+  assert.equal((plainPatch['blocker'] as Record<string, unknown>)['cause'], 'verification');
+});
+
 test('limit fixture → released, usage_pause with resetsAt', async () => {
   const h = makeHarness({ fixture: 'stream-limit.jsonl', exit: 1 });
   const runId = await dispatchAndWait(h);
@@ -1852,6 +1866,25 @@ test('a Keg or vault outage while minting refuses as unavailable with a keg_mint
     assert.equal(h.events().find((e) => e.kind === 'error')?.payload['stage'], 'keg_mint');
     assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'keg_token_unavailable');
     assert.ok(!JSON.stringify(h.events()).includes(MINTER_VALUE));
+  }
+});
+
+test('Keg provenance refusals of a bullpen mint refuse dispatch with their own reason and log the code', async () => {
+  const bullpenDeploy: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
+  const cases = [
+    { error: new KegError('ticket needed', 400, 'provenance_required'), reason: 'keg_provenance_required', code: 'provenance_required' },
+    { error: new KegError('workbench down', 409, 'provenance_unavailable'), reason: 'keg_provenance_unavailable', code: 'provenance_unavailable' },
+    { error: new KegError('wrong project', 403, 'provenance_mismatch'), reason: 'keg_provenance_mismatch', code: 'provenance_mismatch' },
+  ];
+  for (const { error, reason, code } of cases) {
+    const h = makeHarness({ missingSecrets: ['keg-token-bullpen'], overpourDeploy: bullpenDeploy, mintError: error });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.deepEqual(guard, { ok: false, reason });
+    assert.equal(h.spawns.length, 0);
+    const logged = h.events().find((e) => e.kind === 'error');
+    assert.equal(logged?.payload['stage'], 'keg_mint');
+    assert.equal(logged?.payload['code'], code);
+    assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], reason);
   }
 });
 

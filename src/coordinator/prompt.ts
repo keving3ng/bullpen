@@ -16,7 +16,8 @@ const RESULT_SCHEMA = `{
     "url": "<live URL checked>",
     "health": "<health check result, e.g. HTTP 200>"
   },
-  "blocker_reason": "<only when status is blocked: what stopped you and what a human must do>"
+  "blocker_reason": "<only when status is blocked: what stopped you and what a human must do>",
+  "blocker_cause": "user_input" | "verification" (optional, only when status is blocked: "user_input" when Kevin must act; default "verification")
 }`;
 
 const TICKET_TAG = 'ticket';
@@ -40,16 +41,18 @@ function fenceSafe(text: string): string {
 const NO_KEG_EVIDENCE = 'In the result, set evidence.release_id to the pushed commit SHA and evidence.health to a short note (for example "no deploy" or the health check outcome).';
 
 /**
- * Bullpen deploys itself only through Keg's gated commit endpoint (`npm run self-deploy`). The new
- * container replaces the one this coordinator runs in, so it reports the accepted self-deploy and stops.
+ * Bullpen deploys itself only through Keg's gated commit endpoint (`npm run self-deploy`), which waits
+ * for Keg's outcome. Done means live and healthy: only a succeeded self-deploy is reported done.
  */
 function selfDeploySteps(deployCommand: string): string {
   return `5. Deploy with: \`${deployCommand}\`, only after your commit is pushed to main and your worktree is clean (WORKBENCH_TASK_ID, KEG_URL, KEG_TOKEN_FILE and KEG_AGENT are already set; do not change them).
-   It runs the tests and a reviewer pass, then asks Keg to deploy the main commit, and prints \`{"self_deploy_id": "...", "state": "..."}\`.
+   It runs the tests and a reviewer pass, asks Keg to deploy the main commit, then waits up to 15 minutes for Keg's build, deploy and health watch.
    Never run \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command yourself, and never call Keg's API directly.
-6. Do not wait for the deploy or check health: Keg may hold it as "pending_approval" until Kevin approves, then deploys and watches health itself, and the new release replaces the container you run in.
-   A printed self_deploy_id means success-pending: write a "done" result right away with evidence.commit set to the main commit, evidence.release_id set to the self_deploy_id, and evidence.health set to "self-deploy <state>" (for example "self-deploy queued").
-   If the command exits non-zero, write a "blocked" result whose blocker_reason is its last line (for example a Keg refusal code such as self_deploy_frozen).`;
+6. Report by its exit code and its last line:
+   - Exit 0: the last line is \`{"self_deploy_id", "state": "succeeded", "release_id", "watch"}\`. Write a "done" result with evidence.commit set to the main commit, evidence.release_id set to that release_id, and evidence.health set to "watch <watch>" (for example "watch passed").
+   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with "blocker_cause": "user_input" and the last line as blocker_reason.
+   - Any other non-zero exit: write a "blocked" result with the last line as blocker_reason (it names Keg's state and code, for example self_deploy_frozen or stale_base, or the tests or reviewer that failed).
+   Never report "done" for a self-deploy that has not succeeded.`;
 }
 
 /** Lifecycle steps 5 and 6: Keg projects deploy with their command; push projects ship on merge; none never deploy. */

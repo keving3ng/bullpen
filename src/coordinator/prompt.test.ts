@@ -116,8 +116,10 @@ test('the bullpen project deploys only through npm run self-deploy and reports t
   };
   const prompt = buildCoordinatorPrompt({ ...TICKET, id: 'BULLPEN-31', projectId: 'bullpen' }, bullpen, DIRECTIVE);
   assert.match(prompt, /Deploy with: `npm run self-deploy`/);
-  assert.match(prompt, /pending_approval/);
-  assert.match(prompt, /evidence\.release_id set to the self_deploy_id/);
+  assert.match(prompt, /Exit 3: Keg is waiting for Kevin's approval/);
+  assert.match(prompt, /"blocker_cause": "user_input"/);
+  assert.match(prompt, /evidence\.release_id set to that release_id/);
+  assert.match(prompt, /Never report "done" for a self-deploy that has not succeeded/);
   assert.match(prompt, /Never run `keg deploy`, `keg build`/);
   assert.doesNotMatch(prompt, /Verify the live service is healthy/);
 });

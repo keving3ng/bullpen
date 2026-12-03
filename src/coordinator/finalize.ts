@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
-import type { CoordinatorResult } from './result.js';
+import type { BlockerCause, CoordinatorResult } from './result.js';
 
 /** Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). */
 export type Termination =
@@ -13,7 +13,7 @@ export type Termination =
 /** What finalize must do with the ticket. `setup_failed.message` must already be redacted. */
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string }
   | Termination;
@@ -33,6 +33,7 @@ export const NO_RESULT_REASON = 'coordinator produced no valid result';
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
+const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 const STOPPED_STATUS = 'backlog';
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
@@ -51,7 +52,9 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
 export function decisionFromResult(result: CoordinatorResult | undefined): Decision {
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
-  return { kind: 'blocked', reason: result.blocker_reason ?? result.summary };
+  const reason = result.blocker_reason ?? result.summary;
+  if (result.blocker_cause === undefined) return { kind: 'blocked', reason };
+  return { kind: 'blocked', reason, cause: result.blocker_cause };
 }
 
 function setupFailureReason(message: string): string {
@@ -69,7 +72,7 @@ function blockedPatch(cause: string, reason: string): Record<string, unknown> {
 /** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing. */
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', result: formatDoneResult(decision.result) };
-  if (decision.kind === 'blocked') return blockedPatch('verification', decision.reason);
+  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason);
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   return undefined;

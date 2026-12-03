@@ -1,6 +1,10 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 
+/** Workbench blocker causes a coordinator may report: Kevin must act (`user_input`), or the work did not verify. */
+export const BLOCKER_CAUSES = ['user_input', 'verification'] as const;
+export type BlockerCause = typeof BLOCKER_CAUSES[number];
+
 export const CoordinatorResult = z.object({
   status: z.enum(['done', 'blocked']),
   summary: z.string().min(1),
@@ -13,6 +17,8 @@ export const CoordinatorResult = z.object({
     health: z.string(),
   }).partial(),
   blocker_reason: z.string().optional(),
+  /** Why a blocked run is blocked, when the coordinator knows: only these two. Default verification. */
+  blocker_cause: z.enum(BLOCKER_CAUSES).optional(),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

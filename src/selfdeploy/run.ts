@@ -1,5 +1,7 @@
 import { runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
+import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
+import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { lastSucceededCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 
@@ -17,10 +19,15 @@ export interface SelfDeployDeps {
   /** Registers the Keg token with the caller's redactor before anything can print it. */
   registerSecret: (value: string) => void;
   print: (line: string) => void;
+  /** How the script waits for Keg's outcome; tests shorten it. Defaults: every 20 s for 15 min, real time. */
+  poll?: Partial<PollSettings>;
 }
 
 export const EXIT_OK = 0;
 export const EXIT_FAIL = 1;
+/** Keg holds the self-deploy for Kevin's tap on keg-stamper: the coordinator reports blocked (user_input). */
+export const EXIT_AWAITING_APPROVAL = 3;
+const MS_PER_MINUTE = 60_000;
 
 /** Used when Keg has no succeeded self-deploy to diff against: review the last commit only. */
 export const FALLBACK_DIFF_BASE = 'HEAD~1';
@@ -35,7 +42,46 @@ interface RunSettings {
   tokenFile: string;
 }
 
-class Refusal extends Error {}
+class Refusal extends Error {
+  readonly exitCode: number;
+
+  constructor(message: string, exitCode: number = EXIT_FAIL) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
+/** Keg's verdict on an accepted self-deploy: printed as is, it is already the whole reason. */
+class OutcomeRefusal extends Refusal {}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function pollSettingsFrom(deps: SelfDeployDeps): PollSettings {
+  return {
+    intervalMs: deps.poll?.intervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    timeoutMs: deps.poll?.timeoutMs ?? DEFAULT_POLL_TIMEOUT_MS,
+    sleep: deps.poll?.sleep ?? sleep,
+    now: deps.poll?.now ?? Date.now,
+  };
+}
+
+/** Done means live and healthy: only `succeeded` returns; every other outcome is a Refusal with its exit code. */
+function reportOutcome(deps: SelfDeployDeps, id: string, outcome: SelfDeployOutcome, timeoutMs: number): void {
+  if (outcome.kind === 'succeeded') {
+    const { state, release_id: releaseId, watch_result: watch } = outcome.status;
+    deps.print(JSON.stringify({ self_deploy_id: id, state, release_id: releaseId, watch }));
+    return;
+  }
+  if (outcome.kind === 'pending_approval') {
+    throw new OutcomeRefusal(`self-deploy waiting for Kevin's approval (keg-stamper): ${id}`, EXIT_AWAITING_APPROVAL);
+  }
+  if (outcome.kind === 'failed') {
+    throw new OutcomeRefusal(`self-deploy ${outcome.status.state}: ${failureReason(outcome.status)} (${id})`);
+  }
+  throw new OutcomeRefusal(`self-deploy still ${outcome.lastState} after ${timeoutMs / MS_PER_MINUTE} min: ${id}`);
+}
 
 function required(env: Record<string, string | undefined>, key: string): string {
   const value = env[key]?.trim();
@@ -128,6 +174,9 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
+  const poll = pollSettingsFrom(deps);
+  const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
+  reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);
 }
 
 /** The whole self-deploy; resolves to the process exit code. Never prints the Keg token. */
@@ -136,8 +185,12 @@ export async function runSelfDeploy(deps: SelfDeployDeps): Promise<number> {
     await deploy(deps);
     return EXIT_OK;
   } catch (error) {
+    if (error instanceof OutcomeRefusal) {
+      deps.print(error.message);
+      return error.exitCode;
+    }
     const reason = error instanceof Error ? error.message : String(error);
     deps.print(`self-deploy failed: ${reason}`);
-    return EXIT_FAIL;
+    return error instanceof Refusal ? error.exitCode : EXIT_FAIL;
   }
 }

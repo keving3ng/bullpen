@@ -77,41 +77,53 @@ security gate, and Bullpen cannot change it. The binding interface is the keg-in
 Flow for a bullpen ticket:
 1. Dispatch mints the run's Keg credential with `workbench_task_id` set to the run's ticket
    (`POST /api/minted-credentials`). Keg records the ticket's provenance on the credential; a ticket
-   from an untrusted creator makes every self-deploy under it need Kevin's tap. Keg refusals here
-   (409 `provenance_unavailable`, 403 `provenance_mismatch`) refuse the dispatch as
-   `keg_token_unavailable`. Other services' mint requests are unchanged.
-   Presence and dispatch count `bullpen` as mintable only when its catalog entry lists
-   `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
+   from an untrusted creator makes every self-deploy under it need Kevin's tap. Keg's provenance
+   refusals refuse the dispatch with their own reason, and log a `keg_mint` error carrying Keg's code:
+   400 `provenance_required` → `keg_provenance_required`, 409 `provenance_unavailable` →
+   `keg_provenance_unavailable`, 403 `provenance_mismatch` → `keg_provenance_mismatch`.
+   Other services' mint requests are unchanged.
+   Presence and dispatch count `bullpen` as mintable only when its catalog entry (in `/api/context`)
+   lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
 2. The coordinator implements the ticket, merges and pushes to main, then runs `npm run self-deploy`
    (`tsc && node dist/selfdeploy/cli.js`), which:
    - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
      commits on main);
    - reads the minted token from `$KEG_TOKEN_FILE` and never prints it;
    - picks the diff base: the newest `succeeded` entry of `GET /api/services/bullpen/self-deploys?limit=20`
-     when that commit is an ancestor of HEAD, otherwise `HEAD~1`. This diff only feeds the reviewer;
-     Keg classifies against its own recorded live commit;
+     (`{"items": [...]}`, newest first) when that commit is an ancestor of HEAD, otherwise `HEAD~1`.
+     This diff only feeds the reviewer; Keg classifies against its own recorded live commit;
    - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, no MCP, in an
      empty temp directory with an empty config dir, given only the diff and the ticket text, fenced as
-     untrusted) at the same time. A test failure, any critical or
-     important finding, or unparseable reviewer output exits non-zero without calling Keg;
+     untrusted) at the same time. A test failure, any critical or important finding, or unparseable
+     reviewer output exits 1 without calling Keg;
    - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
      `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
      (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
-     there were minor findings) and `reviewer_summary` (at most 500 characters);
-   - prints Keg's 202 body, `{"self_deploy_id": "...", "state": "queued"}`. A refusal exits non-zero
-     with Keg's code as the last line: `self_deploy_frozen`, `self_deploy_in_flight`,
-     `self_deploy_rate_limited`, `provenance_mismatch` or `self_deploy_not_enabled`.
+     there were minor findings) and `reviewer_summary` (at most 500 characters), and prints Keg's
+     202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal exits 1 with Keg's
+     code: `self_deploy_frozen`, `self_deploy_in_flight`, `self_deploy_rate_limited` (6 routine
+     deploys or 20 requests in 24 h), `provenance_mismatch` or `self_deploy_not_enabled`;
+   - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
+     build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
    States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
    `watching`, then one terminal state: `succeeded`, `rejected`, `rolled_back`, `failed` or
    `superseded`. Keg watches health for 5 minutes (including `/readyz?deep=1`) and rolls back on
-   its own.
-4. The coordinator does not wait: the new release replaces the container it runs in. It writes a
-   `done` result straight away, with `evidence.commit` the main commit, `evidence.release_id` the
-   `self_deploy_id` and `evidence.health` `self-deploy <state>`. A queued or pending-approval
-   self-deploy is success-pending, not a blocker. Follow one up with
-   `GET /api/services/bullpen/self-deploys/<self_deploy_id>`.
+   its own. A frozen routine self-deploy ends `failed` with code `self_deploy_frozen`; a deploy whose
+   base moved fails with `stale_base`.
+4. Done means live and healthy. The script's exit code decides what the coordinator reports:
+   - `0`, state `succeeded`: it prints `{"self_deploy_id", "state", "release_id", "watch"}`. The
+     coordinator reports `done` with `evidence.release_id` Keg's `release_id` and `evidence.health`
+     the watch result.
+   - `3`, state `pending_approval`: it prints `self-deploy waiting for Kevin's approval (keg-stamper): <id>`.
+     The coordinator reports `blocked` with `blocker_cause: "user_input"` and that reason. The
+     ticket stays blocked until Kevin taps; a later run can pick it up.
+   - `1`, a terminal failure: it prints `self-deploy <state>: <code>: <reason> (<id>)`. Blocked
+     (cause `verification`).
+   - `1`, still running after 15 minutes: `self-deploy still <state> after 15 min: <id>`. Blocked
+     (cause `verification`).
+   A coordinator result may set `blocker_cause` to `user_input` or `verification` (the default).
 
 The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` and
 `BULLPEN_TICKET_ACCEPTANCE`, which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.

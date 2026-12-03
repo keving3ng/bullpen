@@ -12,9 +12,12 @@ export interface Directive {
   urgent: boolean;
 }
 
+/** Keg refused to mint for Bullpen itself over the ticket's provenance (400 required, 409 unavailable, 403 mismatch). */
+export type KegProvenanceRefusal = 'keg_provenance_required' | 'keg_provenance_unavailable' | 'keg_provenance_mismatch';
+
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | PacerDenial };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial };
 
 export interface DispatchInput {
   project: string;

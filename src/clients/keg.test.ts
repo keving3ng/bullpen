@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyMintFailure, createKegClient, createKegMinterClient, isAlreadyRevoked, isMintableBy, KegError } from './keg.js';
+import { classifyMintFailure, createKegClient, createKegMinterClient, isAlreadyRevoked, isMintableBy, KegError, mintProvenanceCode } from './keg.js';
 
 interface Recorded { url: string; method: string; headers: Record<string, string> }
 
@@ -184,4 +184,13 @@ test('isMintableBy: the minter may mint for itself only with gated self_deploy i
   assert.equal(isMintableBy('bullpen', { bullpen: { deployers: ['bullpen'], self_deploy: 'gated' } }, 'bullpen'), false);
   assert.equal(isMintableBy('bullpen', { bullpen: { deployers: [], self_deploy: { mode: 'gated' } } }, 'bullpen'), false);
   assert.equal(isMintableBy('workbench', { workbench: { deployers: ['workbench'], self_deploy: { mode: 'gated' } } }, 'workbench'), false);
+});
+
+test('mintProvenanceCode names Keg\'s three provenance refusals and nothing else', () => {
+  assert.equal(mintProvenanceCode(new KegError('x', 400, 'provenance_required')), 'provenance_required');
+  assert.equal(mintProvenanceCode(new KegError('x', 409, 'provenance_unavailable')), 'provenance_unavailable');
+  assert.equal(mintProvenanceCode(new KegError('x', 403, 'provenance_mismatch')), 'provenance_mismatch');
+  assert.equal(mintProvenanceCode(new KegError('x', 403, 'provenance_required')), undefined);
+  assert.equal(mintProvenanceCode(new KegError('x', 403, 'minter_not_permitted')), undefined);
+  assert.equal(mintProvenanceCode(new Error('provenance_mismatch')), undefined);
 });

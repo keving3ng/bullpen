@@ -119,6 +119,25 @@ export function classifyMintFailure(error: unknown): MintFailureKind {
   return 'unavailable';
 }
 
+/** Keg's refusals of a self-deploy mint over the ticket's provenance (keg-self-deploy-contract.md §1). */
+export type MintProvenanceCode = 'provenance_required' | 'provenance_unavailable' | 'provenance_mismatch';
+
+const PROVENANCE_CODES: readonly MintProvenanceCode[] = ['provenance_required', 'provenance_unavailable', 'provenance_mismatch'];
+/** Status each provenance code arrives with: 400 required, 409 unavailable, 403 mismatch. */
+const PROVENANCE_STATUS: Record<MintProvenanceCode, number> = {
+  provenance_required: 400,
+  provenance_unavailable: 409,
+  provenance_mismatch: 403,
+};
+
+/** The provenance code of a mint refusal, or undefined when it is any other failure. */
+export function mintProvenanceCode(error: unknown): MintProvenanceCode | undefined {
+  if (!(error instanceof KegError) || error.code === undefined) return undefined;
+  const code = PROVENANCE_CODES.find((candidate) => candidate === error.code);
+  if (code === undefined || error.status !== PROVENANCE_STATUS[code]) return undefined;
+  return code;
+}
+
 /** A revoke 404: the credential is already gone (revoked, expired and swept, or never ours). */
 export function isAlreadyRevoked(error: unknown): boolean {
   return error instanceof KegError && error.status === HTTP_NOT_FOUND;

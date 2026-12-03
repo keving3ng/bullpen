@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KegError } from '../clients/keg.js';
-import { lastSucceededCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
+import { getSelfDeploy, lastSucceededCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
 import type { SelfDeployAccepted } from './submit.js';
 
 const TOKEN = 'minted-keg-token-value';
@@ -63,7 +63,7 @@ test('submit refuses a non-40-hex commit before calling Keg', async () => {
 });
 
 test('409 refusals surface Keg\'s code verbatim', async () => {
-  for (const code of ['self_deploy_frozen', 'self_deploy_in_flight', 'self_deploy_rate_limited']) {
+  for (const code of ['self_deploy_frozen', 'self_deploy_in_flight', 'self_deploy_rate_limited', 'stale_base']) {
     const fake = fakeFetch(409, { error: 'refused', code });
     const error = await submitSelfDeploy(CONNECTION, SUBMISSION, fake.fetch).catch((rejection: unknown) => rejection);
     assert.ok(error instanceof KegError && error.status === 409);
@@ -78,14 +78,26 @@ test('a malformed 202 rejects', async () => {
   await assert.rejects(submitSelfDeploy(CONNECTION, SUBMISSION, fake.fetch), (error: unknown) => error instanceof KegError && error.status === 502);
 });
 
-test('the recent list finds the newest succeeded commit, from an array or a wrapped list', async () => {
+test('the recent list reads {items} and finds the newest succeeded commit', async () => {
   const older = 'c'.repeat(40);
-  const entries = [{ state: 'failed', commit_sha: SHA }, { state: 'succeeded', commit_sha: older }, { state: 'succeeded', commit_sha: 'bad' }];
-  for (const payload of [entries, { self_deploys: entries }]) {
-    const fake = fakeFetch(200, payload);
-    const recent = await listRecentSelfDeploys(CONNECTION, fake.fetch);
-    assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=20');
-    assert.equal(lastSucceededCommit(recent), older);
-  }
+  const items = [{ state: 'failed', commit_sha: SHA }, { state: 'succeeded', commit_sha: older }, { state: 'succeeded', commit_sha: 'bad' }];
+  const fake = fakeFetch(200, { items });
+  const recent = await listRecentSelfDeploys(CONNECTION, fake.fetch);
+  assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=20');
+  assert.equal(lastSucceededCommit(recent), older);
   assert.equal(lastSucceededCommit([]), undefined);
+});
+
+test('a bare-array or unwrapped list is refused', async () => {
+  for (const payload of [[{ state: 'succeeded', commit_sha: SHA }], { self_deploys: [] }]) {
+    await assert.rejects(listRecentSelfDeploys(CONNECTION, fakeFetch(200, payload).fetch), (error: unknown) => error instanceof KegError && error.status === 502);
+  }
+});
+
+test('getSelfDeploy reads the contract fields of one self-deploy', async () => {
+  const fake = fakeFetch(200, { id: DEPLOY_ID, state: 'succeeded', release_id: 'rel-9', watch: { result: 'passed', reason: null }, error: null, code: null });
+  const status = await getSelfDeploy(CONNECTION, DEPLOY_ID, fake.fetch);
+  assert.equal(fake.calls[0]?.url, `http://keg.test/api/services/bullpen/self-deploys/${DEPLOY_ID}`);
+  assert.deepEqual(status, { id: DEPLOY_ID, state: 'succeeded', release_id: 'rel-9', watch_result: 'passed', watch_reason: null, error: null, code: null });
+  await assert.rejects(getSelfDeploy(CONNECTION, '../x', fake.fetch));
 });

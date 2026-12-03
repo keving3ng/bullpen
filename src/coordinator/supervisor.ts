@@ -5,13 +5,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
-import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME } from '../clients/keg.js';
+import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
-import type { Directive, GuardResult } from '../directives.js';
+import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
 import type { KegTokenResolver } from '../keg-token-presence.js';
 import { SecretError } from '../secrets.js';
@@ -209,7 +209,7 @@ interface RunKegCredential {
 /** The credential of a run with no Keg access (`push` and `none` projects): an empty token, nothing to revoke. */
 const NO_KEG_CREDENTIAL: Readonly<RunKegCredential> = Object.freeze({ token: '', mintedId: undefined });
 
-type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable';
+type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal;
 
 /** A refusal, or the credential (undefined only for an unknown project, which checkDispatch refuses). */
 type KegCredentialStep = { refusal: KegTokenRefusal } | { credential: RunKegCredential | undefined };
@@ -397,8 +397,16 @@ export class Supervisor {
     return { ...request, workbenchTaskId: input.ticket };
   }
 
-  /** Not opted in, protected or unregistered: missing, silently. Old Keg: missing, logged. Anything else: unavailable, logged. */
+  /**
+   * Provenance refusals (self-deploy mints): their own reason, logged with Keg's code. Not opted in,
+   * protected or unregistered: missing, silently. Old Keg: missing, logged. Anything else: unavailable, logged.
+   */
   private mintRefusal(input: DispatchRequest, error: unknown): KegTokenRefusal {
+    const provenance = mintProvenanceCode(error);
+    if (provenance !== undefined) {
+      this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_mint', code: provenance, message: errorMessage(error) } });
+      return `keg_${provenance}`;
+    }
     const kind = classifyMintFailure(error);
     if (kind === 'not_permitted') return 'keg_token_missing';
     this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_mint', message: errorMessage(error) } });

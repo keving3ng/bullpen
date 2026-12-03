@@ -12,8 +12,8 @@ const SELF_DEPLOY_ID_PATTERN = /^[0-9a-f]{32}$/;
 /** Enough history to find the newest succeeded self-deploy behind a few failed or rejected ones. */
 const RECENT_LIMIT = 20;
 const STATUS_BAD_RESPONSE = 502;
-/** A list response may be a bare array or wrap it under this key. */
-const LIST_KEY = 'self_deploys';
+/** The list endpoint answers `{"items": [...]}`, newest first. */
+const LIST_KEY = 'items';
 
 export interface KegConnection {
   kegUrl: string;
@@ -83,10 +83,10 @@ export async function submitSelfDeploy(connection: KegConnection, submission: Se
 }
 
 function listEntries(payload: unknown): unknown[] {
-  if (Array.isArray(payload)) return payload;
-  if (!isRecord(payload)) return [];
-  const wrapped = payload[LIST_KEY];
-  return Array.isArray(wrapped) ? wrapped : [];
+  if (!isRecord(payload)) throw new KegError('keg returned a non-object self-deploy list', STATUS_BAD_RESPONSE);
+  const items = payload[LIST_KEY];
+  if (!Array.isArray(items)) throw new KegError('keg self-deploy list has no items', STATUS_BAD_RESPONSE);
+  return items;
 }
 
 function summaryOf(entry: unknown): SelfDeploySummary | undefined {
@@ -117,4 +117,44 @@ export function lastSucceededCommit(recent: SelfDeploySummary[]): string | undef
 export function refusalReason(error: unknown): string {
   if (error instanceof KegError) return error.code ?? `HTTP ${error.status}: ${error.message}`;
   return error instanceof Error ? error.message : String(error);
+}
+
+/** One self-deploy as `GET .../self-deploys/<id>` reports it (contract §3); only the fields Bullpen reads. */
+export interface SelfDeployStatus {
+  id: string;
+  state: string;
+  release_id: string | null;
+  watch_result: string | null;
+  watch_reason: string | null;
+  error: string | null;
+  code: string | null;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function parseStatus(payload: unknown): SelfDeployStatus {
+  if (!isRecord(payload)) throw new KegError('keg returned a non-object self-deploy status', STATUS_BAD_RESPONSE);
+  const { id, state, release_id: releaseId, watch, error, code } = payload;
+  if (typeof id !== 'string' || typeof state !== 'string' || state === '') {
+    throw new KegError('keg returned a malformed self-deploy status', STATUS_BAD_RESPONSE);
+  }
+  const watchRecord = isRecord(watch) ? watch : {};
+  return {
+    id,
+    state,
+    release_id: stringOrNull(releaseId),
+    watch_result: stringOrNull(watchRecord['result']),
+    watch_reason: stringOrNull(watchRecord['reason']),
+    error: stringOrNull(error),
+    code: stringOrNull(code),
+  };
+}
+
+/** The current state of one self-deploy. The id becomes a path segment, so only Keg's id shape is sent. */
+export async function getSelfDeploy(connection: KegConnection, id: string, fetchFn: typeof fetch): Promise<SelfDeployStatus> {
+  if (!SELF_DEPLOY_ID_PATTERN.test(id)) throw new Error('invalid self_deploy_id');
+  const send = createKegRequester(connection.kegUrl, connection.agent, fetchFn);
+  return parseStatus(await send({ method: 'GET', path: `${SELF_DEPLOYS_PATH}/${id}`, token: connection.token }));
 }
