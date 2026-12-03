@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildGitIdentityEnv, buildRunEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
+import { buildGitIdentityEnv, buildRunEnv, buildTicketEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
 
 const IDENTITY = { name: 'Test Committer', email: 'committer@example.invalid' };
 
@@ -108,4 +108,11 @@ test('run env allowlist includes the two memory vars only', () => {
   for (const value of Object.values(env)) {
     assert.ok(!value.includes('/memory/leon'), `Leon's area must not reach a coordinator: ${value}`);
   }
+});
+
+test('buildTicketEnv carries only the ticket title and acceptance', () => {
+  assert.deepEqual(buildTicketEnv({ title: 'Fix the brief', acceptance: 'Brief lists deploys' }), {
+    BULLPEN_TICKET_TITLE: 'Fix the brief',
+    BULLPEN_TICKET_ACCEPTANCE: 'Brief lists deploys',
+  });
 });

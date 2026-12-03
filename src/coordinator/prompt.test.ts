@@ -104,3 +104,26 @@ test('push projects are told merging is the deploy, none that there is no deploy
   assert.match(none, /no deploy; do not run a deploy command/);
   assert.ok(!none.includes('undefined'));
 });
+
+test('the bullpen project deploys only through npm run self-deploy and reports the self_deploy_id', () => {
+  const bullpen: ProjectConfig = {
+    name: 'bullpen',
+    workbenchProject: 'bullpen',
+    repo: 'https://github.com/keving3ng/bullpen.git',
+    testCommand: ['npm', 'test'],
+    deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] },
+    healthUrl: 'https://bullpen.keglab.dev/healthz',
+  };
+  const prompt = buildCoordinatorPrompt({ ...TICKET, id: 'BULLPEN-31', projectId: 'bullpen' }, bullpen, DIRECTIVE);
+  assert.match(prompt, /Deploy with: `npm run self-deploy`/);
+  assert.match(prompt, /pending_approval/);
+  assert.match(prompt, /evidence\.release_id set to the self_deploy_id/);
+  assert.match(prompt, /Never run `keg deploy`, `keg build`/);
+  assert.doesNotMatch(prompt, /Verify the live service is healthy/);
+});
+
+test('other keg projects keep the plain deploy and health steps', () => {
+  const prompt = buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE);
+  assert.doesNotMatch(prompt, /self_deploy_id/);
+  assert.match(prompt, /Verify the live service is healthy: https:\/\/overpour\.keglab\.dev\//);
+});

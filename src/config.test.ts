@@ -31,6 +31,7 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     overpour: 'keg',
     vivisualizer: 'keg',
     'vball-tracker': 'keg',
+    bullpen: 'keg',
     'kgeng.dev': 'push',
     matchamap: 'push',
     'keg-discord': 'push',
@@ -46,6 +47,10 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
   assert.equal(projects.find((project) => project.name === 'kgeng.dev')?.healthUrl, 'https://kgeng.dev');
+  const bullpen = projects.find((project) => project.name === 'bullpen');
+  assert.equal(bullpen?.workbenchProject, 'bullpen');
+  assert.deepEqual(bullpen?.deploy, { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] });
+  assert.equal(bullpen?.healthUrl, 'https://bullpen.keglab.dev/healthz');
 });
 
 test('BULLPEN_GIT_NAME and BULLPEN_GIT_EMAIL are required and non-empty', () => {

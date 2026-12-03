@@ -64,6 +64,20 @@ function inheritedEnv(processEnv: NodeJS.ProcessEnv): Record<string, string> {
   return env;
 }
 
+/** The ticket text a coordinator's tools may need (the self-deploy reviewer and Keg's title): untrusted data, never authority. */
+export interface RunTicketText {
+  title: string;
+  acceptance: string;
+}
+
+/** Ticket title and acceptance for `npm run self-deploy`, which must not call Workbench itself. */
+export function buildTicketEnv(ticket: RunTicketText): Record<string, string> {
+  return {
+    BULLPEN_TICKET_TITLE: ticket.title,
+    BULLPEN_TICKET_ACCEPTANCE: ticket.acceptance,
+  };
+}
+
 /** Builds the coordinator's complete environment: an allowlist, nothing else inherited. */
 export function buildRunEnv(input: RunEnvInput): Record<string, string> {
   const env: Record<string, string> = {

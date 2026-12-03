@@ -70,6 +70,8 @@ const ALLOWED_ENV = new Set([
   'BULLPEN_RESULT_FILE',
   'BULLPEN_MEMORY_PROJECT',
   'BULLPEN_MEMORY_SHARED',
+  'BULLPEN_TICKET_TITLE',
+  'BULLPEN_TICKET_ACCEPTANCE',
   'PATH',
   'HOME',
   'CLAUDE_CONFIG_DIR',
@@ -1737,6 +1739,25 @@ test('supervisor mints only for keg projects', async () => {
   const keg = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(keg);
   assert.equal(keg.mints.length, 1);
+});
+
+test('minting for the bullpen keg service names the run\'s ticket; other services do not', async () => {
+  const bullpenDeploy: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
+  const self = makeHarness({ missingSecrets: ['keg-token-bullpen'], overpourDeploy: bullpenDeploy, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(self);
+  assert.deepEqual(self.mints[0]?.request, { service: 'bullpen', subject: runId, ttlSeconds: kegCredentialTtlSeconds(60_000), workbenchTaskId: TICKET_ID });
+  const other = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(other);
+  assert.equal(other.mints.length, 1);
+  assert.equal('workbenchTaskId' in (other.mints[0]?.request ?? {}), false);
+});
+
+test('the coordinator env carries the ticket title and acceptance for the self-deploy script', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  const env = h.spawns[0]?.env ?? {};
+  assert.equal(env['BULLPEN_TICKET_TITLE'], 'Add pour timer');
+  assert.equal(env['BULLPEN_TICKET_ACCEPTANCE'], 'Counts');
 });
 
 test('a push or none project dispatches with no Keg token at all', async () => {

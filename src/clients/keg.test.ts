@@ -86,6 +86,12 @@ test('mintCredential POSTs service, subject and ttl with the minter bearer', asy
   assert.deepEqual(JSON.parse(call?.body ?? ''), { service: 'overpour', subject: 'run-1', ttl_seconds: 8100 });
 });
 
+test('mintCredential sends workbench_task_id only when the request carries one', async () => {
+  const fake = makeBodyFake(201, { token: 'minted-token', id: MINTED_ID, expires: 123 });
+  await minterClient(fake.fetch).mintCredential({ service: 'bullpen', subject: 'run-1', ttlSeconds: 8100, workbenchTaskId: 'BULLPEN-31' }, MINTER_TOKEN);
+  assert.deepEqual(JSON.parse(fake.calls[0]?.body ?? ''), { service: 'bullpen', subject: 'run-1', ttl_seconds: 8100, workbench_task_id: 'BULLPEN-31' });
+});
+
 test('mintCredential rejects a malformed 201 without echoing it', async () => {
   const fake = makeBodyFake(201, { token: 'minted-token', id: 'not-hex' });
   await assert.rejects(
@@ -170,4 +176,12 @@ test('isMintableBy: opted in through deployers, never a protected service or the
   assert.equal(isMintableBy('workbench', { workbench: { deployers: ['bullpen'] } }, 'bullpen'), false);
   assert.equal(isMintableBy('keg-config', { 'keg-config': { deployers: ['bullpen'] } }, 'bullpen'), false);
   assert.equal(isMintableBy('bullpen', { bullpen: { deployers: ['bullpen'] } }, 'bullpen'), false);
+});
+
+test('isMintableBy: the minter may mint for itself only with gated self_deploy in its catalog', () => {
+  assert.equal(isMintableBy('bullpen', { bullpen: { deployers: ['bullpen'], self_deploy: { mode: 'gated' } } }, 'bullpen'), true);
+  assert.equal(isMintableBy('bullpen', { bullpen: { deployers: ['bullpen'], self_deploy: { mode: 'open' } } }, 'bullpen'), false);
+  assert.equal(isMintableBy('bullpen', { bullpen: { deployers: ['bullpen'], self_deploy: 'gated' } }, 'bullpen'), false);
+  assert.equal(isMintableBy('bullpen', { bullpen: { deployers: [], self_deploy: { mode: 'gated' } } }, 'bullpen'), false);
+  assert.equal(isMintableBy('workbench', { workbench: { deployers: ['workbench'], self_deploy: { mode: 'gated' } } }, 'workbench'), false);
 });

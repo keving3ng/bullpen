@@ -65,7 +65,56 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `{"kind": "none"}`: a library or other project with no deploy. It is never health-checked. Any `health_url` on it is ignored.
 
 The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup. Today
-`overpour`, `vivisualizer` and `vball-tracker` are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
+`overpour`, `vivisualizer`, `vball-tracker` and `bullpen` (gated self-deploy: see Self-deploy) are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
+
+## Self-deploy
+
+Bullpen is one of its own managed projects (`bullpen`, Keg service `bullpen`, deploy command
+`npm run self-deploy`). It never deploys itself with `keg deploy`: Keg's gated self-deploy is the
+security gate, and Bullpen cannot change it. The binding interface is the keg-infra session's
+`keg-self-deploy-contract.md`.
+
+Flow for a bullpen ticket:
+1. Dispatch mints the run's Keg credential with `workbench_task_id` set to the run's ticket
+   (`POST /api/minted-credentials`). Keg records the ticket's provenance on the credential; a ticket
+   from an untrusted creator makes every self-deploy under it need Kevin's tap. Keg refusals here
+   (409 `provenance_unavailable`, 403 `provenance_mismatch`) refuse the dispatch as
+   `keg_token_unavailable`. Other services' mint requests are unchanged.
+   Presence and dispatch count `bullpen` as mintable only when its catalog entry lists
+   `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
+2. The coordinator implements the ticket, merges and pushes to main, then runs `npm run self-deploy`
+   (`tsc && node dist/selfdeploy/cli.js`), which:
+   - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
+     commits on main);
+   - reads the minted token from `$KEG_TOKEN_FILE` and never prints it;
+   - picks the diff base: the newest `succeeded` entry of `GET /api/services/bullpen/self-deploys?limit=20`
+     when that commit is an ancestor of HEAD, otherwise `HEAD~1`. This diff only feeds the reviewer;
+     Keg classifies against its own recorded live commit;
+   - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, given only the
+     diff and the ticket text, fenced as untrusted) at the same time. A test failure, any critical or
+     important finding, or unparseable reviewer output exits non-zero without calling Keg;
+   - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
+     `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
+     (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
+     there were minor findings) and `reviewer_summary` (at most 500 characters);
+   - prints Keg's 202 body, `{"self_deploy_id": "...", "state": "queued"}`. A refusal exits non-zero
+     with Keg's code as the last line: `self_deploy_frozen`, `self_deploy_in_flight`,
+     `self_deploy_rate_limited`, `provenance_mismatch` or `self_deploy_not_enabled`.
+3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
+   and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
+   States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
+   `watching`, then one terminal state: `succeeded`, `rejected`, `rolled_back`, `failed` or
+   `superseded`. Keg watches health for 5 minutes (including `/readyz?deep=1`) and rolls back on
+   its own.
+4. The coordinator does not wait: the new release replaces the container it runs in. It writes a
+   `done` result straight away, with `evidence.commit` the main commit, `evidence.release_id` the
+   `self_deploy_id` and `evidence.health` `self-deploy <state>`. A queued or pending-approval
+   self-deploy is success-pending, not a blocker. Follow one up with
+   `GET /api/services/bullpen/self-deploys/<self_deploy_id>`.
+
+The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` and
+`BULLPEN_TICKET_ACCEPTANCE`, which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.
+It never calls Workbench.
 
 ## Coordinator isolation (Ruling R16)
 

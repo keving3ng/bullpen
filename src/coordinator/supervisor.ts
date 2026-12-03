@@ -5,8 +5,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
-import { classifyMintFailure, isAlreadyRevoked } from '../clients/keg.js';
-import type { KegMinterClient } from '../clients/keg.js';
+import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME } from '../clients/keg.js';
+import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
@@ -31,7 +31,7 @@ import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
-import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv } from './env.js';
+import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -378,13 +378,23 @@ export class Supervisor {
     try {
       const minterToken = await this.kegTokens.readMinterToken();
       if (minterToken === undefined) return { refusal: 'keg_token_missing' };
-      const minted = await minter.mintCredential({ service, subject: runId, ttlSeconds: this.kegCredentialTtl }, minterToken);
+      const minted = await minter.mintCredential(this.mintRequestFor(input, service, runId), minterToken);
       // The coordinator can echo its token: redact it like every other secret.
       this.deps.redactor.register(minted.token);
       return { credential: { token: minted.token, mintedId: minted.id } };
     } catch (error) {
       return { refusal: this.mintRefusal(input, error) };
     }
+  }
+
+  /**
+   * Minting for Bullpen itself (Keg's gated self-deploy) must name the run's ticket: Keg records its
+   * provenance on the credential. Every other service gets the plain request.
+   */
+  private mintRequestFor(input: DispatchRequest, service: string, runId: string): KegMintRequest {
+    const request: KegMintRequest = { service, subject: runId, ttlSeconds: this.kegCredentialTtl };
+    if (service !== KEG_MINTER_NAME) return request;
+    return { ...request, workbenchTaskId: input.ticket };
   }
 
   /** Not opted in, protected or unregistered: missing, silently. Old Keg: missing, logged. Anything else: unavailable, logged. */
@@ -845,7 +855,7 @@ export class Supervisor {
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt) : buildClaudeArgs(prompt, { maxBudgetUsd: grantedUsd });
     const child = this.deps.spawnClaude(args, {
       cwd: run.paths.worktreeDir,
-      env,
+      env: { ...env, ...buildTicketEnv(ticket) },
       user: this.deps.config.coordUser,
     });
     run.child = child;
