@@ -1,3 +1,20 @@
+# Self-contained: builds and tests from source, so Keg can build any commit's tarball as it is
+# (gated self-deploy, keg-config SELF-DEPLOY.md). The tests run in the build stage, and the final
+# stage copies from it, so an image only exists when the tests pass. No network or secrets in tests.
+FROM node:24-bookworm-slim AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git python3 ca-certificates \
+ && apt-get clean
+WORKDIR /src
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY tsconfig.json Dockerfile ./
+COPY src ./src
+COPY test ./test
+COPY config ./config
+RUN npm test
+RUN npm prune --omit=dev
+
 FROM node:24-bookworm-slim
 
 RUN apt-get update \
@@ -12,9 +29,9 @@ RUN groupadd -g 1001 coord \
  && useradd -u 1001 -g 1001 -M -d /nonexistent -s /usr/sbin/nologin coord
 
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
-COPY dist ./dist
+COPY --from=build /src/package.json /src/package-lock.json ./
+COPY --from=build /src/node_modules ./node_modules
+COPY --from=build /src/dist ./dist
 COPY config ./config
 
 RUN mkdir -p /data && chmod 0711 /data

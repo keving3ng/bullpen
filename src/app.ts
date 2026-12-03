@@ -61,6 +61,8 @@ const LEON_AGENT = 'bullpen-leon';
 const KEG_MINTER_AGENT = 'bullpen-supervisor';
 /** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
 const AUDIT_AGENT = 'bullpen-audit';
+/** When this process started; reported by /readyz?deep=1. */
+const STARTED_AT = Date.now();
 /** The blog drafter's Workbench identity: it only creates and submits review documents. */
 const BLOG_AGENT = 'bullpen-blog';
 const HEARTBEAT_MS = 600_000;
@@ -428,6 +430,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
+    startedAt: STARTED_AT,
     now: () => Date.now(),
   });
   const abort = new AbortController();
