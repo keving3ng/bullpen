@@ -32,6 +32,11 @@ export class TurnContext {
     this.origin = undefined;
   }
 
+  /** True while any turn is open (Leon is working). */
+  isOpen(): boolean {
+    return this.origin !== undefined;
+  }
+
   /** True only while the turn that begin() numbered `generation` is still open. */
   isCurrent(generation: number): boolean {
     return this.origin !== undefined && this.generation === generation;

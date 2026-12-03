@@ -31,6 +31,10 @@ import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier } from './messaging/notifier.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
+import { ActivityFlag, whileActive } from './office/activity.js';
+import { buildOfficeSnapshot } from './office/snapshot-build.js';
+import { createSnapshotPusher, pushAfterJob } from './office/snapshot-push.js';
+import type { SnapshotPusher } from './office/snapshot-push.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { createOwnerMessageRouter } from './owner-router.js';
 import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
@@ -173,6 +177,8 @@ interface LateBindings {
   telegram: Telegram | undefined;
   notifier: Notifier | undefined;
   heartbeat: HeartbeatRunners | undefined;
+  /** The office snapshot push; undefined while BULLPEN_BLOG_PUBLISH_URL is unset. */
+  officePush: SnapshotPusher | undefined;
 }
 
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
@@ -237,7 +243,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
   // so the supervisor's notices go through this late-bound notify. The heartbeat runners need the
   // supervisor and Leon, so the supervisor's run-end hook reaches them late-bound too.
-  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined };
+  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined };
   const supervisor = new Supervisor({
     db,
     redactor,
@@ -257,6 +263,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {
+      void late.officePush?.();
       const heartbeat = late.heartbeat;
       if (heartbeat === undefined) return;
       void heartbeat.afterRunEnd(run);
@@ -334,6 +341,27 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     secretsDue,
   });
   late.heartbeat = heartbeat;
+  // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.
+  const triageActivity = new ActivityFlag();
+  const officePush = config.blogPublishUrl === undefined ? undefined : createSnapshotPusher({
+    db,
+    redactor,
+    baseUrl: config.blogPublishUrl,
+    fetch: deps.fetch,
+    getSecret,
+    now,
+    snapshot: () => buildOfficeSnapshot({
+      db,
+      projects: config.projects,
+      publicProjects: config.publicProjects,
+      now,
+      activeRuns: () => supervisor.activeRuns(),
+      leonBusy: () => turn.isOpen(),
+      triageBusy: () => triageActivity.isActive(),
+    }),
+  });
+  late.officePush = officePush;
+  const withOfficePush = (runner: JobRunner): JobRunner => (officePush === undefined ? runner : pushAfterJob(runner, officePush));
   const briefDeps = {
     db,
     redactor,
@@ -389,7 +417,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
-    triage: () => runTriage({
+    triage: () => whileActive(triageActivity, () => runTriage({
       db,
       redactor,
       workbench: triageWorkbench,
@@ -401,7 +429,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         projects: config.projects,
         isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
       }),
-    }),
+    })),
   });
   // Only the canary is ever written (vault policy INFRA-55); Keg runs use minted credentials (INFRA-57).
   const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier, policies });
@@ -411,8 +439,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     runners: {
-      heartbeat: heartbeat.heartbeat,
-      overnight_kickoff: heartbeat.overnightKickoff,
+      heartbeat: withOfficePush(heartbeat.heartbeat),
+      overnight_kickoff: withOfficePush(heartbeat.overnightKickoff),
       brief: createBriefRunner(briefDeps),
       digest: createDigestRunner(briefDeps),
       rotation,

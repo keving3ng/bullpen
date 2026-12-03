@@ -416,6 +416,7 @@ function makeHarness(options: FakeOptions): Harness {
     blogSchedule: undefined,
     blogPublishUrl: undefined,
     blogPrivateTerms: [],
+    publicProjects: [],
     selfTrustedCreators: [],
     projects: [
       {

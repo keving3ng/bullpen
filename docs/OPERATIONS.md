@@ -23,6 +23,7 @@
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
+| `BULLPEN_PUBLIC_PROJECTS` | no | Comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets, beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `PORT` | no | Health server port, default `8410` |
 
@@ -783,6 +784,40 @@ publishing is code, not an agent.
   It reads the secret as the app does and PUTs a fixed post `bullpen-publish-check` with
   `published: false`, then requires the public read to answer 404. Prints status codes only.
   Exit 0 pass, 1 fail, 3 the check post is public. The unpublished check post stays in the CMS.
+
+## Public office snapshot
+
+Feeds the `/bullpen` map on kgeng.dev (BULLPEN-29). Pushed only when `BULLPEN_BLOG_PUBLISH_URL` is set (it
+is the base URL); unset, nothing is built or sent.
+
+- **When**: after each heartbeat beat (`heartbeat` and `overnight_kickoff` jobs) and after each run ends.
+  A push never delays either. Pushes do not overlap (one already in flight makes the next a no-op).
+- **Request**: `PUT <origin>/api/cms/bullpen-snapshot`, `Authorization: Bearer <kgeng-cms-admin-secret>`
+  (the same secret as blog publishing; registered with the redactor, never logged), redirects are errors,
+  30 s timeout. kgeng.dev answers 200, 400 invalid, 401, 413 (> 16 KB), 429 (> 60/min) or 503 (its secret is unset).
+- **Body (v1)**: `{version, generated_at, agents[], projects[], totals}`. Only enums, counts, timestamps and
+  allowlisted project keys and labels. No ticket ids, titles, run ids, commit messages, hostnames, IPs or error text.
+  - `agents` (at most 12): `leon` (`working` while a Leon turn is open, else `idle`), `tess` (`paused` when the
+    `backlog-triage` job is inactive, `working` during a triage pass, else `idle`), and `coord-1`..`coord-10`,
+    one per running coordinator in start order (`working`). `since` is when the state began where Bullpen
+    records it (coordinator start, Tess's last pause or triage run) and the snapshot time otherwise. `blocked`
+    is allowed by the schema but not used.
+  - `projects` (at most 20): only projects named in `BULLPEN_PUBLIC_PROJECTS` that are also in `projects.json`.
+    `key` is the name lowercased with other characters turned into hyphens; `label` is a title-case form (letters,
+    digits, spaces, `.` and `-`). `ready` is the number of Ready tickets in the last heartbeat's stored state (a
+    project with a run in progress is not checked by the heartbeat, so it reads 0); `running` is whether a
+    coordinator is running on it; `last_shipped_at` is when its latest run ended `done`.
+  - A coordinator on a project that is not allowlisted has `project: null`.
+  - `totals` (last 24 h, capped at 9999): runs that ended `done`, runs started, tickets triaged by Tess.
+- **Validation**: the body is checked locally against the same strict rules the site applies (unknown keys,
+  duplicate ids and keys, `agents[].project` must be null or a listed key, every length and range). An invalid
+  body is never sent; it logs an `error` event `{stage: "office_snapshot", step: "validate", problems: <count>}`.
+- **De-duplication**: a body identical to the last one the site accepted (ignoring `generated_at` and any
+  `since` equal to it) is skipped for 25 minutes, so the site hears from Bullpen at least that often while it is
+  up (the map treats a snapshot older than 90 minutes as stale).
+- **Failure**: one `error` event `{stage: "office_snapshot", step: "put"|"secret"|"validate", status?}`, a status
+  code or step name only (never response or exception text). A 429 is handled the same way: that push is
+  skipped and the next trigger tries again. It never throws and never notifies Kevin.
 
 ## First boot
 

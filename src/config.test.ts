@@ -94,7 +94,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'coordUser',
-  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
+  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
   'workbenchUrl',
 ];
 
@@ -241,6 +241,12 @@ test('BULLPEN_SELF_TRUSTED_CREATORS is comma-separated, trimmed, empty entries i
   assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).selfTrustedCreators, []);
   const config = loadConfig({ ...FULL_ENV, BULLPEN_SELF_TRUSTED_CREATORS: ' nightly-bot , ,other,, ' }, PROJECTS_JSON);
   assert.deepEqual(config.selfTrustedCreators, ['nightly-bot', 'other']);
+});
+
+test('BULLPEN_PUBLIC_PROJECTS is comma-separated, trimmed, empty entries ignored; unset is empty', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).publicProjects, []);
+  const config = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: ' kgeng.dev , ,overpour,, ' }, PROJECTS_JSON);
+  assert.deepEqual(config.publicProjects, ['kgeng.dev', 'overpour']);
 });
 
 test('the real config/projects.json parses with no problems', () => {
