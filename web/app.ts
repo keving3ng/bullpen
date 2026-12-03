@@ -3,6 +3,7 @@ import { el, replaceContent } from './escape.js';
 import { EventLog } from './event-log.js';
 import { toWebEvents } from './events.js';
 import type { WebEvent } from './events.js';
+import { OfficeView } from './office/office-view.js';
 import { isRecord, numberField } from './read.js';
 import { ChatPanel } from './panels/chat.js';
 import { renderCoordinatorDetail, DETAIL_EVENT_COUNT } from './panels/coordinator-detail.js';
@@ -49,6 +50,7 @@ interface PageElements {
   detail: HTMLElement;
   detailContent: HTMLElement;
   detailClose: HTMLElement;
+  office: HTMLElement;
 }
 
 function byId(id: string): HTMLElement {
@@ -68,7 +70,18 @@ function findElements(): PageElements {
     detail: byId('detail'),
     detailContent: byId('detail-content'),
     detailClose: byId('detail-close'),
+    office: byId('office'),
   };
+}
+
+/** The events in a batch the log has not seen yet, each id once: the office reduces every event exactly once. */
+function unseenEvents(log: EventLog, events: readonly WebEvent[]): WebEvent[] {
+  const taken = new Set<number>();
+  return events.filter((event) => {
+    if (log.has(event.id) || taken.has(event.id)) return false;
+    taken.add(event.id);
+    return true;
+  });
 }
 
 /** The whole page: replayed history, the live stream, the chat mirror, the tabs and the coordinator detail. */
@@ -77,6 +90,7 @@ class BullpenApp {
   private readonly chat: ChatPanel;
   private readonly tabs: TabView;
   private readonly stream: StreamClient;
+  private readonly office: OfficeView;
   private selectedRun: CoordinatorRun | undefined;
   private sessionEnded = false;
   private catchingUp = false;
@@ -86,6 +100,7 @@ class BullpenApp {
 
   constructor(private readonly page: PageElements) {
     this.chat = new ChatPanel(page.chat);
+    this.office = new OfficeView(page.office, (run) => this.showDetail(run));
     this.tabs = new TabView(page.tabs, page.tabPanel, this.tabSpecs(), () => this.endSession());
     this.stream = new StreamClient({
       onHello: () => void this.catchUp(),
@@ -176,7 +191,9 @@ class BullpenApp {
 
   private ingest(events: readonly WebEvent[]): void {
     for (const event of events) this.chat.addLive(event);
+    const fresh = unseenEvents(this.log, events);
     if (this.log.add(events) === 0) return;
+    this.office.ingest(fresh);
     this.renderRecent();
     this.renderDetail();
   }

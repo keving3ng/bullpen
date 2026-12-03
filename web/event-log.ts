@@ -19,6 +19,10 @@ export class EventLog {
     return added;
   }
 
+  has(id: number): boolean {
+    return this.byId.has(id);
+  }
+
   /** The highest id held, or 0 when empty. */
   maxId(): number {
     let max = 0;
