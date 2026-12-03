@@ -27,6 +27,11 @@ export interface FinalizeTarget {
   redact: (text: string) => string;
   /** Base backoff between updateTicket attempts; attempt n waits n × this. */
   retryDelayMs: number;
+  /**
+   * Sent as Workbench's `retroactive_reason` with a done that has no claim to complete under (a parked
+   * self-deploy's ticket: blocked tickets cannot be claimed). Workbench records it as a retroactive completion.
+   */
+  retroactiveReason?: string;
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
@@ -131,7 +136,8 @@ async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Pro
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   const patch = ticketPatchFor(decision);
   if (patch !== undefined) {
-    await updateWithRetry(target, patch);
+    const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
+    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : patch);
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);

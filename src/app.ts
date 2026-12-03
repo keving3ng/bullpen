@@ -506,7 +506,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
       await waitAtMost(Promise.all([polling, turns, scheduling]), SHUTDOWN_WAIT_MS);
       await closeServer(server);
-      await supervisor.stopBackgroundChecks();
+      await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
       db.close();
     },
   };

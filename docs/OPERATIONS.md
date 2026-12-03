@@ -137,12 +137,18 @@ Flow for a bullpen ticket:
    (10 minutes) Bullpen reads Keg with the minter token:
    - `succeeded`, a failure state, or a view that is not this run's: finished as in step 4;
    - `pending_approval`: the ticket is blocked once with cause `user_input` and
-     `self-deploy waiting for Kevin's approval (keg-stamper): <id>` (blocking releases the claim),
-     and the row waits with no time limit. After Kevin's tap the ticket is finished done or blocked
-     when Keg decides;
+     `self-deploy waiting for Kevin's approval (keg-stamper): <id>` (blocking releases the claim;
+     a failed block keeps renewing the claim and is retried), the in-progress clock is cleared,
+     and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
+     The morning brief lists each parked self-deploy. After Kevin's tap the ticket is finished when
+     Keg decides. Before any write, Bullpen re-reads the ticket and writes only if it is still blocked
+     with that exact `user_input` reason; otherwise it logs, writes nothing and ends the row
+     `ticket_changed`. A blocked ticket cannot be claimed in Workbench, so a done is sent with
+     `retroactive_reason` (Workbench's route for completing without a claim, logged as
+     `completed_retroactively`);
    - `queued`, `fetching`, `building`, `classified`, `approved`, `deploying`, `watching`: the claim
-     is renewed; 2 hours after the wait began (restarted once when Keg leaves `pending_approval`),
-     blocked (`verification`);
+     is renewed; 2 hours after the in-progress clock started (it restarts at the first in-progress
+     view after a park), blocked (`verification`);
    - any other state: blocked (`verification`);
    - Keg or the vault unreachable: retried; an hour after Keg first stopped answering, blocked.
    Finishing writes Workbench, removes the work dir, ends the row and calls the run-end hook.
@@ -150,7 +156,9 @@ Flow for a bullpen ticket:
    On a graceful shutdown the supervisor copies the record onto the row before removing the run dir;
    after a hard kill it reads the file. Startup only marks such a row `awaiting_deploy` (no Keg call,
    so `/healthz` is never held up); the checks start after the HTTP server listens, and
-   `stopBackgroundChecks()` stops them (waiting for one in flight) before the database closes.
+   `stopBackgroundChecks()` stops them (waiting at most the shutdown wait for one in flight) before
+   the database closes. Handing a live run to this lifecycle also prunes its memory areas and records
+   its usage delta, as a finished run does.
    A bullpen row with no record keeps the plain interrupted behaviour.
 
 The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` (at most 120 characters)

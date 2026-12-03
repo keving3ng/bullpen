@@ -29,7 +29,8 @@ export interface AwaitingRow {
   keg_credential_id: string | null;
   self_deploy_id: string;
   self_deploy_commit: string;
-  self_deploy_since: string;
+  /** When the in-progress clock started; NULL after a park (the next in-progress view restarts it). */
+  self_deploy_since: string | null;
   self_deploy_unreachable_since: string | null;
   self_deploy_parked_at: string | null;
 }
@@ -81,7 +82,7 @@ export class AwaitingDeploys {
 
   rows(): AwaitingRow[] {
     return this.host.db
-      .prepare(`SELECT ${AWAITING_COLUMNS} FROM runs WHERE status = ? AND self_deploy_id IS NOT NULL AND self_deploy_commit IS NOT NULL AND self_deploy_since IS NOT NULL`)
+      .prepare(`SELECT ${AWAITING_COLUMNS} FROM runs WHERE status = ? AND self_deploy_id IS NOT NULL AND self_deploy_commit IS NOT NULL`)
       .all(AWAITING_DEPLOY_STATUS) as unknown as AwaitingRow[];
   }
 
@@ -176,11 +177,17 @@ export class AwaitingDeploys {
     await this.host.finish(row, { kind: 'blocked', reason: `could not read self-deploy ${row.self_deploy_id} from Keg for an hour: ${message}` });
   }
 
-  /** Blocks the ticket for Kevin; Workbench releases the claim with it, so the row keeps no token. */
+  /**
+   * Blocks the ticket for Kevin; Workbench releases the claim with it, so the row keeps no token, and
+   * the in-progress clock stops until Keg moves on. A failed block keeps the claim alive for a retry.
+   */
   private async parkRow(row: AwaitingRow, decision: BlockedDecision): Promise<void> {
-    if (!(await this.host.park(row, decision))) return;
+    if (!(await this.host.park(row, decision))) {
+      await this.keepClaim(row);
+      return;
+    }
     this.host.db
-      .prepare('UPDATE runs SET self_deploy_parked_at = ?, claim_token = NULL WHERE id = ?')
+      .prepare('UPDATE runs SET self_deploy_parked_at = ?, self_deploy_since = NULL, claim_token = NULL WHERE id = ?')
       .run(this.host.now().toISOString(), row.id);
   }
 
@@ -199,7 +206,22 @@ export function factsOf(row: AwaitingRow): SelfDeployFacts {
     ticket: row.ticket,
     startedAtMs: Date.parse(row.started_at),
     commitSha: row.self_deploy_commit,
-    sinceMs: Date.parse(row.self_deploy_since),
+    sinceMs: row.self_deploy_since === null ? undefined : Date.parse(row.self_deploy_since),
     parkedAtMs: row.self_deploy_parked_at === null ? undefined : Date.parse(row.self_deploy_parked_at),
   };
+}
+
+/** A self-deploy whose ticket is blocked waiting for Kevin's keg-stamper tap. */
+export interface ParkedSelfDeploy {
+  ticket: string;
+  selfDeployId: string;
+  parkedAt: string;
+}
+
+/** The parked self-deploys, oldest first: for the morning brief. */
+export function parkedSelfDeploys(db: DatabaseSync): ParkedSelfDeploy[] {
+  const rows = db
+    .prepare('SELECT ticket, self_deploy_id, self_deploy_parked_at FROM runs WHERE status = ? AND self_deploy_id IS NOT NULL AND self_deploy_parked_at IS NOT NULL ORDER BY self_deploy_parked_at')
+    .all(AWAITING_DEPLOY_STATUS);
+  return rows.map((row) => ({ ticket: String(row['ticket']), selfDeployId: String(row['self_deploy_id']), parkedAt: String(row['self_deploy_parked_at']) }));
 }

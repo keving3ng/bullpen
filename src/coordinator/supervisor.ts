@@ -8,7 +8,7 @@ import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
@@ -43,7 +43,7 @@ import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
-import { evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
+import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
 import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
@@ -264,6 +264,18 @@ const RUNNING_ROW_COLUMNS = 'id, project, ticket, claim_token, worktree, self_de
 type SelfDeployRunEnd =
   | { kind: 'decision'; decision: Decision }
   | { kind: 'await'; record: SelfDeployRecord; step: SelfDeployStep | undefined };
+
+const BLOCKED_STATUS = 'blocked';
+const USER_INPUT_CAUSE = 'user_input';
+/** Row status of an awaiting run whose parked ticket someone else moved on: Bullpen wrote nothing. */
+const TICKET_CHANGED_STATUS = 'ticket_changed';
+
+/** The row status a finished awaiting run ends with: the decision's, finalize_failed, or ticket_changed. */
+function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
+  if (written === 'skipped') return TICKET_CHANGED_STATUS;
+  if (written !== undefined) return FINALIZE_FAILED_STATUS;
+  return FINAL_STATUS[decision.kind];
+}
 
 const NO_SELF_DEPLOY_REASON = 'no self-deploy recorded: a bullpen ticket is done only through Keg\'s self-deploy';
 
@@ -1204,6 +1216,8 @@ export class Supervisor {
     this.unlinkIfPresent(run.paths.kegTokenFile, context);
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.removeRunDir(run.paths.runDir, context);
+    await this.pruneMemory(run);
+    this.recordUsageDelta(run);
     const row = this.awaiting.row(run.runId);
     if (row !== undefined && step !== undefined) await this.awaiting.apply(row, step);
     this.awaiting.start();
@@ -1260,6 +1274,7 @@ export class Supervisor {
       claimToken: row.claim_token ?? undefined,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
+      retroactiveReason: `Keg self-deploy ${row.self_deploy_id} finished after Kevin's keg-stamper approval; the ticket was blocked for it, so it holds no claim`,
     };
     try {
       await applyDecisionToWorkbench(target, decision);
@@ -1280,16 +1295,45 @@ export class Supervisor {
     return true;
   }
 
+  /**
+   * M-d: a parked row's ticket is written only while it is still blocked on this run's approval wait.
+   * Anything else (Kevin or Leon moved it on, another reason) is someone else's decision: kept, logged.
+   */
+  private async isStillParked(row: AwaitingRow): Promise<boolean> {
+    let state: TicketState;
+    try {
+      state = await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket);
+    } catch (error) {
+      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.id, message: `could not re-read the parked ticket: ${errorMessage(error)}` } });
+      return false;
+    }
+    const blocker = state.blocker;
+    const parked = state.ticket.status === BLOCKED_STATUS && blocker?.cause === USER_INPUT_CAUSE && blocker.reason === approvalWaitReason(row.self_deploy_id);
+    if (!parked) {
+      const payload = { runId: row.id, message: `ticket changed while its self-deploy awaited Kevin's approval (now ${state.ticket.status}); not overwritten` };
+      this.event('error', { project: row.project, ticket: row.ticket, payload });
+    }
+    return parked;
+  }
+
+  /** The Workbench write for a finishing row: 'skipped' when a parked ticket is no longer this run's to write. */
+  private async writeFinish(row: AwaitingRow, decision: AwaitingDecision): Promise<string | undefined | 'skipped'> {
+    if (decision.kind === 'lost_claim') return undefined;
+    if (row.self_deploy_parked_at !== null && !(await this.isStillParked(row))) return 'skipped';
+    return this.writeAwaitingDecision(row, decision);
+  }
+
   /** Finishes an awaiting run as the coordinator would have: Workbench, events, cleanup, revoke, run-end hook. */
   private async finishAwaiting(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
     const runContext = { ...context, runId: row.id };
-    const failure = decision.kind === 'lost_claim' ? undefined : await this.writeAwaitingDecision(row, decision);
-    const outcomeEvent = outcomeEventFor(decision);
+    const written = await this.writeFinish(row, decision);
+    const failure = written === 'skipped' ? undefined : written;
+    const outcomeEvent = written === 'skipped' ? undefined : outcomeEventFor(decision);
     if (outcomeEvent !== undefined) this.event(outcomeEvent.kind, { ...context, payload: { runId: row.id, ...outcomeEvent.payload } });
     if (failure !== undefined) this.event('error', { ...context, payload: { runId: row.id, message: `workbench finalize failed: ${failure}` } });
-    const status = failure === undefined ? FINAL_STATUS[decision.kind] : FINALIZE_FAILED_STATUS;
-    const outcome = failure === undefined ? decision.kind : FINALIZE_FAILED_STATUS;
+    const status = finishStatus(decision, written);
+    const outcome = written === undefined ? decision.kind : status;
     this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
     await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext);
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id);

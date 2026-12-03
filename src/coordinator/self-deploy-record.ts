@@ -12,6 +12,13 @@ const IN_PROGRESS_STATES: readonly string[] = ['queued', 'fetching', 'building',
 const WATCH_PASSED = 'passed';
 /** A self-deploy still in progress this long after Bullpen started waiting is blocked (verification). */
 export const SELF_DEPLOY_OVERALL_LIMIT_MS = 2 * 60 * 60 * 1000;
+/** A self-deploy waiting this long for Kevin's tap after the ticket was blocked for it is given up (verification). */
+export const SELF_DEPLOY_APPROVAL_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The blocker reason of a ticket parked on Kevin's approval; also how Bullpen recognises its own park later. */
+export function approvalWaitReason(selfDeployId: string): string {
+  return `self-deploy waiting for Kevin's approval (keg-stamper): ${selfDeployId}`;
+}
 
 /** What `npm run self-deploy` recorded in the run dir. Coordinator-written: checked against Keg's own view. */
 export interface SelfDeployRecord {
@@ -38,8 +45,8 @@ export interface SelfDeployFacts {
   /** The run's start (epoch ms): Keg's self-deploy must have been created after it. */
   startedAtMs: number;
   commitSha: string;
-  /** When Bullpen started waiting (epoch ms); restarted once when Keg leaves pending_approval. */
-  sinceMs: number;
+  /** When the in-progress clock started (epoch ms); undefined after a park: the next in-progress view restarts it. */
+  sinceMs: number | undefined;
   /** When the ticket was blocked for Kevin's approval (epoch ms); undefined if it never was. */
   parkedAtMs: number | undefined;
 }
@@ -50,7 +57,7 @@ type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
 /**
  * - `finish`: Keg decided (or the record is not this run's): finish the ticket.
  * - `park`: Keg waits for Kevin's tap: block the ticket (user_input) now and keep waiting.
- * - `wait`: check again next interval; `restartClock` when Keg just left pending_approval.
+ * - `wait`: check again next interval; `restartClock` when the in-progress clock must start now (after a park).
  */
 export type SelfDeployStep =
   | { kind: 'finish'; decision: FinishDecision }
@@ -80,9 +87,16 @@ function succeededDecision(view: SelfDeployStatus): FinishDecision {
 }
 
 function inProgressStep(view: SelfDeployStatus, facts: SelfDeployFacts, nowMs: number): SelfDeployStep {
-  if (facts.parkedAtMs !== undefined && facts.sinceMs < facts.parkedAtMs) return { kind: 'wait', restartClock: true };
+  if (facts.sinceMs === undefined) return { kind: 'wait', restartClock: true };
   if (nowMs - facts.sinceMs < SELF_DEPLOY_OVERALL_LIMIT_MS) return { kind: 'wait', restartClock: false };
   return { kind: 'finish', decision: blocked(`self-deploy still ${view.state} after 2 h: ${view.id}`) };
+}
+
+/** Parks the ticket once; then waits for Kevin's tap, up to SELF_DEPLOY_APPROVAL_LIMIT_MS. */
+function pendingApprovalStep(view: SelfDeployStatus, facts: SelfDeployFacts, nowMs: number): SelfDeployStep {
+  if (facts.parkedAtMs === undefined) return { kind: 'park', decision: { kind: 'blocked', reason: approvalWaitReason(view.id), cause: 'user_input' } };
+  if (nowMs - facts.parkedAtMs < SELF_DEPLOY_APPROVAL_LIMIT_MS) return { kind: 'wait', restartClock: false };
+  return { kind: 'finish', decision: blocked('self-deploy approval not given in 7 days') };
 }
 
 /** The next step for a run awaiting Keg, from Keg's view of its self-deploy. */
@@ -91,10 +105,7 @@ export function evaluateSelfDeploy(view: SelfDeployStatus, facts: SelfDeployFact
   if (wrong !== undefined) return { kind: 'finish', decision: blocked(wrong) };
   if (view.state === SUCCEEDED) return { kind: 'finish', decision: succeededDecision(view) };
   if (FAILED_STATES.includes(view.state)) return { kind: 'finish', decision: blocked(`self-deploy ${view.state}: ${failureReason(view)} (${view.id})`) };
-  if (view.state === PENDING_APPROVAL) {
-    if (facts.parkedAtMs !== undefined) return { kind: 'wait', restartClock: false };
-    return { kind: 'park', decision: { kind: 'blocked', reason: `self-deploy waiting for Kevin's approval (keg-stamper): ${view.id}`, cause: 'user_input' } };
-  }
+  if (view.state === PENDING_APPROVAL) return pendingApprovalStep(view, facts, nowMs);
   if (IN_PROGRESS_STATES.includes(view.state)) return inProgressStep(view, facts, nowMs);
   return { kind: 'finish', decision: blocked(`self-deploy ${view.id} is in a state Bullpen does not know: ${view.state}`) };
 }

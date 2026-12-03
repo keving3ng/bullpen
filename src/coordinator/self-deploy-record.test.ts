@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateSelfDeploy, SELF_DEPLOY_OVERALL_LIMIT_MS } from './self-deploy-record.js';
+import { evaluateSelfDeploy, SELF_DEPLOY_APPROVAL_LIMIT_MS, SELF_DEPLOY_OVERALL_LIMIT_MS } from './self-deploy-record.js';
 import type { SelfDeployFacts } from './self-deploy-record.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 
@@ -16,14 +16,16 @@ function view(state: string): SelfDeployStatus {
   };
 }
 
-test('pending_approval parks once, then waits with no time limit', () => {
+test('pending_approval parks once, waits up to 7 days, then blocks', () => {
   assert.equal(evaluateSelfDeploy(view('pending_approval'), FACTS, T0).kind, 'park');
-  const parked = { ...FACTS, parkedAtMs: T0 + HOUR_MS };
+  const parked = { ...FACTS, sinceMs: undefined, parkedAtMs: T0 + HOUR_MS };
   assert.deepEqual(evaluateSelfDeploy(view('pending_approval'), parked, T0 + 30 * HOUR_MS), { kind: 'wait', restartClock: false });
+  const late = evaluateSelfDeploy(view('pending_approval'), parked, T0 + HOUR_MS + SELF_DEPLOY_APPROVAL_LIMIT_MS);
+  assert.ok(late.kind === 'finish' && late.decision.kind === 'blocked' && late.decision.reason === 'self-deploy approval not given in 7 days');
 });
 
-test('leaving pending_approval restarts the 2 h clock once; past 2 h after that it blocks', () => {
-  const parked = { ...FACTS, parkedAtMs: T0 + HOUR_MS };
+test('after a park the next in-progress view restarts the 2 h clock; past 2 h after that it blocks', () => {
+  const parked = { ...FACTS, sinceMs: undefined, parkedAtMs: T0 + HOUR_MS };
   assert.deepEqual(evaluateSelfDeploy(view('deploying'), parked, T0 + 30 * HOUR_MS), { kind: 'wait', restartClock: true });
   const restarted = { ...parked, sinceMs: T0 + 30 * HOUR_MS };
   assert.equal(evaluateSelfDeploy(view('watching'), restarted, T0 + 30 * HOUR_MS + HOUR_MS).kind, 'wait');

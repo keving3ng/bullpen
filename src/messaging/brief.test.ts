@@ -254,3 +254,18 @@ test('after the brief, each Tess question goes out as its own message with a tap
     buttons: [{ label: 'POUR-4: Postgres', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
   });
 });
+
+test('the brief lists self-deploys waiting for Kevin\'s keg-stamper tap', () => {
+  const db = openDatabase(':memory:');
+  db.prepare(
+    "INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit, self_deploy_parked_at) VALUES ('r1', 'bullpen', 'BULLPEN-31', 0, 'awaiting_deploy', '2026-12-01T00:00:00Z', ?, ?, '2026-12-01T10:00:00Z')",
+  ).run('d'.repeat(32), 'e'.repeat(40));
+  db.prepare(
+    "INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit) VALUES ('r2', 'bullpen', 'BULLPEN-32', 0, 'awaiting_deploy', '2026-12-01T00:00:00Z', ?, ?)",
+  ).run('c'.repeat(32), 'e'.repeat(40));
+  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] });
+  assert.equal(text, [
+    'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.',
+    'Waiting for your keg-stamper tap: BULLPEN-31 (self-deploy dddddddd, 3 h)',
+  ].join('\n'));
+});

@@ -13,7 +13,7 @@ import { Redactor } from '../store/redact.js';
 import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, ProjectDeploy } from '../config.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
@@ -184,6 +184,7 @@ interface FsCall {
 }
 
 interface Harness {
+  ticketStates: FakeTicketStates;
   selfDeployReads: string[];
   sup: Supervisor;
   db: DatabaseSync;
@@ -214,7 +215,23 @@ function makeTicket(): WorkbenchTicket {
   };
 }
 
-function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) => WorkbenchClient {
+/** What the fake Workbench remembers of a ticket after updates: its status and blocker. */
+type FakeTicketStates = Map<string, { status: string; blocker: TicketBlocker | undefined }>;
+
+function blockerIn(patch: Record<string, unknown>): TicketBlocker | undefined {
+  const blocker = patch['blocker'];
+  if (typeof blocker !== 'object' || blocker === null) return undefined;
+  const fields = blocker as Record<string, unknown>;
+  return { cause: String(fields['cause']), reason: String(fields['reason']) };
+}
+
+/** Like Workbench: done needs the active claim's token, or a retroactive_reason (store.py require_completion_authority). */
+function requireCompletionAuthority(patch: Record<string, unknown>, claimToken: string | undefined): void {
+  if (patch['status'] !== 'done' || claimToken !== undefined || typeof patch['retroactive_reason'] === 'string') return;
+  throw new WorkbenchError('Marking a task done needs your active claim on it', 409, 'claim_required_for_done');
+}
+
+function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates): (agent: string) => WorkbenchClient {
   return (agent) => {
     const record = (method: string, ...args: unknown[]): void => {
       calls.push({ agent, method, args });
@@ -236,6 +253,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
         record('updateTicket', id, version, patch, claimToken);
         const status = options.updateErrors?.shift();
         if (status !== undefined) throw new WorkbenchError(`update failed ${status}`, status);
+        requireCompletionAuthority(patch, claimToken);
+        if (typeof patch['status'] === 'string') states.set(id, { status: patch['status'], blocker: blockerIn(patch) });
         return makeTicket();
       },
       async claim(id, leaseSeconds) {
@@ -270,8 +289,10 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
       async listComments() {
         throw new Error('not used');
       },
-      async getTicketState() {
-        throw new Error('not used');
+      async getTicketState(id) {
+        record('getTicketState', id);
+        const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
+        return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker };
       },
     };
   };
@@ -416,6 +437,7 @@ function makeHarness(options: FakeOptions): Harness {
     ],
   };
   const wbCalls: WbCall[] = [];
+  const ticketStates: FakeTicketStates = new Map();
   const spawns: SpawnRecord[] = [];
   const gitCalls: GitCall[] = [];
   const fsCalls: FsCall[] = [];
@@ -475,7 +497,7 @@ function makeHarness(options: FakeOptions): Harness {
     db,
     redactor: new Redactor(),
     config,
-    workbench: fakeWorkbench(wbCalls, options),
+    workbench: fakeWorkbench(wbCalls, options, ticketStates),
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
       secretReads.set(name, reads);
@@ -512,6 +534,7 @@ function makeHarness(options: FakeOptions): Harness {
     mints,
     revokes,
     selfDeployReads,
+    ticketStates,
     events: () => listEvents(db, 0, 1000),
     runRow: (runId) => db.prepare('SELECT * FROM runs WHERE id = ?').get(runId) as Record<string, unknown> | undefined,
   };
@@ -2190,9 +2213,50 @@ test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_in
   assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, 'no second block while still pending');
   await h.sup.recheckSelfDeploys();
   const done = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1);
-  assert.equal((done?.args[2] as Record<string, unknown>)['status'], 'done');
-  assert.equal(done?.args[3], undefined, 'finished without a claim token');
+  const donePatch = done?.args[2] as Record<string, unknown>;
+  assert.equal(donePatch['status'], 'done');
+  assert.equal(done?.args[3], undefined, 'a blocked ticket cannot be claimed: no claim token');
+  assert.match(String(donePatch['retroactive_reason']), /after Kevin's keg-stamper approval/);
+  assert.ok(h.wbCalls.some((c) => c.method === 'getTicketState'), 'the parked ticket was re-read first');
   assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.equal(h.runRow(runId)?.['self_deploy_since'], null, 'the in-progress clock stopped at the park');
+});
+
+test('M-d: a parked ticket someone moved on is not overwritten when Keg decides', async () => {
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views });
+  const runId = await dispatchAndWait(h);
+  h.ticketStates.set(TICKET_ID, { status: 'ready', blocker: undefined });
+  await h.sup.recheckSelfDeploys();
+  assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1, 'only the park was written');
+  assert.equal(h.runRow(runId)?.['status'], 'ticket_changed');
+  assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('not overwritten')));
+});
+
+test('M-c: a failed park keeps the claim alive and parks on the next check', async () => {
+  const views = [selfDeployView('pending_approval')];
+  const h = selfHarness({ selfDeployViews: views, updateErrors: [400] });
+  insertSelfDeployRun(h, true);
+  await h.sup.reconcileOnStartup();
+  await h.sup.recheckSelfDeploys();
+  assert.ok(h.wbCalls.some((c) => c.method === 'heartbeat'), 'claim renewed after the failed park');
+  assert.equal(h.runRow('old-run')?.['self_deploy_parked_at'], null);
+  await h.sup.recheckSelfDeploys();
+  assert.equal(blockerOf(h)?.['cause'], 'user_input');
+  assert.notEqual(h.runRow('old-run')?.['self_deploy_parked_at'], null);
+});
+
+test('M-a: a self-deploy still waiting for approval 7 days after the park is blocked', async () => {
+  const h = selfHarness({ selfDeployViews: [selfDeployView('pending_approval')] });
+  insertSelfDeployRun(h, true);
+  await h.sup.reconcileOnStartup();
+  await h.sup.recheckSelfDeploys();
+  h.db.prepare("UPDATE runs SET self_deploy_parked_at = '2026-11-24T11:00:00Z' WHERE id = 'old-run'").run();
+  await h.sup.recheckSelfDeploys();
+  assert.equal(h.runRow('old-run')?.['status'], 'blocked');
+  const last = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1)?.args[2] as Record<string, unknown>;
+  assert.equal((last['blocker'] as Record<string, unknown>)['reason'], 'self-deploy approval not given in 7 days');
 });
 
 test('a bullpen blocked result with a self-deploy Keg already finished stays the coordinator\'s blocked', async () => {
