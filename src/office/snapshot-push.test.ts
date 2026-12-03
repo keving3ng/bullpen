@@ -45,6 +45,9 @@ interface Setup {
   respond: { status: number; fail: boolean };
   build: { snapshot: () => OfficeSnapshot };
   secretReads: { count: number; fail: boolean };
+  sleeps: number[];
+  /** Runs once on the next fetch, before it answers (to trigger during an in-flight push). */
+  duringFetch: { hook: (() => void) | undefined };
   push: () => Promise<void>;
 }
 
@@ -55,8 +58,13 @@ function setup(): Setup {
   const clock = { now: new Date('2026-12-03T12:00:00.000Z') };
   const respond = { status: 200, fail: false };
   const secretReads = { count: 0, fail: false };
+  const sleeps: number[] = [];
+  const duringFetch: { hook: (() => void) | undefined } = { hook: undefined };
   const build = { snapshot: (): OfficeSnapshot => snapshotAt(clock.now) };
   const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const hook = duringFetch.hook;
+    duringFetch.hook = undefined;
+    hook?.();
     if (respond.fail) throw new Error('connect ECONNREFUSED 10.0.0.9:443 kgeng.example.test');
     calls.push({
       method: init?.method ?? 'GET',
@@ -79,8 +87,9 @@ function setup(): Setup {
     },
     now: () => clock.now,
     snapshot: () => build.snapshot(),
+    sleep: async (ms) => { sleeps.push(ms); clock.now = new Date(clock.now.getTime() + ms); },
   };
-  return { db, redactor, calls, clock, respond, build, secretReads, push: createSnapshotPusher(deps) };
+  return { db, redactor, calls, clock, respond, build, secretReads, sleeps, duringFetch, push: createSnapshotPusher(deps) };
 }
 
 function errorEvents(s: Setup): Record<string, unknown>[] {
@@ -143,7 +152,7 @@ test('dedupe key ignores generated_at and a since equal to it, but not a real si
 
 test('a failed push is not remembered, so the next trigger retries', async () => {
   const s = setup();
-  s.respond.status = 503;
+  s.respond.status = 400;
   await s.push();
   s.respond.status = 200;
   await s.push();
@@ -182,10 +191,78 @@ test('the secret is registered with the redactor', async () => {
   assert.equal(s.redactor.redact(`token ${SECRET}`), 'token [redacted]');
 });
 
-test('a push already in flight makes the next trigger a no-op', async () => {
+test('a trigger during an in-flight push is coalesced into one trailing push that shows the newer state', async () => {
   const s = setup();
-  await Promise.all([s.push(), s.push()]);
-  assert.equal(s.calls.length, 1);
+  let finished = false;
+  s.build.snapshot = () => snapshotAt(s.clock.now, { totals: { shipped_24h: finished ? 1 : 0, runs_24h: 1, triaged_24h: 0 } });
+  s.duringFetch.hook = () => { finished = true; void s.push(); void s.push(); };
+  await s.push();
+  assert.equal(s.calls.length, 2);
+  assert.equal(JSON.parse(s.calls[0]?.body ?? '{}').totals.shipped_24h, 0);
+  assert.equal(JSON.parse(s.calls[1]?.body ?? '{}').totals.shipped_24h, 1);
+});
+
+test('PUT attempts are at least 5 seconds apart', async () => {
+  const s = setup();
+  await s.push();
+  s.build.snapshot = () => snapshotAt(s.clock.now, { totals: { shipped_24h: 1, runs_24h: 0, triaged_24h: 0 } });
+  await s.push();
+  assert.equal(s.calls.length, 2);
+  assert.deepEqual(s.sleeps, [5_000]);
+});
+
+for (const failure of ['429', '503', 'network']) {
+  test(`after a ${failure} failure the next attempt waits 60 seconds`, async () => {
+    const s = setup();
+    if (failure === 'network') s.respond.fail = true;
+    else s.respond.status = Number(failure);
+    await s.push();
+    s.respond.fail = false;
+    s.respond.status = 200;
+    const failedAt = s.clock.now.getTime();
+    await s.push();
+    assert.equal(s.calls.length, failure === 'network' ? 1 : 2);
+    assert.ok(s.clock.now.getTime() - failedAt >= 60_000);
+    assert.deepEqual(s.sleeps, [60_000]);
+  });
+}
+
+test('a repeated failure is logged once, a changed one again, and the same one again after an hour', async () => {
+  const s = setup();
+  s.respond.status = 400;
+  for (let i = 0; i < 3; i += 1) {
+    s.build.snapshot = () => snapshotAt(s.clock.now, { totals: { shipped_24h: i, runs_24h: 0, triaged_24h: 0 } });
+    await s.push();
+  }
+  assert.equal(errorEvents(s).length, 1);
+  s.respond.status = 401;
+  await s.push();
+  assert.equal(errorEvents(s).length, 2);
+  s.clock.now = new Date(s.clock.now.getTime() + 61 * MINUTE_MS);
+  await s.push();
+  assert.equal(errorEvents(s).length, 3);
+});
+
+test('a snapshot build failure logs step build and sends nothing', async () => {
+  const s = setup();
+  s.build.snapshot = () => { throw new Error('db locked at /data/bullpen.db'); };
+  await s.push();
+  assert.deepEqual(s.calls, []);
+  assert.deepEqual(errorEvents(s), [{ stage: 'office_snapshot', step: 'build' }]);
+});
+
+test('the response body is released', async () => {
+  const s = setup();
+  let cancelled = false;
+  const body = new ReadableStream({ cancel() { cancelled = true; } });
+  const db = s.db;
+  const push = createSnapshotPusher({
+    db, redactor: s.redactor, baseUrl: BASE_URL,
+    fetch: (async () => new Response(body, { status: 200 })) as typeof fetch,
+    getSecret: async () => SECRET, now: () => s.clock.now, snapshot: () => snapshotAt(s.clock.now), sleep: async () => undefined,
+  });
+  await push();
+  assert.equal(cancelled, true);
 });
 
 test('pushAfterJob returns the runner result and pushes after it; no push when the runner throws', async () => {

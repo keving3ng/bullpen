@@ -58,7 +58,7 @@ test('missing keys are refused', () => {
 });
 
 test('agent id, role, state, since and project rules', () => {
-  for (const id of ['bob', 'coord-', 'coord-123', 'coord-x', 'Leon']) {
+  for (const id of ['bob', 'coord-', 'coord-123', 'coord-x', 'coord-0', 'coord-01', 'Leon']) {
     assert.notDeepEqual(problemsWith((b) => { agentOf(b)['id'] = id; }), [], id);
   }
   assert.deepEqual(problemsWith((b) => { agentOf(b)['id'] = 'tess'; }), []);
@@ -83,7 +83,7 @@ test('duplicate agent ids and project keys are refused', () => {
 });
 
 test('at most 12 agents and 20 projects', () => {
-  const agents = (count: number): unknown[] => Array.from({ length: count }, (_, i) => ({ id: `coord-${i}`, role: 'coordinator', state: 'idle', project: null, since: AT }));
+  const agents = (count: number): unknown[] => Array.from({ length: count }, (_, i) => ({ id: `coord-${i + 1}`, role: 'coordinator', state: 'idle', project: null, since: AT }));
   assert.deepEqual(problemsWith((b) => { b['agents'] = agents(MAX_AGENTS); }), []);
   assert.notDeepEqual(problemsWith((b) => { b['agents'] = agents(MAX_AGENTS + 1); }), []);
   const projects = (count: number): unknown[] => Array.from({ length: count }, (_, i) => ({ key: `proj-${i}`, label: 'P', ready: 0, running: false, last_shipped_at: null }));
@@ -129,7 +129,7 @@ test('problem messages never repeat the offending value', () => {
 
 test('the largest valid snapshot stays under the site\'s 16 KB limit', () => {
   const body = valid();
-  body['agents'] = Array.from({ length: MAX_AGENTS }, (_, i) => ({ id: `coord-${i}`, role: 'coordinator', state: 'working', project: 'p'.repeat(40), since: AT }));
+  body['agents'] = Array.from({ length: MAX_AGENTS }, (_, i) => ({ id: `coord-${i + 1}`, role: 'coordinator', state: 'working', project: 'p'.repeat(40), since: AT }));
   body['projects'] = Array.from({ length: MAX_PROJECTS }, (_, i) => ({ key: `${'p'.repeat(38)}${String(i).padStart(2, '0')}`, label: 'L'.repeat(40), ready: 999, running: true, last_shipped_at: AT }));
   body['agents'] = (body['agents'] as Record<string, unknown>[]).map((agent) => ({ ...agent, project: null }));
   assert.deepEqual(validateOfficeSnapshot(body), []);

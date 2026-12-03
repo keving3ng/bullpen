@@ -857,9 +857,12 @@ is the base URL); unset, nothing is built or sent.
 - **De-duplication**: a body identical to the last one the site accepted (ignoring `generated_at` and any
   `since` equal to it) is skipped for 25 minutes, so the site hears from Bullpen at least that often while it is
   up (the map treats a snapshot older than 90 minutes as stale).
-- **Failure**: one `error` event `{stage: "office_snapshot", step: "put"|"secret"|"validate", status?}`, a status
-  code or step name only (never response or exception text). A 429 is handled the same way: that push is
-  skipped and the next trigger tries again. It never throws and never notifies Kevin.
+- **Rate limit**: triggers are never dropped. One that arrives while a push is running is coalesced into a
+  single trailing push that reads the state at send time. PUT attempts are at least 5 s apart, and after a 429,
+  503 or network failure nothing is sent for 60 s (still coalesced).
+- **Failure**: an `error` event `{stage: "office_snapshot", step: "put"|"secret"|"validate"|"build", status?}`, a
+  status code or step name only (never response or exception text). The same failure is logged once, again when it
+  changes, and at most hourly while it repeats. It never throws and never notifies Kevin.
 
 ## First boot
 

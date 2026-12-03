@@ -51,7 +51,7 @@ export interface OfficeSnapshot {
   totals: SnapshotTotals;
 }
 
-export const AGENT_ID_PATTERN = /^(leon|tess|coord-[0-9]{1,2})$/;
+export const AGENT_ID_PATTERN = /^(leon|tess|coord-([1-9]|1[0-9]))$/;
 export const PROJECT_KEY_PATTERN = /^[a-z0-9-]{2,40}$/;
 export const LABEL_PATTERN = /^[A-Za-z0-9 .-]{1,40}$/;
 /** A UTC ISO-8601 timestamp as Date.toISOString writes it (the millisecond part is optional). */
