@@ -6,6 +6,20 @@ Persona: **Leon**, the chief of staff Kevin talks to. Bullpen is the project; Le
 
 Status: **design in progress** — no code yet. Design decisions will land in `docs/`.
 
+## What Bullpen does now
+
+- **Self-deploy through Keg's gate:** `npm run self-deploy` asks Keg to deploy the main commit; routine
+  changes ship, protected ones wait for Kevin's tap on keg-stamper. See
+  [Self-deploy](docs/OPERATIONS.md#self-deploy).
+- **Web UI login:** a Kevin-only web UI; send `/web` in Telegram for a single-use login link. See
+  [Web access](docs/OPERATIONS.md#web-access).
+- **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
+  [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).
+- **Backlog triage:** Tess does the first pass on backlog tickets. See
+  [Backlog triage (Tess)](docs/OPERATIONS.md#backlog-triage-tess).
+- **Ticket holds:** `/hold <TICKET>` and `/release <TICKET>` stop and resume dispatch of one ticket. See
+  [Ticket holds](docs/OPERATIONS.md#ticket-holds-bullpen-37).
+
 ## Vision (from kickoff, 2026-11-29)
 
 - **Chief of staff (CoS):** one always-available agent Kevin talks to. It acts on his

@@ -317,3 +317,12 @@ test('deploy variants reject unknown keys', () => {
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy }])), ConfigError);
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push', command: ['d'] } }])), ConfigError);
 });
+
+test('BULLPEN_PUBLIC_PROJECTS=all means every project in projects.json, in any case', () => {
+  for (const value of ['all', ' ALL ']) {
+    const config = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: value }, PROJECTS_JSON);
+    assert.deepEqual(config.publicProjects, config.projects.map((project) => project.name));
+  }
+  const listed = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: 'overpour,all' }, PROJECTS_JSON);
+  assert.deepEqual(listed.publicProjects, ['overpour', 'all']);
+});

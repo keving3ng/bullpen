@@ -36,7 +36,7 @@ import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import {
-  COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor,
+  COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor,
   projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
@@ -45,6 +45,7 @@ import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
 import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
 import type { SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
+import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
@@ -829,7 +830,8 @@ export class Supervisor {
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeAuth = await this.claudeAuthFor(run);
     const githubToken = await this.secret('github-token');
-    this.prepareRunDir(run.paths, run.kegToken);
+    const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
+    this.prepareRunDir(run.paths, run.kegToken, reviewerAuth);
     this.ensureReposDir();
     const { repoDir, worktreeDir, toolWorktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
@@ -841,6 +843,7 @@ export class Supervisor {
       kegUrl: this.deps.config.kegUrl,
       kegTokenFile: run.paths.kegTokenFile,
       selfDeployFile: run.paths.selfDeployFile,
+      reviewerAuthFile: reviewerAuth === undefined ? undefined : run.paths.reviewerAuthFile,
       agent: run.agent,
       ticketId: run.ticketId,
       resultFile: run.paths.resultFile,
@@ -896,10 +899,11 @@ export class Supervisor {
 
   /**
    * `${data}/run/<runId>/` (0700) holding the keg token (0600) and the coordinator's fresh per-run HOME
-   * (0700). Created by root; everything inside is created and chowned before the dir is handed to coord,
-   * so coord never controls a path root writes to.
+   * (0700), plus, for the self-deploy project only, the reviewer's Claude credential (0600). Created by
+   * root; everything inside is created and chowned before the dir is handed to coord, so coord never
+   * controls a path root writes to. The credential is the run's auth as it starts; it does not change between attempts.
    */
-  private prepareRunDir(paths: RunPaths, kegToken: string): void {
+  private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined): void {
     const user = this.deps.config.coordUser;
     this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
     // Exclusive create in the root-owned `${data}/run`: a pre-planted symlink or dir makes setup fail.
@@ -907,12 +911,21 @@ export class Supervisor {
     this.fs.chmod(paths.runDir, RUN_DIR_MODE);
     this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
     this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
+    if (reviewerAuth !== undefined) this.writeReviewerAuthFile(paths.reviewerAuthFile, reviewerAuth);
     this.fs.mkdirNew(paths.homeDir, COORD_DIR_MODE);
     this.fs.chmod(paths.homeDir, COORD_DIR_MODE);
     if (user === undefined) return;
     this.fs.chown(paths.kegTokenFile, user.uid, user.gid);
+    if (reviewerAuth !== undefined) this.fs.chown(paths.reviewerAuthFile, user.uid, user.gid);
     this.fs.chown(paths.homeDir, user.uid, user.gid);
     this.fs.chown(paths.runDir, user.uid, user.gid);
+  }
+
+  /** Exclusive create (a planted path or symlink fails setup), before the run dir is chowned to coord. */
+  private writeReviewerAuthFile(path: string, auth: ClaudeAuth): void {
+    const credential = auth.kind === 'oauth' ? { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token } : { key: 'ANTHROPIC_API_KEY', value: auth.key };
+    this.fs.writeNewFile(path, reviewerAuthFileContent(credential), REVIEWER_AUTH_FILE_MODE);
+    this.fs.chmod(path, REVIEWER_AUTH_FILE_MODE);
   }
 
   /** git runs as coord and clones into `${data}/repos`, so that directory must exist and belong to coord. */

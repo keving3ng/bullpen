@@ -6,6 +6,8 @@ export interface RunPaths {
   homeDir: string;
   resultFile: string;
   kegTokenFile: string;
+  /** `${data}/run/<runId>/reviewer-auth`: the self-deploy reviewer's Claude credential (bullpen runs only; root-written, coord-owned, untrusted-readable). */
+  reviewerAuthFile: string;
   /** `${data}/run/<runId>/self-deploy.json`: where `npm run self-deploy` records Keg's id (coord-written, untrusted). */
   selfDeployFile: string;
   repoDir: string;
@@ -25,12 +27,15 @@ export const RUN_DIR_MODE = 0o700;
 export const COORD_DIR_MODE = 0o700;
 /** `${data}/run/<runId>/keg-token`: owned by coord, deleted at run end. */
 export const KEG_TOKEN_FILE_MODE = 0o600;
+/** `${data}/run/<runId>/reviewer-auth`: owned by coord, deleted with the run dir. */
+export const REVIEWER_AUTH_FILE_MODE = 0o600;
 
 const RESULT_FILE_NAME = 'result.json';
 const REPOS_DIR_NAME = 'repos';
 const RUN_DIR_NAME = 'run';
 const RUN_HOME_DIR_NAME = 'home';
 const KEG_TOKEN_FILE_NAME = 'keg-token';
+const REVIEWER_AUTH_FILE_NAME = 'reviewer-auth';
 const SELF_DEPLOY_FILE_NAME = 'self-deploy.json';
 
 export function reposDirFor(dataDir: string): string {
@@ -70,6 +75,10 @@ export function kegTokenFileFor(dataDir: string, runId: string): string {
   return join(runDirFor(dataDir, runId), KEG_TOKEN_FILE_NAME);
 }
 
+export function reviewerAuthFileFor(dataDir: string, runId: string): string {
+  return join(runDirFor(dataDir, runId), REVIEWER_AUTH_FILE_NAME);
+}
+
 export function selfDeployFileFor(dataDir: string, runId: string): string {
   return join(runDirFor(dataDir, runId), SELF_DEPLOY_FILE_NAME);
 }
@@ -82,6 +91,7 @@ export function runPaths(dataDir: string, project: string, ticketId: string, run
     homeDir: join(runDir, RUN_HOME_DIR_NAME),
     resultFile: join(runDir, RESULT_FILE_NAME),
     kegTokenFile: kegTokenFileFor(dataDir, runId),
+    reviewerAuthFile: reviewerAuthFileFor(dataDir, runId),
     selfDeployFile: selfDeployFileFor(dataDir, runId),
     repoDir: repoDirFor(dataDir, project),
     workDir,

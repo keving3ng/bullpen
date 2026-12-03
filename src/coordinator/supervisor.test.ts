@@ -73,6 +73,7 @@ const ALLOWED_ENV = new Set([
   'BULLPEN_MEMORY_SHARED',
   'BULLPEN_TICKET_TITLE',
   'BULLPEN_SELF_DEPLOY_FILE',
+  'BULLPEN_REVIEWER_AUTH_FILE',
   'BULLPEN_TICKET_ACCEPTANCE',
   'PATH',
   'HOME',
@@ -1316,6 +1317,35 @@ test('a symlink pre-planted at the run dir is refused: no token written through 
   assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed');
 });
 
+test('the self-deploy project gets a 0600 reviewer-auth file, written and chowned before the run dir is handed to coord, and BULLPEN_REVIEWER_AUTH_FILE names it', async () => {
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER });
+  const runId = await dispatchAndWait(h);
+  const runDir = join(h.dataDir, 'run', runId);
+  const authFile = join(runDir, 'reviewer-auth');
+  const spawned = h.spawns[0];
+  assert.ok(spawned);
+  assert.equal(spawned.env['BULLPEN_REVIEWER_AUTH_FILE'], authFile);
+  assert.equal(spawned.runDirFiles[authFile], `CLAUDE_CODE_OAUTH_TOKEN=${SECRETS['claude-oauth-token'] ?? ''}\n`);
+  const calls = h.fsCalls;
+  const written = calls.findIndex((c) => c.op === 'writeNewFile' && c.path === authFile && c.mode === 0o600);
+  const chmodded = calls.findIndex((c) => c.op === 'chmod' && c.path === authFile && c.mode === 0o600);
+  const fileChown = calls.findIndex((c) => c.op === 'chown' && c.path === authFile && c.uid === 1001 && c.gid === 1001);
+  const dirChown = calls.findIndex((c) => c.op === 'chown' && c.path === runDir);
+  assert.ok(written >= 0 && chmodded > written, 'reviewer-auth not created exclusively with mode 0600');
+  assert.ok(fileChown > chmodded, 'reviewer-auth not chowned to coord');
+  assert.ok(dirChown > fileChown, 'run dir chowned before root finished writing reviewer-auth');
+  assert.equal(existsSync(runDir), false, 'reviewer-auth outlived the run dir');
+});
+
+test('other projects get no reviewer-auth file and no BULLPEN_REVIEWER_AUTH_FILE', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER });
+  const runId = await dispatchAndWait(h);
+  const authFile = join(h.dataDir, 'run', runId, 'reviewer-auth');
+  assert.equal(h.spawns[0]?.env['BULLPEN_REVIEWER_AUTH_FILE'], undefined);
+  assert.equal(authFile in (h.spawns[0]?.runDirFiles ?? {}), false);
+  assert.ok(!h.fsCalls.some((c) => c.path === authFile));
+});
+
 test('without isolation, nothing is chowned and spawn carries no user', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);
@@ -1548,6 +1578,20 @@ test('overflow requires /urgent and pause', async () => {
   assert.equal(budgetArg(o.spawns[0]), undefined);
   assert.equal(o.events().filter((e) => e.kind === 'overflow_run').length, 0);
   assert.equal(o.events().find((e) => e.kind === 'dispatch')?.payload['overflow'], false);
+});
+
+test('a self-deploy overflow run writes its API key, not the OAuth token, to the reviewer-auth file', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = selfHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
+  const redactor = new Redactor();
+  const directive = createDirective(h.db, redactor, 'direct', 'Fix the outage');
+  await handleOwnerCommand(h.db, redactor, `/urgent ${directive.id}`);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, priority: 0, autonomous: false });
+  assert.equal(guard.ok, true);
+  const runId = guard.runId ?? '';
+  await h.sup.whenIdle(runId);
+  const files = h.spawns[0]?.runDirFiles ?? {};
+  assert.equal(files[join(h.dataDir, 'run', runId, 'reviewer-auth')], `ANTHROPIC_API_KEY=${OVERFLOW_KEY}\n`);
 });
 
 test('a missing overflow key refuses with usage_paused and starts nothing', async () => {
