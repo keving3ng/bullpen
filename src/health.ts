@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { API_PREFIX, serveApi } from './web/api.js';
-import type { ApiDeps } from './web/api.js';
+import { API_PREFIX } from './web/api.js';
+import type { ApiRouter } from './web/api.js';
 import { handleLogin, requireSession } from './web/auth.js';
 import type { WebAuthDeps } from './web/auth.js';
 import type { EventStream } from './web/stream.js';
@@ -39,7 +39,7 @@ export interface HealthDeps {
 /** The session-gated web: auth, plus the read API and the event stream when they are wired. */
 export interface WebDeps extends WebAuthDeps {
   /** The /api/* read routes. Absent: /api/* paths are 404 (after the session check). */
-  api?: ApiDeps;
+  api?: ApiRouter;
   /** The /api/stream WebSocket. Absent: upgrades are refused. */
   stream?: WebStreamDeps;
 }
@@ -126,7 +126,7 @@ function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query
   }
   if (!requireSession(req, res, web)) return true;
   if (path.startsWith(API_PREFIX) && web.api !== undefined) {
-    serveApi(res, path, query, web.api);
+    web.api.serve(res, path, query);
     return true;
   }
   if (path !== HOME_PATH) return false;

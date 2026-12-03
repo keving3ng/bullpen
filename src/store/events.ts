@@ -72,20 +72,48 @@ export function listEvents(db: DatabaseSync, afterId: number, limit: number): St
   return rows.map(toStoredEvent);
 }
 
-/** The newest `limit` events, oldest first (a replay on load). */
-export function listLatestEvents(db: DatabaseSync, limit: number): StoredEvent[] {
-  const rows = db.prepare('SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) ORDER BY id ASC').all(limit);
-  return rows.map(toStoredEvent);
+/** Rows read for a reader that must not fail on one bad row (the web API and stream). */
+export interface EventPage {
+  /** The rows that parsed, in id order. */
+  events: StoredEvent[];
+  /** Ids of rows whose payload did not parse; they are skipped. */
+  badIds: number[];
+  /** The highest id read, good or bad; undefined when no row was read. A reader continues after it. */
+  lastScannedId: number | undefined;
 }
 
-/** The newest `limit` `message` events written by any of `actors`, oldest first. */
-export function listLatestMessages(db: DatabaseSync, actors: readonly string[], limit: number): StoredEvent[] {
-  if (actors.length === 0) return [];
+function toEventPage(rows: Record<string, unknown>[]): EventPage {
+  const page: EventPage = { events: [], badIds: [], lastScannedId: undefined };
+  for (const row of rows) {
+    const id = Number(row['id']);
+    page.lastScannedId = id;
+    try {
+      page.events.push(toStoredEvent(row));
+    } catch {
+      page.badIds.push(id);
+    }
+  }
+  return page;
+}
+
+/** Up to `limit` rows after `afterId`, in id order, skipping rows that do not parse. */
+export function readEventsAfter(db: DatabaseSync, afterId: number, limit: number): EventPage {
+  return toEventPage(db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id ASC LIMIT ?').all(afterId, limit));
+}
+
+/** The newest `limit` rows, oldest first (a replay on load), skipping rows that do not parse. */
+export function readLatestEvents(db: DatabaseSync, limit: number): EventPage {
+  return toEventPage(db.prepare('SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) ORDER BY id ASC').all(limit));
+}
+
+/** The newest `limit` `message` rows written by any of `actors`, oldest first (index events_kind_actor_id). */
+export function readLatestMessages(db: DatabaseSync, actors: readonly string[], limit: number): EventPage {
+  if (actors.length === 0) return toEventPage([]);
   const placeholders = actors.map(() => '?').join(', ');
   const rows = db
     .prepare(`SELECT * FROM (SELECT * FROM events WHERE kind = 'message' AND actor IN (${placeholders}) ORDER BY id DESC LIMIT ?) ORDER BY id ASC`)
     .all(...actors, limit);
-  return rows.map(toStoredEvent);
+  return toEventPage(rows);
 }
 
 /** The id of the newest event; 0 when there is none. */

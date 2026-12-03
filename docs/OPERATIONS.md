@@ -815,24 +815,29 @@ tasks add the pages.
   network call: all data is what Bullpen already holds.
   - `/api/events?after=<id>&limit=<n>`: events in id order. `limit` is clamped to 1..500 (default 500).
     Without `after`, the newest `limit` events (replay on load); with `after`, the next `limit` events after
-    that id (page forward with the returned `lastId` until `events` is empty).
-  - `/api/runs`: `active` (the supervisor's running runs) and `ended` (the latest 50 ended runs, with reasons).
+    that id (page forward with the returned `lastId` until `events` is empty). A row whose payload does not
+    parse is skipped, and `lastId` moves past it. A response carries at most 1 MB of rows; when cut it says
+    `truncated: true` (paging forward keeps the oldest rows, the replay the newest).
+  - `/api/runs`: `active` (the supervisor's running runs) and `ended` (the latest 50 ended runs, with reasons,
+    read in one query). Cached for 5 s.
   - `/api/queue`: the Ready candidates, stuck and ended-badly runs from the last stored heartbeat snapshot,
     with its time `at` (`null` before the first heartbeat). No Workbench call.
   - `/api/services`: per health-checked service (each project with a `health_url`), `ok`, `unhealthy` (the
     heartbeat saw it not running), `check_failing` (its check failed 3 times in a row) or `unknown` (no
     heartbeat yet), from the heartbeat state. No Keg call.
-  - `/api/directives`: every directive, active or not.
+  - `/api/directives`: every directive, active or not. An inactive standing directive (Leon's proposal, or a
+    revoked rule) has `untrusted: true`: its text is Leon's, shown so Kevin can approve it.
   - `/api/jobs`: every job. A prompt job whose directive is not active (unapproved or revoked) has no
     `prompt` field; built-in and approved jobs show theirs.
   - `/api/usage`: the pacer status (band, latest window readings, pause).
   - `/api/holds`: the ticket holds in force.
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
-    clamped to 1..500). Read-only: nothing in the UI sends to Telegram.
+    clamped to 1..500; at most 1 MB, then `truncated: true`). Read-only: nothing in the UI sends to Telegram.
 - **Event stream:** WebSocket `/api/stream`. On the HTTP upgrade the `Origin` header must equal
   `BULLPEN_PUBLIC_URL`'s origin exactly (else a bare `403`; this blocks cross-site WebSocket hijacking), then
   the session cookie is checked before the path (else a bare `401`). Either way the socket is closed before
-  any frame is sent. A direct client (curl, a script) must send that `Origin` too. On connect
+  any frame is sent. A direct client (curl, a script) must send that `Origin` too. At most 10 streams are
+  open in total and 3 per session; one more gets a bare `503`. On connect
   the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
   row after that id. One server-side loop polls the events table every second for all clients (at most 500
   rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the
@@ -841,7 +846,10 @@ tasks add the pages.
   a client that did not answer the previous ping. The stream keeps each client's session hash and expiry
   from the upgrade and re-checks them against `web_sessions` before every batch of events and at every
   ping: a client whose session expired or was deleted is closed with code `4401` and gets no further event.
-  Messages from clients are ignored (1 KB max frame).
+  Messages from clients are ignored (1 KB max frame). A corrupt event row is skipped and logged once with its
+  id (`error` event, stage `web_stream bad_event`). If the event log cannot be read when the loop starts, no
+  hello is sent and the client is closed with `1011`; the next client retries. Nothing in the loop can throw
+  out of its timer: a failure is logged once as an `error` event (stage `web_stream`).
 
 ## Leon's blog
 

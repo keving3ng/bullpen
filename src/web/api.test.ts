@@ -10,6 +10,7 @@ import { insertJob } from '../store/jobs.js';
 import { upsertHold } from '../store/holds.js';
 import { Redactor } from '../store/redact.js';
 import type { UsageStatus } from '../usage/pacer.js';
+import { ApiRouter, RUNS_CACHE_MS } from './api.js';
 import type { ApiDeps } from './api.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 
@@ -24,13 +25,14 @@ interface Harness {
   redactor: Redactor;
   base: string;
   cookie: string;
+  setNow(at: Date): void;
 }
 
-function apiDeps(db: DatabaseSync, redactor: Redactor): ApiDeps {
+function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date): ApiDeps {
   return {
     db,
     redactor,
-    now: () => NOW,
+    now,
     activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }],
     usage: () => USAGE,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
@@ -47,18 +49,21 @@ async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSy
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   seed(db, redactor);
+  let clock = NOW;
+  const now = (): Date => clock;
   const server = createHealthServer({
     startedAt: NOW_MS,
     isDbOk: () => true,
     lastPollOkAt: () => undefined,
     lastSchedulerTickAt: () => undefined,
     now: () => NOW_MS,
-    web: { db, now: () => NOW, api: apiDeps(db, redactor) },
+    web: { db, now, api: new ApiRouter(apiDeps(db, redactor, now)) },
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   try {
-    await run({ db, redactor, base: `http://127.0.0.1:${port}`, cookie: sessionCookie(db) });
+    const setNow = (at: Date): void => { clock = at; };
+    await run({ db, redactor, base: `http://127.0.0.1:${port}`, cookie: sessionCookie(db), setNow });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -249,5 +254,70 @@ test('a failing route answers 500 and logs an error event', async () => {
     assert.match(String(logged[0]?.['payload']), /web_api/);
   }, (db) => {
     db.prepare("INSERT INTO heartbeat_state (id, snapshot, at) VALUES (1, 'not json', ?)").run(NOW.toISOString());
+  });
+});
+
+function insertRawEvent(db: DatabaseSync, actor: string, kind: string, payload: string): void {
+  db.prepare('INSERT INTO events (ts, actor, kind, payload) VALUES (?, ?, ?, ?)').run(NOW.toISOString(), actor, kind, payload);
+}
+
+test('a corrupt event row is skipped, not a 500, and paging moves past it', async () => {
+  await withApi(async (h) => {
+    const latest = await getJson(h, '/api/events');
+    assert.equal(latest.status, 200);
+    assert.deepEqual(eventIds(latest.body), [1, 3]);
+    assert.equal((latest.body as { lastId: number }).lastId, 3);
+    const paged = await getJson(h, '/api/events?after=1&limit=1');
+    assert.deepEqual(eventIds(paged.body), []);
+    assert.equal((paged.body as { lastId: number }).lastId, 2, 'lastId moves past the corrupt row');
+    const chat = await getJson(h, '/api/chat');
+    assert.equal(chat.status, 200);
+    assert.deepEqual((chat.body as { events: { id: number }[] }).events.map((event) => event.id), [1, 3]);
+  }, (db) => {
+    insertRawEvent(db, 'kevin', 'message', JSON.stringify({ text: 'one' }));
+    insertRawEvent(db, 'kevin', 'message', '{not json');
+    insertRawEvent(db, 'leon', 'message', JSON.stringify({ text: 'three' }));
+  });
+});
+
+test('chat and events responses are cut at 1 MB with truncated: true', async () => {
+  const big = 'x'.repeat(400_000);
+  await withApi(async (h) => {
+    const chat = (await getJson(h, '/api/chat')).body as { events: { id: number }[]; truncated: boolean };
+    assert.deepEqual(chat.events.map((event) => event.id), [2, 3], 'the newest rows are kept');
+    assert.equal(chat.truncated, true);
+    const forward = (await getJson(h, '/api/events?after=0')).body as { events: { id: number }[]; lastId: number; truncated: boolean };
+    assert.deepEqual(forward.events.map((event) => event.id), [1, 2], 'paging forward keeps the oldest rows');
+    assert.equal(forward.lastId, 2);
+    assert.equal(forward.truncated, true);
+    const small = (await getJson(h, '/api/events?after=0&limit=1')).body as { truncated: boolean };
+    assert.equal(small.truncated, false);
+  }, (db, redactor) => {
+    for (let index = 0; index < 3; index += 1) appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: big } });
+  });
+});
+
+test('runs are cached for 5 s', async () => {
+  await withApi(async (h) => {
+    const first = (await getJson(h, '/api/runs')).body as { ended: unknown[] };
+    assert.equal(first.ended.length, 0);
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('r1', 'alpha', 'ALPHA-1', 0, 'done', ?, ?, 'done')")
+      .run(NOW.toISOString(), NOW.toISOString());
+    h.setNow(new Date(NOW_MS + RUNS_CACHE_MS - 1));
+    assert.equal(((await getJson(h, '/api/runs')).body as { ended: unknown[] }).ended.length, 0);
+    h.setNow(new Date(NOW_MS + RUNS_CACHE_MS));
+    assert.equal(((await getJson(h, '/api/runs')).body as { ended: unknown[] }).ended.length, 1);
+  });
+});
+
+test('an unapproved standing directive is shown and marked untrusted', async () => {
+  await withApi(async (h) => {
+    const directives = (await getJson(h, '/api/directives')).body as { text: string; untrusted: boolean }[];
+    const byText = new Map(directives.map((directive) => [directive.text, directive.untrusted]));
+    assert.equal(byText.get('proposed rule'), true);
+    assert.equal(byText.get('kevin asked'), false);
+  }, (db, redactor) => {
+    proposeStandingDirective(db, redactor, 'proposed rule');
+    recordDirectDirective(db, redactor, 'kevin asked', { messageId: 2, text: 'kevin asked' });
   });
 });

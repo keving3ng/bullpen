@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS notices (
   text TEXT
 );
 CREATE INDEX IF NOT EXISTS notices_kind_ref ON notices (kind, ref);
+CREATE INDEX IF NOT EXISTS events_kind_id ON events (kind, id);
+CREATE INDEX IF NOT EXISTS events_kind_actor_id ON events (kind, actor, id);
 CREATE TABLE IF NOT EXISTS heartbeat_state (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   snapshot TEXT NOT NULL,

@@ -68,6 +68,7 @@ import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
+import { ApiRouter } from './web/api.js';
 import { EventStream } from './web/stream.js';
 
 const LEON_AGENT = 'bullpen-leon';
@@ -512,8 +513,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   late.telegram = telegram;
 
   // The web read API and live event stream (BULLPEN-6): data Bullpen already holds, redacted again before sending.
-  const eventStream = new EventStream({ db, redactor });
-  const webApi = {
+  const eventStream = new EventStream({ db, redactor, now });
+  const webApi = new ApiRouter({
     db,
     redactor,
     now,
@@ -521,7 +522,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     usage: () => pacer.status(),
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
-  };
+  });
   const server = createHealthServer({
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),

@@ -2,8 +2,9 @@ import type { ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
+import type { Directive } from '../directives.js';
 import { isJobApproved } from '../job-approval.js';
-import { listEvents, listLatestEvents, listLatestMessages } from '../store/events.js';
+import { readEventsAfter, readLatestEvents, readLatestMessages } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import { listJobs } from '../store/jobs.js';
 import type { Job } from '../store/jobs.js';
@@ -13,6 +14,7 @@ import type { UsageStatus } from '../usage/pacer.js';
 import { sendClientJson } from './client-json.js';
 import { queueView, servicesView } from './heartbeat-view.js';
 import { logWebError } from './log-error.js';
+import { capBySize } from './size-cap.js';
 
 export const API_PREFIX = '/api/';
 /** Replay and paging cap for /api/events (and /api/chat). */
@@ -29,6 +31,8 @@ const HTTP_BAD_REQUEST = 400;
 const HTTP_NOT_FOUND = 404;
 const HTTP_INTERNAL_ERROR = 500;
 const ERROR_STAGE = 'web_api';
+/** /api/runs is cached this long: it is the heaviest read and the UI may poll it. */
+export const RUNS_CACHE_MS = 5_000;
 
 /** What the read API reads. Every source is data Bullpen already holds: no network call is made for a request. */
 export interface ApiDeps {
@@ -71,27 +75,51 @@ function clampLimit(requested: number | undefined, fallback: number): number {
   return Math.min(MAX_EVENTS_LIMIT, Math.max(MIN_LIMIT, limit));
 }
 
-/** Without `after`: the newest `limit` events (replay on load). With `after=<id>`: the next `limit` events after it. */
+/** The newest `limit` events (replay on load), cut to 1 MB from the old end; `lastId` is the newest id read. */
+function latestEvents(deps: ApiDeps, limit: number): ApiResult {
+  const page = readLatestEvents(deps.db, limit);
+  const capped = capBySize(page.events, 'last');
+  return ok({ events: capped.items, lastId: page.lastScannedId ?? null, truncated: capped.truncated });
+}
+
+/**
+ * The next `limit` events after `after`, cut to 1 MB from the new end. `lastId` is where to continue: past any
+ * skipped corrupt row, or the last row sent when the page was cut.
+ */
+function eventsAfter(deps: ApiDeps, after: number, limit: number): ApiResult {
+  const page = readEventsAfter(deps.db, after, limit);
+  const capped = capBySize(page.events, 'first');
+  const lastSent = capped.items.at(-1)?.id;
+  const lastId = capped.truncated ? (lastSent ?? after) : (page.lastScannedId ?? after);
+  return ok({ events: capped.items, lastId, truncated: capped.truncated });
+}
+
+/** Without `after`: the newest events. With `after=<id>`: the next events after it. Corrupt rows are skipped. */
 function eventsRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
   const after = parseNonNegativeInteger(query.get(AFTER_PARAM));
   if (!after.ok) return badRequest(AFTER_PARAM);
   const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
   if (!requested.ok) return badRequest(LIMIT_PARAM);
   const limit = clampLimit(requested.value, MAX_EVENTS_LIMIT);
-  const events = after.value === undefined ? listLatestEvents(deps.db, limit) : listEvents(deps.db, after.value, limit);
-  const lastId = events.at(-1)?.id ?? after.value ?? null;
-  return ok({ events, lastId });
+  if (after.value === undefined) return latestEvents(deps, limit);
+  return eventsAfter(deps, after.value, limit);
 }
 
 function chatRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
   const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
   if (!requested.ok) return badRequest(LIMIT_PARAM);
   const limit = clampLimit(requested.value, DEFAULT_CHAT_LIMIT);
-  return ok({ events: listLatestMessages(deps.db, CHAT_ACTORS, limit) });
+  const capped = capBySize(readLatestMessages(deps.db, CHAT_ACTORS, limit).events, 'last');
+  return ok({ events: capped.items, truncated: capped.truncated });
 }
 
-function runsRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
-  return ok({ active: deps.activeRuns(), ended: listRecentRuns(deps.db, { limit: ENDED_RUNS_LIMIT }) });
+function runsBody(deps: ApiDeps): unknown {
+  return { active: deps.activeRuns(), ended: listRecentRuns(deps.db, { limit: ENDED_RUNS_LIMIT }) };
+}
+
+/** A proposed (inactive) standing rule is Leon's text, not Kevin's: shown, so Kevin can approve it, but marked. */
+function directiveView(directive: Directive): Record<string, unknown> {
+  return { ...directive, untrusted: directive.kind === 'standing' && !directive.active };
 }
 
 /** As list_jobs fences it for Leon, the prompt of an unapproved or revoked prompt job is not shown at all here. */
@@ -119,9 +147,8 @@ function jobsRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
 
 const ROUTES = new Map<string, ApiRoute>([
   ['/api/events', eventsRoute],
-  ['/api/runs', runsRoute],
   ['/api/queue', (_query, deps) => ok(queueView(deps.db))],
-  ['/api/directives', (_query, deps) => ok(listDirectives(deps.db, false))],
+  ['/api/directives', (_query, deps) => ok(listDirectives(deps.db, false).map(directiveView))],
   ['/api/jobs', jobsRoute],
   ['/api/usage', (_query, deps) => ok(deps.usage())],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
@@ -138,13 +165,36 @@ function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: A
   }
 }
 
-/**
- * Answers a GET under /api/ for a caller that has already checked the session. Unknown /api/ paths get a
- * JSON 404. Every body goes through the redactor.
- */
-export function serveApi(res: ServerResponse, path: string, query: URLSearchParams, deps: ApiDeps): void {
-  const route = ROUTES.get(path);
-  if (route === undefined) return sendClientJson(res, deps.redactor, HTTP_NOT_FOUND, { error: 'not_found' });
-  const result = runRoute(route, path, query, deps);
-  sendClientJson(res, deps.redactor, result.status, result.body);
+const RUNS_PATH = '/api/runs';
+
+interface CachedBody {
+  atMs: number;
+  body: unknown;
+}
+
+/** The read API. Holds the one piece of state the routes need: the 5 s /api/runs cache. */
+export class ApiRouter {
+  private runsCache: CachedBody | undefined;
+
+  constructor(private readonly deps: ApiDeps) {}
+
+  /**
+   * Answers a GET under /api/ for a caller that has already checked the session. Unknown /api/ paths get a
+   * JSON 404. Every body goes through the redactor.
+   */
+  serve(res: ServerResponse, path: string, query: URLSearchParams): void {
+    const route = path === RUNS_PATH ? () => this.cachedRuns() : ROUTES.get(path);
+    if (route === undefined) return sendClientJson(res, this.deps.redactor, HTTP_NOT_FOUND, { error: 'not_found' });
+    const result = runRoute(route, path, query, this.deps);
+    sendClientJson(res, this.deps.redactor, result.status, result.body);
+  }
+
+  private cachedRuns(): ApiResult {
+    const nowMs = this.deps.now().getTime();
+    const cached = this.runsCache;
+    if (cached !== undefined && nowMs - cached.atMs < RUNS_CACHE_MS) return ok(cached.body);
+    const body = runsBody(this.deps);
+    this.runsCache = { atMs: nowMs, body };
+    return ok(body);
+  }
 }

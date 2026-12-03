@@ -9,7 +9,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
-import { EventStream, MAX_CLIENT_BUFFER_BYTES, SESSION_ENDED_CLOSE_CODE, STREAM_BATCH_LIMIT } from './stream.js';
+import { EventStream, MAX_CLIENT_BUFFER_BYTES, MAX_STREAM_CLIENTS, SESSION_ENDED_CLOSE_CODE, STREAM_BATCH_LIMIT, UNAVAILABLE_CLOSE_CODE } from './stream.js';
 import type { StreamClient } from './stream.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
@@ -54,8 +54,8 @@ class FakeClient implements StreamClient {
   }
 }
 
-function newStream(db: DatabaseSync, redactor: Redactor): EventStream {
-  return new EventStream({ db, redactor, pollMs: IDLE_MS, pingMs: IDLE_MS });
+function newStream(db: DatabaseSync, redactor: Redactor, now: () => Date = () => NOW): EventStream {
+  return new EventStream({ db, redactor, now, pollMs: IDLE_MS, pingMs: IDLE_MS });
 }
 
 function sessionCookie(db: DatabaseSync): string {
@@ -71,8 +71,8 @@ function closeServer(server: Server): Promise<void> {
 async function withStreamServer(run: (h: Harness) => Promise<void>): Promise<void> {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
-  const stream = newStream(db, redactor);
   let clock = NOW;
+  const stream = newStream(db, redactor, () => clock);
   const server = createHealthServer({
     startedAt: 0,
     isDbOk: () => true,
@@ -293,3 +293,76 @@ function refusedOrClosed(url: string, cookie: string): Promise<string> {
     socket.once('error', () => resolve('closed'));
   });
 }
+
+test('a corrupt event row is skipped and logged with its id; the stream keeps going', () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const stream = newStream(db, redactor);
+  const client = new FakeClient();
+  stream.addClient(client);
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: 'one' }));
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', '{broken')").run(NOW.toISOString());
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: 'three' }));
+  stream.pollOnce();
+  const ids = client.sent.slice(1).map((data) => (JSON.parse(data) as { event: { id: number } }).event.id);
+  assert.deepEqual(ids, [1, 3]);
+  const logged = db.prepare("SELECT payload FROM events WHERE kind = 'error'").all().map((row) => String(row['payload']));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0] ?? '', /event 2 skipped/);
+  stream.pollOnce();
+  assert.equal(client.sent.length, 4, 'the error event itself follows; row 2 is not retried');
+  stream.close();
+});
+
+test('stream connections are capped at 3 per session and 10 in total (503)', async () => {
+  await withStreamServer(async (h) => {
+    const open = [await connect(h.url, h.cookie), await connect(h.url, h.cookie), await connect(h.url, h.cookie)];
+    assert.deepEqual(await refusedStatus(h.url, h.cookie), { status: 503, messages: 0 });
+    for (let index = open.length; index < MAX_STREAM_CLIENTS; index += 1) h.stream.addClient(new FakeClient());
+    assert.equal(h.stream.clientCount(), MAX_STREAM_CLIENTS);
+    assert.deepEqual(await refusedStatus(h.url, sessionCookie(h.db)), { status: 503, messages: 0 });
+    for (const connection of open) connection.socket.close();
+  });
+});
+
+test('an exception in the poll callback is caught and logged once', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const stream = new EventStream({ db, redactor, now: () => NOW, pollMs: 5, pingMs: IDLE_MS });
+  let reads = 0;
+  const throwing: StreamClient = {
+    get bufferedAmount(): number {
+      reads += 1;
+      if (reads > 1) throw new Error('socket state unreadable');
+      return 0;
+    },
+    send: () => undefined,
+    ping: () => undefined,
+    close: () => undefined,
+    terminate: () => undefined,
+  };
+  stream.addClient(throwing);
+  appendEvent(db, redactor, { actor: 'bullpen', kind: 'notice', payload: { n: 1 } });
+  await settle();
+  assert.equal(stream.isRunning(), true, 'the loop survives');
+  const logged = db.prepare("SELECT payload FROM events WHERE kind = 'error'").all().map((row) => String(row['payload']));
+  assert.equal(logged.length, 1);
+  assert.match(logged[0] ?? '', /socket state unreadable/);
+  stream.close();
+});
+
+test('when the event log cannot be read at start, no hello is sent and the client is closed with 1011', () => {
+  const db = openDatabase(':memory:');
+  const stream = newStream(db, new Redactor());
+  db.exec('ALTER TABLE events RENAME TO events_away');
+  const refused = new FakeClient();
+  stream.addClient(refused);
+  assert.equal(refused.closedWith, UNAVAILABLE_CLOSE_CODE);
+  assert.deepEqual(refused.sent, []);
+  assert.equal(stream.isRunning(), false);
+  db.exec('ALTER TABLE events_away RENAME TO events');
+  const later = new FakeClient();
+  stream.addClient(later);
+  assert.deepEqual(later.sent.map((data) => JSON.parse(data) as unknown), [{ type: 'hello', lastId: 0 }]);
+  stream.close();
+});

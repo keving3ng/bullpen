@@ -50,17 +50,41 @@ function reasonFromEvent(kind: string, payload: Record<string, unknown>): string
   return typeof text === 'string' ? text : undefined;
 }
 
-function latestReason(db: DatabaseSync, runId: string): string | undefined {
-  const row = db
-    .prepare(
-      `SELECT kind, payload FROM events WHERE kind IN (${REASON_EVENT_KINDS}) AND json_extract(payload, '$.runId') = ? `
-        + 'ORDER BY id DESC LIMIT 1',
-    )
-    .get(runId);
-  if (row === undefined) return undefined;
-  const payload: unknown = JSON.parse(String(row['payload']));
+/** A corrupt payload gives no reason rather than failing the whole list. */
+function reasonFromRow(row: Record<string, unknown>): string | undefined {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(String(row['payload']));
+  } catch {
+    return undefined;
+  }
   if (typeof payload !== 'object' || payload === null) return undefined;
   return reasonFromEvent(String(row['kind']), payload as Record<string, unknown>);
+}
+
+/**
+ * The reason of each listed run from its latest blocked/error/usage_pause event, in one query (the
+ * events_kind_id index narrows it to those kinds) instead of one scan per run.
+ */
+function latestReasons(db: DatabaseSync, runIds: string[]): Map<string, string> {
+  const reasons = new Map<string, string>();
+  if (runIds.length === 0) return reasons;
+  const placeholders = runIds.map(() => '?').join(', ');
+  const rows = db
+    .prepare(
+      `SELECT run_id, kind, payload FROM (SELECT id, kind, payload, json_extract(payload, '$.runId') AS run_id FROM events `
+        + `WHERE kind IN (${REASON_EVENT_KINDS})) WHERE run_id IN (${placeholders}) ORDER BY id DESC`,
+    )
+    .all(...runIds);
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const runId = String(row['run_id']);
+    if (seen.has(runId)) continue;
+    seen.add(runId);
+    const reason = reasonFromRow(row);
+    if (reason !== undefined) reasons.set(runId, reason);
+  }
+  return reasons;
 }
 
 function endedRunRows(db: DatabaseSync, query: RecentRunsQuery): Record<string, unknown>[] {
@@ -73,9 +97,10 @@ function endedRunRows(db: DatabaseSync, query: RecentRunsQuery): Record<string, 
 
 /** Ended runs (never running ones), newest first, each with its blocked/error reason when one was logged. */
 export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): RecentRun[] {
-  return endedRunRows(db, query).map((row) => {
-    const run = toRecentRun(row);
-    const reason = latestReason(db, run.runId);
+  const runs = endedRunRows(db, query).map(toRecentRun);
+  const reasons = latestReasons(db, runs.map((run) => run.runId));
+  return runs.map((run) => {
+    const reason = reasons.get(run.runId);
     return reason === undefined ? run : { ...run, reason };
   });
 }
