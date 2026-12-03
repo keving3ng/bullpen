@@ -528,7 +528,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     startedAt: STARTED_AT,
     now: () => Date.now(),
-    web: { db, now, api: webApi, stream: eventStream },
+    web: { db, now, api: webApi, stream: { events: eventStream, allowedOrigin: config.publicUrl } },
   });
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();

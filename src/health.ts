@@ -41,7 +41,13 @@ export interface WebDeps extends WebAuthDeps {
   /** The /api/* read routes. Absent: /api/* paths are 404 (after the session check). */
   api?: ApiDeps;
   /** The /api/stream WebSocket. Absent: upgrades are refused. */
-  stream?: EventStream;
+  stream?: WebStreamDeps;
+}
+
+export interface WebStreamDeps {
+  events: EventStream;
+  /** The exact Origin an upgrade must carry (BULLPEN_PUBLIC_URL's origin). */
+  allowedOrigin: string;
 }
 
 /** The /readyz?deep=1 body (keg-config SELF-DEPLOY.md): epoch ms, null before the first tick or poll. */
@@ -148,7 +154,8 @@ export function createHealthServer(deps: HealthDeps): Server {
   const stream = web?.stream;
   // Without an `upgrade` listener Node destroys every upgrade request's socket.
   if (web !== undefined && stream !== undefined) {
-    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head, { auth: web, stream }));
+    const upgradeDeps = { auth: web, stream: stream.events, allowedOrigin: stream.allowedOrigin };
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head, upgradeDeps));
   }
   return server;
 }

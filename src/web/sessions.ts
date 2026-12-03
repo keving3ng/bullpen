@@ -73,3 +73,29 @@ function isStoredSession(db: DatabaseSync, sessionId: string, now: Date): boolea
 export function sessionValid(db: DatabaseSync, cookieHeader: string | undefined, now: Date): boolean {
   return readSessionCookies(cookieHeader).some((sessionId) => isStoredSession(db, sessionId, now));
 }
+
+/** A validated session as a long-lived connection keeps it: the stored hash and expiry, never the raw id. */
+export interface SessionRecord {
+  idHash: string;
+  expiresAt: Date;
+}
+
+/** The first session cookie in the header that is stored, unexpired, as a session; undefined when none is. */
+export function findSession(db: DatabaseSync, cookieHeader: string | undefined, now: Date): SessionRecord | undefined {
+  for (const sessionId of readSessionCookies(cookieHeader)) {
+    if (sessionId === '') continue;
+    const idHash = hashSecret(sessionId);
+    const row = db.prepare('SELECT expires_at FROM web_sessions WHERE id_hash = ? AND kind = ? AND expires_at > ?')
+      .get(idHash, KIND_SESSION, now.toISOString());
+    if (row !== undefined) return { idHash, expiresAt: new Date(String(row['expires_at'])) };
+  }
+  return undefined;
+}
+
+/** True while the record has not expired and its row is still stored (deleting rows ends the session). */
+export function sessionRecordValid(db: DatabaseSync, record: SessionRecord, now: Date): boolean {
+  if (now.getTime() >= record.expiresAt.getTime()) return false;
+  const row = db.prepare('SELECT 1 AS found FROM web_sessions WHERE id_hash = ? AND kind = ? AND expires_at > ?')
+    .get(record.idHash, KIND_SESSION, now.toISOString());
+  return row !== undefined;
+}

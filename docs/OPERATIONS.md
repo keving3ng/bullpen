@@ -798,7 +798,7 @@ tasks add the pages.
 - **Storage:** table `web_sessions` in `bullpen.db` holds only SHA-256 hashes, never a raw token or id, so
   a session survives a restart (and a self-deploy). Expired rows are deleted lazily when a token or session
   is issued or exchanged. To end every session now, delete the rows
-  (`DELETE FROM web_sessions`); otherwise they lapse after 12 h.
+  (`DELETE FROM web_sessions`; open event streams close before their next event or ping); otherwise they lapse after 12 h.
 - **Token hygiene:** the raw token is only in the Telegram message. The notice is stored as
   `[web login link sent]`, so the token is never in `notices` or the events, and Leon never sees it. The
   message goes out with link previews off (a preview fetch would burn the single-use token). A login token
@@ -829,14 +829,19 @@ tasks add the pages.
   - `/api/holds`: the ticket holds in force.
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
     clamped to 1..500). Read-only: nothing in the UI sends to Telegram.
-- **Event stream:** WebSocket `/api/stream`. The session cookie is checked on the HTTP upgrade before the
-  path; without one the answer is a bare `401` and the socket is closed, so no frame is ever sent. On connect
+- **Event stream:** WebSocket `/api/stream`. On the HTTP upgrade the `Origin` header must equal
+  `BULLPEN_PUBLIC_URL`'s origin exactly (else a bare `403`; this blocks cross-site WebSocket hijacking), then
+  the session cookie is checked before the path (else a bare `401`). Either way the socket is closed before
+  any frame is sent. A direct client (curl, a script) must send that `Origin` too. On connect
   the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
   row after that id. One server-side loop polls the events table every second for all clients (at most 500
   rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the
   last one leaves and at shutdown (before the database closes). A client with more than 1 MB of unsent data
   is dropped (it can reconnect and catch up with `/api/events?after=`). The server pings every 30 s and drops
-  a client that did not answer the previous ping. Messages from clients are ignored (1 KB max frame).
+  a client that did not answer the previous ping. The stream keeps each client's session hash and expiry
+  from the upgrade and re-checks them against `web_sessions` before every batch of events and at every
+  ping: a client whose session expired or was deleted is closed with code `4401` and gets no further event.
+  Messages from clients are ignored (1 KB max frame).
 
 ## Leon's blog
 

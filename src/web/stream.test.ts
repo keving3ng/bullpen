@@ -9,7 +9,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
-import { EventStream, MAX_CLIENT_BUFFER_BYTES, STREAM_BATCH_LIMIT } from './stream.js';
+import { EventStream, MAX_CLIENT_BUFFER_BYTES, SESSION_ENDED_CLOSE_CODE, STREAM_BATCH_LIMIT } from './stream.js';
 import type { StreamClient } from './stream.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
@@ -17,6 +17,8 @@ const SECRET = 'sk-web-stream-secret-value';
 /** Long enough that the loop never ticks on its own during a test: tests call pollOnce and pingOnce. */
 const IDLE_MS = 3_600_000;
 const SETTLE_MS = 100;
+const ORIGIN = 'https://bullpen.example.test';
+const SESSION_HOURS_MS = 12 * 60 * 60 * 1000;
 
 interface Harness {
   db: DatabaseSync;
@@ -24,6 +26,7 @@ interface Harness {
   stream: EventStream;
   url: string;
   cookie: string;
+  setNow(at: Date): void;
 }
 
 class FakeClient implements StreamClient {
@@ -38,6 +41,12 @@ class FakeClient implements StreamClient {
 
   ping(): void {
     this.pings += 1;
+  }
+
+  closedWith: number | undefined;
+
+  close(code: number): void {
+    this.closedWith = code;
   }
 
   terminate(): void {
@@ -63,18 +72,20 @@ async function withStreamServer(run: (h: Harness) => Promise<void>): Promise<voi
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const stream = newStream(db, redactor);
+  let clock = NOW;
   const server = createHealthServer({
     startedAt: 0,
     isDbOk: () => true,
     lastPollOkAt: () => undefined,
     lastSchedulerTickAt: () => undefined,
-    now: () => NOW.getTime(),
-    web: { db, now: () => NOW, stream },
+    now: () => clock.getTime(),
+    web: { db, now: () => clock, stream: { events: stream, allowedOrigin: ORIGIN } },
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   try {
-    await run({ db, redactor, stream, url: `ws://127.0.0.1:${port}/api/stream`, cookie: sessionCookie(db) });
+    const setNow = (at: Date): void => { clock = at; };
+    await run({ db, redactor, stream, url: `ws://127.0.0.1:${port}/api/stream`, cookie: sessionCookie(db), setNow });
   } finally {
     stream.close();
     await closeServer(server);
@@ -87,7 +98,7 @@ interface Connection {
 }
 
 function connect(url: string, cookie: string): Promise<Connection> {
-  const socket = new WebSocket(url, { headers: { cookie } });
+  const socket = new WebSocket(url, { headers: { cookie, origin: ORIGIN } });
   const messages: unknown[] = [];
   socket.on('message', (data) => messages.push(JSON.parse(String(data))));
   return new Promise((resolve, reject) => {
@@ -96,9 +107,11 @@ function connect(url: string, cookie: string): Promise<Connection> {
   });
 }
 
-/** Resolves with the HTTP status of a refused upgrade, and the messages received (must be none). */
-function refusedStatus(url: string, cookie: string | undefined): Promise<{ status: number; messages: number }> {
-  const headers: Record<string, string> = cookie === undefined ? {} : { cookie };
+/** Resolves with the HTTP status of a refused upgrade, and the messages received (must be none). `origin` null: no Origin header. */
+function refusedStatus(url: string, cookie: string | undefined, origin: string | null = ORIGIN): Promise<{ status: number; messages: number }> {
+  const headers: Record<string, string> = {};
+  if (cookie !== undefined) headers['cookie'] = cookie;
+  if (origin !== null) headers['origin'] = origin;
   const socket = new WebSocket(url, { headers });
   let messages = 0;
   socket.on('message', () => { messages += 1; });
@@ -126,6 +139,16 @@ test('ws upgrade requires session', async () => {
     assert.deepEqual(await refusedStatus(otherPath, h.cookie), { status: 404, messages: 0 });
     assert.equal(h.stream.clientCount(), 0);
     assert.equal(h.stream.isRunning(), false);
+  });
+});
+
+test('ws upgrade requires the exact public origin, checked before the session', async () => {
+  await withStreamServer(async (h) => {
+    assert.deepEqual(await refusedStatus(h.url, h.cookie, null), { status: 403, messages: 0 });
+    assert.deepEqual(await refusedStatus(h.url, h.cookie, 'https://evil.example'), { status: 403, messages: 0 });
+    assert.deepEqual(await refusedStatus(h.url, h.cookie, `${ORIGIN}/`), { status: 403, messages: 0 });
+    assert.deepEqual(await refusedStatus(h.url, undefined, 'https://evil.example'), { status: 403, messages: 0 });
+    assert.equal(h.stream.clientCount(), 0);
   });
 });
 
@@ -212,6 +235,43 @@ test('the poll loop starts with the first client and stops with the last', () =>
   stream.close();
 });
 
+function closeCode(socket: WebSocket): Promise<number> {
+  return new Promise((resolve) => socket.once('close', (code) => resolve(code)));
+}
+
+test('a session expiring mid-stream closes the socket with 4401 and sends no further events', async () => {
+  await withStreamServer(async (h) => {
+    const client = await connect(h.url, h.cookie);
+    await settle();
+    appendEvent(h.db, h.redactor, { actor: 'bullpen', kind: 'notice', payload: { n: 1 } });
+    h.stream.pollOnce();
+    await settle();
+    assert.equal(client.messages.length, 2, 'hello and one event while the session holds');
+    const closed = closeCode(client.socket);
+    h.setNow(new Date(NOW.getTime() + SESSION_HOURS_MS));
+    appendEvent(h.db, h.redactor, { actor: 'bullpen', kind: 'notice', payload: { n: 2 } });
+    h.stream.pollOnce();
+    assert.equal(await closed, SESSION_ENDED_CLOSE_CODE);
+    assert.equal(client.messages.length, 2, 'no event after the session ended');
+    assert.equal(h.stream.clientCount(), 0);
+  });
+});
+
+test('a stream whose session is deleted is closed with 4401 at the next ping', async () => {
+  await withStreamServer(async (h) => {
+    const client = await connect(h.url, h.cookie);
+    await settle();
+    h.stream.pingOnce();
+    assert.equal(h.stream.clientCount(), 1, 'a valid session stays connected');
+    const closed = closeCode(client.socket);
+    h.db.prepare('DELETE FROM web_sessions').run();
+    h.stream.pingOnce();
+    assert.equal(await closed, SESSION_ENDED_CLOSE_CODE);
+    assert.equal(h.stream.clientCount(), 0);
+    assert.equal(h.stream.isRunning(), false);
+  });
+});
+
 test('stream loop stops at shutdown with a client still connected', async () => {
   await withStreamServer(async (h) => {
     const client = await connect(h.url, h.cookie);
@@ -227,7 +287,7 @@ test('stream loop stops at shutdown with a client still connected', async () => 
 
 /** After shutdown an authorised upgrade is not accepted: the socket is destroyed. */
 function refusedOrClosed(url: string, cookie: string): Promise<string> {
-  const socket = new WebSocket(url, { headers: { cookie } });
+  const socket = new WebSocket(url, { headers: { cookie, origin: ORIGIN } });
   return new Promise((resolve) => {
     socket.once('open', () => resolve('open'));
     socket.once('error', () => resolve('closed'));

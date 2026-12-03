@@ -17,12 +17,16 @@ export const STREAM_BATCH_LIMIT = 500;
 /** The stream is send-only; clients have nothing to say beyond pong frames. */
 const MAX_INBOUND_PAYLOAD_BYTES = 1_024;
 const ERROR_STAGE = 'web_stream';
+/** Close code for a stream whose session expired or was deleted (4000-4999 are application codes). */
+export const SESSION_ENDED_CLOSE_CODE = 4401;
+const SESSION_ENDED_REASON = 'session ended';
 
 /** The part of a WebSocket the stream uses (a fake in tests). */
 export interface StreamClient {
   readonly bufferedAmount: number;
   send(data: string): void;
   ping(): void;
+  close(code: number, reason: string): void;
   terminate(): void;
 }
 
@@ -33,9 +37,15 @@ export interface EventStreamDeps {
   pingMs?: number;
 }
 
+/** Re-checks the client's session (the one it upgraded with); an expired or deleted session ends the stream. */
+export type SessionCheck = () => boolean;
+
+const NO_SESSION_CHECK: SessionCheck = () => true;
+
 interface ClientState {
   /** Cleared at each ping; a client that has not answered by the next ping is dropped. */
   alive: boolean;
+  isAuthorised: SessionCheck;
 }
 
 /**
@@ -59,23 +69,26 @@ export class EventStream {
     this.pingMs = deps.pingMs ?? STREAM_PING_MS;
   }
 
-  /** Completes a WebSocket upgrade the caller has already authorised. After `close`, the socket is destroyed. */
-  acceptUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+  /**
+   * Completes a WebSocket upgrade the caller has already authorised; `isAuthorised` is re-checked at every
+   * ping. After `close`, the socket is destroyed.
+   */
+  acceptUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, isAuthorised: SessionCheck): void {
     if (this.closed) {
       socket.destroy();
       return;
     }
-    this.server.handleUpgrade(req, socket, head, (ws) => this.attachSocket(ws));
+    this.server.handleUpgrade(req, socket, head, (ws) => this.attachSocket(ws, isAuthorised));
   }
 
   /** Registers a client and sends it `{type:'hello', lastId}`: every later event reaches it through the loop. */
-  addClient(client: StreamClient): void {
+  addClient(client: StreamClient, isAuthorised: SessionCheck = NO_SESSION_CHECK): void {
     if (this.closed) {
       client.terminate();
       return;
     }
     this.startLoop();
-    this.clients.set(client, { alive: true });
+    this.clients.set(client, { alive: true, isAuthorised });
     this.sendTo(client, serializeForClient(this.deps.redactor, { type: 'hello', lastId: this.lastId }));
   }
 
@@ -84,17 +97,19 @@ export class EventStream {
     if (this.clients.size === 0) this.stopLoop();
   }
 
-  /** One poll: sends the next batch of new events to every client. Called by the loop; public for tests. */
+  /** One poll: sends the next batch of new events to every client whose session still holds. Public for tests. */
   pollOnce(): void {
     const events = this.readNewEvents();
+    if (events.length > 0) this.closeEndedSessions();
     for (const event of events) {
       this.lastId = event.id;
       this.broadcast(serializeForClient(this.deps.redactor, { type: 'event', event }));
     }
   }
 
-  /** One keepalive round: drops clients that missed the last ping, then pings the rest. Public for tests. */
+  /** One keepalive round: closes clients whose session ended, drops those that missed the last ping, pings the rest. Public for tests. */
   pingOnce(): void {
+    this.closeEndedSessions();
     for (const [client, state] of [...this.clients]) {
       if (!state.alive) {
         this.drop(client);
@@ -122,11 +137,30 @@ export class EventStream {
     this.server.close();
   }
 
-  private attachSocket(ws: WebSocket): void {
+  private attachSocket(ws: WebSocket, isAuthorised: SessionCheck): void {
     ws.on('pong', () => this.markAlive(ws));
     ws.on('close', () => this.removeClient(ws));
     ws.on('error', () => this.drop(ws));
-    this.addClient(ws);
+    this.addClient(ws, isAuthorised);
+  }
+
+  /** Closes (code 4401) every client whose session expired or was deleted; it gets nothing more. */
+  private closeEndedSessions(): void {
+    for (const [client, state] of [...this.clients]) {
+      if (this.sessionStillValid(state)) continue;
+      this.removeClient(client);
+      client.close(SESSION_ENDED_CLOSE_CODE, SESSION_ENDED_REASON);
+    }
+  }
+
+  /** A check that throws (the database is closing) counts as no session. */
+  private sessionStillValid(state: ClientState): boolean {
+    try {
+      return state.isAuthorised();
+    } catch (error) {
+      this.reportFailure(error);
+      return false;
+    }
   }
 
   private markAlive(client: StreamClient): void {
