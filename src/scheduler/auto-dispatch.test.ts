@@ -14,8 +14,8 @@ import type { ReadyCandidate } from './auto-dispatch.js';
 
 const NOW = new Date();
 const PROJECTS: ProjectConfig[] = [
-  { name: 'overpour', workbenchProject: 'pour', repo: 'r', kegService: 'overpour', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
-  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', kegService: 'vivisualizer', testCommand: ['t'], deployCommand: ['d'], healthUrl: 'https://example.invalid/' },
+  { name: 'overpour', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
+  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
 ];
 const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 

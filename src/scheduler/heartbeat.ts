@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { KegClient } from '../clients/keg.js';
+import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { HasKegToken } from '../keg-token-presence.js';
@@ -174,12 +175,16 @@ async function isServiceHealthy(deps: HeartbeatDeps, service: string): Promise<b
   return (await deps.keg.serviceStatus(service)).healthy;
 }
 
-/** One Keg check per service. A not-running service is unhealthy; a Keg error is a check failure, not a verdict. */
+function isDefined(value: string | undefined): value is string {
+  return value !== undefined;
+}
+
+/** One check per service (`keg` services, and `push` projects with a health_url under their project name; `none` is skipped). A not-running service is unhealthy; a Keg error is a check failure, not a verdict. */
 async function collectUnhealthy(
   deps: HeartbeatDeps, projects: ProjectConfig[], previous: HeartbeatSnapshot, failures: Record<string, number>,
 ): Promise<string[]> {
-  const services = [...new Set(projects.map((project) => project.kegService))];
-  const configured = new Set(deps.projects.map((project) => project.kegService));
+  const services = [...new Set(projects.map(healthServiceKey).filter(isDefined))];
+  const configured = new Set(deps.projects.map(healthServiceKey).filter(isDefined));
   const unhealthy = previous.unhealthy.filter((service) => configured.has(service) && !services.includes(service));
   for (const service of services) {
     const wasHealthy = !previous.unhealthy.includes(service);

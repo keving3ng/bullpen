@@ -26,12 +26,10 @@ import { TurnContext } from './turn-context.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
-    name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', kegService: 'overpour-svc',
-    testCommand: ['npm', 'test'], deployCommand: ['npm', 'run', 'deploy'], healthUrl: 'https://example.invalid/',
+    name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour-svc', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
   {
-    name: 'vivisualizer', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', kegService: 'vivisualizer',
-    testCommand: ['npm', 'test'], deployCommand: ['npm', 'run', 'deploy'], healthUrl: 'https://example.invalid/',
+    name: 'vivisualizer', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
 ];
 const SECRET = 'super-secret-token-value';

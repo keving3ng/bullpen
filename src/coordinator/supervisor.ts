@@ -204,6 +204,9 @@ interface RunKegCredential {
   mintedId: string | undefined;
 }
 
+/** The credential of a run with no Keg access (`push` and `none` projects): an empty token, nothing to revoke. */
+const NO_KEG_CREDENTIAL: RunKegCredential = { token: '', mintedId: undefined };
+
 type KegTokenRefusal = 'keg_token_missing' | 'keg_token_unavailable';
 
 /** A refusal, or the credential (undefined only for an unknown project, which checkDispatch refuses). */
@@ -351,15 +354,18 @@ export class Supervisor {
   private async kegCredentialFor(input: DispatchRequest, runId: string): Promise<KegCredentialStep> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return { credential: undefined };
+    // push and none projects deploy without Keg: no per-service read, no minting, an empty token file.
+    if (project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
+    const kegService = project.deploy.kegService;
     let perService: string | undefined;
     try {
-      perService = await this.kegTokens.readServiceKegToken(project.kegService);
+      perService = await this.kegTokens.readServiceKegToken(kegService);
     } catch (error) {
       this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'keg_token_check', message: errorMessage(error) } });
       return { refusal: 'keg_token_unavailable' };
     }
     if (perService !== undefined) return { credential: { token: perService, mintedId: undefined } };
-    return this.mintFor(input, project.kegService, runId);
+    return this.mintFor(input, kegService, runId);
   }
 
   /** Mints a credential for `service`, subject the run id. The minter token is never returned or stored. */
@@ -846,7 +852,7 @@ export class Supervisor {
 
   private recordLine(run: ActiveRun, tracker: OutcomeTracker, line: string): void {
     if (line.trim() === '') return;
-    const commands = { testCommand: run.project.testCommand, deployCommand: run.project.deployCommand };
+    const commands = { testCommand: run.project.testCommand, deployCommand: run.project.deploy.kind === 'keg' ? run.project.deploy.deployCommand : undefined };
     // Redact before parsing: the parser truncates, and a truncated secret could no longer be matched by appendEvent.
     const safeLine = this.deps.redactor.redact(line);
     this.teeTranscript(run, safeLine);

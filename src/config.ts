@@ -13,14 +13,34 @@ const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 
+/** How a project ships: `keg` deploys through Keg, `push` ships when main merges (CI or Pages), `none` never deploys. */
+export type ProjectDeploy =
+  | { kind: 'keg'; kegService: string; deployCommand: string[] }
+  | { kind: 'push' }
+  | { kind: 'none' };
+
 export interface ProjectConfig {
   name: string;
   workbenchProject: string;
   repo: string;
-  kegService: string;
   testCommand: string[];
-  deployCommand: string[];
-  healthUrl: string;
+  deploy: ProjectDeploy;
+  healthUrl?: string;
+}
+
+/** The Keg service of a `keg` project; undefined for `push` and `none` (no Keg credential, token or status). */
+export function kegServiceOf(project: ProjectConfig): string | undefined {
+  return project.deploy.kind === 'keg' ? project.deploy.kegService : undefined;
+}
+
+/**
+ * The key the heartbeat and `service_status` check health under: the Keg service for `keg`, the project name
+ * (synthetic) for a `push` project with a health_url, undefined otherwise (`none` is never checked).
+ */
+export function healthServiceKey(project: ProjectConfig): string | undefined {
+  if (project.deploy.kind === 'keg') return project.deploy.kegService;
+  if (project.deploy.kind === 'push' && project.healthUrl !== undefined) return project.name;
+  return undefined;
 }
 
 /** Whose name coordinator commits carry (Kevin's; supplied by env, never committed to the repo). */
@@ -164,15 +184,36 @@ const envSchema = z.object({
 
 const commandSchema = z.array(requiredString).min(1);
 
-const projectSchema = z.object({
-  name: requiredString,
-  workbench_project: requiredString,
-  repo: requiredString,
-  keg_service: requiredString,
-  test_command: commandSchema,
-  deploy_command: commandSchema,
-  health_url: requiredString,
-});
+const LEGACY_FLAT_KEYS = ['keg_service', 'deploy_command'];
+const LEGACY_FLAT_MESSAGE =
+  'the flat form (keg_service, deploy_command) is no longer supported; use "deploy": {"kind": "keg", "keg_service": "...", "command": [...]}, {"kind": "push"} or {"kind": "none"}';
+
+const deploySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('keg'), keg_service: requiredString, command: commandSchema }),
+  z.object({ kind: z.literal('push') }),
+  z.object({ kind: z.literal('none') }),
+]);
+
+const projectSchema = z
+  .object({
+    name: requiredString,
+    workbench_project: requiredString,
+    repo: requiredString,
+    test_command: commandSchema,
+    deploy: deploySchema,
+    health_url: requiredString.optional(),
+  });
+
+/** Names the new form when an entry still uses the old flat keys (checked before the schema, so the message is not buried). */
+function legacyFlatProblems(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const problems: string[] = [];
+  raw.forEach((entry: unknown, index) => {
+    if (typeof entry !== 'object' || entry === null) return;
+    if (LEGACY_FLAT_KEYS.some((key) => key in entry)) problems.push(`projects.json ${index}: ${LEGACY_FLAT_MESSAGE}`);
+  });
+  return problems;
+}
 
 const projectsSchema = z.array(projectSchema).min(1);
 
@@ -193,6 +234,23 @@ function findDuplicateNames(names: string[]): string[] {
   return [...duplicates];
 }
 
+function toProjectDeploy(deploy: z.infer<typeof deploySchema>): ProjectDeploy {
+  if (deploy.kind === 'keg') return { kind: 'keg', kegService: deploy.keg_service, deployCommand: deploy.command };
+  return { kind: deploy.kind };
+}
+
+function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig {
+  const config: ProjectConfig = {
+    name: project.name,
+    workbenchProject: project.workbench_project,
+    repo: project.repo,
+    testCommand: project.test_command,
+    deploy: toProjectDeploy(project.deploy),
+  };
+  if (project.health_url !== undefined) config.healthUrl = project.health_url;
+  return config;
+}
+
 function parseProjectsJson(projectsJson: string, problems: string[]): ProjectConfig[] {
   let raw: unknown;
   try {
@@ -200,6 +258,11 @@ function parseProjectsJson(projectsJson: string, problems: string[]): ProjectCon
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     problems.push(`projects.json: invalid JSON (${reason})`);
+    return [];
+  }
+  const legacy = legacyFlatProblems(raw);
+  if (legacy.length > 0) {
+    problems.push(...legacy);
     return [];
   }
   const parsed = projectsSchema.safeParse(raw);
@@ -211,15 +274,7 @@ function parseProjectsJson(projectsJson: string, problems: string[]): ProjectCon
   if (duplicates.length > 0) {
     problems.push(`projects.json: duplicate project names: ${duplicates.join(', ')}`);
   }
-  return parsed.data.map((project) => ({
-    name: project.name,
-    workbenchProject: project.workbench_project,
-    repo: project.repo,
-    kegService: project.keg_service,
-    testCommand: project.test_command,
-    deployCommand: project.deploy_command,
-    healthUrl: project.health_url,
-  }));
+  return parsed.data.map((project) => toProjectConfig(project));
 }
 
 function parseCoordUser(uid: string | undefined, gid: string | undefined, problems: string[]): CoordUser | undefined {

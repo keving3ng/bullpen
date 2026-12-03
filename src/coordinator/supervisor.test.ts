@@ -14,7 +14,7 @@ import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
-import type { AppConfig, CoordUser } from '../config.js';
+import type { AppConfig, CoordUser, ProjectDeploy } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { SecretError } from '../secrets.js';
@@ -87,6 +87,8 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  /** Replaces the `overpour` project's deploy settings (default: keg). */
+  overpourDeploy?: ProjectDeploy;
   /** `fs.kind` throws for any path containing this text. */
   failKindFor?: string;
   failToolClone?: boolean;
@@ -368,18 +370,16 @@ function makeHarness(options: FakeOptions): Harness {
         name: 'overpour',
         workbenchProject: 'pour',
         repo: 'https://github.com/keving3ng/overpour.git',
-        kegService: 'overpour',
         testCommand: ['npm', 'run', 'build'],
-        deployCommand: ['npm', 'run', 'homelab:deploy'],
+        deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
         healthUrl: 'https://overpour.keglab.dev/',
       },
       {
         name: 'second',
         workbenchProject: 'pour',
         repo: 'https://github.com/keving3ng/second.git',
-        kegService: 'overpour',
         testCommand: ['npm', 'test'],
-        deployCommand: ['npm', 'run', 'deploy'],
+        deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] },
         healthUrl: 'https://second.invalid/',
       },
     ],
@@ -1632,6 +1632,26 @@ test('a failing credential-id update after revoke is logged as keg_revoke and te
   assert.deepEqual(h.sup.activeRuns(), []);
   assert.equal(ended.length, 1);
   assert.equal(ended[0]?.status, 'done');
+});
+
+test('supervisor mints only for keg projects', async () => {
+  for (const deploy of [{ kind: 'push' }, { kind: 'none' }] as const) {
+    const h = makeHarness({ ...MINT_PATH, overpourDeploy: deploy, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+    const runId = await dispatchAndWait(h);
+    assert.equal(h.mints.length, 0, deploy.kind);
+    assert.equal(h.revokes.length, 0, deploy.kind);
+    assert.equal(h.spawns[0]?.kegTokenValue, '', deploy.kind);
+    assert.equal(credentialIdOf(h, runId), null);
+  }
+  const keg = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(keg);
+  assert.equal(keg.mints.length, 1);
+});
+
+test('a push or none project dispatches with no Keg token at all', async () => {
+  const h = makeHarness({ overpourDeploy: { kind: 'push' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-minter-token'] });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(guard.ok, true);
 });
 
 test('a per-service Keg token wins: nothing is minted or revoked and the minter token is never read', async () => {

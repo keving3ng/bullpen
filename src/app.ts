@@ -10,6 +10,7 @@ import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
 import type { WorkbenchClient } from './clients/workbench.js';
+import { healthServiceKey, kegServiceOf } from './config.js';
 import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -208,10 +209,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     fetch: deps.fetch,
   });
   // Minted-only services (no per-service token) are read from the project's own health URL (BULLPEN-25).
-  const healthUrlByService = new Map(config.projects.map((project) => [project.kegService, project.healthUrl]));
+  // push projects with a health_url are checked under their project name (a synthetic service key); none is never checked.
+  const healthUrlByService = new Map<string, string>();
+  for (const project of config.projects) {
+    const key = healthServiceKey(project);
+    if (key !== undefined && project.healthUrl !== undefined) healthUrlByService.set(key, project.healthUrl);
+  }
+  const pushServiceKeys = new Set(config.projects.filter((project) => project.deploy.kind === 'push').map((project) => project.name));
   const keg = {
     serviceStatus: async (service: string) => {
-      if (await hasServiceKegToken(service)) return kegWithToken.serviceStatus(service);
+      if (!pushServiceKeys.has(service) && (await hasServiceKegToken(service))) return kegWithToken.serviceStatus(service);
       const url = healthUrlByService.get(service);
       if (url === undefined) throw new Error(`no health URL configured for ${service}`);
       return healthUrlStatus(service, url, deps.fetch);
@@ -321,7 +328,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
-    missingKegTokens: () => missingKegServices(config.projects.map((project) => project.kegService), hasDispatchKegToken),
+    missingKegTokens: () => missingKegServices(config.projects.map(kegServiceOf).filter((service): service is string => service !== undefined), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.

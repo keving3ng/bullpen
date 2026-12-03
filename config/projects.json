@@ -1,5 +1,5 @@
 [
-  {"name":"overpour","workbench_project":"pour","repo":"https://github.com/keving3ng/overpour.git","keg_service":"overpour","test_command":["npm","run","build"],"deploy_command":["npm","run","homelab:deploy"],"health_url":"https://overpour.keglab.dev/"},
-  {"name":"vivisualizer","workbench_project":"vivi","repo":"https://github.com/keving3ng/vivisualizer.git","keg_service":"vivisualizer","test_command":["npm","test"],"deploy_command":["npm","run","homelab:deploy"],"health_url":"https://vivisualizer.keglab.dev/health"},
-  {"name":"vball-tracker","workbench_project":"vball","repo":"https://github.com/keving3ng/vball-tracker.git","keg_service":"vball-tracker","test_command":["npm","run","build"],"deploy_command":["../jonas-config/scripts/keg","deploy"],"health_url":"https://vball.keglab.dev/readyz"}
+  {"name":"overpour","workbench_project":"pour","repo":"https://github.com/keving3ng/overpour.git","test_command":["npm","run","build"],"deploy":{"kind":"keg","keg_service":"overpour","command":["npm","run","homelab:deploy"]},"health_url":"https://overpour.keglab.dev/"},
+  {"name":"vivisualizer","workbench_project":"vivi","repo":"https://github.com/keving3ng/vivisualizer.git","test_command":["npm","test"],"deploy":{"kind":"keg","keg_service":"vivisualizer","command":["npm","run","homelab:deploy"]},"health_url":"https://vivisualizer.keglab.dev/health"},
+  {"name":"vball-tracker","workbench_project":"vball","repo":"https://github.com/keving3ng/vball-tracker.git","test_command":["npm","run","build"],"deploy":{"kind":"keg","keg_service":"vball-tracker","command":["../jonas-config/scripts/keg","deploy"]},"health_url":"https://vball.keglab.dev/readyz"}
 ]
