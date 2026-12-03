@@ -259,7 +259,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => new Date(),
     send: async (text, opts) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
-      await late.telegram.send(text, opts.buttons === undefined ? { silent: opts.silent } : { silent: opts.silent, buttons: opts.buttons });
+      const layout = opts.layout === true;
+      await late.telegram.send(text, opts.buttons === undefined ? { silent: opts.silent, layout } : { silent: opts.silent, layout, buttons: opts.buttons });
     },
   });
   late.notifier = notifier;

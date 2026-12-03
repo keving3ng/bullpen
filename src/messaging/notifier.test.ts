@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY } from './notifier.js';
-import type { Notice } from './notifier.js';
+import type { Notice, SendOptions } from './notifier.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -159,4 +159,19 @@ test('a ref-less exception dedupes on its text', async () => {
   const t = setup();
   assert.equal(await t.notifier.notify({ kind: 'exception', text: 'disk full' }), 'sent');
   assert.equal(await t.notifier.notify({ kind: 'exception', text: 'disk full' }), 'deduped');
+});
+
+test('phone layout only for Leon-written kinds; button labels are redacted', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  redactor.register('sk-ant-oat-SECRETVALUE');
+  const calls: { text: string; opts: SendOptions }[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => DAYTIME, send: async (text, opts) => { calls.push({ text, opts }); } });
+  await notifier.notify({ kind: 'question', text: 'Which?', buttons: [{ label: 'Use sk-ant-oat-SECRETVALUE', data: 'ask:1:0' }, { label: 'Hold', data: 'ask:1:1' }] });
+  await notifier.notify({ kind: 'approval_request', text: 'Approve rule #5?' });
+  await notifier.notify({ kind: 'command_reply', text: 'ok' });
+  await notifier.notify({ kind: 'exception', ref: 'x', text: 'broke' });
+  assert.deepEqual(calls.map((call) => call.opts.layout), [true, false, false, true]);
+  assert.doesNotMatch(JSON.stringify(calls[0]?.opts.buttons), /SECRETVALUE/);
+  assert.equal(calls[0]?.opts.buttons?.[1]?.data, 'ask:1:1');
 });

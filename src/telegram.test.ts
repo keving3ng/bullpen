@@ -54,7 +54,7 @@ test('owner message calls onMessage', async () => {
   const t = setup(() => updatesResponse([msg(1, OWNER, 'hello')]));
   await t.telegram.pollOnce();
   assert.deepEqual(t.received, ['hello']);
-  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0$/);
+  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D$/);
 });
 
 test('non-owner message dropped and logged telegram_rejected with sender id only', async () => {
@@ -84,7 +84,7 @@ test('offset advances past every update incl. rejected', async () => {
   const t = setup((_c, i) => (i === 0 ? updatesResponse([msg(10, 99, 'x'), msg(11, OWNER, 'y'), msg(12, OWNER)]) : updatesResponse([])));
   await t.telegram.pollOnce();
   await t.telegram.pollOnce();
-  assert.match(t.calls[1]?.url ?? '', /offset=13$/);
+  assert.match(t.calls[1]?.url ?? '', /offset=13&allowed_updates=/);
 });
 
 test('onMessage error is logged, polling continues, offset advances', async () => {
@@ -96,7 +96,7 @@ test('onMessage error is logged, polling continues, offset advances', async () =
   assert.deepEqual(t.received, ['a', 'b']);
   assert.equal(t.events[0]?.kind, 'error');
   await t.telegram.pollOnce();
-  assert.match(t.calls[1]?.url ?? '', /offset=7$/);
+  assert.match(t.calls[1]?.url ?? '', /offset=7&allowed_updates=/);
 });
 
 test('network error in pollOnce logs error and does not throw; token never logged', async () => {
@@ -122,9 +122,9 @@ test('first poll is quick (timeout=0), later polls long-poll (timeout=50) and ke
   assert.equal(typeof t.telegram.lastPollOkAt(), 'number');
   await t.telegram.pollOnce();
   await t.telegram.pollOnce();
-  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0$/);
-  assert.match(t.calls[1]?.url ?? '', /getUpdates\?timeout=50&offset=8$/);
-  assert.match(t.calls[2]?.url ?? '', /getUpdates\?timeout=50&offset=8$/);
+  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D$/);
+  assert.match(t.calls[1]?.url ?? '', /getUpdates\?timeout=50&offset=8&allowed_updates=/);
+  assert.match(t.calls[2]?.url ?? '', /getUpdates\?timeout=50&offset=8&allowed_updates=/);
 });
 
 test('successful poll sets lastPollOkAt', async () => {

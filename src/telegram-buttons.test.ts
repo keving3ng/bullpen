@@ -57,7 +57,7 @@ test('a tap from anyone else, or from a group chat, is rejected and never routed
 test('send attaches buttons, one per row, to the last bubble only', async () => {
   const t = setup([]);
   const long = ['Section one line.', 'x'.repeat(1190), 'Section three.'].join('\n\n');
-  await t.telegram.send(long, { buttons: [{ label: 'Ship it', data: 'ask:1:0' }, { label: 'Hold', data: 'ask:1:1' }] });
+  await t.telegram.send(long, { layout: true, buttons: [{ label: 'Ship it', data: 'ask:1:0' }, { label: 'Hold', data: 'ask:1:1' }] });
   const sends = t.calls.filter((call) => call.url.endsWith('/sendMessage'));
   assert.ok(sends.length >= 2);
   assert.equal(sends[0]?.body?.['reply_markup'], undefined);
@@ -68,6 +68,14 @@ test('send refuses button data over 64 bytes before sending anything', async () 
   const t = setup([]);
   await assert.rejects(t.telegram.send('Pick one', { buttons: [{ label: 'A', data: 'x'.repeat(65) }] }), /over 64 bytes/);
   assert.equal(t.calls.length, 0);
+});
+
+test('without layout, text is sent exactly as written', async () => {
+  const t = setup([]);
+  const exact = '**Approve rule #5?** Reply /approve 5\n\n\n\nRule text: "Deploy, then notify. Always."';
+  await t.telegram.send(exact);
+  const sends = t.calls.filter((call) => call.url.endsWith('/sendMessage'));
+  assert.deepEqual(sends.map((call) => call.body?.['text']), [exact]);
 });
 
 test('phoneChunks lays out and splits a wall of text', () => {

@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { fenceUntrusted } from '../untrusted.js';
 import type { NoticeButton } from './notifier.js';
 
 /**
@@ -26,8 +27,11 @@ function storedAsk(db: DatabaseSync, eventId: number): { question: string; optio
 }
 
 /**
- * The message a tap stands for, or undefined if the data names no stored option. It starts with
- * "Kevin tapped", so it can never be read as an owner command such as /approve.
+ * The message a tap stands for, or undefined if the data names no stored option. The lead is written
+ * by code and starts with "Kevin tapped", so it can never be read as an owner command such as /approve.
+ * The question and option were written by Leon (often from ticket or coordinator text), so they are
+ * fenced: the tap is Kevin's choice of that option, not his own words. The turn's message id is the
+ * bot's message that carried the buttons.
  */
 export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const match = TAP_PATTERN.exec(data);
@@ -35,5 +39,6 @@ export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const ask = storedAsk(db, Number(match[1]));
   const option = ask?.options[Number(match[2])];
   if (ask === undefined || option === undefined) return undefined;
-  return `Kevin tapped "${option}" in answer to your question: ${ask.question}`;
+  const detail = JSON.stringify({ question: ask.question, option });
+  return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}`;
 }

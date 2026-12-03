@@ -26,6 +26,15 @@ test('layout is idempotent and leaves code blocks alone', () => {
   assert.deepEqual(phoneFormatProblems(once), []);
 });
 
+test('identifiers, inline code and abbreviations survive layout', () => {
+  const text = `- Leon calls mcp__bullpen__dispatch and \`a**b**c\` on **vivisualizer**, e.g. ${'the run that blocked on the deploy, '.repeat(4)}then stops.`;
+  const laid = layoutForPhone(text);
+  assert.match(laid, /mcp__bullpen__dispatch/);
+  assert.match(laid, /`a\*\*b\*\*c`/);
+  assert.match(laid, / on vivisualizer, e\.g\. /);
+  assert.deepEqual(phoneFormatProblems(laid), []);
+});
+
 test('a long line with no sentence break is kept whole rather than cut mid-word', () => {
   const line = 'z'.repeat(PHONE_LINE_LIMIT + 5);
   assert.equal(layoutForPhone(line), line);

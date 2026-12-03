@@ -1,7 +1,7 @@
 /**
  * Kevin reads Bullpen on a phone, in Telegram, as plain text (no parse_mode). Every message passes
  * through here on its way out, so the layout holds whatever the prompt produced:
- * - markdown markers that would show literally (**bold**, # headings) are removed;
+ * - markdown markers that would show literally (**bold**, # headings) are removed, outside code;
  * - a line longer than PHONE_LINE_LIMIT is broken at sentence ends, one sentence per line;
  * - runs of blank lines collapse to one;
  * - a long message is sent as several bubbles, split at blank lines (between sections).
@@ -12,16 +12,19 @@ export const PHONE_LINE_LIMIT = 160;
 export const PHONE_BUBBLE_LIMIT = 1200;
 
 const CODE_FENCE = '```';
-const BOLD_PATTERN = /\*\*(.+?)\*\*|__(.+?)__/g;
+const BOLD_PATTERN = /\*\*(.+?)\*\*/g;
+const INLINE_CODE_PATTERN = /(`[^`]*`)/;
 const HEADING_PATTERN = /^#{1,6}\s+/;
 const BULLET_PATTERN = /^(\s*(?:[-•*]|\d+[.)])\s+)/;
-const SENTENCE_END_PATTERN = /(?<=[.!?;])\s+(?=\S)/;
+const SENTENCE_END_PATTERN = /(?<=[.!?;])(?<!\b(?:e\.g|i\.e|etc|vs)\.)\s+(?=\S)/;
 const CONTINUATION_BULLET = '- ';
 const WRAP_INDENT = '  ';
 const CLAUSE_END_PATTERN = /(?<=,)\s+(?=\S)/;
 
+/** Removes heading and bold markers. Inline code spans (`...`) are kept exactly. */
 function stripMarkdown(line: string): string {
-  return line.replace(HEADING_PATTERN, '').replace(BOLD_PATTERN, (_match, a: string | undefined, b: string | undefined) => a ?? b ?? '');
+  const parts = line.replace(HEADING_PATTERN, '').split(INLINE_CODE_PATTERN);
+  return parts.map((part, index) => (index % 2 === 1 ? part : part.replace(BOLD_PATTERN, '$1'))).join('');
 }
 
 /** Wraps a line that is still too long at commas; later pieces are indented. A line with no comma stays whole. */
@@ -94,6 +97,10 @@ export function phoneBubbles(text: string): string[] {
   return bubbles;
 }
 
+function withoutInlineCode(line: string): string {
+  return line.split(INLINE_CODE_PATTERN).filter((_part, index) => index % 2 === 0).join('');
+}
+
 /** What makes text hard to read on a phone. Empty when it is fine. */
 export function phoneFormatProblems(text: string): string[] {
   const problems: string[] = [];
@@ -106,7 +113,7 @@ export function phoneFormatProblems(text: string): string[] {
     if (inCode) continue;
     if (line.length > PHONE_LINE_LIMIT) problems.push(`line over ${PHONE_LINE_LIMIT} chars: ${line.slice(0, 40)}…`);
     if (HEADING_PATTERN.test(line)) problems.push(`markdown heading: ${line.slice(0, 40)}`);
-    if (/\*\*.+?\*\*/.test(line)) problems.push(`markdown bold: ${line.slice(0, 40)}`);
+    if (/\*\*.+?\*\*/.test(withoutInlineCode(line))) problems.push(`markdown bold: ${line.slice(0, 40)}`);
   }
   if (/\n{3,}/.test(text)) problems.push('more than one blank line in a row');
   return problems;

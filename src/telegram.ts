@@ -38,6 +38,8 @@ export interface TelegramSendOptions {
   silent?: boolean;
   /** Inline buttons, one per row, attached to the last bubble. */
   buttons?: TelegramButton[];
+  /** Apply the phone layout (Leon-written text only). Code-written text is sent exactly as written. */
+  layout?: boolean;
 }
 
 export interface Telegram {
@@ -58,6 +60,8 @@ const DEFAULT_BACKOFF_MS = 5_000;
 const ACTOR = 'telegram';
 const PRIVATE_CHAT = 'private';
 export const MAX_CALLBACK_DATA_BYTES = 64;
+/** Set on every poll: Telegram otherwise reuses the last list it was given, which may leave out button taps. */
+const ALLOWED_UPDATES = encodeURIComponent(JSON.stringify(['message', 'callback_query']));
 
 interface TelegramUpdate {
   updateId: number;
@@ -239,7 +243,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const timeoutSeconds = isFirstPoll ? INITIAL_POLL_TIMEOUT_S : LONG_POLL_SECONDS;
     isFirstPoll = false;
-    const query = `timeout=${timeoutSeconds}&offset=${nextOffset}`;
+    const query = `timeout=${timeoutSeconds}&offset=${nextOffset}&allowed_updates=${ALLOWED_UPDATES}`;
     const payload = await callApi('getUpdates', `?${query}`, { method: 'GET', signal: combined });
     return parseUpdates(payload);
   }
@@ -285,7 +289,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       for (const button of sendOptions?.buttons ?? []) {
         if (Buffer.byteLength(button.data) > MAX_CALLBACK_DATA_BYTES) throw new Error(`button data over ${MAX_CALLBACK_DATA_BYTES} bytes`);
       }
-      const chunks = phoneChunks(text);
+      const chunks = sendOptions?.layout === true ? phoneChunks(text) : splitMessage(text);
       for (const [index, chunk] of chunks.entries()) {
         await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined);
       }

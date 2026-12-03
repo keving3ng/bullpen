@@ -27,7 +27,12 @@ export interface SendOptions {
   /** Telegram `disable_notification`. */
   silent: boolean;
   buttons?: NoticeButton[];
+  /** Lay the text out for a phone. Only Leon-written kinds: approvals, briefs and command replies go out exactly as code wrote them. */
+  layout?: boolean;
 }
+
+/** Notice kinds whose text Leon writes. Only these get the phone layout. */
+export const PHONE_LAYOUT_KINDS: readonly NoticeKind[] = ['conversation_reply', 'question', 'exception'];
 
 /** Notices held by the daily cap. They stay held until the caller confirms delivery with `clear`. */
 export interface HeldNotices {
@@ -115,7 +120,10 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
     }
   }
   // A failed send throws before anything is recorded, so a retry is not treated as a duplicate.
-  await deps.send(text, original.buttons === undefined ? { silent } : { silent, buttons: original.buttons });
+  // Labels are redacted like the text, so they match the stored (redacted) ask options.
+  const buttons = original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }));
+  const layout = PHONE_LAYOUT_KINDS.includes(notice.kind);
+  await deps.send(text, buttons === undefined ? { silent, layout } : { silent, layout, buttons });
   record(deps, notice, text, { sent: true, held: false });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
