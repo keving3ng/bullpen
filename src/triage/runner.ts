@@ -114,7 +114,7 @@ async function promptFor(deps: TriageRunDeps, state: RunState, candidate: Triage
   const docs = await docsFor(deps, state, candidate.projectId);
   const comments = await commentsFor(deps, candidate.ticket.id);
   const openTickets = [...openTicketsOf(state, candidate.projectId).values()];
-  const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, KEVIN_ANSWER_LIMIT);
+  const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, candidate.ticket.version, KEVIN_ANSWER_LIMIT);
   return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs });
 }
 
@@ -151,7 +151,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
     return 'skipped';
   }
   if (outcome.kind === 'failed') {
-    recordSkipped(deps.db, deps.redactor, ref(candidate), 'workbench_error', `${outcome.status}${outcome.code === undefined ? '' : ` ${outcome.code}`}`);
+    const detail = `${outcome.status}${outcome.code === undefined ? '' : ` ${outcome.code}`}`;
+    recordSkipped(deps.db, deps.redactor, ref(candidate), 'workbench_error', detail, outcome.status);
     return 'skipped';
   }
   if (decision.action === 'duplicate') openTickets.delete(candidate.ticket.id.toUpperCase());

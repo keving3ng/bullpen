@@ -255,3 +255,11 @@ test('listComments reads the task detail and keeps the latest comments, oldest f
   assert.deepEqual(comments, [{ actor: 'bullpen-triage', body: 'two' }, { actor: 'human', body: 'three' }]);
   await assert.rejects(clientWith(makeFake(200, TASK_JSON)).listComments('T-1', 2), WorkbenchError);
 });
+
+test('getTicketState reads the ticket and its blocker cause and reason', async () => {
+  const blocker = { cause: 'user_input', reason: 'A or B?', resolution: { owner: 'user', action: 'x', user_action: 'A or B?', task_id: '', url: '' } };
+  const state = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'human', blocker })).getTicketState('T-1');
+  assert.equal(state.ticket.id, 'T-1');
+  assert.deepEqual(state.blocker, { cause: 'user_input', reason: 'A or B?' });
+  assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, blocker: null })).getTicketState('T-1')).blocker, undefined);
+});

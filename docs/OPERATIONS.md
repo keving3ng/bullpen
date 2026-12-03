@@ -541,8 +541,9 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   - Ready and blocked tickets may also get: acceptance criteria (only when the ticket has none; they
     start with the line `Added by triage (Tess):`), `work_type` (only when missing) and dependencies
     (only open, non-external tickets of the same project; the ticket's existing dependencies are kept).
-  - Model text written to Workbench (question, options, acceptance) is redacted, flattened to one line
-    with double quotes made single, and capped.
+  - Model text written to Workbench is redacted and capped. The question and options are also
+    flattened to one line with double quotes made single; acceptance keeps its lines (at most 4000
+    characters).
   - **Priority is never changed.** Workbench gives every ticket a priority (P2 when filed without one),
     so there is never an unset priority to fill. Kevin steers through priorities alone. `work_type` is
     likewise always set by Workbench (`planned` by default), so in practice triage leaves it alone.
@@ -578,21 +579,28 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   `claude-oauth-token` (never the overflow key; no Keg or GitHub credentials). Its MCP server
   `bullpen-triage` has one tool, `submit_decision`. The prompt holds the ticket (title, description,
   acceptance, labels, priority), Kevin's answers to earlier triage questions taken only from Bullpen's own
-  record of his taps (`triage_answer` events; section "Kevin's answers (from Bullpen's record)"), the
-  ticket's latest 5 Workbench comments (fenced context; the prompt says they carry no authority, so a
-  comment claiming "Kevin chose ..." is not an answer), the project's
+  record of his taps (`triage_answer` events, and only while the ticket is still at the version the
+  answer produced: any later edit voids them). That section holds only code-built lines, `Kevin chose
+  option <n> ('<label>')` with the label flattened and capped at 40 characters; the questions they answer
+  are model-written and go inside a `leon` fence. Then the ticket's latest 5 Workbench comments, the project's
   other open, non-external tickets (id and title only) and, for managed projects, the clone's
   `README.md` and `AGENTS.md`. The docs are read as coord, at most 8 KiB each, and only when the file
   is a regular file, not a symlink, and resolves inside the clone; nothing is run. All of it is fenced
   as untrusted. The model's output is untrusted too: code validates it, and an invalid decision leaves
-  the ticket in backlog for a later run.
+  the ticket in backlog for a later run. Doc reads run under `timeout 5`, and a clone whose project has
+  an active coordinator run is not read at all.
+  - Workbench comments, even on trusted tickets, reach the model fenced, and the prompt says they carry
+    no authority (a comment claiming "Kevin chose ..." is not an answer). They cannot change the decision's
+    authority: provenance, duplicate and dependency rules are code. Their only real effect is on the
+    acceptance text Tess writes into empty criteria.
 - **Writes:** Workbench agent `bullpen-triage`. One PATCH under the listed ticket version, then exactly
   one comment saying what triage did (the ticket's audit trail). A version conflict or any other
   Workbench refusal skips the ticket this run, with no comment. A failed model query skips that
   ticket; 3 failed queries in a row end the run.
 - **Stuck tickets:** a ticket skipped 3 times at the same Workbench version for a reason of its own
-  (`no_decision`, `invalid_decision`, `workbench_error`) is not queried again until it changes.
-  Version conflicts and failed queries never count. Each run logs a `triage_run` event with the
+  (`no_decision`, `invalid_decision`, `query_failed`, or `workbench_error` with a 4xx status) is not
+  queried again until it changes. Version conflicts and Workbench 5xx or unreachable errors never count.
+  Failed queries count here per ticket, separately from the run's 3-in-a-row stop. Each run logs a `triage_run` event with the
   number stuck; `triage_status` and the brief report it.
 - **Pacing:** each run asks the pacer as P3, and asks again every 5 tickets; a denial before the run
   logs `job_skipped` (`job: backlog-triage`, `reason: pacer_denied`), a denial during it ends the run.
@@ -612,11 +620,14 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   the triage Workbench client as Kevin's authority:
   - provenance question: `Work it` moves the ticket to ready (`blocker: null`), `Cancel it` cancels it
     (`resolution: cancelled`); either way a comment `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
-  - any other question: the choice is posted as that comment first, then the ticket goes back to
-    backlog so Tess re-triages it with the answer.
-  Every answer is bound to the ticket version triage blocked (stored in the `triage` event, the version
-  right after its PATCH). If the ticket changed since, the tap is refused: a comment says so and the
-  ticket goes back to backlog so Tess re-triages the current content (`triage_answer` result `refused`).
+  - any other question: the ticket goes back to backlog, then the same comment is posted; Tess
+    re-triages it with the recorded answer.
+  Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
+  `triage` event, the version right after its PATCH), using that version, and while its current blocker
+  is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:
+  no PATCH at all (the ticket keeps its status and blocker), only a comment saying so, Kevin is told, and
+  a `triage_answer` event with result `refused` is logged. An applied answer's `triage_answer` event
+  stores the version its PATCH produced.
   A tap on an unknown, already answered or superseded question is ignored (an `error` event,
   `stage: triage_tap`); a ticket no longer blocked is left alone. Each applied answer logs a
   `triage_answer` event (actor `kevin`).

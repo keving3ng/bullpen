@@ -30,15 +30,24 @@ export type ApplyOutcome =
 
 type Patch = Record<string, unknown>;
 
-/** Model text goes to Workbench redacted, on one line, with double quotes made single, and capped. */
+/** A question or option goes to Workbench redacted, on one line, with double quotes made single, and capped. */
 export function cleanModelText(text: string, redact: (text: string) => string, max?: number): string {
   return flattenDirectiveText(redact(text), max);
+}
+
+const ELLIPSIS = '…';
+
+/** Acceptance criteria keep their lines (they are usually a list): redacted, trimmed and capped only. */
+export function cleanAcceptance(text: string, redact: (text: string) => string): string {
+  const clean = redact(text).trim();
+  if (clean.length <= MAX_ACCEPTANCE_CHARS) return clean;
+  return `${clean.slice(0, MAX_ACCEPTANCE_CHARS - ELLIPSIS.length)}${ELLIPSIS}`;
 }
 
 /** The decision with its model text cleaned as it will be written (so events and the brief match Workbench). */
 export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
   if (decision.action === 'duplicate') return decision;
-  const acceptance = decision.fields.acceptance === undefined ? undefined : cleanModelText(decision.fields.acceptance, redact, MAX_ACCEPTANCE_CHARS);
+  const acceptance = decision.fields.acceptance === undefined ? undefined : cleanAcceptance(decision.fields.acceptance, redact);
   const fields = { ...decision.fields, acceptance };
   if (decision.action === 'ready') return { ...decision, fields };
   return {
@@ -51,7 +60,7 @@ export function cleanDecision(decision: TriageDecision, redact: (text: string) =
 
 function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact: (text: string) => string): Patch {
   const patch: Patch = {};
-  if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanModelText(fields.acceptance, redact, MAX_ACCEPTANCE_CHARS)}`;
+  if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanAcceptance(fields.acceptance, redact)}`;
   if (fields.workType !== undefined) patch['work_type'] = fields.workType;
   // Workbench replaces the whole dependency list, so the ticket's own dependencies are always kept.
   if (fields.addDependsOn.length > 0) patch['depends_on'] = [...ticket.dependsOn, ...fields.addDependsOn];

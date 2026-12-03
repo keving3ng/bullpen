@@ -116,6 +116,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     listProjects: notUsed,
     listTasks: notUsed,
     listComments: notUsed,
+    getTicketState: notUsed,
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
   const deps: LeonToolDeps = {

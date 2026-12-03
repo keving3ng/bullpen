@@ -259,6 +259,9 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions): (agent: string) =
       async listComments() {
         throw new Error('not used');
       },
+      async getTicketState() {
+        throw new Error('not used');
+      },
     };
   };
 }

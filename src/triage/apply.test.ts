@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
-import { applyDecision, cleanDecision, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
+import { applyDecision, cleanAcceptance, cleanDecision, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
 import type { TriageDecision } from './decision.js';
 
@@ -108,16 +108,24 @@ test('the comment says what triage did', () => {
   assert.match(triageComment(BLOCKED, IDENTITY), /Postgres or SQLite\? Options: Postgres \/ SQLite\. Also set work type research\.$/);
 });
 
-test('model text is flattened to one line with single quotes before it is written', () => {
+test('the question and options are flattened to one line; acceptance keeps its lines', () => {
   const decision: TriageDecision = {
     action: 'blocked', fields: { acceptance: '- exports "CSV"\n- has a header', workType: undefined, addDependsOn: [] },
     question: 'Use\n"Postgres"?', options: ['Postgres\nnow', 'SQLite'], provenance: false,
   };
   const cleaned = cleanDecision(decision, IDENTITY);
   assert.deepEqual(cleaned.action === 'blocked' ? [cleaned.question, cleaned.options, cleaned.fields.acceptance] : [], [
-    "Use 'Postgres'?", ['Postgres now', 'SQLite'], "- exports 'CSV' - has a header",
+    "Use 'Postgres'?", ['Postgres now', 'SQLite'], '- exports "CSV"\n- has a header',
   ]);
   const patch = triagePatch(task(), decision, IDENTITY);
-  assert.equal(patch['acceptance'], `${TRIAGE_ACCEPTANCE_MARKER}\n- exports 'CSV' - has a header`);
+  assert.equal(patch['acceptance'], `${TRIAGE_ACCEPTANCE_MARKER}\n- exports "CSV"\n- has a header`);
   assert.equal((patch['blocker'] as { reason: string }).reason, "Use 'Postgres'?");
+});
+
+test('acceptance is redacted and capped at 4000 characters', () => {
+  const long = `token SECRET\n${'y'.repeat(5000)}`;
+  const clean = cleanAcceptance(long, (text) => text.replace('SECRET', '[redacted]'));
+  assert.ok(clean.startsWith('token [redacted]\ny'));
+  assert.equal(clean.length, 4000);
+  assert.ok(clean.endsWith('…'));
 });

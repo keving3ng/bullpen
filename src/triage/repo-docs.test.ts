@@ -16,7 +16,7 @@ const PROJECTS: ProjectConfig[] = [{
 }];
 
 test('docs are read as coord through a script that refuses symlinks and paths outside the repo', () => {
-  assert.deepEqual(readDocCommand('/data/repos/overpour/README.md', '/data/repos/overpour'), ['sh', '-c', READ_DOC_SCRIPT, 'sh', '/data/repos/overpour/README.md', '/data/repos/overpour']);
+  assert.deepEqual(readDocCommand('/data/repos/overpour/README.md', '/data/repos/overpour'), ['timeout', '5', 'sh', '-c', READ_DOC_SCRIPT, 'sh', '/data/repos/overpour/README.md', '/data/repos/overpour']);
   assert.match(READ_DOC_SCRIPT, new RegExp(`head -c ${DOC_READ_BYTES}`));
 });
 
@@ -28,7 +28,7 @@ test('a managed project gets its README and AGENTS from the local clone; a missi
     if (path.endsWith('AGENTS.md')) return { code: 1, stdout: '', stderr: 'No such file' };
     return { code: 0, stdout: '# Overpour', stderr: '' };
   };
-  const docs = await createRepoDocsReader({ exec, dataDir: '/data', projects: PROJECTS })('pour');
+  const docs = await createRepoDocsReader({ exec, dataDir: '/data', projects: PROJECTS, isRepoBusy: () => false })('pour');
   assert.deepEqual(docs, [{ name: 'README.md', text: '# Overpour' }]);
   assert.deepEqual(commands.map((args) => args[args.length - 2]), ['/data/repos/overpour/README.md', '/data/repos/overpour/AGENTS.md']);
 });
@@ -39,7 +39,7 @@ test('the real script reads a plain doc and refuses a symlink, a FIFO and a file
   mkdirSync(repo, { recursive: true });
   writeFileSync(join(dataDir, 'secret'), 'root-only secret');
   const exec = createCoordExec(undefined);
-  const read = createRepoDocsReader({ exec, dataDir, projects: PROJECTS });
+  const read = createRepoDocsReader({ exec, dataDir, projects: PROJECTS, isRepoBusy: () => false });
   writeFileSync(join(repo, 'README.md'), '# Overpour');
   symlinkSync(join(dataDir, 'secret'), join(repo, 'AGENTS.md'));
   assert.deepEqual(await read('pour'), [{ name: 'README.md', text: '# Overpour' }]);
@@ -56,6 +56,19 @@ test('a project Bullpen does not manage has no docs and reads nothing', async ()
     called = true;
     return { code: 0, stdout: 'x', stderr: '' };
   };
-  assert.deepEqual(await createRepoDocsReader({ exec, dataDir: '/data', projects: PROJECTS })('infra'), []);
+  assert.deepEqual(await createRepoDocsReader({ exec, dataDir: '/data', projects: PROJECTS, isRepoBusy: () => false })('infra'), []);
+  assert.equal(called, false);
+});
+
+test('a clone with an active coordinator run is not read', async () => {
+  let called = false;
+  const exec: CoordExec = async () => {
+    called = true;
+    return { code: 0, stdout: 'x', stderr: '' };
+  };
+  const busy: string[] = [];
+  const read = createRepoDocsReader({ exec, dataDir: '/data', projects: PROJECTS, isRepoBusy: (name) => { busy.push(name); return true; } });
+  assert.deepEqual(await read('pour'), []);
+  assert.deepEqual(busy, ['overpour']);
   assert.equal(called, false);
 });

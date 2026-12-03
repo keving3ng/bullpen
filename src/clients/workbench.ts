@@ -30,6 +30,18 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
   externalSource: boolean;
 }
 
+/** A task's structured blocker, as far as triage needs it (Workbench `blocker.cause` and `blocker.reason`). */
+export interface TicketBlocker {
+  cause: string;
+  reason: string;
+}
+
+/** A ticket with its current blocker (undefined when it has none). */
+export interface TicketState {
+  ticket: WorkbenchTicket;
+  blocker: TicketBlocker | undefined;
+}
+
 /** One comment on a task (a Workbench `comment` event). */
 export interface WorkbenchComment {
   actor: string;
@@ -80,6 +92,8 @@ export interface WorkbenchClient {
   listProjects(): Promise<WorkbenchProject[]>;
   /** GET /api/tasks for one project and status filter, every page (Workbench order: priority, then age). */
   listTasks(projectId: string, status: TaskListStatus): Promise<WorkbenchTaskDetail[]>;
+  /** GET /api/tasks/{id}: the ticket and its current blocker. */
+  getTicketState(id: string): Promise<TicketState>;
   /** The task's latest `limit` comments, oldest first (from GET /api/tasks/{id}, whose `events` include comments). */
   listComments(id: string, limit: number): Promise<WorkbenchComment[]>;
   getTicket(id: string): Promise<WorkbenchTicket>;
@@ -189,6 +203,15 @@ function isExternalSource(source: unknown): boolean {
 
 const COMMENT_EVENT_KIND = 'comment';
 
+function blockerFromJson(raw: unknown): TicketBlocker | undefined {
+  if (!isRecord(raw)) return undefined;
+  return { cause: stringField(raw, 'cause'), reason: stringField(raw, 'reason') };
+}
+
+function ticketStateFromJson(raw: unknown): TicketState {
+  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined) };
+}
+
 function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
   const events = isRecord(raw) ? raw['events'] : undefined;
   if (!Array.isArray(events)) throw new WorkbenchError('workbench task detail missing events', STATUS_BAD_RESPONSE);
@@ -287,6 +310,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
         if (items.length < TASK_PAGE_SIZE) return tasks;
       }
       throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+    },
+    async getTicketState(id) {
+      return ticketStateFromJson(await request('GET', taskPath(id)));
     },
     async listComments(id, limit) {
       const comments = commentsFromTaskJson(await request('GET', taskPath(id)));

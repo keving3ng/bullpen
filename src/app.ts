@@ -390,7 +390,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       workbench: triageWorkbench,
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
-      repoDocs: createRepoDocsReader({ exec: createCoordExec(config.coordUser), dataDir: config.dataDir, projects: config.projects }),
+      repoDocs: createRepoDocsReader({
+        exec: createCoordExec(config.coordUser),
+        dataDir: config.dataDir,
+        projects: config.projects,
+        isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
+      }),
     }),
   });
   // Only the canary is ever written (vault policy INFRA-55); Keg runs use minted credentials (INFRA-57).
