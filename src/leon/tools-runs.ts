@@ -1,7 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { appendEvent } from '../store/events.js';
@@ -72,6 +72,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         const owner = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);
         return refuseDispatch(deps, project.name, ticket.id, `ticket ${ticket.id} belongs to project ${owner?.name ?? ticket.projectId}, not ${project.name}`);
       }
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.selfTrustedCreators);
+      if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
       const resolution = resolveDispatchDirective(deps.db, ticket, input.directive_id);
       // With no directive at all the supervisor's guard gives the refusal (and logs it), as before.
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);

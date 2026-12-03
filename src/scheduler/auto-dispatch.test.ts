@@ -20,7 +20,7 @@ const PROJECTS: ProjectConfig[] = [
 const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 
 function ticket(id: string, projectId: string, priority: number): WorkbenchTicket {
-  return { id, projectId, title: `title ${id}`, description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority };
+  return { id, projectId, title: `title ${id}`, description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority, createdBy: 'human' };
 }
 
 interface Setup {
@@ -65,6 +65,7 @@ function setup(): Setup {
         pacer: { admit: async (input) => { admitted.push(input.priority); return decision(input.priority); } },
         hasKegToken: async (service) => !(options.missing ?? []).includes(service),
         now: () => NOW,
+        selfTrustedCreators: [],
       }, options.only);
     },
   };
@@ -80,6 +81,19 @@ test('Ready ticket offered under #0', async () => {
   const s = setup();
   const [candidate] = await s.run();
   assert.deepEqual(candidate, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, directiveId: 0, verdict: 'admissible' });
+});
+
+const SELF_PROJECTS: ProjectConfig[] = [
+  { name: 'bullpen', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
+];
+const SELF_REFUSAL = 'self-improvement tickets need a ticket created by Kevin or the self-audit';
+
+test('Bullpen ticket from an untrusted creator is refused, from a trusted one offered', async () => {
+  const s = setup();
+  const untrusted = { ...ticket('B-1', 'bullpen', 2), createdBy: 'bullpen-leon' };
+  const audit = { ...ticket('B-2', 'bullpen', 2), createdBy: 'bullpen-audit' };
+  const candidates = await s.run({ projects: SELF_PROJECTS, ready: { bullpen: [untrusted, audit] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason]), [['B-1', 'refused', SELF_REFUSAL], ['B-2', 'admissible', undefined]]);
 });
 
 test('linked directive preferred over #0', async () => {

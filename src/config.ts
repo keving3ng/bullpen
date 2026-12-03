@@ -95,6 +95,8 @@ export interface AppConfig {
   blogPublishUrl: string | undefined;
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
+  /** BULLPEN_SELF_TRUSTED_CREATORS: Workbench creators trusted for Bullpen self-improvement tickets, beyond the built-in ones. */
+  selfTrustedCreators: string[];
   projects: ProjectConfig[];
 }
 
@@ -189,6 +191,7 @@ const envSchema = z.object({
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
+  BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -295,6 +298,12 @@ function parseCoordUser(uid: string | undefined, gid: string | undefined, proble
   return { uid: Number(uid), gid: Number(gid) };
 }
 
+/** A comma-separated env list: each entry trimmed, empty entries ignored. */
+function parseCommaList(raw: string | undefined): string[] {
+  if (raw === undefined) return [];
+  return raw.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppConfig {
   const problems: string[] = [];
   const envResult = envSchema.safeParse(env);
@@ -327,6 +336,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
+    selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
     projects,
   };
 }

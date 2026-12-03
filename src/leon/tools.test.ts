@@ -54,6 +54,7 @@ interface Harness {
   setTicketProject(projectId: string): void;
   setUpdateFails(fails: boolean): void;
   setTicketPriority(priority: number): void;
+  setTicketCreator(creator: string): void;
   updated: unknown[][];
 }
 
@@ -67,7 +68,7 @@ const USAGE_STATUS: UsageStatus = {
 
 function ticket(overrides: Partial<WorkbenchTicket>): WorkbenchTicket {
   return {
-    id: 'T-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, ...overrides,
+    id: 'T-1', projectId: 'pour', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human', ...overrides,
   };
 }
 
@@ -75,7 +76,7 @@ function notUsed(): never {
   throw new Error('not used in this test');
 }
 
-function harness(): Harness {
+function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = []): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -88,13 +89,14 @@ function harness(): Harness {
   let ticketStatus = 'ready';
   let ticketProject = 'pour';
   let ticketPriority = 2;
+  let ticketCreator = 'human';
   let updateFails = false;
   let sendFails = false;
   const updated: unknown[][] = [];
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'NEW-1', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
@@ -118,7 +120,7 @@ function harness(): Harness {
   const deps: LeonToolDeps = {
     db,
     redactor,
-    projects: PROJECTS,
+    projects,
     workbench,
     keg,
     supervisor: {
@@ -139,6 +141,7 @@ function harness(): Harness {
     turn,
     pacer: { status: () => USAGE_STATUS },
     tz: 'America/Toronto',
+    selfTrustedCreators: extraSelfCreators,
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
   };
   return {
@@ -160,6 +163,9 @@ function harness(): Harness {
     },
     setTicketPriority: (priority) => {
       ticketPriority = priority;
+    },
+    setTicketCreator: (creator) => {
+      ticketCreator = creator;
     },
   };
 }
@@ -766,4 +772,47 @@ test('service_status for none, push without health_url, and push with one', asyn
   }
   const site = await call(h, 'service_status', { project: 'site' });
   assert.equal(JSON.parse(unfence(site.text, 'keg')).service, 'push:site');
+});
+
+const SELF_PROJECTS: ProjectConfig[] = [
+  ...PROJECTS,
+  { name: 'bullpen', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
+];
+const SELF_REFUSAL = 'refused: self-improvement tickets need a ticket created by Kevin or the self-audit';
+
+test('dispatch of a Bullpen ticket created by an untrusted agent is refused and logged', async () => {
+  const h = harness(SELF_PROJECTS);
+  h.setTicketProject('bullpen');
+  h.setTicketCreator('bullpen-leon');
+  const refused = await call(h, 'dispatch', { project: 'bullpen', ticket: 'T-1', directive_id: 0 });
+  assert.equal(refused.text, SELF_REFUSAL);
+  assert.equal(h.dispatched.length, 0);
+  const logged = h.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'refused' AND ticket = 'T-1'").get();
+  assert.equal(Number(logged?.['n']), 1);
+});
+
+test('dispatch of a Bullpen ticket created by bullpen-audit, human or claude-mac goes through', async () => {
+  for (const creator of ['bullpen-audit', 'human', 'claude-mac']) {
+    const h = harness(SELF_PROJECTS);
+    h.setTicketProject('bullpen');
+    h.setTicketCreator(creator);
+    const ok = await call(h, 'dispatch', { project: 'bullpen', ticket: 'T-1', directive_id: 0 });
+    assert.match(ok.text, /^dispatched/, creator);
+    assert.equal(h.dispatched.length, 1, creator);
+  }
+});
+
+test('BULLPEN_SELF_TRUSTED_CREATORS adds creators trusted for Bullpen tickets', async () => {
+  const h = harness(SELF_PROJECTS, ['nightly-bot']);
+  h.setTicketProject('bullpen');
+  h.setTicketCreator('nightly-bot');
+  const ok = await call(h, 'dispatch', { project: 'bullpen', ticket: 'T-1', directive_id: 0 });
+  assert.match(ok.text, /^dispatched/);
+});
+
+test('a ticket in another project with an untrusted creator is unaffected by the self-improvement rule', async () => {
+  const h = harness(SELF_PROJECTS);
+  h.setTicketCreator('bullpen-leon');
+  const ok = await call(h, 'dispatch', { project: 'overpour', ticket: 'T-1', directive_id: 0 });
+  assert.match(ok.text, /^dispatched/);
 });

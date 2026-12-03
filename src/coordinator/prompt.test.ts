@@ -23,6 +23,7 @@ const TICKET: WorkbenchTicket = {
   version: 3,
   labels: [],
   priority: 2,
+  createdBy: 'human',
 };
 const DIRECTIVE: Directive = { id: 4, kind: 'direct', text: 'Finish the timer feature', createdAt: '2026-12-01T00:00:00Z', active: true, urgent: false };
 

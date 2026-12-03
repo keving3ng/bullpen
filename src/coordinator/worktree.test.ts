@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { ensureToolRepo, prepareWorktree, removeWorktree } from './worktree.js';
+import { addToolWorktree, ensureToolRepo, prepareWorktree, removeToolWorktree, removeWorktree } from './worktree.js';
 import { rmSync } from 'node:fs';
 import type { GitRunner } from './worktree.js';
 
@@ -112,13 +112,13 @@ test('ensureToolRepo clones when missing', async () => {
   assert.ok(!calls[0]?.args.join(' ').includes('tok-value-123'));
 });
 
-test('ensureToolRepo fetches and resets hard to origin/main when present', async () => {
+test('ensureToolRepo only fetches when present (the shared clone is a cache, never reset)', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
   const toolDir = join(root, 'jonas-config');
   mkdirSync(join(toolDir, '.git'), { recursive: true });
   const calls: GitCall[] = [];
   await ensureToolRepo(recordingGit(calls), toolDir, URL, { GITHUB_TOKEN: 'tok-value-123' });
-  assert.deepEqual(calls.map((c) => c.args), [['fetch', 'origin'], ['reset', '--hard', 'origin/main']]);
+  assert.deepEqual(calls.map((c) => c.args), [['fetch', 'origin']]);
   for (const call of calls) {
     assert.equal(call.cwd, toolDir);
     assert.ok(!call.args.join(' ').includes('tok-value-123'));
@@ -128,4 +128,23 @@ test('ensureToolRepo fetches and resets hard to origin/main when present', async
 test('ensureToolRepo throws when git fails', async () => {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
   await assert.rejects(ensureToolRepo(recordingGit([], 'clone'), join(root, 'jonas-config'), URL), /git clone failed/);
+});
+
+test('addToolWorktree prunes, then adds a detached worktree at origin/main', async () => {
+  const calls: GitCall[] = [];
+  await addToolWorktree(recordingGit(calls), '/cache', '/run/jonas-config', { GITHUB_TOKEN: 'tok-value-123' });
+  assert.deepEqual(calls.map((c) => c.args), [['worktree', 'prune'], ['worktree', 'add', '--detach', '/run/jonas-config', 'origin/main']]);
+  for (const call of calls) assert.equal(call.cwd, '/cache');
+});
+
+test('removeToolWorktree is best-effort and skips a missing cache', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
+  const missing: GitCall[] = [];
+  await removeToolWorktree(recordingGit(missing), join(root, 'nope'), '/x/jonas-config');
+  assert.equal(missing.length, 0);
+  const cacheDir = join(root, 'jonas-config');
+  mkdirSync(cacheDir, { recursive: true });
+  const calls: GitCall[] = [];
+  await removeToolWorktree(recordingGit(calls, 'worktree'), cacheDir, '/x/jonas-config');
+  assert.deepEqual(calls.map((c) => c.args), [['worktree', 'remove', '--force', '/x/jonas-config'], ['worktree', 'prune']]);
 });

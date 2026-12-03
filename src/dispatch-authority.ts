@@ -14,6 +14,12 @@ const AUTO_DISPATCH_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const NO_DIRECTIVE_REASON = 'no_directive';
 export const AUTO_CAP_REASON = `autonomous dispatch cap reached (${AUTO_DISPATCH_CAP} per ticket per 24h); Kevin must dispatch it or say so`;
 
+/** The Workbench project id (and Bullpen project name) of Bullpen itself. */
+export const SELF_PROJECT = 'bullpen';
+/** Workbench creators trusted to file Bullpen self-improvement tickets; matches Keg's self_deploy.trusted_creators default. */
+export const SELF_TRUSTED_CREATORS: readonly string[] = ['human', 'claude-mac', 'bullpen-audit'];
+export const SELF_UNTRUSTED_REASON = 'self-improvement tickets need a ticket created by Kevin or the self-audit';
+
 export type DirectiveResolution = { ok: true; directiveId: number } | { ok: false; reason: string };
 
 /** Explicit directive, else the ticket's link, else #0 for a Ready ticket, else none (the dispatcher refuses). */
@@ -58,4 +64,16 @@ export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date
     .prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch' AND ticket = ? AND ts >= ? AND json_extract(payload, '$.auto') = 1")
     .get(ticket, since);
   return Number(row?.['n'] ?? 0) >= AUTO_DISPATCH_CAP;
+}
+
+/**
+ * Bullpen may deploy itself, so a ticket in the Bullpen project is dispatched only when its Workbench
+ * `created_by` is trusted (SELF_TRUSTED_CREATORS plus BULLPEN_SELF_TRUSTED_CREATORS). Keyed on the ticket's
+ * Workbench project and on the Bullpen project name, so it holds whichever the dispatch path sees.
+ * Returns the refusal reason, or undefined (other projects are unaffected).
+ */
+export function refuseUntrustedSelfTicket(ticket: WorkbenchTicket, projectName: string, extraTrustedCreators: readonly string[]): string | undefined {
+  if (ticket.projectId !== SELF_PROJECT && projectName !== SELF_PROJECT) return undefined;
+  if (SELF_TRUSTED_CREATORS.includes(ticket.createdBy) || extraTrustedCreators.includes(ticket.createdBy)) return undefined;
+  return SELF_UNTRUSTED_REASON;
 }

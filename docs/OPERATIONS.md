@@ -6,7 +6,7 @@
 |---|---|---|
 | `WORKBENCH_URL` | yes | Workbench base URL |
 | `KEG_URL` | yes | Keg base URL, resolved with normal DNS (inside Keg containers `*.keglab.dev` resolves to Jonas). Also passed to coordinators |
-| `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen clones it to `repos/jonas-config` and resets it to `origin/main` before each coordinator run (tool-only, never edited). Non-https values are a config error |
+| `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen clones it to `repos/jonas-config` and fetches it before each coordinator run; that clone is only a fetch cache (never reset or run from), and each run gets its own detached worktree of `origin/main` at `<run work dir>/jonas-config`. Non-https values are a config error |
 | `BAO_ADDR` | yes | OpenBao address, resolved with normal DNS. Leftover IP-override variables from older releases are ignored |
 | `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
 | `BAO_SECRET_ID_FILE` | yes | Path of the mounted AppRole secret-id file |
@@ -23,6 +23,7 @@
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
+| `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets, beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -113,8 +114,9 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 | `/data` | root 0711 | traversable by coord, not listable |
 | `bullpen.db` (+ `-wal`, `-shm`) | root 0600 | SQLite database (events, runs, directives, conversations) |
 | `claude-leon/` | root 0700 | Leon's `CLAUDE_CONFIG_DIR` (resumable sessions) |
-| `repos/` | coord 0700 | one clone per project plus worktrees `repos/<project>--<ticket-id>` |
-| `repos/jonas-config` | coord | maintained automatically by Bullpen (tool-only, never edited): sibling clone so a project's `../jonas-config/scripts/keg` resolves |
+| `repos/` | coord 0700 | one clone per project plus run work dirs `repos/<project>--<ticket-id>/<project>` |
+| `repos/jonas-config` | coord | maintained automatically by Bullpen (tool-only, never edited): shared fetch cache only, never reset; runs use their own per-run worktrees of it (below) |
+| `repos/<project>--<ticket-id>/` | coord | the run's work dir, removed at run end and by startup orphan cleanup: `<project>/` is the coordinator's cwd and `jonas-config/` is its own detached worktree of `origin/main`, so `../jonas-config/scripts/keg` resolves to a copy no other run can rewrite |
 | `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
 | `run/<run-id>/` | coord 0700 | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
@@ -188,6 +190,13 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
+- **Self-improvement tickets:** Bullpen may deploy itself, so a ticket in the Workbench project
+  `bullpen` (also matched by the Bullpen project name) is dispatched only when its Workbench
+  `created_by` is `human`, `claude-mac` or `bullpen-audit`, plus any names in
+  `BULLPEN_SELF_TRUSTED_CREATORS`. Otherwise Leon's `dispatch` tool refuses it (logged as a `refused`
+  event) and the Ready candidate list shows it as refused, both with
+  `self-improvement tickets need a ticket created by Kevin or the self-audit`. This matches Keg's
+  `self_deploy.trusted_creators` default. Other projects are unaffected.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
@@ -659,9 +668,11 @@ publishing is code, not an agent.
 ## First boot
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).
-2. No manual `jonas-config` clone: Bullpen maintains `/data/repos/jonas-config` itself (clone if
-   missing, else fetch and reset hard to `origin/main`) before every coordinator run, using the
-   same coord-uid git and GitHub token auth as project clones. A failure blocks the ticket as a setup failure.
+2. No manual `jonas-config` clone: Bullpen maintains `/data/repos/jonas-config` itself as a fetch
+   cache (clone if missing, else fetch only; never reset, because concurrent runs may be using
+   copies of it) and, before every coordinator run, adds that run's own detached worktree of
+   `origin/main` at `<run work dir>/jonas-config`. Both use the same coord-uid git and GitHub
+   token auth as project clones. A failure blocks the ticket as a setup failure.
 3. Start the container. `GET /healthz` is 200 once the DB opens; `GET /readyz` is 200 after
    a successful Telegram poll within the last 120 s and a scheduler tick within the last 180 s
    (the scheduler starts after startup reconciliation and ticks every 60 s).

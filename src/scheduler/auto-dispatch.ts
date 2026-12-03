@@ -3,7 +3,7 @@ import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
@@ -33,6 +33,8 @@ export interface ReadyCandidateDeps {
    */
   hasKegToken: HasKegToken;
   now: () => Date;
+  /** BULLPEN_SELF_TRUSTED_CREATORS: extra Workbench creators trusted for Bullpen self-improvement tickets. */
+  selfTrustedCreators: string[];
 }
 
 /** Lowest number first; Array.sort is stable, so Workbench's own order (oldest first) holds within a priority. */
@@ -70,6 +72,11 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
     for (const ticket of tickets) {
       const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.selfTrustedCreators);
+      if (selfRefusal !== undefined) {
+        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: selfRefusal });
+        continue;
+      }
       const directive = resolveDispatchDirective(deps.db, ticket, undefined);
       if (!directive.ok) {
         candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: directive.reason });
