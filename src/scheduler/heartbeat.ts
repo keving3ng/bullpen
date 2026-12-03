@@ -81,7 +81,7 @@ export interface HeartbeatRunners {
 }
 
 /** What is persisted in `heartbeat_state.snapshot`. */
-interface StoredHeartbeat {
+export interface StoredHeartbeat {
   snapshot: HeartbeatSnapshot;
   /** Consecutive failures per check name; a success removes the entry. */
   failures: Record<string, number>;
@@ -346,8 +346,8 @@ function isFailureCounts(value: unknown): value is Record<string, number> {
   return isRecord(value) && Object.values(value).every((count) => typeof count === 'number');
 }
 
-/** The stored state; undefined when none. Throws on a row that is not a valid state. */
-function loadStoredState(db: DatabaseSync): StoredHeartbeat | undefined {
+/** The stored state; undefined when none. Throws on a row that is not a valid state. Also read by the web API. */
+export function loadStoredState(db: DatabaseSync): StoredHeartbeat | undefined {
   const row = db.prepare('SELECT snapshot, at FROM heartbeat_state WHERE id = ?').get(STATE_ROW_ID);
   if (row === undefined) return undefined;
   const parsed: unknown = JSON.parse(String(row['snapshot']));

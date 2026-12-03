@@ -68,6 +68,7 @@ import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
+import { EventStream } from './web/stream.js';
 
 const LEON_AGENT = 'bullpen-leon';
 /** X-Agent label of the supervisor's Keg minter calls (mint, revoke, catalog). */
@@ -510,13 +511,24 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   late.telegram = telegram;
 
+  // The web read API and live event stream (BULLPEN-6): data Bullpen already holds, redacted again before sending.
+  const eventStream = new EventStream({ db, redactor });
+  const webApi = {
+    db,
+    redactor,
+    now,
+    activeRuns: () => supervisor.activeRuns(),
+    usage: () => pacer.status(),
+    // The services the heartbeat checks: one health key per project with a health_url.
+    serviceKeys: [...healthUrlByService.keys()],
+  };
   const server = createHealthServer({
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     startedAt: STARTED_AT,
     now: () => Date.now(),
-    web: { db, now },
+    web: { db, now, api: webApi, stream: eventStream },
   });
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();
@@ -538,6 +550,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       abort.abort();
       await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
       await waitAtMost(Promise.all([polling, turns, scheduling]), SHUTDOWN_WAIT_MS);
+      // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
+      eventStream.close();
       await closeServer(server);
       await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
       db.close();

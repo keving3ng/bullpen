@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import type { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { proposeStandingDirective, recordDirectDirective } from '../directives.js';
+import { createHealthServer } from '../health.js';
+import { openDatabase } from '../store/db.js';
+import { appendEvent } from '../store/events.js';
+import { insertJob } from '../store/jobs.js';
+import { upsertHold } from '../store/holds.js';
+import { Redactor } from '../store/redact.js';
+import type { UsageStatus } from '../usage/pacer.js';
+import type { ApiDeps } from './api.js';
+import { exchangeLoginToken, issueLoginToken } from './sessions.js';
+
+const NOW = new Date('2026-12-03T19:00:00Z');
+const NOW_MS = NOW.getTime();
+const SECRET = 'sk-web-api-secret-value';
+const ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/chat'];
+const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
+
+interface Harness {
+  db: DatabaseSync;
+  redactor: Redactor;
+  base: string;
+  cookie: string;
+}
+
+function apiDeps(db: DatabaseSync, redactor: Redactor): ApiDeps {
+  return {
+    db,
+    redactor,
+    now: () => NOW,
+    activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }],
+    usage: () => USAGE,
+    serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
+  };
+}
+
+function sessionCookie(db: DatabaseSync): string {
+  const sessionId = exchangeLoginToken(db, issueLoginToken(db, NOW), NOW);
+  if (sessionId === undefined) throw new Error('no session');
+  return `bullpen_session=${sessionId}`;
+}
+
+async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSync, redactor: Redactor) => void = () => undefined): Promise<void> {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  seed(db, redactor);
+  const server = createHealthServer({
+    startedAt: NOW_MS,
+    isDbOk: () => true,
+    lastPollOkAt: () => undefined,
+    lastSchedulerTickAt: () => undefined,
+    now: () => NOW_MS,
+    web: { db, now: () => NOW, api: apiDeps(db, redactor) },
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await run({ db, redactor, base: `http://127.0.0.1:${port}`, cookie: sessionCookie(db) });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+async function getJson(h: Harness, path: string): Promise<{ status: number; body: unknown; headers: Headers }> {
+  const res = await fetch(`${h.base}${path}`, { headers: { cookie: h.cookie } });
+  const text = await res.text();
+  return { status: res.status, body: text === '' ? undefined : JSON.parse(text), headers: res.headers };
+}
+
+function eventIds(body: unknown): number[] {
+  const events = (body as { events: { id: number }[] }).events;
+  return events.map((event) => event.id);
+}
+
+function appendMany(db: DatabaseSync, redactor: Redactor, count: number): void {
+  for (let index = 0; index < count; index += 1) appendEvent(db, redactor, { actor: 'bullpen', kind: 'notice', payload: { index } });
+}
+
+test('each api route is 401 without a session and 200 JSON with one', async () => {
+  await withApi(async (h) => {
+    for (const route of ROUTES) {
+      const anonymous = await fetch(`${h.base}${route}`);
+      assert.equal(anonymous.status, 401, route);
+      const forged = await fetch(`${h.base}${route}`, { headers: { cookie: `bullpen_session=${'a'.repeat(64)}` } });
+      assert.equal(forged.status, 401, route);
+      const signedIn = await getJson(h, route);
+      assert.equal(signedIn.status, 200, route);
+      assert.equal(signedIn.headers.get('content-type'), 'application/json; charset=utf-8', route);
+      assert.equal(signedIn.headers.get('cache-control'), 'no-store', route);
+      assert.equal(signedIn.headers.get('x-content-type-options'), 'nosniff', route);
+    }
+  });
+});
+
+test('unknown api path is 404 with a session and 401 without', async () => {
+  await withApi(async (h) => {
+    assert.equal((await fetch(`${h.base}/api/nope`)).status, 401);
+    assert.equal((await getJson(h, '/api/nope')).status, 404);
+    assert.equal((await fetch(`${h.base}/api/events`, { method: 'POST', headers: { cookie: h.cookie } })).status, 404);
+  });
+});
+
+test('history capped at 500 and paged by id', async () => {
+  await withApi(async (h) => {
+    const first = await getJson(h, '/api/events?after=0&limit=1000');
+    const firstIds = eventIds(first.body);
+    assert.equal(firstIds.length, 500);
+    assert.equal(firstIds[0], 1);
+    assert.equal(firstIds.at(-1), 500);
+    assert.equal((first.body as { lastId: number }).lastId, 500);
+    const second = eventIds((await getJson(h, '/api/events?after=500&limit=500')).body);
+    assert.equal(second.length, 100);
+    assert.equal(second[0], 501);
+    assert.deepEqual(eventIds((await getJson(h, '/api/events?after=600')).body), []);
+    const latest = eventIds((await getJson(h, '/api/events')).body);
+    assert.equal(latest.length, 500);
+    assert.equal(latest[0], 101);
+    assert.equal(latest.at(-1), 600);
+    assert.deepEqual(eventIds((await getJson(h, '/api/events?limit=2')).body), [599, 600]);
+    assert.equal((await getJson(h, '/api/events?after=abc')).status, 400);
+    assert.equal((await getJson(h, '/api/events?limit=-1')).status, 400);
+    assert.equal((await getJson(h, '/api/chat?limit=1.5')).status, 400);
+  }, (db, redactor) => appendMany(db, redactor, 600));
+});
+
+test('payloads are redacted before sending, even data stored before the secret was known', async () => {
+  await withApi(async (h) => {
+    h.redactor.register(SECRET);
+    for (const route of ['/api/events', '/api/directives', '/api/jobs', '/api/chat', '/api/holds']) {
+      const res = await fetch(`${h.base}${route}`, { headers: { cookie: h.cookie } });
+      const text = await res.text();
+      assert.equal(text.includes(SECRET), false, route);
+      assert.match(text, /\[redacted\]/, route);
+    }
+  }, (db) => {
+    db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: `token ${SECRET}` }));
+    db.prepare("INSERT INTO directives (kind, text, created_at, active) VALUES ('direct', ?, ?, 1)").run(`use ${SECRET}`, NOW.toISOString());
+    insertJob(db, { name: 'leaky', kind: 'heartbeat', schedule: 'every 10m', prompt: `call ${SECRET}`, delivery: 'none', active: true, directiveId: undefined });
+    upsertHold(db, { ticket: 'ALPHA-2', reason: `waiting on ${SECRET}`, setBy: 'kevin', setAt: NOW.toISOString(), untilIso: undefined });
+  });
+});
+
+test('jobs omit the prompt of an unapproved prompt job and keep approved and built-in prompts', async () => {
+  await withApi(async (h) => {
+    const jobs = (await getJson(h, '/api/jobs')).body as Record<string, unknown>[];
+    const byName = new Map(jobs.map((job) => [job['name'], job]));
+    const pending = byName.get('pending-job');
+    assert.equal(pending?.['approved'], false);
+    assert.equal(Object.hasOwn(pending ?? {}, 'prompt'), false);
+    assert.equal(JSON.stringify(jobs).includes('pending prompt text'), false);
+    assert.equal(byName.get('approved-job')?.['prompt'], 'approved prompt text');
+    assert.equal(byName.get('approved-job')?.['approved'], true);
+    assert.equal(byName.get('builtin-beat')?.['prompt'], 'seed');
+  }, (db, redactor) => {
+    const pending = proposeStandingDirective(db, redactor, 'standing job');
+    const approved = recordDirectDirective(db, redactor, 'approved job', { messageId: 1, text: 'approved job' });
+    insertJob(db, { name: 'pending-job', kind: 'prompt', schedule: 'every 10m', prompt: 'pending prompt text', delivery: 'none', active: true, directiveId: pending.id });
+    insertJob(db, { name: 'approved-job', kind: 'prompt', schedule: 'every 10m', prompt: 'approved prompt text', delivery: 'none', active: true, directiveId: approved.id });
+    insertJob(db, { name: 'builtin-beat', kind: 'heartbeat', schedule: 'every 10m', prompt: 'seed', delivery: 'none', active: true, directiveId: undefined });
+  });
+});
+
+test('chat lists only Kevin and Leon message events, newest last, capped by limit', async () => {
+  await withApi(async (h) => {
+    const chat = (await getJson(h, '/api/chat')).body as { events: { actor: string; payload: { text: string } }[] };
+    assert.deepEqual(chat.events.map((event) => `${event.actor}:${event.payload.text}`), ['kevin:hi', 'leon:hello', 'kevin:again']);
+    const limited = (await getJson(h, '/api/chat?limit=1')).body as { events: { payload: { text: string } }[] };
+    assert.deepEqual(limited.events.map((event) => event.payload.text), ['again']);
+  }, (db, redactor) => {
+    appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'hi' } });
+    appendEvent(db, redactor, { actor: 'coord-1', kind: 'message', payload: { text: 'not chat' } });
+    appendEvent(db, redactor, { actor: 'leon', kind: 'message', payload: { text: 'hello' } });
+    appendEvent(db, redactor, { actor: 'leon', kind: 'error', payload: { text: 'not chat either' } });
+    appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'again' } });
+  });
+});
+
+test('runs lists active runs and the latest ended runs', async () => {
+  await withApi(async (h) => {
+    const runs = (await getJson(h, '/api/runs')).body as { active: { runId: string }[]; ended: { runId: string }[] };
+    assert.deepEqual(runs.active.map((run) => run.runId), ['run-active']);
+    assert.equal(runs.ended.length, 50);
+    assert.equal(runs.ended[0]?.runId, 'run-59');
+  }, (db) => {
+    for (let index = 0; index < 60; index += 1) {
+      const ended = new Date(NOW_MS - (60 - index) * 60_000).toISOString();
+      db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES (?, 'alpha', 'ALPHA-1', 0, 'done', ?, ?, 'done')")
+        .run(`run-${index}`, ended, ended);
+    }
+  });
+});
+
+test('queue and services come from the stored heartbeat state', async () => {
+  await withApi(async (h) => {
+    const queue = (await getJson(h, '/api/queue')).body as { at: string; ready: { ticket: string }[]; stuck: string[] };
+    assert.equal(queue.at, NOW.toISOString());
+    assert.deepEqual(queue.ready.map((candidate) => candidate.ticket), ['ALPHA-3']);
+    assert.deepEqual(queue.stuck, ['run-stuck']);
+    const services = (await getJson(h, '/api/services')).body as { at: string; services: { service: string; status: string; consecutiveFailures: number }[] };
+    assert.deepEqual(services.services, [
+      { service: 'alpha-svc', status: 'ok', consecutiveFailures: 0 },
+      { service: 'beta-svc', status: 'unhealthy', consecutiveFailures: 0 },
+      { service: 'gamma-svc', status: 'check_failing', consecutiveFailures: 3 },
+    ]);
+  }, (db) => {
+    const snapshot = {
+      ready: [{ project: 'alpha', ticket: 'ALPHA-3', title: 'Do it', priority: 1, directiveId: 0, verdict: 'admissible' }],
+      stuck: ['run-stuck'],
+      endedBad: [],
+      unhealthy: ['beta-svc'],
+      failingChecks: ['keg:gamma-svc'],
+      secretsDue: [],
+    };
+    const state = { snapshot, failures: { 'keg:gamma-svc': 3 }, endedBadSince: NOW.toISOString() };
+    db.prepare('INSERT INTO heartbeat_state (id, snapshot, at) VALUES (1, ?, ?)').run(JSON.stringify(state), NOW.toISOString());
+  });
+});
+
+test('queue and services report no state before the first heartbeat', async () => {
+  await withApi(async (h) => {
+    const queue = (await getJson(h, '/api/queue')).body as { at: string | null; ready: unknown[] };
+    assert.equal(queue.at, null);
+    assert.deepEqual(queue.ready, []);
+    const services = (await getJson(h, '/api/services')).body as { services: { status: string }[] };
+    assert.deepEqual(services.services.map((service) => service.status), ['unknown', 'unknown', 'unknown']);
+  });
+});
+
+test('usage and holds come from the pacer status and active holds', async () => {
+  await withApi(async (h) => {
+    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [] });
+    const holds = (await getJson(h, '/api/holds')).body as { ticket: string }[];
+    assert.deepEqual(holds.map((hold) => hold.ticket), ['ALPHA-5']);
+  }, (db) => {
+    upsertHold(db, { ticket: 'ALPHA-5', reason: 'wait', setBy: 'kevin', setAt: NOW.toISOString(), untilIso: undefined });
+    upsertHold(db, { ticket: 'ALPHA-6', reason: 'old', setBy: 'leon', setAt: NOW.toISOString(), untilIso: '2026-01-01T00:00:00Z' });
+  });
+});
+
+test('a failing route answers 500 and logs an error event', async () => {
+  await withApi(async (h) => {
+    const res = await getJson(h, '/api/queue');
+    assert.equal(res.status, 500);
+    const logged = h.db.prepare("SELECT payload FROM events WHERE kind = 'error'").all();
+    assert.equal(logged.length, 1);
+    assert.match(String(logged[0]?.['payload']), /web_api/);
+  }, (db) => {
+    db.prepare("INSERT INTO heartbeat_state (id, snapshot, at) VALUES (1, 'not json', ?)").run(NOW.toISOString());
+  });
+});

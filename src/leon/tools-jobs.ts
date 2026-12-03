@@ -1,7 +1,8 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { flattenDirectiveText, MAX_QUOTED_DIRECTIVE_LENGTH } from '../directive-notice.js';
-import { getDirective, proposeStandingDirective } from '../directives.js';
+import { proposeStandingDirective } from '../directives.js';
+import { isJobApproved } from '../job-approval.js';
 import { onceInstant, parseSchedule, ScheduleError } from '../scheduler/schedule.js';
 import { insertJob, isReservedJobName, listJobs, setJobActive } from '../store/jobs.js';
 import type { Job, JobDelivery } from '../store/jobs.js';
@@ -110,15 +111,8 @@ function pauseJob(deps: LeonToolDeps, input: UpdateJobInput): string {
   return `Job ${job.name} is paused. It stays paused until a new job is proposed and Kevin approves it.`;
 }
 
-/** Built-in jobs (heartbeat, briefs, kickoff, rotation, audit) are Bullpen's own and need no approval. */
 function isApproved(deps: LeonToolDeps, job: Job): boolean {
-  if (job.kind !== 'prompt') return true;
-  return directiveIsActive(deps, job);
-}
-
-function directiveIsActive(deps: LeonToolDeps, job: Job): boolean {
-  if (job.directiveId === undefined) return false;
-  return getDirective(deps.db, job.directiveId)?.active === true;
+  return isJobApproved(deps.db, job);
 }
 
 /** The prompt of a job whose directive is not active (unapproved or revoked) is not Kevin's authority: fenced. */

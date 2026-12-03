@@ -1,7 +1,12 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { API_PREFIX, serveApi } from './web/api.js';
+import type { ApiDeps } from './web/api.js';
 import { handleLogin, requireSession } from './web/auth.js';
 import type { WebAuthDeps } from './web/auth.js';
+import type { EventStream } from './web/stream.js';
+import { handleUpgrade } from './web/upgrade.js';
 
 export const READY_MAX_POLL_AGE_MS = 120_000;
 /** Three 60 s scheduler ticks: a missed tick or two is tolerated, a stalled loop is not. */
@@ -28,7 +33,15 @@ export interface HealthDeps {
   startedAt: number;
   now(): number;
   /** Web session auth. Absent: the server serves only the health routes. */
-  web?: WebAuthDeps;
+  web?: WebDeps;
+}
+
+/** The session-gated web: auth, plus the read API and the event stream when they are wired. */
+export interface WebDeps extends WebAuthDeps {
+  /** The /api/* read routes. Absent: /api/* paths are 404 (after the session check). */
+  api?: ApiDeps;
+  /** The /api/stream WebSocket. Absent: upgrades are refused. */
+  stream?: EventStream;
 }
 
 /** The /readyz?deep=1 body (keg-config SELF-DEPLOY.md): epoch ms, null before the first tick or poll. */
@@ -100,12 +113,16 @@ function serveHome(res: ServerResponse): void {
  * The web routes. Deny by default: every path except /login needs a session before it is routed, so a route
  * added later cannot forget the check. Unknown paths with a session fall through to the 404.
  */
-function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebAuthDeps): boolean {
+function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebDeps): boolean {
   if (path === LOGIN_PATH) {
     handleLogin(query, res, web);
     return true;
   }
   if (!requireSession(req, res, web)) return true;
+  if (path.startsWith(API_PREFIX) && web.api !== undefined) {
+    serveApi(res, path, query, web.api);
+    return true;
+  }
   if (path !== HOME_PATH) return false;
   serveHome(res);
   return true;
@@ -113,10 +130,10 @@ function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query
 
 /**
  * Serves GET /healthz and GET /readyz (and /readyz?deep=1), open to all, plus the session-gated web routes
- * when `deps.web` is set. Routes on the path; the caller calls `listen`.
+ * (and the /api/stream WebSocket upgrade) when `deps.web` is set. Routes on the path; the caller calls `listen`.
  */
 export function createHealthServer(deps: HealthDeps): Server {
-  return createServer((req, res) => {
+  const server = createServer((req, res) => {
     if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
     const url = splitTarget(req.url);
     if (url.path === HEALTH_PATH) {
@@ -127,4 +144,11 @@ export function createHealthServer(deps: HealthDeps): Server {
     if (deps.web !== undefined && routeWeb(req, res, url.path, url.query, deps.web)) return;
     return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
   });
+  const web = deps.web;
+  const stream = web?.stream;
+  // Without an `upgrade` listener Node destroys every upgrade request's socket.
+  if (web !== undefined && stream !== undefined) {
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head, { auth: web, stream }));
+  }
+  return server;
 }

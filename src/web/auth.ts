@@ -22,9 +22,14 @@ function sendPlainPage(res: ServerResponse, status: number, body: string): void 
   res.end(body);
 }
 
+/** True when the request carries a valid session cookie. Writes nothing (the WebSocket upgrade has no response object). */
+export function hasSession(req: IncomingMessage, deps: WebAuthDeps): boolean {
+  return sessionValid(deps.db, req.headers.cookie, deps.now());
+}
+
 /** True when the request carries a valid session. Otherwise writes the 401 page and returns false. */
 export function requireSession(req: IncomingMessage, res: ServerResponse, deps: WebAuthDeps): boolean {
-  if (sessionValid(deps.db, req.headers.cookie, deps.now())) return true;
+  if (hasSession(req, deps)) return true;
   sendPlainPage(res, HTTP_UNAUTHORIZED, UNAUTHENTICATED_PAGE);
   return false;
 }

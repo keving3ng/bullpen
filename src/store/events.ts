@@ -71,3 +71,25 @@ export function listEvents(db: DatabaseSync, afterId: number, limit: number): St
   const rows = db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id ASC LIMIT ?').all(afterId, limit);
   return rows.map(toStoredEvent);
 }
+
+/** The newest `limit` events, oldest first (a replay on load). */
+export function listLatestEvents(db: DatabaseSync, limit: number): StoredEvent[] {
+  const rows = db.prepare('SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) ORDER BY id ASC').all(limit);
+  return rows.map(toStoredEvent);
+}
+
+/** The newest `limit` `message` events written by any of `actors`, oldest first. */
+export function listLatestMessages(db: DatabaseSync, actors: readonly string[], limit: number): StoredEvent[] {
+  if (actors.length === 0) return [];
+  const placeholders = actors.map(() => '?').join(', ');
+  const rows = db
+    .prepare(`SELECT * FROM (SELECT * FROM events WHERE kind = 'message' AND actor IN (${placeholders}) ORDER BY id DESC LIMIT ?) ORDER BY id ASC`)
+    .all(...actors, limit);
+  return rows.map(toStoredEvent);
+}
+
+/** The id of the newest event; 0 when there is none. */
+export function latestEventId(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events').get();
+  return Number(row?.['id'] ?? 0);
+}

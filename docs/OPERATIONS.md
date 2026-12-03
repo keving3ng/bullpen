@@ -784,8 +784,9 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
 ## Web access
 
 Bullpen's HTTP server (port `8410`) serves a Kevin-only web UI beside `/healthz` and `/readyz`, which stay
-open and need no session. Everything else needs a session. The UI is read-only (Plan C); today `/` is a
-placeholder behind the login and later tasks add the pages and `/api/*` routes.
+open and need no session. Everything else needs a session, including every `/api/*` route and the
+`/api/stream` WebSocket. The UI is read-only (Plan C); today `/` is a placeholder behind the login and later
+tasks add the pages.
 
 - **Getting in:** send `/web` in Telegram. Bullpen (code, not Leon) replies
   `Open <BULLPEN_PUBLIC_URL>/login?t=<token> within 10 minutes.` Open it once.
@@ -807,6 +808,35 @@ placeholder behind the login and later tasks add the pages and `/api/*` routes.
   the new cookie on the very first navigation to `/` after the redirect; reload if `/` shows the 401 page.
 - **Reach:** the link needs `BULLPEN_PUBLIC_URL` to point at the route that fronts port 8410 over https; the
   `Secure` cookie is not sent over plain http.
+- **Read API** (BULLPEN-6): `GET` only, JSON (`application/json`, `Cache-Control: no-store`,
+  `X-Content-Type-Options: nosniff`). Without a session each answers the 401 page; an unknown `/api/` path is
+  a JSON 404, a bad query parameter a JSON 400, and a failure a JSON 500 plus an `error` event
+  (stage `web_api <path>`). Every body passes through the redactor again before it is sent. No route makes a
+  network call: all data is what Bullpen already holds.
+  - `/api/events?after=<id>&limit=<n>`: events in id order. `limit` is clamped to 1..500 (default 500).
+    Without `after`, the newest `limit` events (replay on load); with `after`, the next `limit` events after
+    that id (page forward with the returned `lastId` until `events` is empty).
+  - `/api/runs`: `active` (the supervisor's running runs) and `ended` (the latest 50 ended runs, with reasons).
+  - `/api/queue`: the Ready candidates, stuck and ended-badly runs from the last stored heartbeat snapshot,
+    with its time `at` (`null` before the first heartbeat). No Workbench call.
+  - `/api/services`: per health-checked service (each project with a `health_url`), `ok`, `unhealthy` (the
+    heartbeat saw it not running), `check_failing` (its check failed 3 times in a row) or `unknown` (no
+    heartbeat yet), from the heartbeat state. No Keg call.
+  - `/api/directives`: every directive, active or not.
+  - `/api/jobs`: every job. A prompt job whose directive is not active (unapproved or revoked) has no
+    `prompt` field; built-in and approved jobs show theirs.
+  - `/api/usage`: the pacer status (band, latest window readings, pause).
+  - `/api/holds`: the ticket holds in force.
+  - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
+    clamped to 1..500). Read-only: nothing in the UI sends to Telegram.
+- **Event stream:** WebSocket `/api/stream`. The session cookie is checked on the HTTP upgrade before the
+  path; without one the answer is a bare `401` and the socket is closed, so no frame is ever sent. On connect
+  the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
+  row after that id. One server-side loop polls the events table every second for all clients (at most 500
+  rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the
+  last one leaves and at shutdown (before the database closes). A client with more than 1 MB of unsent data
+  is dropped (it can reconnect and catch up with `/api/events?after=`). The server pings every 30 s and drops
+  a client that did not answer the previous ping. Messages from clients are ignored (1 KB max frame).
 
 ## Leon's blog
 
