@@ -320,6 +320,7 @@ test('usage_status returns band, windows, pause and the last decision', async ()
 
 test('dispatch resolves the directive from the link, else #0 for Ready, else none', async () => {
   const h = harness();
+  h.setTicketProject('vivi');
   const directive = createDirective(h.db, h.deps.redactor, 'direct', 'linked');
   linkTicket(h.db, 'L-1', directive.id);
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'L-1' });
@@ -710,4 +711,14 @@ test('a failed rule_fired send is logged and does not undo the dispatch', async 
   assert.equal(result.isError, false);
   assert.match(result.text, /^dispatched: run run-1/);
   assert.equal(events(h.db).find((e) => e.kind === 'error')?.payload['stage'], 'rule_fired_notice');
+});
+
+test('dispatch refuses a ticket named under another managed project, and never reaches the supervisor', async () => {
+  const h = harness();
+  h.setTicketProject('vivi');
+  const refused = await call(h, 'dispatch', { project: 'overpour', ticket: 'VIVI-74', directive_id: 0 });
+  assert.equal(refused.text, 'refused: ticket VIVI-74 belongs to project vivisualizer, not overpour');
+  assert.deepEqual(h.dispatched, []);
+  const ok = await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-74', directive_id: 0 });
+  assert.match(ok.text, /^dispatched: /);
 });

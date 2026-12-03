@@ -11,7 +11,7 @@ import { buildLeonTools } from './tools.js';
 import { seedDirectiveZero } from '../directives.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
-import { bindToolsToTurn, createLeon, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
+import { bindToolsToTurn, createLeon, KEVIN_REPLY_FORMAT_REMINDER, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
 import type { QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -549,7 +549,7 @@ test('pending asks preface lists a heartbeat-turn question, fenced', async () =>
   assert.ok(prompts[0]?.startsWith('Questions you asked Kevin'));
   assert.ok(prompts[0]?.endsWith('\n\nyes'));
   await leon.handle('thanks', kevin('thanks'));
-  assert.equal(prompts[1], 'thanks');
+  assert.equal(prompts[1], `${KEVIN_REPLY_FORMAT_REMINDER}\n\nthanks`);
 });
 
 test('Kevin turns start with the status snapshot before pending asks; heartbeat turns do not', async () => {
@@ -565,7 +565,7 @@ test('Kevin turns start with the status snapshot before pending asks; heartbeat 
   const leon = createLeon({ query: recording, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), projectNames: ['overpour', 'vivisualizer'] });
   await leon.handle('what now', kevin('what now'));
   assert.ok(prompts[0]?.startsWith('Bullpen status, read from its database just now.'));
-  assert.match(prompts[0] ?? '', /Managed projects: overpour, vivisualizer\.[\s\S]*\n\nQuestions you asked Kevin[\s\S]*\n\nwhat now$/);
+  assert.match(prompts[0] ?? '', /Managed projects: overpour, vivisualizer\.[\s\S]*\n\nQuestions you asked Kevin[\s\S]*\n\nReply format \(Kevin reads this on his phone\)[^\n]*\n\nwhat now$/);
   await leon.handle('[Heartbeat] tick', { kind: 'heartbeat' });
   assert.equal(prompts[1], '[Heartbeat] tick');
 });

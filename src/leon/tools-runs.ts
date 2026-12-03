@@ -68,6 +68,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
       const ticket = await requireManagedTicket(deps, input.ticket);
+      if (ticket.projectId !== project.workbenchProject) {
+        const owner = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);
+        return refuseDispatch(deps, project.name, ticket.id, `ticket ${ticket.id} belongs to project ${owner?.name ?? ticket.projectId}, not ${project.name}`);
+      }
       const resolution = resolveDispatchDirective(deps.db, ticket, input.directive_id);
       // With no directive at all the supervisor's guard gives the refusal (and logs it), as before.
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);

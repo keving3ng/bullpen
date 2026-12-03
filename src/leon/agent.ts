@@ -160,6 +160,15 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
   return outcome ?? { ok: false, error: NO_RESULT_ERROR, timedOut: false };
 }
 
+/**
+ * Repeated at the end of every Kevin turn, right before his message. His conversation resumes a long
+ * session whose earlier replies were prose, and that history outweighs the system prompt's format rules.
+ */
+export const KEVIN_REPLY_FORMAT_REMINDER =
+  'Reply format (Kevin reads this on his phone): first line is the answer in under 12 words. Then "- " bullets, one fact each, '
+  + 'under 15 words. Blank line between sections. No **bold** or headings. Anything he must decide goes last under "Decision:", '
+  + 'and for a choice call ask_kevin with options so he can tap a button.';
+
 /** Questions Leon asked Kevin (`ask` events) since Kevin's last Telegram message. */
 export function pendingAskQuestions(db: DatabaseSync): string[] {
   const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
@@ -254,12 +263,13 @@ export function createLeon(deps: LeonDeps): Leon {
     throw new LeonTurnError(reason, `Leon ${origin.kind} turn failed (${reason})`);
   }
 
-  /** Status snapshot first, then questions awaiting Kevin's answer. Read before his message is logged. */
+  /** Status snapshot, then questions awaiting Kevin's answer, then the format reminder. Read before his message is logged. */
   function kevinTurnPrefaces(): string[] {
     const prefaces: string[] = [];
     if (deps.projectNames !== undefined) prefaces.push(bullpenStatusPreface(deps.db, deps.projectNames, lastKevinMessageAt(deps.db)));
     const asks = pendingAsksPreface(deps.db, new Date());
     if (asks !== undefined) prefaces.push(asks);
+    prefaces.push(KEVIN_REPLY_FORMAT_REMINDER);
     return prefaces;
   }
 
