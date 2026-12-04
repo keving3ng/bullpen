@@ -287,6 +287,8 @@ test('with no Keg base, the diff covers every recent commit naming the ticket', 
   const fake = makeFake({ releases: { status: 200, payload: { items: [{ id: 'r1', commit: null }] } }, recent: { status: 200, payload: { items: [] } }, log });
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), `${FIRST_TICKET_COMMIT}~1`);
+  const logArgs = fake.gitCalls.find((args) => args[0] === 'log') ?? [];
+  assert.ok(logArgs.every((arg) => !arg.includes('\x00') && !arg.includes('\x1e')), 'git argv carries no raw control characters');
 });
 
 test('with no Keg base and no commit naming the ticket, the diff base is HEAD~1', async () => {
@@ -300,4 +302,15 @@ test('an unreadable releases list falls back to the newest succeeded self-deploy
   const fake = makeFake();
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), LIVE);
+});
+
+test('a failing git log falls back to HEAD~1 instead of aborting', async () => {
+  const fake = makeFake({ recent: { status: 200, payload: { items: [] } } });
+  const fakeGit = fake.deps.git;
+  fake.deps.git = async (args) => {
+    if (args[0] === 'log') throw new Error('git log failed');
+    return fakeGit(args);
+  };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
 });

@@ -140,6 +140,8 @@ async function isAncestor(git: GitRunner, commit: string): Promise<boolean> {
 const TICKET_HISTORY_LIMIT = 50;
 const RECORD_SEPARATOR = '\x1e';
 const FIELD_SEPARATOR = '\x00';
+const RECORD_SEPARATOR_FORMAT = '%x1e';
+const FIELD_SEPARATOR_FORMAT = '%x00';
 
 /** Keg's own base: the commit on its newest release, when it records one. Undefined when unknown or unreadable. */
 async function kegBase(deps: SelfDeployDeps, connection: KegConnection): Promise<string | undefined> {
@@ -165,7 +167,8 @@ function mentionsTicket(message: string, ticketId: string): boolean {
  * reviewer sees every commit of the ticket (and anything landed between them). Undefined when none names it.
  */
 async function ticketRangeBase(git: GitRunner, ticketId: string): Promise<string | undefined> {
-  const log = await git(['log', '-n', String(TICKET_HISTORY_LIMIT), `--format=%H${FIELD_SEPARATOR}%B${RECORD_SEPARATOR}`, 'HEAD']);
+  // git expands %x00 and %x1e itself: a raw NUL in an argument is refused by execFile.
+  const log = await git(['log', '-n', String(TICKET_HISTORY_LIMIT), `--format=%H${FIELD_SEPARATOR_FORMAT}%B${RECORD_SEPARATOR_FORMAT}`, 'HEAD']);
   let oldest: string | undefined;
   for (const record of log.split(RECORD_SEPARATOR)) {
     const [sha, message] = record.trim().split(FIELD_SEPARATOR);
@@ -173,6 +176,16 @@ async function ticketRangeBase(git: GitRunner, ticketId: string): Promise<string
     if (mentionsTicket(message, ticketId)) oldest = sha;
   }
   return oldest === undefined ? undefined : `${oldest}~1`;
+}
+
+/** A failed `git log` falls through to HEAD~1 rather than aborting the self-deploy. */
+async function ticketRangeBaseOrUndefined(deps: SelfDeployDeps, ticketId: string): Promise<string | undefined> {
+  try {
+    return await ticketRangeBase(deps.git, ticketId);
+  } catch (error) {
+    deps.print(`self-deploy: could not read the ticket's commits: ${error instanceof Error ? error.message : String(error)}`);
+    return undefined;
+  }
 }
 
 /**
@@ -187,7 +200,7 @@ async function ticketRangeBase(git: GitRunner, ticketId: string): Promise<string
 export async function chooseDiffBase(deps: SelfDeployDeps, connection: KegConnection, ticketId: string): Promise<string> {
   const live = await kegBase(deps, connection);
   if (live !== undefined && (await isAncestor(deps.git, live))) return live;
-  const ticketBase = await ticketRangeBase(deps.git, ticketId);
+  const ticketBase = await ticketRangeBaseOrUndefined(deps, ticketId);
   if (ticketBase !== undefined && (await isAncestor(deps.git, ticketBase))) return ticketBase;
   return FALLBACK_DIFF_BASE;
 }
