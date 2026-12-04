@@ -30,7 +30,7 @@ import type { Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
 import { KEG_CREDENTIAL_TTL_SECONDS, kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, MAX_RUN_MS, Supervisor } from './supervisor.js';
-import type { ChildProcessLike, RunSummary, SupervisorDeps } from './supervisor.js';
+import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
@@ -131,6 +131,7 @@ interface FakeOptions {
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
+  onPushDeployDone?: (deploy: PushDeployDone) => void;
   /** Supervisor clock (default 2026-12-01T12:00:00Z). */
   now?: Date;
   /** The fake Keg minter rejects every mint with this. */
@@ -520,6 +521,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
+    ...(options.onPushDeployDone === undefined ? {} : { onPushDeployDone: options.onPushDeployDone }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
@@ -2427,4 +2429,20 @@ test('I6: stopBackgroundChecks waits for a check in flight, and a check never re
   assert.equal(stopped, true);
   h.db.close();
   await h.sup.recheckSelfDeploys();
+});
+
+test('B5: a done push project hands its commit to the push-deploy check; keg projects and blocked runs do not', async () => {
+  const seen: PushDeployDone[] = [];
+  const push = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'push' }, onPushDeployDone: (deploy) => seen.push(deploy) });
+  await dispatchAndWait(push);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]?.project.name, 'overpour');
+  assert.equal(seen[0]?.ticket, TICKET_ID);
+  assert.equal(seen[0]?.commit, 'abc123');
+  const keg = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onPushDeployDone: (deploy) => seen.push(deploy) });
+  await dispatchAndWait(keg);
+  const blocked = makeHarness({
+    fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 's', evidence: {}, blocker_reason: 'no' }, overpourDeploy: { kind: 'push' }, onPushDeployDone: (deploy) => seen.push(deploy) });
+  await dispatchAndWait(blocked);
+  assert.equal(seen.length, 1);
 });

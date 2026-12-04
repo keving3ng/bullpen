@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { buildBrief, buildDigest, createBriefRunner, createDigestRunner } from './brief.js';
 import type { BriefRunnerDeps } from './brief.js';
+import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { createNotifier } from './notifier.js';
 import type { Notice } from './notifier.js';
 import type { Job } from '../store/jobs.js';
@@ -283,4 +284,50 @@ test('the brief lists self-deploys waiting for Kevin\'s keg-stamper tap', () => 
     'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.',
     'Waiting for your keg-stamper tap: BULLPEN-31 (self-deploy dddddddd, 3 h)',
   ].join('\n'));
+});
+
+function selfDeployRow(overrides: Partial<KegSelfDeployRow>): KegSelfDeployRow {
+  return {
+    id: 'a'.repeat(32), state: 'succeeded', ticket: 'BULLPEN-35', commitSha: 'e'.repeat(40), createdAtMs: BRIEF_NOW.getTime() - HOUR_MS,
+    releaseId: 'rel_0123456789', watchResult: 'passed', classification: 'routine', approved: false, files: 3, lines: 120, ...overrides,
+  };
+}
+
+test('brief lists self-deploys with counts', () => {
+  const selfDeploys = [
+    selfDeployRow({}),
+    selfDeployRow({ ticket: 'BULLPEN-36', classification: 'dependency', approved: true, files: 1, lines: 4, releaseId: 'rel_abcdef0123' }),
+    selfDeployRow({ ticket: 'BULLPEN-37', state: 'rolled_back', watchResult: 'failed', files: null, lines: null }),
+    selfDeployRow({ ticket: 'BULLPEN-38', releaseId: null, watchResult: 'passed' }),
+  ];
+  const text = buildBrief({
+    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
+  assert.equal(text, [
+    'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.',
+    'Self-deploys (24 h): 2 routine, 1 approved, 1 rolled back',
+    '- BULLPEN-35 3f/120l rel_0123 passed',
+    '- BULLPEN-36 1f/4l rel_abcd passed',
+    '- BULLPEN-37 ?f/?l rel_0123 failed',
+    '- BULLPEN-38 3f/120l - passed',
+  ].join('\n'));
+  const full = buildBrief({ db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
+  assert.ok(full.includes('Self-deploys (24 h): 2 routine, 1 approved, 1 rolled back\n- BULLPEN-35'));
+});
+
+test('the brief runner asks Keg for the last 24 h and omits the lines when Keg fails', async () => {
+  const h = runnerHarness();
+  const asked: string[] = [];
+  h.deps.selfDeploys = async (sinceIso) => {
+    asked.push(sinceIso);
+    return [selfDeployRow({})];
+  };
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.deepEqual(asked, [new Date(BRIEF_NOW.getTime() - 24 * HOUR_MS).toISOString()]);
+  assert.ok((h.sent[0] ?? '').includes('Self-deploys (24 h): 1 routine, 0 approved, 0 rolled back'));
+  h.deps.selfDeploys = async () => {
+    throw new Error('keg down');
+  };
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.ok(!(h.sent[1] ?? '').includes('Self-deploys'));
+  assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_self_deploys'));
 });

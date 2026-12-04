@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { KEG_MINTER_NAME } from '../clients/keg.js';
+import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import { holdUntilText } from '../holds.js';
@@ -15,6 +16,7 @@ import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { Notice, Notifier } from './notifier.js';
+import { SELF_DEPLOY_WINDOW_MS, selfDeployBriefLines } from './self-deploy-lines.js';
 import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine, triageBriefLines } from './triage-lines.js';
 
@@ -47,6 +49,8 @@ export interface BriefInput {
   openQuestions: number;
   /** Keg services whose token is not in the vault; their projects are skipped. */
   missingKegTokens: string[];
+  /** Keg's self-deploys of the last 24 h; undefined when Keg could not be asked (no lines). */
+  selfDeploys?: KegSelfDeployRow[];
 }
 
 export interface DigestInput {
@@ -245,7 +249,7 @@ function emptyBrief(input: BriefInput): string {
   const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
   const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
   const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...triageLines(input), ...questions, ...holdLines(input), ...parkedSelfDeployLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
+  return [head, ...triageLines(input), ...questions, ...holdLines(input), ...selfDeployBriefLines(input.selfDeploys ?? []), ...parkedSelfDeployLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
 }
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -261,6 +265,7 @@ export function buildBrief(input: BriefInput): string {
     usageLine(input.readings, input.tz),
     queueLine(input.readyCount, input.openQuestions),
     ...holdLines(input),
+    ...selfDeployBriefLines(input.selfDeploys ?? []),
     ...parkedSelfDeployLines(input),
     ...missingTokenLines(input.missingKegTokens),
     ...heldLines(input.held),
@@ -334,6 +339,8 @@ export interface BriefRunnerDeps {
   missingKegTokens: () => Promise<string[]>;
   /** The latest weekly audit summary, when there is one. */
   auditLine?: () => string | undefined;
+  /** Keg's bullpen self-deploys since an ISO time. A failure only omits the Self-deploys lines; none: never listed. */
+  selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
 }
 
 function previousFire(lastFireAt: string | undefined, now: Date, fallbackMs: number): Date {
@@ -357,6 +364,17 @@ async function missingKegTokensOrEmpty(deps: BriefRunnerDeps): Promise<string[]>
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_keg_tokens', message } });
     return [];
+  }
+}
+
+async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date): Promise<KegSelfDeployRow[] | undefined> {
+  if (deps.selfDeploys === undefined) return undefined;
+  try {
+    return await deps.selfDeploys(new Date(now.getTime() - SELF_DEPLOY_WINDOW_MS).toISOString());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_self_deploys', message } });
+    return undefined;
   }
 }
 
@@ -385,6 +403,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS);
     const held = deps.notifier.takeHeld();
+    const selfDeploys = await selfDeploysOrUndefined(deps, now);
     const text = buildBrief({
       db: deps.db,
       since,
@@ -395,6 +414,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       held: held.notices,
       openQuestions: pendingAskQuestions(deps.db).length,
       missingKegTokens: await missingKegTokensOrEmpty(deps),
+      ...(selfDeploys === undefined ? {} : { selfDeploys }),
     });
     try {
       await deps.notifier.notify({ kind: 'brief', text });

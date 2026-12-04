@@ -69,6 +69,18 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup. Today
 `overpour`, `vivisualizer`, `vball-tracker` and `bullpen` (gated self-deploy: see Self-deploy) are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
 
+Push-deploy health check (BULLPEN-35): after a `done` run on a `push` project with a `health_url`, Bullpen
+probes that URL every 60 s for up to 15 minutes in the background. Three failed probes in a row (a non-200
+or a network error) make the deploy unhealthy: Bullpen files one P1 backlog ticket
+`Rollback needed: <project> <short sha>` (label `push-health`, idempotent per project and commit) and sends one
+`exception` notice. It never reverts anything. The result is logged as a `health` event
+(`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
+
+The morning brief lists Bullpen's self-deploys of the last 24 h, read with the minter token from Keg's
+`GET /api/services/bullpen/self-deploys`: `Self-deploys (24 h): <n> routine, <n> approved, <n> rolled back`, then one
+line each, `<ticket> <files>f/<lines>l <release short> <watch result>` (`?` where Keg did not report a count).
+The lines are omitted when there were none or Keg could not be asked. Revert buttons stay in keg-approver.
+
 ## Self-deploy
 
 Bullpen is one of its own managed projects (`bullpen`, Keg service `bullpen`, deploy command

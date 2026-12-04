@@ -64,6 +64,8 @@ export interface CreateTicketInput {
   labels: string[];
   status: 'backlog' | 'ready';
   idempotencyKey: string;
+  /** Workbench priority 0 (highest) to 3; omitted: Workbench's default. */
+  priority?: number;
 }
 
 export interface CreateDocumentInput {
@@ -234,7 +236,7 @@ function itemsOf(payload: unknown, what: string): unknown[] {
 }
 
 function createTicketBody(input: CreateTicketInput): JsonRecord {
-  return {
+  const body: JsonRecord = {
     project_id: input.projectId,
     title: input.title,
     description: input.description,
@@ -243,6 +245,8 @@ function createTicketBody(input: CreateTicketInput): JsonRecord {
     status: input.status,
     idempotency_key: input.idempotencyKey,
   };
+  if (input.priority !== undefined) body['priority'] = input.priority;
+  return body;
 }
 
 function documentRefFromJson(raw: unknown): WorkbenchDocumentRef {

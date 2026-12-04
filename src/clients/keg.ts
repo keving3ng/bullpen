@@ -1,3 +1,6 @@
+import { parseSelfDeployList, SELF_DEPLOYS_LIST_LIMIT, SELF_DEPLOYS_LIST_PATH } from './keg-self-deploys.js';
+import type { KegSelfDeployRow } from './keg-self-deploys.js';
+
 export interface KegServiceStatus {
   service: string;
   healthy: boolean;
@@ -54,6 +57,8 @@ export interface KegMinterClient {
   revokeCredential(id: string, minterToken: string): Promise<void>;
   /** Shared discovery: the services map of `/api/context`, which minters may read. */
   serviceCatalog(minterToken: string): Promise<KegServiceCatalog>;
+  /** Bullpen's self-deploys created at or after `sinceIso`, newest first (the morning brief's list). */
+  listSelfDeploys(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
 }
 
 export class KegError extends Error {
@@ -249,6 +254,14 @@ export function createKegMinterClient(opts: KegMinterClientOptions): KegMinterCl
     },
     async serviceCatalog(minterToken) {
       return parseCatalog(await send({ method: 'GET', path: CONTEXT_PATH, token: minterToken }));
+    },
+    async listSelfDeploys(sinceIso, minterToken) {
+      const sinceMs = Date.parse(sinceIso);
+      if (Number.isNaN(sinceMs)) throw new Error('invalid self-deploy list since');
+      const payload = await send({ method: 'GET', path: `${SELF_DEPLOYS_LIST_PATH}?limit=${SELF_DEPLOYS_LIST_LIMIT}`, token: minterToken });
+      const rows = parseSelfDeployList(payload, sinceMs);
+      if (rows === undefined) throw new KegError('keg self-deploy list has no items', STATUS_BAD_RESPONSE);
+      return rows;
     },
   };
 }

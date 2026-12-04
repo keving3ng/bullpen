@@ -194,3 +194,37 @@ test('mintProvenanceCode names Keg\'s three provenance refusals and nothing else
   assert.equal(mintProvenanceCode(new KegError('x', 403, 'minter_not_permitted')), undefined);
   assert.equal(mintProvenanceCode(new Error('provenance_mismatch')), undefined);
 });
+
+test('listSelfDeploys reads bullpen\'s self-deploys with the minter bearer and keeps the window', async () => {
+  const since = '2026-12-03T13:00:00.000Z';
+  const inWindow = Date.parse(since) + 1000;
+  const fake = makeBodyFake(200, {
+    items: [
+      {
+        id: 'b'.repeat(32), state: 'succeeded', workbench_task_id: 'BULLPEN-35', commit_sha: 'e'.repeat(40), created_at: inWindow,
+        release_id: 'rel_1', watch: { result: 'passed' }, classification: { class: 'routine', files: 2, lines: 30 },
+      },
+      { id: 'c'.repeat(32), state: 'succeeded', created_at: Date.parse(since) - 1 },
+      { id: 'd'.repeat(32), state: 'rolled_back', created_at: new Date(inWindow).toISOString(), approved_by: 'kevin', diff_stat: { files_changed: 1, lines_changed: 5 } },
+      { state: 'succeeded', created_at: inWindow },
+    ],
+  });
+  const rows = await minterClient(fake.fetch).listSelfDeploys(since, MINTER_TOKEN);
+  assert.equal(fake.calls[0]?.url, 'http://keg.test/api/services/bullpen/self-deploys?limit=50');
+  assert.equal(fake.calls[0]?.headers['Authorization'], `Bearer ${MINTER_TOKEN}`);
+  assert.deepEqual(rows, [
+    {
+      id: 'b'.repeat(32), state: 'succeeded', ticket: 'BULLPEN-35', commitSha: 'e'.repeat(40), createdAtMs: inWindow, releaseId: 'rel_1',
+      watchResult: 'passed', classification: 'routine', approved: false, files: 2, lines: 30,
+    },
+    {
+      id: 'd'.repeat(32), state: 'rolled_back', ticket: null, commitSha: null, createdAtMs: inWindow, releaseId: null,
+      watchResult: null, classification: null, approved: true, files: 1, lines: 5,
+    },
+  ]);
+});
+
+test('listSelfDeploys rejects a list without items', async () => {
+  const fake = makeBodyFake(200, { rows: [] });
+  await assert.rejects(minterClient(fake.fetch).listSelfDeploys('2026-12-03T13:00:00Z', MINTER_TOKEN), (error: unknown) => error instanceof KegError && error.status === 502);
+});

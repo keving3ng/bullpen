@@ -116,6 +116,18 @@ export interface SupervisorDeps {
    * treated as plain interrupted runs.
    */
   kegSelfDeploys?: { getSelfDeploy(id: string, minterToken: string): Promise<SelfDeployStatus> };
+  /**
+   * Called (fire-and-forget) after a `done` run on a `push` project with a health_url, with the commit the
+   * coordinator reported (Task B5: the push-deploy health check). Never awaited; a throw is logged.
+   */
+  onPushDeployDone?: (deploy: PushDeployDone) => void;
+}
+
+/** A push project's finished run, for the push-deploy health check. */
+export interface PushDeployDone {
+  project: ProjectConfig;
+  ticket: string;
+  commit: string | undefined;
 }
 
 export interface OverflowCapInfo {
@@ -802,6 +814,20 @@ export class Supervisor {
       return;
     }
     await this.finish(run, end.decision);
+    this.afterPushDeploy(run, end.decision);
+  }
+
+  /** B5: a done push project with a health_url gets its deploy watched; the run itself is already finished. */
+  private afterPushDeploy(run: ActiveRun, decision: Decision): void {
+    const hook = this.deps.onPushDeployDone;
+    if (hook === undefined || decision.kind !== 'done') return;
+    if (run.project.deploy.kind !== 'push' || run.project.healthUrl === undefined) return;
+    const commit = decision.result.evidence.commit;
+    try {
+      hook({ project: run.project, ticket: run.ticketId, commit: commit === undefined || commit.trim() === '' ? undefined : commit.trim() });
+    } catch (error) {
+      this.contextEvent(this.contextOf(run), `onPushDeployDone failed: ${errorMessage(error)}`);
+    }
   }
 
   private async runCoordinator(run: ActiveRun): Promise<Decision> {

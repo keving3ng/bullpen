@@ -42,6 +42,8 @@ import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
 import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
+import { checkPushDeploy } from './scheduler/push-health.js';
+import type { ProbeOutcome } from './scheduler/push-health.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
 import { createPromptRunner } from './scheduler/prompt-runner.js';
 import { Scheduler } from './scheduler/scheduler.js';
@@ -87,6 +89,8 @@ const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
 const SHUTDOWN_WAIT_MS = 5_000;
 const APP_ACTOR = 'bullpen';
+/** Label on the rollback ticket a failed push-deploy health check files. */
+const PUSH_HEALTH_LABEL = 'push-health';
 
 export interface AppDeps {
   fetch: typeof fetch;
@@ -123,6 +127,16 @@ function listen(server: Server, port: number): Promise<void> {
 
 function closeServer(server: Server): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
+}
+
+/** A healthy-or-not probe of a push project's health_url (200 is healthy). */
+async function probeHealthUrl(url: string, fetchFn: typeof fetch): Promise<ProbeOutcome> {
+  const status = await healthUrlStatus(url, url, fetchFn);
+  return { healthy: status.healthy, detail: `HTTP ${String(status.detail['status'])}` };
+}
+
+function sleepUnref(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms).unref());
 }
 
 function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
@@ -210,7 +224,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // Mint-only: the supervisor mints per-run credentials with it; presence reads the catalog with it.
   const kegMinter = createKegMinterClient({ baseUrl: config.kegUrl, agent: KEG_MINTER_AGENT, fetch: deps.fetch });
   // getSecret registers every value it reads (the minter token included) with the redactor.
-  const { readServiceKegToken, hasServiceKegToken, hasDispatchKegToken } = createKegTokenResolver(getSecret, {
+  const { readServiceKegToken, hasServiceKegToken, hasDispatchKegToken, readMinterToken } = createKegTokenResolver(getSecret, {
     catalog: (minterToken) => kegMinter.serviceCatalog(minterToken),
   });
 
@@ -271,6 +285,30 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const heartbeat = late.heartbeat;
       if (heartbeat === undefined) return;
       void heartbeat.afterRunEnd(run);
+    },
+    // B5: a done push project's deploy is watched in the background; trouble files a P1 ticket and one notice.
+    onPushDeployDone: ({ project, ticket, commit }) => {
+      const logError = (stage: string, message: string): void => {
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', project: project.name, ticket, payload: { stage, message } });
+      };
+      const watching = checkPushDeploy(project, commit, {
+        probe: (url) => probeHealthUrl(url, deps.fetch),
+        sleep: sleepUnref,
+        now: () => Date.now(),
+        fileTicket: async (input) => {
+          const filed = await workbenchFor(LEON_AGENT).createTicket({ ...input, labels: [PUSH_HEALTH_LABEL], status: 'backlog' });
+          return filed.id;
+        },
+        notify: async (notice) => {
+          if (late.notifier === undefined) throw new Error('notifier is not started');
+          await late.notifier.notify(notice);
+        },
+        logError,
+      });
+      watching.then(
+        (result) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'health', project: project.name, ticket, payload: { source: 'push_deploy', result, ok: result !== 'unhealthy', commit: commit ?? null } }),
+        (error: unknown) => logError('push_health', error instanceof Error ? error.message : String(error)),
+      );
     },
     onOverflowCap: overflowCapHandler(
       async (notice) => {
@@ -378,6 +416,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
+    // The minter token reads Bullpen's own self-deploy list (B5); without it the brief omits the lines.
+    selfDeploys: async (sinceIso: string) => {
+      const minterToken = await readMinterToken();
+      if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+      return kegMinter.listSelfDeploys(sinceIso, minterToken);
+    },
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.
   const audit = createAuditRunner({
