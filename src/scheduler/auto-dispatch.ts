@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
+import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { refuseHeldTicket } from '../holds.js';
@@ -36,6 +37,8 @@ export interface ReadyCandidateDeps {
   now: () => Date;
   /** BULLPEN_SELF_TRUSTED_CREATORS: extra Workbench creators trusted for Bullpen self-improvement tickets. */
   selfTrustedCreators: string[];
+  /** Workbench's auth cutover (BENCH-85) for the self-ticket trust check; never throws (src/creator-auth.ts). */
+  authCutover: () => Promise<AuthCutover>;
 }
 
 /** Lowest number first; Array.sort is stable, so Workbench's own order (oldest first) holds within a priority. */
@@ -64,6 +67,9 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     return decision;
   };
 
+  let cutover: AuthCutover | undefined;
+  const cutoverOnce = async (): Promise<AuthCutover> => (cutover ??= await deps.authCutover());
+
   const candidates: ReadyCandidate[] = [];
   for (const project of deps.projects) {
     if (only !== undefined && !only.includes(project.name)) continue;
@@ -73,7 +79,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
     for (const ticket of tickets) {
       const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };
-      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators);
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
       if (selfRefusal !== undefined) {
         candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: selfRefusal });
         continue;

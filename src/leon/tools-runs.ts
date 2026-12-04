@@ -83,7 +83,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         const owner = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);
         return refuseDispatch(deps, project.name, ticket.id, `ticket ${ticket.id} belongs to project ${owner?.name ?? ticket.projectId}, not ${project.name}`);
       }
-      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators);
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await deps.authCutover());
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
       const dependencyRefusal = refuseUnmetDependencies(ticket);
       if (dependencyRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, dependencyRefusal);

@@ -12,7 +12,8 @@ import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
-import { isSelfTicket, refuseUntrustedSelfTicket, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
+import type { AuthCutover } from '../creator-auth.js';
+import { isSelfTicket, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -58,6 +59,8 @@ interface Harness {
   setUpdateFails(fails: boolean): void;
   setTicketPriority(priority: number): void;
   setTicketCreator(creator: string): void;
+  /** BENCH-85: created_by_authenticated / created_at on the ticket getTicket returns. */
+  setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>): void;
   updated: unknown[][];
 }
 
@@ -93,13 +96,14 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketProject = 'pour';
   let ticketPriority = 2;
   let ticketCreator = 'human';
+  let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'> = {};
   let updateFails = false;
   let sendFails = false;
   const updated: unknown[][] = [];
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, ...ticketAuth }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'NEW-1', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
@@ -146,6 +150,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     pacer: { status: () => USAGE_STATUS },
     tz: 'America/Toronto',
     selfTrustedCreators: extraSelfCreators,
+    authCutover: async () => ({}),
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
   };
   return {
@@ -170,6 +175,9 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     },
     setTicketCreator: (creator) => {
       ticketCreator = creator;
+    },
+    setTicketAuth: (fields) => {
+      ticketAuth = fields;
     },
   };
 }
@@ -815,6 +823,46 @@ test('BULLPEN_SELF_TRUSTED_CREATORS adds creators trusted for Bullpen tickets', 
   assert.match(ok.text, /^dispatched/);
 });
 
+// BENCH-85 / BULLPEN-49: after Workbench's auth cutover a trusted creator name counts only when authenticated or older.
+const SELF_UNAUTH_REFUSAL = `refused: ${SELF_UNAUTHENTICATED_REASON}`;
+
+async function dispatchSelfUnderCutover(creator: string, auth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>, cutover: AuthCutover): Promise<{ text: string; dispatched: number }> {
+  const h = harness(SELF_PROJECTS);
+  h.deps.authCutover = async () => cutover;
+  h.setTicketProject('bullpen');
+  h.setTicketCreator(creator);
+  h.setTicketAuth(auth);
+  const result = await call(h, 'dispatch', { project: 'bullpen', ticket: 'T-1', directive_id: 0 });
+  return { text: result.text, dispatched: h.dispatched.length };
+}
+
+test('BENCH-85 dispatch: a trusted creator, unauthenticated and created after the cutover, is refused', async () => {
+  const refused = await dispatchSelfUnderCutover('human', { createdByAuthenticated: false, createdAt: 2000 }, { since: 1000 });
+  assert.deepEqual(refused, { text: SELF_UNAUTH_REFUSAL, dispatched: 0 });
+});
+
+test('BENCH-85 dispatch: missing fields after the cutover are refused', async () => {
+  const refused = await dispatchSelfUnderCutover('claude-mac', {}, { since: 1000 });
+  assert.deepEqual(refused, { text: SELF_UNAUTH_REFUSAL, dispatched: 0 });
+});
+
+test('BENCH-85 dispatch: authenticated, or created before the cutover, goes through', async () => {
+  for (const auth of [{ createdByAuthenticated: true, createdAt: 2000 }, { createdByAuthenticated: true }, { createdByAuthenticated: false, createdAt: 999 }]) {
+    const ok = await dispatchSelfUnderCutover('bullpen-audit', auth, { since: 1000 });
+    assert.match(ok.text, /^dispatched/, JSON.stringify(auth));
+  }
+});
+
+test('BENCH-85 dispatch: an untrusted creator is refused even when authenticated and older than the cutover', async () => {
+  const refused = await dispatchSelfUnderCutover('bullpen-leon', { createdByAuthenticated: true, createdAt: 10 }, { since: 1000 });
+  assert.deepEqual(refused, { text: SELF_REFUSAL, dispatched: 0 });
+});
+
+test('BENCH-85 dispatch: with no cutover (Workbench auth off) an unauthenticated trusted creator still goes through', async () => {
+  const ok = await dispatchSelfUnderCutover('human', { createdByAuthenticated: false, createdAt: 2000 }, {});
+  assert.match(ok.text, /^dispatched/);
+});
+
 test('a ticket in another project with an untrusted creator is unaffected by the self-improvement rule', async () => {
   const h = harness(SELF_PROJECTS);
   h.setTicketCreator('bullpen-leon');
@@ -846,8 +894,8 @@ test('a ticket of the project named bullpen is Bullpen\'s own even under another
   const ticket = { id: 'T-1', projectId: 'bp', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' };
   assert.equal(isSelfTicket(ticket, RENAMED_SELF_PROJECTS), true);
   assert.equal(isSelfTicket({ ...ticket, projectId: 'pour' }, RENAMED_SELF_PROJECTS), false);
-  assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, []), SELF_UNTRUSTED_REASON);
-  assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, []), undefined);
+  assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, [], {}), SELF_UNTRUSTED_REASON);
+  assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, [], {}), undefined);
 });
 
 // ---- holds (BULLPEN-37) -------------------------------------------------------------------------

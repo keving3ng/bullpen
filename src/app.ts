@@ -8,7 +8,8 @@ import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './aud
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
-import { createWorkbenchClient } from './clients/workbench.js';
+import { createWorkbenchAuthInfoReader, createWorkbenchClient } from './clients/workbench.js';
+import { createAuthCutoverSource } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
@@ -250,6 +251,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken });
+  // BENCH-85 / BULLPEN-49: Workbench's auth cutover, shared by Tess's provenance and the self-ticket dispatch gate.
+  const authCutover = createAuthCutoverSource({
+    read: createWorkbenchAuthInfoReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    onReadFailure: (reason) => {
+      appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'workbench_auth_info', reason } });
+    },
+  });
   // Status reads use the per-service token when one exists; nothing is minted for a read.
   const kegWithToken = createKegClient({
     baseUrl: config.kegUrl,
@@ -389,7 +397,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, memory: leonMemory }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
@@ -412,6 +420,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     pacer,
     hasKegToken: hasDispatchKegToken,
     selfTrustedCreators: config.selfTrustedCreators,
+    authCutover,
     keg,
     leon,
     now,
@@ -504,6 +513,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       db,
       redactor,
       workbench: triageWorkbench,
+      authCutover,
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
       repoDocs: createRepoDocsReader({

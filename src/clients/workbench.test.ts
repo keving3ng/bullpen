@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkbenchClient, WorkbenchError } from './workbench.js';
+import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './workbench.js';
 
 interface Recorded {
   url: string;
@@ -52,7 +52,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', blockedBy: [],
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [],
   });
 });
 
@@ -203,7 +203,7 @@ test('listTasks maps created_at, claim_active, work_type and upper-cases depends
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
   assert.deepEqual(tasks[0], {
     id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'backlog', version: 3, labels: ['a'], priority: 1,
-    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', blockedBy: [], externalSource: false,
+    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', createdByAuthenticated: false, blockedBy: [], externalSource: false,
   });
 });
 
@@ -317,4 +317,30 @@ test('BENCH-85: the token is not in a WorkbenchError message', async () => {
   const fake = makeFake(401, { error: 'unauthorized', code: 'auth_required' });
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch, token: WB_TOKEN });
   await assert.rejects(client.getTicket('T-1'), (error: unknown) => error instanceof WorkbenchError && !error.message.includes(WB_TOKEN));
+});
+
+test('BENCH-85: created_by_authenticated is true only when Workbench says true; created_at is read as epoch seconds', async () => {
+  const cases: Array<[Record<string, unknown>, boolean, number | undefined]> = [
+    [{ created_by_authenticated: true, created_at: 1_796_000_000 }, true, 1_796_000_000],
+    [{ created_by_authenticated: false, created_at: '2026-12-04T00:00:00Z' }, false, Date.parse('2026-12-04T00:00:00Z') / 1000],
+    [{ created_by_authenticated: 'true' }, false, undefined],
+    [{}, false, undefined],
+  ];
+  for (const [fields, authenticated, createdAt] of cases) {
+    const fake = makeFake(200, { ...TASK_JSON, ...fields });
+    const ticket = await createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch }).getTicket('T-1');
+    assert.equal(ticket.createdByAuthenticated, authenticated, JSON.stringify(fields));
+    assert.equal(ticket.createdAt, createdAt, JSON.stringify(fields));
+  }
+});
+
+test('BENCH-85: the auth info reader GETs /api/auth/info with the Bearer token and returns the body raw', async () => {
+  const body = { mode: 'warn', authenticated_since: 1_796_000_000 };
+  const fake = makeFake(200, body);
+  const read = createWorkbenchAuthInfoReader({ baseUrl: 'http://wb.test/', agent: 'bullpen-leon', fetch: fake.fetch, token: WB_TOKEN });
+  assert.deepEqual(await read(), body);
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/auth/info');
+  assert.equal(fake.calls[0]?.method, 'GET');
+  assert.equal(fake.calls[0]?.headers['Authorization'], `Bearer ${WB_TOKEN}`);
+  await assert.rejects(createWorkbenchAuthInfoReader({ baseUrl: 'http://wb.test', agent: 'a', fetch: makeFake(404, {}).fetch })(), WorkbenchError);
 });

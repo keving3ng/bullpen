@@ -2,6 +2,7 @@ import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench
 import { flattenDirectiveText } from '../directive-notice.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { KevinAnswer } from './events.js';
+import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
 import type { RepoDoc } from './repo-docs.js';
 
@@ -44,6 +45,8 @@ export interface TriagePromptInput {
   /** Kevin's answers for this ticket from Bullpen's own record of his taps, oldest first. */
   kevinAnswers: readonly KevinAnswer[];
   docs: readonly RepoDoc[];
+  /** Workbench's auth cutover for this run (BENCH-85): who counts as a trusted creator. */
+  cutover: AuthCutover;
 }
 
 function ticketSection(ticket: WorkbenchTaskDetail): string {
@@ -59,9 +62,9 @@ function ticketSection(ticket: WorkbenchTaskDetail): string {
   return `Ticket:\n${fenceUntrusted('workbench', JSON.stringify(fields))}`;
 }
 
-function othersSection(ticket: WorkbenchTaskDetail, openTickets: readonly WorkbenchTaskDetail[]): string {
+function othersSection(ticket: WorkbenchTaskDetail, openTickets: readonly WorkbenchTaskDetail[], cutover: AuthCutover): string {
   const others = openTickets
-    .filter((other) => other.id !== ticket.id && !hasExternalProvenance(other))
+    .filter((other) => other.id !== ticket.id && !hasExternalProvenance(other, cutover))
     .slice(0, MAX_OTHER_TICKETS)
     .map((other) => ({ id: other.id, title: other.title }));
   return `Other open tickets in this project (id and title):\n${fenceUntrusted('workbench', JSON.stringify(others))}`;
@@ -101,7 +104,7 @@ export function buildTriagePrompt(input: TriagePromptInput): string {
     ticketSection(input.ticket),
     kevinAnswersSection(input.kevinAnswers),
     commentsSection(input.comments),
-    othersSection(input.ticket, input.openTickets),
+    othersSection(input.ticket, input.openTickets, input.cutover),
     docsSection(input.docs),
   ];
   return sections.filter((section): section is string => section !== undefined).join('\n\n');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchComment, WorkbenchProject, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { AuthCutover } from '../creator-auth.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
@@ -39,6 +40,7 @@ interface HarnessOptions {
   batchSize?: number;
   comments?: Record<string, WorkbenchComment[]>;
   mayContinue?: () => Promise<boolean>;
+  cutover?: AuthCutover;
 }
 
 function ticketIdIn(prompt: string): string {
@@ -72,6 +74,7 @@ function harness(options: HarnessOptions): Harness {
     db,
     redactor: new Redactor(),
     workbench,
+    authCutover: async () => options.cutover ?? {},
     decide: async (prompt) => {
       h.prompts.push(prompt);
       const id = ticketIdIn(prompt);
@@ -362,4 +365,60 @@ test('Tess skips a held ticket (not counted as stuck) and triages it once the ho
   h.deps.now = () => until;
   await runTriage(h.deps);
   assert.ok(h.prompts.map(ticketIdIn).includes('POUR-1'));
+});
+
+// BENCH-85 / BULLPEN-49: after Workbench's auth cutover, a trusted creator name counts only when authenticated or older.
+const CUTOVER = 1000;
+
+test('BENCH-85 triage: a trusted creator, unauthenticated and created after the cutover, is blocked with the question', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', CUTOVER + 1, { createdBy: 'claude-mac', createdByAuthenticated: false })] }, cutover: { since: CUTOVER } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator claude-mac not authenticated by Workbench). Work it?');
+});
+
+test('BENCH-85 triage: missing created_by_authenticated after the cutover is refused', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', CUTOVER + 1, { createdBy: 'human' })] }, cutover: { since: CUTOVER } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+});
+
+test('BENCH-85 triage: missing created_at after the cutover is refused', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 0, { createdBy: 'human' })] }, cutover: { since: CUTOVER } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+});
+
+test('BENCH-85 triage: authenticated, or created before the cutover, goes to ready', async () => {
+  for (const ticket of [task('POUR-1', CUTOVER + 1, { createdBy: 'human', createdByAuthenticated: true }), task('POUR-1', CUTOVER - 1, { createdBy: 'human' })]) {
+    const h = harness({ projects: { pour: [ticket] }, cutover: { since: CUTOVER } });
+    await runTriage(h.deps);
+    assert.equal(h.updates[0]?.patch['status'], 'ready');
+  }
+});
+
+test('BENCH-85 triage: an untrusted creator is blocked even when authenticated and older than the cutover', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', CUTOVER - 1, { createdBy: 'github-sync', createdByAuthenticated: true })] }, cutover: { since: CUTOVER } });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Work it?');
+});
+
+test('BENCH-85 triage: with no cutover (Workbench auth off) an unauthenticated trusted creator still goes to ready', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', CUTOVER + 1, { createdBy: 'human', createdByAuthenticated: false })] }, cutover: {} });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.patch['status'], 'ready');
+});
+
+test('BENCH-85 triage: an unauthenticated other ticket after the cutover is not offered as a dependency', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', CUTOVER + 1, { createdByAuthenticated: true }), task('POUR-2', CUTOVER + 2, { createdBy: 'human' })] },
+    cutover: { since: CUTOVER },
+    batchSize: 1,
+    decide: () => ({ submitted: { action: 'ready', depends_on: ['POUR-2'] }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(h.updates[0]?.id, 'POUR-1');
+  assert.equal(h.updates[0]?.patch['depends_on'], undefined);
+  assert.ok(!(h.prompts[0] ?? '').includes('POUR-2'));
 });

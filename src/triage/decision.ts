@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
 
 /**
@@ -67,6 +68,8 @@ export interface DecisionContext {
   ticket: WorkbenchTaskDetail;
   /** The project's open tickets (not done, not cancelled, not cancelled earlier in this run), by upper-case id. */
   openTickets: ReadonlyMap<string, WorkbenchTaskDetail>;
+  /** Workbench's auth cutover for this run (BENCH-85): who counts as a trusted creator. */
+  cutover: AuthCutover;
 }
 
 type ParsedDecision = z.output<typeof SUBMIT_DECISION_SCHEMA>;
@@ -79,7 +82,7 @@ function isWorkType(value: string): value is TriageWorkType {
 function trustedOtherTicket(context: DecisionContext, id: string): WorkbenchTaskDetail | undefined {
   if (id === context.ticket.id.toUpperCase()) return undefined;
   const other = context.openTickets.get(id);
-  if (other === undefined || hasExternalProvenance(other)) return undefined;
+  if (other === undefined || hasExternalProvenance(other, context.cutover)) return undefined;
   return other;
 }
 

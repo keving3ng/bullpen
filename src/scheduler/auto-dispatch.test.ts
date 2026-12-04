@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import type { AuthCutover } from '../creator-auth.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
 import { openDatabase } from '../store/db.js';
@@ -28,7 +29,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[] }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -68,6 +69,7 @@ function setup(): Setup {
         hasKegToken: async (service) => !(options.missing ?? []).includes(service),
         now: () => NOW,
         selfTrustedCreators: [],
+        authCutover: async () => options.cutover ?? {},
       }, options.only);
     },
   };
@@ -96,6 +98,27 @@ test('Bullpen ticket from an untrusted creator is refused, from a trusted one of
   const audit = { ...ticket('B-2', 'bullpen', 2), createdBy: 'bullpen-audit' };
   const candidates = await s.run({ projects: SELF_PROJECTS, ready: { bullpen: [untrusted, audit] } });
   assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason]), [['B-1', 'refused', SELF_REFUSAL], ['B-2', 'admissible', undefined]]);
+});
+
+test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator was authenticated or it is older', async () => {
+  const s = setup();
+  const reason = 'self-improvement tickets created after Workbench\'s auth cutover need a creator Workbench authenticated';
+  const ready = {
+    bullpen: [
+      { ...ticket('B-1', 'bullpen', 2), createdBy: 'human', createdByAuthenticated: false, createdAt: 2000 },
+      { ...ticket('B-2', 'bullpen', 2), createdBy: 'human' },
+      { ...ticket('B-3', 'bullpen', 2), createdBy: 'human', createdByAuthenticated: true, createdAt: 2000 },
+      { ...ticket('B-4', 'bullpen', 2), createdBy: 'claude-mac', createdAt: 999 },
+      { ...ticket('B-5', 'bullpen', 2), createdBy: 'bullpen-leon', createdByAuthenticated: true, createdAt: 10 },
+    ],
+  };
+  const after = await s.run({ projects: SELF_PROJECTS, ready, cutover: { since: 1000 } });
+  assert.deepEqual(after.map((c) => [c.ticket, c.verdict, c.reason]), [
+    ['B-1', 'refused', reason], ['B-2', 'refused', reason], ['B-3', 'admissible', undefined], ['B-4', 'admissible', undefined], ['B-5', 'refused', SELF_REFUSAL],
+  ]);
+  // No cutover (Workbench auth off): unchanged, the creator name alone decides.
+  const off = await setup().run({ projects: SELF_PROJECTS, ready, cutover: {} });
+  assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused']]);
 });
 
 test('linked directive preferred over #0', async () => {

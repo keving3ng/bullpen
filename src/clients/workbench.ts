@@ -11,6 +11,13 @@ export interface WorkbenchTicket {
   priority: number;
   /** Workbench `created_by` (the agent or human that created the ticket); '' when missing. */
   createdBy: string;
+  /**
+   * Workbench `created_by_authenticated` (BENCH-85): true only when Workbench authenticated the creator; anything else
+   * (false, missing, not a boolean) is false. Optional so hand-built tickets read as unauthenticated.
+   */
+  createdByAuthenticated?: boolean;
+  /** Epoch seconds (Workbench `created_at`); undefined or 0 when missing. */
+  createdAt?: number;
   /** Upper-case ids of dependencies not yet done (Workbench `blocked_by`); Workbench refuses a claim while any remain. Undefined reads as none. */
   blockedBy?: string[];
 }
@@ -174,8 +181,18 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
+    createdByAuthenticated: raw['created_by_authenticated'] === true,
+    createdAt: epochSecondsField(raw['created_at']),
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
   };
+}
+
+/** Epoch seconds from a number, or from an ISO 8601 string; undefined when missing or malformed. */
+export function epochSecondsField(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== 'string' || value.trim() === '') return undefined;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? undefined : ms / 1000;
 }
 
 function stringList(value: unknown): string[] {
@@ -185,10 +202,9 @@ function stringList(value: unknown): string[] {
 function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
   const ticket = ticketFromJson(raw);
   const record = isRecord(raw) ? raw : {};
-  const createdAt = record['created_at'];
   return {
     ...ticket,
-    createdAt: typeof createdAt === 'number' ? createdAt : 0,
+    createdAt: ticket.createdAt ?? 0,
     claimActive: record['claim_active'] === true,
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
@@ -272,29 +288,43 @@ function errorFromResponse(status: number, payload: unknown): WorkbenchError {
   return new WorkbenchError(message, status, code);
 }
 
-export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
-  const baseUrl = opts.baseUrl.replace(/\/+$/, '');
+/** Where Workbench's auth (bench-auth, BENCH-85) reports its mode and cutover. */
+export const AUTH_INFO_PATH = '/api/auth/info';
 
-  async function request(method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
-    const headers: Record<string, string> = { 'X-Agent': opts.agent, 'Content-Type': 'application/json' };
-    if (claimToken !== undefined) headers['X-Claim-Token'] = claimToken;
-    if (opts.token !== undefined && opts.token !== '') headers['Authorization'] = `Bearer ${opts.token}`;
-    let response: Response;
-    try {
-      response = await opts.fetch(`${baseUrl}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch (cause) {
-      const detail = cause instanceof Error ? cause.message : String(cause);
-      throw new WorkbenchError(`workbench unreachable: ${method} ${path}: ${detail}`, STATUS_UNREACHABLE, 'unavailable');
-    }
-    const payload: unknown = await response.json().catch(() => undefined);
-    if (!response.ok) throw errorFromResponse(response.status, payload);
-    return payload;
+/** One Workbench JSON request with Bullpen's headers; resolves to the parsed body of a 2xx, else rejects with a WorkbenchError. */
+async function workbenchRequest(opts: WorkbenchClientOptions, method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
+  const baseUrl = opts.baseUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = { 'X-Agent': opts.agent, 'Content-Type': 'application/json' };
+  if (claimToken !== undefined) headers['X-Claim-Token'] = claimToken;
+  if (opts.token !== undefined && opts.token !== '') headers['Authorization'] = `Bearer ${opts.token}`;
+  let response: Response;
+  try {
+    response = await opts.fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new WorkbenchError(`workbench unreachable: ${method} ${path}: ${detail}`, STATUS_UNREACHABLE, 'unavailable');
   }
+  const payload: unknown = await response.json().catch(() => undefined);
+  if (!response.ok) throw errorFromResponse(response.status, payload);
+  return payload;
+}
+
+/**
+ * GET /api/auth/info (BENCH-85): Workbench's auth mode and `authenticated_since` cutover, raw. Kept off WorkbenchClient
+ * so the many client fakes need no new method; parsed by src/creator-auth.ts.
+ */
+export function createWorkbenchAuthInfoReader(opts: WorkbenchClientOptions): () => Promise<unknown> {
+  return () => workbenchRequest(opts, 'GET', AUTH_INFO_PATH);
+}
+
+export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
+  const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
+    workbenchRequest(opts, method, path, body, claimToken);
 
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
   const documentPath = (id: string): string => `/api/documents/${encodeURIComponent(id)}`;

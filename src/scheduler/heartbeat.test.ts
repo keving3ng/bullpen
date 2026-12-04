@@ -114,6 +114,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     supervisor: { activeRuns: () => world.active },
     pacer: { admit: async () => ALLOW },
     selfTrustedCreators: [],
+    authCutover: async () => ({}),
     hasKegToken: async (service) => {
       if (world.failingTokenCheck) throw new Error('vault unavailable');
       return !world.missingTokens.has(service);

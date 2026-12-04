@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
+import { NO_CUTOVER } from '../creator-auth.js';
+import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
@@ -44,6 +46,8 @@ export interface TriageRunDeps {
   /** Asked again every PACER_RECHECK_EVERY tickets; false ends the run. Absent: never re-asked. */
   mayContinue?: () => Promise<boolean>;
   batchSize?: number;
+  /** Workbench's auth cutover (BENCH-85), read once per run; never throws (src/creator-auth.ts). */
+  authCutover: () => Promise<AuthCutover>;
   /** For Kevin's holds (a held ticket is never triaged). Absent: the system clock. */
   now?: () => Date;
 }
@@ -63,6 +67,7 @@ type TicketResult = 'triaged' | 'skipped' | 'query_failed';
 interface RunState {
   openTickets: Map<string, Map<string, WorkbenchTaskDetail>>;
   docs: Map<string, RepoDoc[]>;
+  cutover: AuthCutover;
 }
 
 function messageOf(error: unknown): string {
@@ -77,8 +82,8 @@ function logListingFailures(deps: TriageRunDeps, failures: ProjectListingFailure
   for (const failure of failures) logError(deps, 'triage_list', failure.error, { project: failure.projectId });
 }
 
-function initialState(projects: ProjectTickets[]): RunState {
-  const state: RunState = { openTickets: new Map(), docs: new Map() };
+function initialState(projects: ProjectTickets[], cutover: AuthCutover): RunState {
+  const state: RunState = { openTickets: new Map(), docs: new Map(), cutover };
   for (const project of projects) {
     state.openTickets.set(project.projectId, new Map(project.open.map((ticket) => [ticket.id.toUpperCase(), ticket])));
   }
@@ -118,7 +123,7 @@ async function promptFor(deps: TriageRunDeps, state: RunState, candidate: Triage
   const comments = await commentsFor(deps, candidate.ticket.id);
   const openTickets = [...openTicketsOf(state, candidate.projectId).values()];
   const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, candidate.ticket.version, KEVIN_ANSWER_LIMIT);
-  return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs });
+  return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs, cutover: state.cutover });
 }
 
 function ref(candidate: TriageCandidate): TriagedTicket {
@@ -140,14 +145,14 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   const result = await deps.decide(await promptFor(deps, state, candidate));
   if (result.submitted === undefined) return noDecision(deps, candidate, result.failure);
   const openTickets = openTicketsOf(state, candidate.projectId);
-  const validation = validateDecision(result.submitted, { ticket: candidate.ticket, openTickets });
+  const validation = validateDecision(result.submitted, { ticket: candidate.ticket, openTickets, cutover: state.cutover });
   if (!validation.ok) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
     return 'skipped';
   }
   const redact = (text: string): string => deps.redactor.redact(text);
   // Code, not the model, decides whether a ticket from outside may become Ready (provenance.ts).
-  const decision = cleanDecision(enforceProvenance(candidate.ticket, validation.decision), redact);
+  const decision = cleanDecision(enforceProvenance(candidate.ticket, validation.decision, state.cutover), redact);
   const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, redact);
   if (outcome.kind === 'conflict') {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'version_conflict');
@@ -201,7 +206,8 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE);
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };
-  const summary = await triageBatch(deps, initialState(gathered.projects), batch, start);
+  const cutover = batch.length === 0 ? NO_CUTOVER : await deps.authCutover();
+  const summary = await triageBatch(deps, initialState(gathered.projects, cutover), batch, start);
   recordRun(deps.db, deps.redactor, summary);
   return summary;
 }

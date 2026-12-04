@@ -16,7 +16,7 @@ function context(overrides: Partial<WorkbenchTaskDetail> = {}, open: string[] = 
   const openTickets = new Map<string, WorkbenchTaskDetail>(open.map((id) => [id, task({ id, createdAt: 10 })]));
   openTickets.set(ticket.id, ticket);
   for (const other of others) openTickets.set(other.id, other);
-  return { ticket, openTickets };
+  return { ticket, openTickets, cutover: {} };
 }
 
 function decisionOf(validation: DecisionValidation): TriageDecision {

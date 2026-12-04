@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchTicket } from './clients/workbench.js';
 import type { ProjectConfig } from './config.js';
+import { creatorNameBelievable } from './creator-auth.js';
+import type { AuthCutover } from './creator-auth.js';
 import { getTicketDirective } from './directives.js';
 import { fenceUntrusted } from './untrusted.js';
 
@@ -20,6 +22,7 @@ export const SELF_PROJECT = 'bullpen';
 /** Workbench creators trusted to file Bullpen self-improvement tickets; matches Keg's self_deploy.trusted_creators default. */
 export const SELF_TRUSTED_CREATORS: readonly string[] = ['human', 'claude-mac', 'bullpen-audit'];
 export const SELF_UNTRUSTED_REASON = 'self-improvement tickets need a ticket created by Kevin or the self-audit';
+export const SELF_UNAUTHENTICATED_REASON = 'self-improvement tickets created after Workbench\'s auth cutover need a creator Workbench authenticated';
 
 export type DirectiveResolution = { ok: true; directiveId: number } | { ok: false; reason: string };
 
@@ -78,7 +81,8 @@ export function isSelfTicket(ticket: WorkbenchTicket, projects: readonly Project
 
 /**
  * Bullpen may deploy itself, so a ticket in the Bullpen project is dispatched only when its Workbench
- * `created_by` is trusted (SELF_TRUSTED_CREATORS plus BULLPEN_SELF_TRUSTED_CREATORS). Keyed on the ticket's
+ * `created_by` is trusted (SELF_TRUSTED_CREATORS plus BULLPEN_SELF_TRUSTED_CREATORS) and, after Workbench's auth
+ * cutover (BENCH-85), Workbench authenticated it or the ticket predates the cutover (src/creator-auth.ts). Keyed on the ticket's
  * Workbench project and on the Bullpen project name, so it holds whichever the dispatch path sees.
  * Returns the refusal reason, or undefined (other projects are unaffected).
  */
@@ -87,10 +91,11 @@ export function refuseUntrustedSelfTicket(
   projectName: string,
   projects: readonly ProjectConfig[],
   extraTrustedCreators: readonly string[],
+  cutover: AuthCutover,
 ): string | undefined {
   if (!isSelfTicket(ticket, projects) && projectName !== SELF_PROJECT) return undefined;
-  if (SELF_TRUSTED_CREATORS.includes(ticket.createdBy) || extraTrustedCreators.includes(ticket.createdBy)) return undefined;
-  return SELF_UNTRUSTED_REASON;
+  if (!SELF_TRUSTED_CREATORS.includes(ticket.createdBy) && !extraTrustedCreators.includes(ticket.createdBy)) return SELF_UNTRUSTED_REASON;
+  return creatorNameBelievable(ticket, cutover) ? undefined : SELF_UNAUTHENTICATED_REASON;
 }
 
 /** Reason prefix when a ticket still waits on other tickets; the ids follow. */

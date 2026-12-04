@@ -53,6 +53,7 @@ function harness(): Harness {
     pacer: { status: unused },
     tz: 'America/Toronto',
     selfTrustedCreators: [],
+    authCutover: async () => ({}),
     memory: { dataDir, fs: realFsOps, exec: createCoordExec(undefined) },
   };
   return { dataDir, tools: buildLeonTools(deps) };

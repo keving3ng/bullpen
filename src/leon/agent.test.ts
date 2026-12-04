@@ -450,6 +450,7 @@ function realToolsFor(db: DatabaseSync, turn: TurnContext): SdkMcpToolDefinition
     pacer: { status: unusedTool },
     tz: 'America/Toronto',
     selfTrustedCreators: [],
+    authCutover: async () => ({}),
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: unusedTool },
   });
 }

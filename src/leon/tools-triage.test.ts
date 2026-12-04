@@ -37,6 +37,7 @@ function harness(): Harness {
     tz: 'America/Toronto',
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: unused },
     selfTrustedCreators: [],
+    authCutover: async () => ({}),
   };
   return { db, tools: buildLeonTools(deps) };
 }
