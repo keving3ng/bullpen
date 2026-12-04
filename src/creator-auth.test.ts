@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAuthCutoverSource, creatorNameBelievable, NO_CUTOVER, parseAuthInfo } from './creator-auth.js';
+import { epochSecondsField } from './clients/workbench.js';
+import { createAuthCutoverSource, creatorNameBelievable, NO_CUTOVER, parseAuthInfo, sqliteAuthCutoverStore } from './creator-auth.js';
+import { openDatabase } from './store/db.js';
 import type { AuthCutover } from './creator-auth.js';
 import { isTrustedCreator } from './triage/provenance.js';
 
@@ -85,7 +87,9 @@ test('source: fails closed to the last cutover seen when a later read fails or i
   assert.deepEqual(await source(), CUTOVER);
   c.advance(10);
   assert.deepEqual(await source(), CUTOVER, 'unreachable keeps the last cutover');
+  c.advance(10);
   assert.deepEqual(await source(), CUTOVER, 'unreadable keeps the last cutover');
+  c.advance(10);
   assert.deepEqual(await source(), NO_CUTOVER, 'Workbench back to off');
   assert.deepEqual(failures, ['unreachable', 'unreadable']);
 });
@@ -96,4 +100,39 @@ test('source: concurrent callers share one read', async () => {
   const results = await Promise.all([source(), source(), source()]);
   assert.deepEqual(results, [CUTOVER, CUTOVER, CUTOVER]);
   assert.equal(reads, 1);
+});
+
+test('source: a failed read is reused for the TTL instead of asking Workbench on every call', async () => {
+  const c = clock();
+  let reads = 0;
+  const source = createAuthCutoverSource({ read: async () => { reads += 1; throw new Error('down'); }, now: c.now, ttlMs: 100 });
+  await source();
+  c.advance(50);
+  await source();
+  assert.equal(reads, 1);
+  c.advance(50);
+  await source();
+  assert.equal(reads, 2);
+});
+
+test('source: the last cutover seen survives a restart, so a failed read after it still fails closed', async () => {
+  const db = openDatabase(':memory:');
+  const store = sqliteAuthCutoverStore(db);
+  assert.equal(store.load(), undefined);
+  const first = createAuthCutoverSource({ read: async () => ({ mode: 'warn', authenticated_since: 1000 }), store });
+  assert.deepEqual(await first(), CUTOVER);
+  const restarted = createAuthCutoverSource({ read: async () => { throw new Error('down'); }, store: sqliteAuthCutoverStore(db) });
+  assert.deepEqual(await restarted(), CUTOVER);
+  // Back to off is saved too.
+  await createAuthCutoverSource({ read: async () => ({ mode: 'off' }), store })();
+  assert.deepEqual(store.load(), NO_CUTOVER);
+  const afterOff = createAuthCutoverSource({ read: async () => { throw new Error('down'); }, store });
+  assert.deepEqual(await afterOff(), NO_CUTOVER);
+});
+
+test('epochSecondsField: one parser for created_at and authenticated_since (seconds, milliseconds, ISO)', () => {
+  assert.equal(epochSecondsField(1_796_000_000), 1_796_000_000);
+  assert.equal(epochSecondsField(1_796_000_000_000), 1_796_000_000);
+  assert.equal(epochSecondsField('2026-12-04T00:00:00Z'), Date.parse('2026-12-04T00:00:00Z') / 1000);
+  for (const bad of [0, -5, Number.NaN, '', 'soon', null, undefined, true]) assert.equal(epochSecondsField(bad), undefined, String(bad));
 });

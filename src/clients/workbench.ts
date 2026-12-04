@@ -187,12 +187,22 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
   };
 }
 
-/** Epoch seconds from a number, or from an ISO 8601 string; undefined when missing or malformed. */
+/** A number above this is taken as epoch milliseconds, not seconds (year 5138 in seconds). */
+const MAX_EPOCH_SECONDS = 1e11;
+
+/**
+ * Epoch seconds from a positive number (seconds, or milliseconds when above MAX_EPOCH_SECONDS) or an ISO 8601
+ * string; undefined when missing, non-positive or malformed. The one parser for Workbench times (created_at,
+ * authenticated_since), so both sides of the BENCH-85 cutover comparison read the same way.
+ */
 export function epochSecondsField(value: unknown): number | undefined {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return undefined;
+    return value > MAX_EPOCH_SECONDS ? value / 1000 : value;
+  }
   if (typeof value !== 'string' || value.trim() === '') return undefined;
   const ms = Date.parse(value);
-  return Number.isNaN(ms) ? undefined : ms / 1000;
+  return Number.isNaN(ms) || ms <= 0 ? undefined : ms / 1000;
 }
 
 function stringList(value: unknown): string[] {

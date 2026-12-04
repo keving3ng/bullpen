@@ -9,7 +9,7 @@ import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
 import { createWorkbenchAuthInfoReader, createWorkbenchClient } from './clients/workbench.js';
-import { createAuthCutoverSource } from './creator-auth.js';
+import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
@@ -253,6 +253,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken });
   // BENCH-85 / BULLPEN-49: Workbench's auth cutover, shared by Tess's provenance and the self-ticket dispatch gate.
   const authCutover = createAuthCutoverSource({
+    store: sqliteAuthCutoverStore(db),
     read: createWorkbenchAuthInfoReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
     onReadFailure: (reason) => {
       appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'workbench_auth_info', reason } });

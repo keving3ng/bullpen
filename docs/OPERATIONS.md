@@ -347,8 +347,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   A missing field counts as unauthenticated. Dispatch refuses with `self-improvement tickets created
   after Workbench's auth cutover need a creator Workbench authenticated`. Triage blocks with the
   provenance question (`creator <name> not authenticated by Workbench`). When a later read fails,
-  Bullpen keeps the last cutover it saw (fail closed) and logs one `warn` event
-  (`stage: workbench_auth_info`). The field names and endpoint are bench-auth's proposal. Check them
+  Bullpen keeps the last cutover it saw (fail closed; persisted in the `auth_cutover` table so it
+  survives restarts) for the 60 s TTL and logs one `warn` event (`stage: workbench_auth_info`). The field names and endpoint are bench-auth's proposal. Check them
   against Workbench before it leaves `off`.
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,

@@ -106,6 +106,11 @@ CREATE TABLE IF NOT EXISTS ticket_holds (
   set_at TEXT NOT NULL,
   until_iso TEXT
 );
+CREATE TABLE IF NOT EXISTS auth_cutover (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  since REAL,
+  seen_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS web_sessions (
   id_hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
