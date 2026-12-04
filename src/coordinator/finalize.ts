@@ -76,7 +76,9 @@ function blockedPatch(cause: string, reason: string): Record<string, unknown> {
   return { status: 'blocked', blocker: { cause, reason, resolution: REVIEW_RESOLUTION } };
 }
 
-/** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing. */
+/** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing.
+ * Done sends blocker: null, so a ticket finished after an approval-wait block (the retroactive close in
+ * applyDecisionToWorkbench spreads this patch) keeps no stale blocker. */
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason);
@@ -136,6 +138,7 @@ async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Pro
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   const patch = ticketPatchFor(decision);
   if (patch !== undefined) {
+    // Every close, retroactive or not, is this patch (a done one carries blocker: null).
     const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
     await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : patch);
     return;
