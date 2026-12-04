@@ -108,3 +108,22 @@ test('a probe that throws counts as a failure, and a failed filing still sends t
   assert.match(h.notices[0]?.text ?? '', /Filing the rollback ticket failed/);
   assert.deepEqual(h.errors, ['push_health_ticket: workbench down']);
 });
+
+test('a watch stopped by shutdown files nothing, and commit-less deploys get distinct ticket keys', async () => {
+  const stopping = harness([DOWN]);
+  let stop = false;
+  stopping.deps.stopped = () => stop;
+  stopping.deps.probe = async () => {
+    stop = true;
+    return DOWN;
+  };
+  assert.equal(await checkPushDeploy(project(), COMMIT, stopping.deps), 'skipped');
+  assert.equal(stopping.tickets.length + stopping.notices.length, 0);
+  const first = harness([DOWN]);
+  await checkPushDeploy(project(), undefined, first.deps);
+  const second = harness([DOWN]);
+  second.deps.now = ((base) => () => base() + 1_000_000)(second.deps.now);
+  await checkPushDeploy(project(), undefined, second.deps);
+  assert.equal(first.tickets[0]?.title, 'Rollback needed: kgeng.dev unknown');
+  assert.notEqual(first.tickets[0]?.idempotencyKey, second.tickets[0]?.idempotencyKey);
+});

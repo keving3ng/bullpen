@@ -45,6 +45,8 @@ export interface PushHealthDeps {
   notify: (notice: Notice) => Promise<void>;
   /** A failed ticket filing or notice is logged here; the check still ends unhealthy. */
   logError: (stage: string, message: string) => void;
+  /** True once Bullpen is shutting down: the watch ends `skipped` without filing or notifying. */
+  stopped?: () => boolean;
   intervalMs?: number;
   timeoutMs?: number;
 }
@@ -71,18 +73,30 @@ async function safeProbe(deps: PushHealthDeps, url: string): Promise<ProbeOutcom
   }
 }
 
-/** Polls until PUSH_HEALTH_FAILURES failures in a row (the last one's detail) or the deadline (undefined: healthy). */
-async function watch(deps: PushHealthDeps, url: string): Promise<string | undefined> {
+type WatchEnd = { kind: 'healthy' } | { kind: 'stopped' } | { kind: 'unhealthy'; detail: string };
+
+function isStopped(deps: PushHealthDeps): boolean {
+  return deps.stopped?.() === true;
+}
+
+/** Polls until PUSH_HEALTH_FAILURES failures in a row, the deadline, or shutdown. */
+async function watch(deps: PushHealthDeps, url: string): Promise<WatchEnd> {
   const interval = deps.intervalMs ?? PUSH_HEALTH_INTERVAL_MS;
   const deadline = deps.now() + (deps.timeoutMs ?? PUSH_HEALTH_TIMEOUT_MS);
   let failures = 0;
   while (deps.now() < deadline) {
     await deps.sleep(interval);
+    if (isStopped(deps)) return { kind: 'stopped' };
     const outcome = await safeProbe(deps, url);
     failures = outcome.healthy ? 0 : failures + 1;
-    if (failures >= PUSH_HEALTH_FAILURES) return outcome.detail;
+    if (failures >= PUSH_HEALTH_FAILURES) return { kind: 'unhealthy', detail: outcome.detail };
   }
-  return undefined;
+  return { kind: 'healthy' };
+}
+
+/** One key per project and commit; a commit-less deploy is keyed by when its watch failed, so each gets its own ticket. */
+function rollbackKey(project: string, commit: string | undefined, failedAtMs: number): string {
+  return commit === undefined ? `rollback-${project}-${UNKNOWN_COMMIT}-${failedAtMs}` : `rollback-${project}-${commit}`;
 }
 
 async function fileRollback(project: ProjectConfig, commit: string | undefined, url: string, detail: string, deps: PushHealthDeps): Promise<string | undefined> {
@@ -93,7 +107,7 @@ async function fileRollback(project: ProjectConfig, commit: string | undefined, 
       description: `After the push deploy of ${project.name} at ${commit ?? UNKNOWN_COMMIT}, ${url} failed ${PUSH_HEALTH_FAILURES} health checks in a row (last: ${detail}). Bullpen did not revert anything.`,
       acceptance: `${url} answers 200 again: the bad commit is reverted or fixed on main and redeployed.`,
       priority: ROLLBACK_PRIORITY,
-      idempotencyKey: `rollback-${project.name}-${commit ?? UNKNOWN_COMMIT}`,
+      idempotencyKey: rollbackKey(project.name, commit, deps.now()),
     });
   } catch (error) {
     deps.logError('push_health_ticket', errorMessage(error));
@@ -103,14 +117,15 @@ async function fileRollback(project: ProjectConfig, commit: string | undefined, 
 
 /**
  * Watches a push project's deploy of `commit`. `skipped` for a project that is not `push` or has no
- * health_url; otherwise `healthy` when the window ends without PUSH_HEALTH_FAILURES failures in a row.
+ * health_url, or when Bullpen shuts down mid-watch; otherwise `healthy` when the window ends without PUSH_HEALTH_FAILURES failures in a row.
  */
 export async function checkPushDeploy(project: ProjectConfig, commit: string | undefined, deps: PushHealthDeps): Promise<PushHealthResult> {
   const url = project.healthUrl;
   if (project.deploy.kind !== 'push' || url === undefined) return 'skipped';
-  const failure = await watch(deps, url);
-  if (failure === undefined) return 'healthy';
-  const detail = flattenDirectiveText(failure, MAX_DETAIL_LENGTH);
+  const end = await watch(deps, url);
+  if (end.kind === 'healthy') return 'healthy';
+  if (end.kind === 'stopped' || isStopped(deps)) return 'skipped';
+  const detail = flattenDirectiveText(end.detail, MAX_DETAIL_LENGTH);
   const ticketId = await fileRollback(project, commit, url, detail, deps);
   const filed = ticketId === undefined ? 'Filing the rollback ticket failed (see the event log).' : `Filed ${ticketId} (P${ROLLBACK_PRIORITY}).`;
   try {

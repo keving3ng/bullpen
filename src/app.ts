@@ -132,11 +132,21 @@ function closeServer(server: Server): Promise<void> {
 /** A healthy-or-not probe of a push project's health_url (200 is healthy). */
 async function probeHealthUrl(url: string, fetchFn: typeof fetch): Promise<ProbeOutcome> {
   const status = await healthUrlStatus(url, url, fetchFn);
-  return { healthy: status.healthy, detail: `HTTP ${String(status.detail['status'])}` };
+  const code = status.detail['status'];
+  return { healthy: status.healthy, detail: typeof code === 'number' ? `HTTP ${code}` : 'no HTTP status' };
 }
 
-function sleepUnref(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms).unref());
+/** Resolves after `ms`, or at once when `signal` aborts (shutdown). */
+function sleepUnref(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      resolve();
+    }, { once: true });
+  });
 }
 
 function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
@@ -261,6 +271,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
   // so the supervisor's notices go through this late-bound notify. The heartbeat runners need the
   // supervisor and Leon, so the supervisor's run-end hook reaches them late-bound too.
+  // Push-deploy health watches (B5): tracked so shutdown ends them before the DB closes.
+  const pushWatchAbort = new AbortController();
+  const pushWatches = new Set<Promise<void>>();
   const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined };
   const supervisor = new Supervisor({
     db,
@@ -288,12 +301,20 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     // B5: a done push project's deploy is watched in the background; trouble files a P1 ticket and one notice.
     onPushDeployDone: ({ project, ticket, commit }) => {
-      const logError = (stage: string, message: string): void => {
-        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', project: project.name, ticket, payload: { stage, message } });
+      // Never throws (a closed DB after shutdown included): a watch must not become an unhandled rejection.
+      const record = (kind: 'error' | 'health', payload: Record<string, unknown>): void => {
+        if (pushWatchAbort.signal.aborted) return;
+        try {
+          appendEvent(db, redactor, { actor: APP_ACTOR, kind, project: project.name, ticket, payload });
+        } catch {
+          // Nothing else can be done with a failed event write.
+        }
       };
+      const logError = (stage: string, message: string): void => record('error', { stage, message });
       const watching = checkPushDeploy(project, commit, {
         probe: (url) => probeHealthUrl(url, deps.fetch),
-        sleep: sleepUnref,
+        sleep: (ms) => sleepUnref(ms, pushWatchAbort.signal),
+        stopped: () => pushWatchAbort.signal.aborted,
         now: () => Date.now(),
         fileTicket: async (input) => {
           const filed = await workbenchFor(LEON_AGENT).createTicket({ ...input, labels: [PUSH_HEALTH_LABEL], status: 'backlog' });
@@ -305,10 +326,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         },
         logError,
       });
-      watching.then(
-        (result) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'health', project: project.name, ticket, payload: { source: 'push_deploy', result, ok: result !== 'unhealthy', commit: commit ?? null } }),
+      const tracked: Promise<void> = watching.then(
+        (result) => record('health', { source: 'push_deploy', result, ok: result !== 'unhealthy', commit: commit ?? null }),
         (error: unknown) => logError('push_health', error instanceof Error ? error.message : String(error)),
-      );
+      ).finally(() => pushWatches.delete(tracked));
+      pushWatches.add(tracked);
     },
     onOverflowCap: overflowCapHandler(
       async (notice) => {
@@ -605,6 +627,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       eventStream.close();
       await closeServer(server);
       await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
+      pushWatchAbort.abort();
+      await waitAtMost(Promise.all([...pushWatches]), SHUTDOWN_WAIT_MS);
       db.close();
     },
   };

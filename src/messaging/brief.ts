@@ -402,8 +402,9 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS);
-    const held = deps.notifier.takeHeld();
+    // Asked before the held notices are taken, so a slow Keg never delays a brief that already holds them.
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
+    const held = deps.notifier.takeHeld();
     const text = buildBrief({
       db: deps.db,
       since,

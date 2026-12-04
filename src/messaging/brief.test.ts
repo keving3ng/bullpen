@@ -305,9 +305,9 @@ test('brief lists self-deploys with counts', () => {
   assert.equal(text, [
     'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.',
     'Self-deploys (24 h): 2 routine, 1 approved, 1 rolled back',
-    '- BULLPEN-35 3f/120l rel_0123 passed',
-    '- BULLPEN-36 1f/4l rel_abcd passed',
-    '- BULLPEN-37 ?f/?l rel_0123 failed',
+    '- BULLPEN-35 3f/120l 01234567 passed',
+    '- BULLPEN-36 1f/4l abcdef01 passed',
+    '- BULLPEN-37 ?f/?l 01234567 failed',
     '- BULLPEN-38 3f/120l - passed',
   ].join('\n'));
   const full = buildBrief({ db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
@@ -330,4 +330,11 @@ test('the brief runner asks Keg for the last 24 h and omits the lines when Keg f
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.ok(!(h.sent[1] ?? '').includes('Self-deploys'));
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_self_deploys'));
+});
+
+test('self-deploys outside the three counts are counted as other', () => {
+  const selfDeploys = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-39', state: 'rejected', watchResult: null, releaseId: null })];
+  const text = buildBrief({
+    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
+  assert.ok(text.includes('Self-deploys (24 h): 1 routine, 0 approved, 0 rolled back, 1 other\n- BULLPEN-35 3f/120l 01234567 passed\n- BULLPEN-39 3f/120l - rejected'));
 });
