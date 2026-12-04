@@ -103,9 +103,18 @@ Flow for a bullpen ticket:
    - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
      commits on main);
    - reads the minted token from `$KEG_TOKEN_FILE` and never prints it;
-   - picks the diff base: the newest `succeeded` entry of `GET /api/services/bullpen/self-deploys?limit=20`
-     (`{"items": [...]}`, newest first) when that commit is an ancestor of HEAD, otherwise `HEAD~1`.
-     This diff only feeds the reviewer; Keg classifies against its own recorded live commit;
+   - picks the diff base, so the reviewer sees what Keg classifies (BULLPEN-43), taking the first that is
+     an ancestor of HEAD:
+     1. the `commit` of Keg's newest bullpen release (`GET /api/services/bullpen/releases`, `items[0]`),
+        which is Keg's own base. If the minted credential can't read releases, the newest `succeeded` entry
+        of `GET /api/services/bullpen/self-deploys?limit=20` is used instead;
+     2. when Keg records no base, the parent of the oldest of the last 50 commits whose message names the
+        ticket id, so a multi-commit ticket is reviewed whole;
+     3. `HEAD~1`.
+     Only self-deploys record a release commit. An admin `keg deploy` writes null, and Keg then classifies
+     the next self-deploy as "protected: no base release commit", which needs Kevin's keg-stamper tap
+     whatever the diff. So ship bullpen by self-deploy when you can. This diff only feeds the reviewer;
+     Keg classifies against its own recorded base;
    - runs `npm test` and a fresh reviewer (`claude -p --output-format json`, no tools, no MCP, in an
      empty temp directory, with only PATH, a temp HOME and config dir, and the Claude credential in
      its env, given only the diff and the ticket text, fenced as untrusted) at the same time. Claude Code does not pass its own

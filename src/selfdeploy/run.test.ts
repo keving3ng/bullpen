@@ -26,6 +26,10 @@ interface FakeOptions {
   recent?: { status: number; payload: unknown };
   submit?: { status: number; payload: unknown };
   liveIsAncestor?: boolean;
+  /** GET .../releases; default 403 (the minted credential may not read it). */
+  releases?: { status: number; payload: unknown };
+  /** Output of `git log` for the ticket-range fallback. */
+  log?: string;
   /** Bodies of successive `GET .../self-deploys/<id>` polls; the last one repeats. */
   polls?: unknown[];
 }
@@ -70,10 +74,15 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? HEAD : options.mainSha ?? HEAD;
     if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
     if (args[0] === 'diff') return '+const x = 1;';
+    if (args[0] === 'log') return options.log ?? '';
     return '';
   };
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const method = init?.method ?? 'GET';
+    if (method === 'GET' && String(input).endsWith('/releases')) {
+      const releases = options.releases ?? { status: 403, payload: { error: 'forbidden' } };
+      return new Response(JSON.stringify(releases.payload), { status: releases.status });
+    }
     if (method === 'GET' && String(input).includes('?limit=')) {
       const recent = options.recent ?? { status: 200, payload: { items: [{ state: 'succeeded', commit_sha: LIVE }] } };
       return new Response(JSON.stringify(recent.payload), { status: recent.status });
@@ -246,4 +255,49 @@ test('the self_deploy_id is recorded for the supervisor right after the 202, bef
   failing.deps.writeTextFile = async () => { throw new Error('EACCES'); };
   assert.equal(await runSelfDeploy(failing.deps), EXIT_OK, 'a failed record does not stop the wait');
   assert.ok(failing.printed.some((line) => line.includes('could not record the self_deploy_id: EACCES')));
+});
+
+const RELEASE_COMMIT = 'e'.repeat(40);
+const FIRST_TICKET_COMMIT = '1'.repeat(40);
+const SECOND_TICKET_COMMIT = '2'.repeat(40);
+const OTHER_COMMIT = '3'.repeat(40);
+
+function logRecord(sha: string, message: string): string {
+  return `${sha}\x00${message}\n\x1e`;
+}
+
+function diffBaseOf(fake: Fake): string | undefined {
+  return fake.gitCalls.find((args) => args[0] === 'diff')?.[1]?.replace(/\.\.HEAD$/, '');
+}
+
+test('the diff base is the commit on Keg\'s newest release when it records one', async () => {
+  const fake = makeFake({ releases: { status: 200, payload: { items: [{ id: 'r2', commit: RELEASE_COMMIT }, { id: 'r1', commit: LIVE }] } } });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal(diffBaseOf(fake), RELEASE_COMMIT);
+});
+
+test('with no Keg base, the diff covers every recent commit naming the ticket', async () => {
+  const log = [
+    logRecord(HEAD, 'Review fixes (BULLPEN-31)'),
+    logRecord(OTHER_COMMIT, 'Unrelated change (BULLPEN-310)'),
+    logRecord(SECOND_TICKET_COMMIT, 'Brief self-deploys\n\nPart of BULLPEN-31.'),
+    logRecord(FIRST_TICKET_COMMIT, 'Push health (BULLPEN-31)'),
+    logRecord(LIVE, 'Earlier work (BULLPEN-3)'),
+  ].join('');
+  const fake = makeFake({ releases: { status: 200, payload: { items: [{ id: 'r1', commit: null }] } }, recent: { status: 200, payload: { items: [] } }, log });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal(diffBaseOf(fake), `${FIRST_TICKET_COMMIT}~1`);
+});
+
+test('with no Keg base and no commit naming the ticket, the diff base is HEAD~1', async () => {
+  const log = logRecord(HEAD, 'Something (BULLPEN-310)') + logRecord(OTHER_COMMIT, 'Other (XBULLPEN-31)');
+  const fake = makeFake({ recent: { status: 200, payload: { items: [] } }, log });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
+});
+
+test('an unreadable releases list falls back to the newest succeeded self-deploy', async () => {
+  const fake = makeFake();
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  assert.equal(diffBaseOf(fake), LIVE);
 });

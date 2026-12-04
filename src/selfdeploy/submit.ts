@@ -7,6 +7,7 @@ export const SELF_DEPLOY_SERVICE = 'bullpen';
 export const SUCCEEDED_STATE = 'succeeded';
 
 const SELF_DEPLOYS_PATH = `/api/services/${SELF_DEPLOY_SERVICE}/self-deploys`;
+const RELEASES_PATH = `/api/services/${SELF_DEPLOY_SERVICE}/releases`;
 /** A full lowercase git commit SHA, as Keg requires and reports it. */
 export const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 /** Keg's self_deploy_id. */
@@ -108,6 +109,19 @@ export async function listRecentSelfDeploys(connection: KegConnection, fetchFn: 
     if (summary !== undefined) summaries.push(summary);
   }
   return summaries;
+}
+
+/**
+ * The commit on Keg's newest bullpen release: the base Keg diffs a self-deploy against. Undefined when the
+ * newest release records none (admin deploys write null; Keg then classifies the request protected).
+ * Throws when the releases list cannot be read (the minted credential may not be allowed to).
+ */
+export async function liveReleaseCommit(connection: KegConnection, fetchFn: typeof fetch): Promise<string | undefined> {
+  const send = createKegRequester(connection.kegUrl, connection.agent, fetchFn);
+  const [newest] = listEntries(await send({ method: 'GET', path: RELEASES_PATH, token: connection.token }));
+  if (!isRecord(newest)) return undefined;
+  const commit = newest['commit'];
+  return typeof commit === 'string' && COMMIT_SHA_PATTERN.test(commit) ? commit : undefined;
 }
 
 /** The commit of the newest succeeded self-deploy, if any: the best local guess at the live commit. */

@@ -2,7 +2,7 @@ import { runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
-import { lastSucceededCommit, listRecentSelfDeploys, refusalReason, submitSelfDeploy } from './submit.js';
+import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
 
 /** Runs `git <args>` in the worktree; resolves to trimmed stdout, rejects on a non-zero exit. */
@@ -31,7 +31,7 @@ export const EXIT_FAIL = 1;
 export const EXIT_AWAITING_APPROVAL = 3;
 const MS_PER_MINUTE = 60_000;
 
-/** Used when Keg has no succeeded self-deploy to diff against: review the last commit only. */
+/** The last resort when neither Keg's base nor the ticket's commits give a diff base: review the last commit only. */
 export const FALLBACK_DIFF_BASE = 'HEAD~1';
 const REMOTE = 'origin';
 const MAIN_REF = 'origin/main';
@@ -136,18 +136,59 @@ async function isAncestor(git: GitRunner, commit: string): Promise<boolean> {
   }
 }
 
-/**
- * The commit to diff against: Keg's newest succeeded self-deploy when it is an ancestor of HEAD,
- * else HEAD~1. Only the reviewer sees this diff; Keg classifies against its own recorded base.
- */
-export async function chooseDiffBase(deps: SelfDeployDeps, connection: KegConnection): Promise<string> {
-  let live: string | undefined;
+/** How far back the ticket-range fallback looks for this ticket's commits. */
+const TICKET_HISTORY_LIMIT = 50;
+const RECORD_SEPARATOR = '\x1e';
+const FIELD_SEPARATOR = '\x00';
+
+/** Keg's own base: the commit on its newest release, when it records one. Undefined when unknown or unreadable. */
+async function kegBase(deps: SelfDeployDeps, connection: KegConnection): Promise<string | undefined> {
   try {
-    live = lastSucceededCommit(await listRecentSelfDeploys(connection, deps.fetch));
+    return await liveReleaseCommit(connection, deps.fetch);
   } catch {
-    live = undefined;
+    // The minted credential may not read releases: the newest succeeded self-deploy is the next best guess.
   }
+  try {
+    return lastSucceededCommit(await listRecentSelfDeploys(connection, deps.fetch));
+  } catch {
+    return undefined;
+  }
+}
+
+function mentionsTicket(message: string, ticketId: string): boolean {
+  const escaped = ticketId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^A-Za-z0-9-])${escaped}([^A-Za-z0-9]|$)`, 'i').test(message);
+}
+
+/**
+ * The parent of the oldest of the last TICKET_HISTORY_LIMIT commits whose message names the ticket, so the
+ * reviewer sees every commit of the ticket (and anything landed between them). Undefined when none names it.
+ */
+async function ticketRangeBase(git: GitRunner, ticketId: string): Promise<string | undefined> {
+  const log = await git(['log', '-n', String(TICKET_HISTORY_LIMIT), `--format=%H${FIELD_SEPARATOR}%B${RECORD_SEPARATOR}`, 'HEAD']);
+  let oldest: string | undefined;
+  for (const record of log.split(RECORD_SEPARATOR)) {
+    const [sha, message] = record.trim().split(FIELD_SEPARATOR);
+    if (sha === undefined || message === undefined || !COMMIT_SHA_PATTERN.test(sha)) continue;
+    if (mentionsTicket(message, ticketId)) oldest = sha;
+  }
+  return oldest === undefined ? undefined : `${oldest}~1`;
+}
+
+/**
+ * The commit to diff against, so the reviewer sees what Keg will classify:
+ * 1. Keg's base (its newest release's commit; if releases are unreadable, the newest succeeded self-deploy)
+ *    when it is an ancestor of HEAD;
+ * 2. else, with no trustworthy base (Keg classifies the request protected), the ticket's own commits:
+ *    the parent of the oldest recent commit naming the ticket;
+ * 3. else HEAD~1.
+ * Only the reviewer sees this diff; Keg classifies against its own recorded base.
+ */
+export async function chooseDiffBase(deps: SelfDeployDeps, connection: KegConnection, ticketId: string): Promise<string> {
+  const live = await kegBase(deps, connection);
   if (live !== undefined && (await isAncestor(deps.git, live))) return live;
+  const ticketBase = await ticketRangeBase(deps.git, ticketId);
+  if (ticketBase !== undefined && (await isAncestor(deps.git, ticketBase))) return ticketBase;
   return FALLBACK_DIFF_BASE;
 }
 
@@ -195,7 +236,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
-  const base = await chooseDiffBase(deps, connection);
+  const base = await chooseDiffBase(deps, connection, settings.ticket.id);
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
   const review = toKegReview(await testAndReview(deps, diff, settings.ticket));
