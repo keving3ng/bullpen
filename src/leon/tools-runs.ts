@@ -1,7 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
@@ -85,6 +85,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators);
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
+      const dependencyRefusal = refuseUnmetDependencies(ticket);
+      if (dependencyRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, dependencyRefusal);
       // In every turn, Kevin's included: lifting a hold is /release or release_hold, never a dispatch.
       const holdRefusal = refuseHeldTicket(deps.db, ticket.id, new Date());
       if (holdRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, holdRefusal);
