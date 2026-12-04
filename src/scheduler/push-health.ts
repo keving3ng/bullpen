@@ -94,12 +94,15 @@ async function watch(deps: PushHealthDeps, url: string): Promise<WatchEnd> {
   return { kind: 'healthy' };
 }
 
-/** One key per project and commit; a commit-less deploy is keyed by when its watch failed, so each gets its own ticket. */
-function rollbackKey(project: string, commit: string | undefined, failedAtMs: number): string {
-  return commit === undefined ? `rollback-${project}-${UNKNOWN_COMMIT}-${failedAtMs}` : `rollback-${project}-${commit}`;
+/**
+ * One key per project and commit. A commit-less deploy is keyed by when its watch started: each such deploy
+ * gets its own ticket, and a retried filing within the same watch reuses the key.
+ */
+function rollbackKey(project: string, commit: string | undefined, watchStartedMs: number): string {
+  return commit === undefined ? `rollback-${project}-${UNKNOWN_COMMIT}-${watchStartedMs}` : `rollback-${project}-${commit}`;
 }
 
-async function fileRollback(project: ProjectConfig, commit: string | undefined, url: string, detail: string, deps: PushHealthDeps): Promise<string | undefined> {
+async function fileRollback(project: ProjectConfig, commit: string | undefined, url: string, detail: string, watchStartedMs: number, deps: PushHealthDeps): Promise<string | undefined> {
   try {
     return await deps.fileTicket({
       projectId: project.workbenchProject,
@@ -107,7 +110,7 @@ async function fileRollback(project: ProjectConfig, commit: string | undefined, 
       description: `After the push deploy of ${project.name} at ${commit ?? UNKNOWN_COMMIT}, ${url} failed ${PUSH_HEALTH_FAILURES} health checks in a row (last: ${detail}). Bullpen did not revert anything.`,
       acceptance: `${url} answers 200 again: the bad commit is reverted or fixed on main and redeployed.`,
       priority: ROLLBACK_PRIORITY,
-      idempotencyKey: rollbackKey(project.name, commit, deps.now()),
+      idempotencyKey: rollbackKey(project.name, commit, watchStartedMs),
     });
   } catch (error) {
     deps.logError('push_health_ticket', errorMessage(error));
@@ -122,11 +125,13 @@ async function fileRollback(project: ProjectConfig, commit: string | undefined, 
 export async function checkPushDeploy(project: ProjectConfig, commit: string | undefined, deps: PushHealthDeps): Promise<PushHealthResult> {
   const url = project.healthUrl;
   if (project.deploy.kind !== 'push' || url === undefined) return 'skipped';
+  const watchStartedMs = deps.now();
   const end = await watch(deps, url);
   if (end.kind === 'healthy') return 'healthy';
-  if (end.kind === 'stopped' || isStopped(deps)) return 'skipped';
+  if (end.kind === 'stopped') return 'skipped';
+  // A confirmed failure is always reported, even if shutdown begins now: nothing would record it after a restart.
   const detail = flattenDirectiveText(end.detail, MAX_DETAIL_LENGTH);
-  const ticketId = await fileRollback(project, commit, url, detail, deps);
+  const ticketId = await fileRollback(project, commit, url, detail, watchStartedMs, deps);
   const filed = ticketId === undefined ? 'Filing the rollback ticket failed (see the event log).' : `Filed ${ticketId} (P${ROLLBACK_PRIORITY}).`;
   try {
     await deps.notify({

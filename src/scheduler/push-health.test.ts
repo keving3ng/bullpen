@@ -127,3 +127,16 @@ test('a watch stopped by shutdown files nothing, and commit-less deploys get dis
   assert.equal(first.tickets[0]?.title, 'Rollback needed: kgeng.dev unknown');
   assert.notEqual(first.tickets[0]?.idempotencyKey, second.tickets[0]?.idempotencyKey);
 });
+
+test('a failure confirmed as shutdown begins is still filed and noticed', async () => {
+  const h = harness([DOWN]);
+  let probes = 0;
+  h.deps.probe = async () => {
+    probes += 1;
+    return DOWN;
+  };
+  h.deps.stopped = () => probes >= 3;
+  assert.equal(await checkPushDeploy(project(), COMMIT, h.deps), 'unhealthy');
+  assert.equal(h.tickets.length, 1);
+  assert.equal(h.notices.length, 1);
+});
