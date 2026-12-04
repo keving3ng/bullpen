@@ -16,6 +16,11 @@ export type SecretName =
    * supervisor code only and NEVER given to a coordinator: a run gets the credential minted for it.
    */
   | 'keg-minter-token'
+  /**
+   * Bullpen's Workbench bearer token (BENCH-85), scoped to the `bullpen-*` agents; may be absent while
+   * Workbench auth is `off` or `warn`. Main process only (the Workbench client), NEVER given to a coordinator.
+   */
+  | 'workbench-token'
   | `keg-token-${string}`;
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';

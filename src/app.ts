@@ -9,6 +9,7 @@ import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
 import { createWorkbenchClient } from './clients/workbench.js';
+import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import type { AppConfig, ProjectConfig } from './config.js';
@@ -243,8 +244,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     catalog: (minterToken) => kegMinter.serviceCatalog(minterToken),
   });
 
+  // BENCH-85: one Bullpen token for every Workbench client, main process only (never in a coordinator env).
+  const workbenchToken = await loadWorkbenchToken(getSecret, (payload) => {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
+  });
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
-    createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch });
+    createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken });
   // Status reads use the per-service token when one exists; nothing is minted for a read.
   const kegWithToken = createKegClient({
     baseUrl: config.kegUrl,

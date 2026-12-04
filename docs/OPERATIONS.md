@@ -51,6 +51,11 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
   same value as the site's `BULLPEN_PUBLISH_SECRET`. It only allows `PUT /api/cms/posts/<slug>` and
   gives no CMS admin login. Read only when `BULLPEN_BLOG_PUBLISH_URL` is set and Kevin sends
   `/publish <id>` (or by the publish check below). Not in the rotation policy; no Notion token is used.
+- `workbench-token` (optional while Workbench auth is `off`/`warn`; BENCH-85): Bullpen's Workbench
+  token, scoped to the `bullpen-*` agents and written by Kevin's script. Read once at startup and sent
+  as `Authorization: Bearer` on every Workbench request (X-Agent is unchanged). Main process only:
+  never in a coordinator, reviewer or run dir. When it is absent or unreadable, requests go without the
+  header and one `warn` event (`stage: workbench_token`) is logged at startup; restart after writing it.
 - `rotation-canary`: a throwaway random value the rotation job rotates (every
   `BULLPEN_CANARY_MAX_AGE_DAYS`, default 7) to prove the write path works. Seed it once by hand (any
   value); until it exists its age check logs an error.

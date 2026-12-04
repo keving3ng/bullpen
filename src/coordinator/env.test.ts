@@ -132,3 +132,12 @@ test('buildRunEnv adds BULLPEN_REVIEWER_AUTH_FILE only when a reviewer-auth file
   assert.equal(env['BULLPEN_REVIEWER_AUTH_FILE'], '/data/run/r1/reviewer-auth');
   assert.equal(Object.keys(env).length, Object.keys(buildRunEnv(BASE)).length + 1);
 });
+
+test('BENCH-85: the Workbench token never reaches buildRunEnv output, even when it sits in the parent env', () => {
+  const tokenValue = 'workbench-bearer-value-xyz';
+  const processEnv = { ...BASE.processEnv, WORKBENCH_TOKEN: tokenValue, BULLPEN_WORKBENCH_TOKEN: tokenValue, AUTHORIZATION: `Bearer ${tokenValue}` };
+  for (const reviewerAuthFile of [undefined, '/data/run/r1/reviewer-auth']) {
+    const env = buildRunEnv({ ...BASE, processEnv, ...(reviewerAuthFile === undefined ? {} : { reviewerAuthFile }) });
+    assert.ok(!JSON.stringify(env).includes(tokenValue), 'Workbench token in the run env');
+  }
+});

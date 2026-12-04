@@ -186,6 +186,8 @@ interface FsCall {
 }
 
 interface Harness {
+  /** How often each secret was read through getSecret. */
+  secretReads: Map<string, number>;
   ticketStates: FakeTicketStates;
   selfDeployReads: string[];
   sup: Supervisor;
@@ -528,6 +530,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.selfDeployViews === undefined ? {} : { kegSelfDeploys }),
   });
   return {
+    secretReads,
     sup,
     db,
     dataDir,
@@ -2449,4 +2452,24 @@ test('B5: a done push project hands its commit to the push-deploy check; keg pro
     fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 's', evidence: {}, blocker_reason: 'no' }, overpourDeploy: { kind: 'push' }, onPushDeployDone: (deploy) => seen.push(deploy) });
   await dispatchAndWait(blocked);
   assert.equal(seen.length, 1);
+});
+
+test('BENCH-85: the Workbench token is never read for a run and reaches no coordinator env, reviewer-auth or run dir file', async () => {
+  const workbenchTokenValue = 'workbench-bearer-value-main-process-only';
+  const saved = process.env['WORKBENCH_TOKEN'];
+  // Even if the token ever sat in Bullpen's own env, the coordinator env is an allowlist.
+  process.env['WORKBENCH_TOKEN'] = workbenchTokenValue;
+  try {
+    for (const h of [makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER }), selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER })]) {
+      await dispatchAndWait(h);
+      assert.equal(h.secretReads.get('workbench-token'), undefined, 'the supervisor read the Workbench token');
+      const spawned = h.spawns[0];
+      assert.ok(spawned);
+      assert.ok(!JSON.stringify(spawned).includes(workbenchTokenValue), 'Workbench token in the spawn record (env, args, run dir files)');
+      for (const key of Object.keys(spawned.env)) assert.ok(!/WORKBENCH_TOKEN|AUTHORIZATION/i.test(key), `Workbench token key ${key} in the env`);
+    }
+  } finally {
+    if (saved === undefined) delete process.env['WORKBENCH_TOKEN'];
+    else process.env['WORKBENCH_TOKEN'] = saved;
+  }
 });

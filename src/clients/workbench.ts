@@ -88,6 +88,11 @@ export interface WorkbenchClientOptions {
   baseUrl: string;
   agent: string;
   fetch: typeof fetch;
+  /**
+   * Bullpen's Workbench token (BENCH-85, OpenBao `workbench-token`), sent as `Authorization: Bearer` on every
+   * request. Undefined or empty: no Authorization header (Workbench auth `off`/`warn` accepts that).
+   */
+  token?: string;
 }
 
 export interface WorkbenchClient {
@@ -273,6 +278,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
   async function request(method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
     const headers: Record<string, string> = { 'X-Agent': opts.agent, 'Content-Type': 'application/json' };
     if (claimToken !== undefined) headers['X-Claim-Token'] = claimToken;
+    if (opts.token !== undefined && opts.token !== '') headers['Authorization'] = `Bearer ${opts.token}`;
     let response: Response;
     try {
       response = await opts.fetch(`${baseUrl}${path}`, {

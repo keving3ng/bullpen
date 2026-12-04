@@ -270,3 +270,51 @@ test('getTicket upper-cases blocked_by; missing reads as none', async () => {
   const free = await clientWith(makeFake(200, TASK_JSON)).getTicket('T-1');
   assert.deepEqual(free.blockedBy, []);
 });
+
+const WB_TOKEN = 'wb-bearer-token-value';
+
+/** Calls every client method once against a fake that answers each with a payload the method accepts. */
+async function callEveryMethod(client: ReturnType<typeof createWorkbenchClient>): Promise<void> {
+  await client.listReady('pour');
+  await client.listProjects();
+  await client.listTasks('pour', 'backlog');
+  await client.getTicketState('T-1');
+  await client.listComments('T-1', 5);
+  await client.getTicket('T-1');
+  await client.createTicket({ projectId: 'pour', title: 't', description: 'd', acceptance: 'a', labels: [], status: 'backlog', idempotencyKey: 'k' });
+  await client.updateTicket('T-1', 3, { status: 'review' }, 'tok');
+  await client.claim('T-1', 60);
+  await client.heartbeat('T-1', 'tok');
+  await client.release('T-1', 'tok', 'r');
+  await client.comment('T-1', 'b');
+  await client.createDocument({ projectId: 'pour', kind: 'proposal', title: 't', content: 'c' });
+  await client.submitDocument('D-1', 1, 1);
+}
+
+const EVERYTHING = { ...TASK_JSON, items: [{ id: 'pour', name: 'Pour' }], events: [], claim_token: 'tok', revision: 1 };
+const METHOD_COUNT = 14;
+
+test('BENCH-85: with a token, every Workbench request carries Authorization: Bearer and keeps X-Agent', async () => {
+  const fake = makeFake(200, EVERYTHING);
+  await callEveryMethod(createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch, token: WB_TOKEN }));
+  assert.equal(fake.calls.length, METHOD_COUNT);
+  for (const call of fake.calls) {
+    assert.equal(call.headers['Authorization'], `Bearer ${WB_TOKEN}`, `${call.method} ${call.url}`);
+    assert.equal(call.headers['X-Agent'], 'bullpen-leon');
+  }
+});
+
+test('BENCH-85: with no token (absent or empty), no request carries an Authorization header', async () => {
+  for (const token of [undefined, '']) {
+    const fake = makeFake(200, EVERYTHING);
+    await callEveryMethod(createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch, ...(token === undefined ? {} : { token }) }));
+    assert.equal(fake.calls.length, METHOD_COUNT);
+    for (const call of fake.calls) assert.equal('Authorization' in call.headers, false, `${call.method} ${call.url}`);
+  }
+});
+
+test('BENCH-85: the token is not in a WorkbenchError message', async () => {
+  const fake = makeFake(401, { error: 'unauthorized', code: 'auth_required' });
+  const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch, token: WB_TOKEN });
+  await assert.rejects(client.getTicket('T-1'), (error: unknown) => error instanceof WorkbenchError && !error.message.includes(WB_TOKEN));
+});

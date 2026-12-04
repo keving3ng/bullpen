@@ -107,3 +107,12 @@ test('a credential read from the file is registered with the redactor and then n
   const line = redactor.redact('claude said: file-oauth-secret-value');
   assert.equal(line, 'claude said: [redacted]');
 });
+
+test('BENCH-85: the Workbench token reaches neither the reviewer env nor the reviewer-auth file content', () => {
+  const tokenValue = 'workbench-bearer-value-xyz';
+  const processEnv = { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'oauth-value', WORKBENCH_TOKEN: tokenValue, AUTHORIZATION: `Bearer ${tokenValue}` };
+  assert.ok(!JSON.stringify(buildReviewerEnv(processEnv, '/tmp/rev')).includes(tokenValue));
+  const fromFile = buildReviewerEnv({ PATH: '/usr/bin', WORKBENCH_TOKEN: tokenValue, [REVIEWER_AUTH_FILE_ENV]: AUTH_PATH }, '/tmp/rev', readerOf('CLAUDE_CODE_OAUTH_TOKEN=file-oauth-value\n'));
+  assert.ok(!JSON.stringify(fromFile).includes(tokenValue));
+  assert.ok(!reviewerAuthFileContent({ key: 'CLAUDE_CODE_OAUTH_TOKEN', value: 'oauth-value' }).includes(tokenValue));
+});
