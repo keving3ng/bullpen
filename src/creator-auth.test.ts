@@ -44,7 +44,7 @@ test('parseAuthInfo: mode off is no cutover; authenticated_since as seconds, mil
 });
 
 test('parseAuthInfo: anything else is unreadable', () => {
-  for (const payload of [undefined, null, 'off', [], {}, { mode: 'warn' }, { mode: 'warn', authenticated_since: null }, { mode: 'warn', authenticated_since: 'soon' }, { mode: 'warn', authenticated_since: -1 }]) {
+  for (const payload of [undefined, null, 'off', [], {}, { mode: 'warn' }, { mode: 'warn', authenticated_since: 'soon' }, { mode: 'warn', authenticated_since: -1 }]) {
     assert.equal(parseAuthInfo(payload), undefined, JSON.stringify(payload));
   }
 });
@@ -151,3 +151,16 @@ test('epochSecondsField: one parser for created_at and authenticated_since (seco
   assert.equal(epochSecondsField('2026-12-04T05:00:00+05:00'), Date.parse('2026-12-04T00:00:00Z') / 1000);
   for (const bad of ['2026-12-04T00:00:00', '2026-12-04', 0, -5, Number.NaN, '', 'soon', null, undefined, true]) assert.equal(epochSecondsField(bad), undefined, String(bad));
 });
+
+test('parseAuthInfo: an explicit authenticated_since null is no cutover in warn and enforce (BENCH-85 contract)', () => {
+  assert.deepEqual(parseAuthInfo({ mode: 'warn', login_configured: true, authenticated_since: null }), NO_CUTOVER);
+  assert.deepEqual(parseAuthInfo({ mode: 'enforce', authenticated_since: null }), NO_CUTOVER);
+});
+
+test('source: Workbench in warn with authenticated_since null keeps every trusted creator believable', async () => {
+  const source = createAuthCutoverSource({ read: async () => ({ mode: 'warn', login_configured: true, authenticated_since: null }) });
+  const cutover = await source();
+  assert.deepEqual(cutover, NO_CUTOVER);
+  assert.equal(creatorNameBelievable({ createdByAuthenticated: false, createdAt: 1_796_000_000 }, cutover), true);
+});
+

@@ -7,8 +7,10 @@
  * `created_by_authenticated` is true, or its `created_at` is before `authenticated_since`. After the cutover a
  * missing field counts as unauthenticated (a missing `created_at` is never "before").
  *
- * Wire shape assumed (GET /api/auth/info, not yet confirmed with the bench-auth session):
- * `{ mode: 'off' | 'warn' | 'enforce', authenticated_since: <epoch seconds | ISO 8601 | null> }`.
+ * Wire shape, confirmed with the bench-auth session (BENCH-85, workbench 10f7a74): GET /api/auth/info, no credential,
+ * `{ mode: 'off' | 'warn' | 'enforce', login_configured, authenticated_since: <epoch seconds | null> }`.
+ * `authenticated_since` is recorded on Workbench's first start in `enforce` and never moves; it is null through
+ * `off` and `warn`, and null means no cutover: behaviour unchanged.
  */
 
 import type { DatabaseSync } from 'node:sqlite';
@@ -43,16 +45,20 @@ export function creatorNameBelievable(ticket: CreatorAuthFields, cutover: AuthCu
 
 const AUTH_MODE_OFF = 'off';
 
+const AUTHENTICATED_SINCE_KEY = 'authenticated_since';
+
 /**
- * Parses Workbench's auth info. Mode `off` is no cutover, whatever else it says. Otherwise a valid
- * `authenticated_since` is the cutover. Anything else (not an object, a mode other than off with no usable
- * `authenticated_since`) is undefined: unreadable, and the caller keeps the last value it saw.
+ * Parses Workbench's auth info. Mode `off` is no cutover, whatever else it says. An explicit
+ * `authenticated_since: null` is no cutover in any mode (Workbench has never run in `enforce`). A valid
+ * `authenticated_since` is the cutover. Anything else (not an object, the field missing, or a value that is
+ * neither null nor a usable time) is undefined: unreadable, and the caller keeps the last value it saw.
  */
 export function parseAuthInfo(payload: unknown): AuthCutover | undefined {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return undefined;
   const record = payload as Record<string, unknown>;
   if (record['mode'] === AUTH_MODE_OFF) return NO_CUTOVER;
-  const since = epochSecondsField(record['authenticated_since']);
+  if (AUTHENTICATED_SINCE_KEY in record && record[AUTHENTICATED_SINCE_KEY] === null) return NO_CUTOVER;
+  const since = epochSecondsField(record[AUTHENTICATED_SINCE_KEY]);
   return since === undefined ? undefined : { since };
 }
 

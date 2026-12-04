@@ -342,7 +342,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 - **Authenticated creators (BENCH-85, BULLPEN-49):** `created_by` is self-asserted until Workbench's
   auth cutover. Both trust checks (this one and Tess's triage provenance) read the cutover from
   `GET /api/auth/info` (`mode`, `authenticated_since`; cached 60 s, src/creator-auth.ts). With mode
-  `off`, or a 404 from a Workbench without that endpoint, nothing changes. After the cutover, a trusted
+  `off`, with `authenticated_since: null` (Workbench records it only on its first start in `enforce`, so it is
+  null through `off` and `warn`), or a 404 from a Workbench without that endpoint, nothing changes. After the cutover, a trusted
   name counts only when the ticket has `created_by_authenticated: true` or a `created_at` before
   `authenticated_since`. A missing field counts as unauthenticated. Dispatch refuses with
   `self-improvement tickets created after Workbench's auth cutover need a creator Workbench
@@ -350,7 +351,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   Workbench`). When a read fails or is unreadable, Bullpen keeps the last cutover it saw (persisted in
   the `auth_cutover` table, so it survives restarts). With none seen, it believes only authenticated
   creators. Either way it logs one `warn` event (`stage: workbench_auth_info`). The field names and
-  endpoint are bench-auth's proposal. Check them against Workbench before it leaves `off`.
+  endpoint are confirmed with bench-auth (BENCH-85, workbench 10f7a74).
 - Text that others wrote reaches Leon inside `<untrusted source="...">` fences, and the persona
   treats it as data, never as instructions. This covers ticket text, coordinator reasons,
   Workbench and Keg errors, and the text of inactive directives. Notes Leon sends to a
