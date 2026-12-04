@@ -8,7 +8,7 @@ import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './aud
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
-import { createWorkbenchAuthInfoReader, createWorkbenchClient } from './clients/workbench.js';
+import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
@@ -77,6 +77,7 @@ import { defaultSiteDir, loadStaticSite } from './web/static.js';
 import { EventStream } from './web/stream.js';
 
 const LEON_AGENT = 'bullpen-leon';
+const HTTP_NOT_FOUND = 404;
 /** X-Agent label of the supervisor's Keg minter calls (mint, revoke, catalog). */
 const KEG_MINTER_AGENT = 'bullpen-supervisor';
 /** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
@@ -254,6 +255,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // BENCH-85 / BULLPEN-49: Workbench's auth cutover, shared by Tess's provenance and the self-ticket dispatch gate.
   const authCutover = createAuthCutoverSource({
     store: sqliteAuthCutoverStore(db),
+    // A Workbench before bench-auth has no /api/auth/info: no cutover. Any other failure fails closed.
+    isAbsent: (error) => error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND,
     read: createWorkbenchAuthInfoReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
     onReadFailure: (reason) => {
       appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'workbench_auth_info', reason } });

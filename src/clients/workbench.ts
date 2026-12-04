@@ -189,6 +189,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
 
 /** A number above this is taken as epoch milliseconds, not seconds (year 5138 in seconds). */
 const MAX_EPOCH_SECONDS = 1e11;
+const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
 /**
  * Epoch seconds from a positive number (seconds, or milliseconds when above MAX_EPOCH_SECONDS) or an ISO 8601
@@ -200,8 +201,9 @@ export function epochSecondsField(value: unknown): number | undefined {
     if (!Number.isFinite(value) || value <= 0) return undefined;
     return value > MAX_EPOCH_SECONDS ? value / 1000 : value;
   }
-  if (typeof value !== 'string' || value.trim() === '') return undefined;
-  const ms = Date.parse(value);
+  // An ISO string must name its zone (Z or ±hh:mm): Date.parse reads a zoneless one as host-local time.
+  if (typeof value !== 'string' || !ISO_WITH_ZONE.test(value.trim())) return undefined;
+  const ms = Date.parse(value.trim());
   return Number.isNaN(ms) || ms <= 0 ? undefined : ms / 1000;
 }
 

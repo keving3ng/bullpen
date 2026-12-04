@@ -3,7 +3,7 @@
  * a creator name on a trust list counts only when Workbench also authenticated it. Shared by Tess's provenance
  * (src/triage/provenance.ts) and the self-ticket dispatch gate (src/dispatch-authority.ts).
  *
- * The rule: a trusted creator stands when there is no cutover (Workbench auth `off`, or never read), or the ticket's
+ * The rule: a trusted creator stands when there is no cutover (Workbench auth `off`, or no auth info endpoint), or the ticket's
  * `created_by_authenticated` is true, or its `created_at` is before `authenticated_since`. After the cutover a
  * missing field counts as unauthenticated (a missing `created_at` is never "before").
  *
@@ -21,6 +21,11 @@ export interface AuthCutover {
 }
 
 export const NO_CUTOVER: AuthCutover = Object.freeze({});
+/**
+ * Fail closed when Bullpen cannot tell the cutover and has never seen one: a cutover at the epoch, so no `created_at`
+ * is before it and only creators Workbench authenticated are believed.
+ */
+export const UNKNOWN_CUTOVER: AuthCutover = Object.freeze({ since: 0 });
 
 /** The ticket fields the rule reads (WorkbenchTicket has both, optional). */
 export interface CreatorAuthFields {
@@ -64,9 +69,16 @@ export interface AuthCutoverSourceOptions {
    * Absent: process memory only (tests).
    */
   store?: AuthCutoverStore;
+  /**
+   * True for a read error that means this Workbench has no auth info at all (a 404 from a Workbench before
+   * bench-auth): with nothing seen before, that is no cutover. Absent: every read error fails closed.
+   */
+  isAbsent?: (error: unknown) => boolean;
   /** Called with a category only when a read fails and the previous read did not fail the same way (no log flood). */
-  onReadFailure?: (reason: 'unreachable' | 'unreadable') => void;
+  onReadFailure?: (reason: ReadFailure) => void;
 }
+
+export type ReadFailure = 'absent' | 'unreachable' | 'unreadable';
 
 export interface AuthCutoverStore {
   load(): AuthCutover | undefined;
@@ -82,7 +94,7 @@ export function sqliteAuthCutoverStore(db: DatabaseSync): AuthCutoverStore {
       const row = db.prepare('SELECT since FROM auth_cutover WHERE id = ?').get(CUTOVER_ROW_ID);
       if (row === undefined) return undefined;
       const since = row['since'];
-      return typeof since === 'number' && Number.isFinite(since) ? { since } : NO_CUTOVER;
+      return typeof since === 'number' && Number.isFinite(since) && since > 0 ? { since } : NO_CUTOVER;
     },
     save(cutover, seenAt) {
       db.prepare('INSERT INTO auth_cutover (id, since, seen_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET since = excluded.since, seen_at = excluded.seen_at')
@@ -94,8 +106,9 @@ export function sqliteAuthCutoverStore(db: DatabaseSync): AuthCutoverStore {
 /**
  * The current cutover, read from Workbench at most once per TTL. When a read fails or is unreadable it fails closed
  * to the last value seen, kept in the store across restarts (tickets created after that cutover still need
- * authentication); with no value ever seen there is no known cutover, so behaviour stays as before bench-auth.
- * A failed read is also reused for the TTL, so an outage costs one request timeout per TTL, not one per call.
+ * authentication). With no value ever seen it fails closed to UNKNOWN_CUTOVER (only authenticated creators), except
+ * when Workbench has no auth info endpoint at all (`isAbsent`): that is a Workbench before bench-auth, so no cutover
+ * and behaviour unchanged. A failed read is also reused for the TTL, so an outage costs one request timeout per TTL.
  */
 export function createAuthCutoverSource(opts: AuthCutoverSourceOptions): () => Promise<AuthCutover> {
   const now = opts.now ?? Date.now;
@@ -103,21 +116,23 @@ export function createAuthCutoverSource(opts: AuthCutoverSourceOptions): () => P
   let lastSeen: AuthCutover | undefined = opts.store?.load();
   let readAt: number | undefined;
   let inFlight: Promise<AuthCutover> | undefined;
-  let lastFailure: 'unreachable' | 'unreadable' | undefined;
+  let lastFailure: ReadFailure | undefined;
+  let current: AuthCutover | undefined;
 
-  function failed(reason: 'unreachable' | 'unreadable'): AuthCutover {
+  function failed(reason: ReadFailure): AuthCutover {
     if (lastFailure !== reason) opts.onReadFailure?.(reason);
     lastFailure = reason;
     readAt = now();
-    return lastSeen ?? NO_CUTOVER;
+    current = lastSeen ?? (reason === 'absent' ? NO_CUTOVER : UNKNOWN_CUTOVER);
+    return current;
   }
 
   async function refresh(): Promise<AuthCutover> {
     let parsed: AuthCutover | undefined;
     try {
       parsed = parseAuthInfo(await opts.read());
-    } catch {
-      return failed('unreachable');
+    } catch (error) {
+      return failed(opts.isAbsent?.(error) === true ? 'absent' : 'unreachable');
     }
     if (parsed === undefined) return failed('unreadable');
     lastFailure = undefined;
@@ -129,12 +144,13 @@ export function createAuthCutoverSource(opts: AuthCutoverSourceOptions): () => P
       }
     }
     lastSeen = parsed;
+    current = parsed;
     readAt = now();
     return parsed;
   }
 
   return async () => {
-    if (readAt !== undefined && now() - readAt < ttlMs) return lastSeen ?? NO_CUTOVER;
+    if (current !== undefined && readAt !== undefined && now() - readAt < ttlMs) return current;
     inFlight ??= refresh().finally(() => { inFlight = undefined; });
     return inFlight;
   };

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { epochSecondsField } from './clients/workbench.js';
-import { createAuthCutoverSource, creatorNameBelievable, NO_CUTOVER, parseAuthInfo, sqliteAuthCutoverStore } from './creator-auth.js';
+import { createAuthCutoverSource, creatorNameBelievable, NO_CUTOVER, parseAuthInfo, sqliteAuthCutoverStore, UNKNOWN_CUTOVER } from './creator-auth.js';
 import { openDatabase } from './store/db.js';
 import type { AuthCutover } from './creator-auth.js';
 import { isTrustedCreator } from './triage/provenance.js';
@@ -54,12 +54,26 @@ function clock(): { now: () => number; advance: (ms: number) => void } {
   return { now: () => t, advance: (ms) => { t += ms; } };
 }
 
-test('source: never read successfully means no cutover (Workbench without bench-auth keeps behaviour unchanged)', async () => {
+test('source: a Workbench with no auth info endpoint (isAbsent) means no cutover, behaviour unchanged', async () => {
+  const c = clock();
   const failures: string[] = [];
-  const source = createAuthCutoverSource({ read: async () => { throw new Error('404'); }, onReadFailure: (reason) => failures.push(reason) });
+  const source = createAuthCutoverSource({
+    read: async () => { throw new Error('404'); }, isAbsent: () => true, now: c.now, ttlMs: 10, onReadFailure: (reason) => failures.push(reason),
+  });
   assert.deepEqual(await source(), NO_CUTOVER);
+  c.advance(10);
   assert.deepEqual(await source(), NO_CUTOVER);
-  assert.deepEqual(failures, ['unreachable'], 'a repeated failure is reported once');
+  assert.deepEqual(failures, ['absent'], 'a repeated failure is reported once');
+});
+
+test('source: with no cutover ever seen, an unreachable or unreadable answer fails closed (only authenticated creators)', async () => {
+  for (const read of [async () => { throw new Error('down'); }, async () => ({ mode: 'enforce' }), async () => ({})]) {
+    const cutover = await createAuthCutoverSource({ read, isAbsent: () => false })();
+    assert.deepEqual(cutover, UNKNOWN_CUTOVER);
+    assert.equal(creatorNameBelievable({ createdByAuthenticated: false, createdAt: 1 }, cutover), false);
+    assert.equal(creatorNameBelievable({ createdByAuthenticated: true, createdAt: 1 }, cutover), true);
+    assert.equal(isTrustedCreator({ createdBy: 'human', createdAt: 1 }, cutover), false);
+  }
 });
 
 test('source: caches a read for the TTL, then reads again', async () => {
@@ -134,5 +148,6 @@ test('epochSecondsField: one parser for created_at and authenticated_since (seco
   assert.equal(epochSecondsField(1_796_000_000), 1_796_000_000);
   assert.equal(epochSecondsField(1_796_000_000_000), 1_796_000_000);
   assert.equal(epochSecondsField('2026-12-04T00:00:00Z'), Date.parse('2026-12-04T00:00:00Z') / 1000);
-  for (const bad of [0, -5, Number.NaN, '', 'soon', null, undefined, true]) assert.equal(epochSecondsField(bad), undefined, String(bad));
+  assert.equal(epochSecondsField('2026-12-04T05:00:00+05:00'), Date.parse('2026-12-04T00:00:00Z') / 1000);
+  for (const bad of ['2026-12-04T00:00:00', '2026-12-04', 0, -5, Number.NaN, '', 'soon', null, undefined, true]) assert.equal(epochSecondsField(bad), undefined, String(bad));
 });
