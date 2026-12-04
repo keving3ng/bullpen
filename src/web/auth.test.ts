@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createHealthServer } from '../health.js';
@@ -202,6 +203,31 @@ test('POST /login refuses non-form and oversized bodies without using up the tok
     assert.equal(json.status, 415);
     const huge = await fetch(`${base}/login`, { method: 'POST', redirect: 'manual', headers: { 'content-type': FORM_CONTENT_TYPE }, body: `t=${token}&pad=${'a'.repeat(4096)}` });
     assert.equal(huge.status, 413);
+    assert.equal(loginUsedFlag(db), 0);
+    assert.equal((await login(base, token)).status, STATUS_SEE_OTHER);
+  });
+});
+
+test('POST /login answers 413 to a body that never ends, without waiting for it', async () => {
+  await withServer(async (base, db) => {
+    const token = issueLoginToken(db, NOW);
+    const { hostname, port } = new URL(base);
+    const response = await new Promise<string>((resolve, reject) => {
+      const socket = connect(Number(port), hostname);
+      let received = '';
+      const timer = setTimeout(() => { socket.destroy(); reject(new Error('no 413 before the client finished sending')); }, 5000);
+      socket.on('data', (data: Buffer) => { received += data.toString('utf8'); });
+      socket.on('close', () => { clearTimeout(timer); resolve(received); });
+      socket.on('error', () => { /* the server may reset the unread rest of the body */ });
+      socket.write(`POST /login HTTP/1.1\r\nhost: ${hostname}\r\ncontent-type: ${FORM_CONTENT_TYPE}\r\ntransfer-encoding: chunked\r\n\r\n`);
+      const chunk = `t=${token}&pad=${'a'.repeat(2048)}`;
+      socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`);
+      // Keep sending without ever writing the final chunk, as a slow-body client would.
+      const drip = setInterval(() => { if (!socket.destroyed) socket.write('1\r\na\r\n'); }, 20);
+      socket.on('close', () => clearInterval(drip));
+    });
+    assert.match(response, /^HTTP\/1\.1 413 /);
+    assert.match(response, /\r\nconnection: close\r\n/i);
     assert.equal(loginUsedFlag(db), 0);
     assert.equal((await login(base, token)).status, STATUS_SEE_OTHER);
   });

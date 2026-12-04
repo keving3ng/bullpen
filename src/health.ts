@@ -121,8 +121,9 @@ function serveHome(res: ServerResponse): void {
 }
 
 /**
- * The web routes. Deny by default: every path except /login (GET shows the sign-in page; POST is routed above) needs a session before it is routed, so a route
- * added later cannot forget the check. Unknown paths with a session fall through to the 404.
+ * The web routes. Deny by default: every path except /login (GET shows the sign-in page; POST is routed above)
+ * needs a session before it is routed, so a route added later cannot forget the check. Unknown paths with a
+ * session fall through to the 404.
  */
 function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebDeps): boolean {
   if (path === LOGIN_PATH) {

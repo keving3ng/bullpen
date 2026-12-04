@@ -106,21 +106,26 @@ export function handleLoginSubmit(req: IncomingMessage, res: ServerResponse, dep
   }
   const chunks: Buffer[] = [];
   let bytes = 0;
-  let tooLarge = false;
-  req.on('data', (chunk: Buffer) => {
-    if (tooLarge) return;
+  const onData = (chunk: Buffer): void => {
     bytes += chunk.length;
-    if (bytes > MAX_LOGIN_BODY_BYTES) {
-      tooLarge = true;
+    if (bytes <= MAX_LOGIN_BODY_BYTES) {
+      chunks.push(chunk);
       return;
     }
-    chunks.push(chunk);
-  });
-  req.on('end', () => {
-    if (tooLarge) return sendPlainPage(res, HTTP_PAYLOAD_TOO_LARGE, BAD_FORM_PAGE);
+    // Answer now and stop reading: a client streaming an endless body must not hold the connection open.
+    req.off('data', onData);
+    req.off('end', onEnd);
+    req.pause();
+    res.on('finish', () => req.destroy());
+    res.setHeader('connection', 'close');
+    sendPlainPage(res, HTTP_PAYLOAD_TOO_LARGE, BAD_FORM_PAGE);
+  };
+  const onEnd = (): void => {
     const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
     exchangeAndRedirect(form.get(LOGIN_TOKEN_PARAM), res, deps);
-  });
+  };
+  req.on('data', onData);
+  req.on('end', onEnd);
   req.on('error', (error: Error) => {
     console.error('[web] login form read failed:', error.message);
     res.destroy();
