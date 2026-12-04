@@ -78,7 +78,7 @@ function blockedPatch(cause: string, reason: string): Record<string, unknown> {
 
 /** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing. */
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
-  if (decision.kind === 'done') return { status: 'done', result: formatDoneResult(decision.result) };
+  if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason);
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);

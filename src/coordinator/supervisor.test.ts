@@ -2204,6 +2204,8 @@ test('C1: a bullpen done counts only from Keg: succeeded and passed gives done w
   const runId = await dispatchAndWait(h);
   assert.deepEqual(h.selfDeployReads, [`${SELF_DEPLOY_ID}:${MINTER_VALUE}`]);
   assert.equal(patchOf(h)?.['status'], 'done');
+  assert.ok(patchOf(h) !== undefined && 'blocker' in patchOf(h)!, 'the done update names the blocker');
+  assert.equal(patchOf(h)?.['blocker'], null, 'a done ticket carries no blocker');
   assert.match(String(patchOf(h)?.['result']), /"release_id":"rel-77"/);
   assert.doesNotMatch(String(patchOf(h)?.['result']), /rel-1"/, 'not the coordinator\'s evidence');
   assert.equal(h.runRow(runId)?.['status'], 'done');
@@ -2263,6 +2265,8 @@ test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_in
   const done = h.wbCalls.filter((c) => c.method === 'updateTicket').at(-1);
   const donePatch = done?.args[2] as Record<string, unknown>;
   assert.equal(donePatch['status'], 'done');
+  assert.ok('blocker' in donePatch, 'the done update names the blocker');
+  assert.equal(donePatch['blocker'], null, 'the approval-wait blocker is cleared on done');
   assert.equal(done?.args[3], undefined, 'a blocked ticket cannot be claimed: no claim token');
   assert.match(String(donePatch['retroactive_reason']), /after Kevin's keg-stamper approval/);
   assert.ok(h.wbCalls.some((c) => c.method === 'getTicketState'), 'the parked ticket was re-read first');
