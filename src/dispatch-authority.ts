@@ -92,3 +92,16 @@ export function refuseUntrustedSelfTicket(
   if (SELF_TRUSTED_CREATORS.includes(ticket.createdBy) || extraTrustedCreators.includes(ticket.createdBy)) return undefined;
   return SELF_UNTRUSTED_REASON;
 }
+
+/** Reason prefix when a ticket still waits on other tickets; the ids follow. */
+export const UNMET_DEPENDENCIES_REASON = 'waiting_on_dependencies';
+
+/**
+ * A ticket whose Workbench dependencies are not all done cannot be claimed (Workbench refuses the claim),
+ * so it is never offered or dispatched: the run would only end claim_failed. Returns the refusal reason.
+ */
+export function refuseUnmetDependencies(ticket: WorkbenchTicket): string | undefined {
+  const waitingOn = ticket.blockedBy ?? [];
+  if (waitingOn.length === 0) return undefined;
+  return `${UNMET_DEPENDENCIES_REASON}: ${waitingOn.join(', ')}`;
+}

@@ -52,7 +52,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '',
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', blockedBy: [],
   });
 });
 
@@ -203,7 +203,7 @@ test('listTasks maps created_at, claim_active, work_type and upper-cases depends
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
   assert.deepEqual(tasks[0], {
     id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'backlog', version: 3, labels: ['a'], priority: 1,
-    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', externalSource: false,
+    createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', blockedBy: [], externalSource: false,
   });
 });
 
@@ -262,4 +262,11 @@ test('getTicketState reads the ticket and its blocker cause and reason', async (
   assert.equal(state.ticket.id, 'T-1');
   assert.deepEqual(state.blocker, { cause: 'user_input', reason: 'A or B?' });
   assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, blocker: null })).getTicketState('T-1')).blocker, undefined);
+});
+
+test('getTicket upper-cases blocked_by; missing reads as none', async () => {
+  const waiting = await clientWith(makeFake(200, { ...TASK_JSON, blocked_by: ['bullpen-35'] })).getTicket('T-1');
+  assert.deepEqual(waiting.blockedBy, ['BULLPEN-35']);
+  const free = await clientWith(makeFake(200, TASK_JSON)).getTicket('T-1');
+  assert.deepEqual(free.blockedBy, []);
 });

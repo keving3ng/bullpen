@@ -184,3 +184,12 @@ test('a held Ready ticket is refused with the hold reason, before the pacer; an 
   placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'until now', actor: 'kevin', until: NOW, now: NOW });
   assert.equal((await s.run())[0]?.verdict, 'admissible');
 });
+
+test('a Ready ticket with unmet dependencies is refused before the pacer, and its P1 does not shadow a P2 it waits on', async () => {
+  const s = setup();
+  const waiting: WorkbenchTicket = { ...ticket('P-43', 'pour', 1), blockedBy: ['P-35'] };
+  const candidates = await s.run({ ready: { pour: [waiting, ticket('P-35', 'pour', 2)] } });
+  assert.deepEqual(candidates[0], { project: 'overpour', ticket: 'P-43', title: 'title P-43', priority: 1, directiveId: undefined, verdict: 'refused', reason: 'waiting_on_dependencies: P-35' });
+  assert.equal(candidates.find((candidate) => candidate.verdict === 'admissible')?.ticket, 'P-35');
+  assert.deepEqual(s.admitted, [2]);
+});

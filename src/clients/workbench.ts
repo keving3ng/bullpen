@@ -11,6 +11,8 @@ export interface WorkbenchTicket {
   priority: number;
   /** Workbench `created_by` (the agent or human that created the ticket); '' when missing. */
   createdBy: string;
+  /** Upper-case ids of dependencies not yet done (Workbench `blocked_by`); Workbench refuses a claim while any remain. Undefined reads as none. */
+  blockedBy?: string[];
 }
 
 /** A listed task with the fields backlog triage needs on top of WorkbenchTicket. */
@@ -165,6 +167,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),
+    blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
   };
 }
 
