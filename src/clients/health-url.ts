@@ -12,5 +12,12 @@ export const HEALTH_URL_SOURCE = 'health_url';
 
 export async function healthUrlStatus(service: string, url: string, fetchFn: typeof fetch): Promise<KegServiceStatus> {
   const response = await fetchFn(url, { method: 'GET', redirect: 'error', signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
-  return { service, healthy: response.status === HTTP_OK, detail: { source: HEALTH_URL_SOURCE, url, status: response.status } };
+  const status = response.status;
+  // Only the status matters: discard the body now rather than leave it unconsumed until GC.
+  try {
+    await response.body?.cancel();
+  } catch {
+    // A body that fails to cancel does not change the verdict.
+  }
+  return { service, healthy: status === HTTP_OK, detail: { source: HEALTH_URL_SOURCE, url, status } };
 }
