@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createGitHubPullReader, failedCheckRuns, failedStatuses, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
+import { createGitHubPullReader, isPullMergeCommit, failedCheckRuns, failedStatuses, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
 
 const REPO = 'https://github.com/keving3ng/jonas-config.git';
 
@@ -63,4 +63,31 @@ test('the reader sends the token only as a Bearer header to api.github.com and n
     return true;
   });
   assert.deepEqual(requests, [{ url: 'https://api.github.com/repos/keving3ng/jonas-config/pulls/3', auth: 'Bearer tok-value' }]);
+});
+
+test('directMainCommits walks first parents from head to base and names commits not merged from a PR into main', async () => {
+  const [base, viaPr, direct] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)];
+  const parents: Record<string, string> = { [direct]: viaPr, [viaPr]: base };
+  const fakeFetch = (async (url: string) => {
+    const match = /commits\/([0-9a-f]{40})(\/pulls)?$/.exec(url);
+    const sha = match?.[1] ?? '';
+    if (match?.[2] !== undefined) {
+      const pulls = sha === viaPr ? [{ merged_at: '2026-12-05T00:00:00Z', merge_commit_sha: viaPr, base: { ref: 'main' } }] : [];
+      return Response.json(pulls);
+    }
+    return Response.json({ parents: [{ sha: parents[sha] }] });
+  }) as unknown as typeof fetch;
+  const reader = createGitHubPullReader({ fetch: fakeFetch });
+  const slug = { owner: 'keving3ng', repo: 'jonas-config' };
+  assert.deepEqual(await reader.directMainCommits(slug, base, direct, 't'), [direct]);
+  assert.deepEqual(await reader.directMainCommits(slug, base, viaPr, 't'), []);
+  await assert.rejects(reader.directMainCommits(slug, 'd'.repeat(40), direct, 't'));
+});
+
+test('isPullMergeCommit needs a merged PR into main whose merge commit is the sha', () => {
+  const sha = 'e'.repeat(40);
+  assert.equal(isPullMergeCommit([{ merged_at: 'x', merge_commit_sha: sha, base: { ref: 'main' } }], sha), true);
+  assert.equal(isPullMergeCommit([{ merged_at: null, merge_commit_sha: sha, base: { ref: 'main' } }], sha), false);
+  assert.equal(isPullMergeCommit([{ merged_at: 'x', merge_commit_sha: 'f'.repeat(40), base: { ref: 'main' } }], sha), false);
+  assert.equal(isPullMergeCommit([{ merged_at: 'x', merge_commit_sha: sha, base: { ref: 'dev' } }], sha), false);
 });

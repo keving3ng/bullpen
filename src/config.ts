@@ -390,6 +390,11 @@ function parseProjectsJson(projectsJson: string, problems: string[]): ProjectCon
   if (duplicates.length > 0) {
     problems.push(`projects.json: duplicate project names: ${duplicates.join(', ')}`);
   }
+  // A project's own GitHub token is that project's alone: no two projects may name the same one (BULLPEN-61).
+  const sharedTokens = findDuplicateNames(parsed.data.flatMap((project) => (project.github_token_secret === undefined ? [] : [project.github_token_secret])));
+  if (sharedTokens.length > 0) {
+    problems.push(`projects.json: github_token_secret used by more than one project: ${sharedTokens.join(', ')}`);
+  }
   return parsed.data.map((project) => toProjectConfig(project));
 }
 

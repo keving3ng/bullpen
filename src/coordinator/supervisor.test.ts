@@ -103,6 +103,8 @@ interface FakeOptions {
   /** GitHub's view of pull requests (BULLPEN-61); each read takes the next view (the last repeats). */
   pullViews?: (PullView | Error)[];
   pullChecks?: ChecksView;
+  /** What directMainCommits answers when main moved during a PR-mode run (default: none direct). */
+  directMainCommits?: string[] | Error;
   /** Workbench id of the overpour project (for example 'agentconfig' to make it a protected project). */
   overpourWorkbenchProject?: string;
   /** Replaces the `overpour` project's deploy settings (default: keg). */
@@ -539,6 +541,11 @@ function makeHarness(options: FakeOptions): Harness {
       return view;
     },
     readChecks: async () => options.pullChecks ?? { failed: [] },
+    directMainCommits: async () => {
+      const answer = options.directMainCommits ?? [];
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
   };
   const sup = new Supervisor({
     db,
@@ -2870,8 +2877,23 @@ function pullView(overrides: Partial<PullView> = {}): PullView {
   };
 }
 
+const MAIN_BEFORE = '1'.repeat(40);
+const MAIN_AFTER = '2'.repeat(40);
+
+/** ls-remote lists main at each of `heads` in turn (the last repeats). */
+function mainListing(heads: string[]): (args: string[]) => { code: number; stdout: string } | undefined {
+  let listed = 0;
+  return (args) => {
+    if (args[0] !== 'ls-remote') return undefined;
+    const head = heads[Math.min(listed, heads.length - 1)] ?? MAIN_BEFORE;
+    listed += 1;
+    return { code: 0, stdout: `${head}\tHEAD\n${head}\trefs/heads/main\n` };
+  };
+}
+
 function prHarness(options: Partial<FakeOptions> = {}): Harness {
   return makeHarness({
+    gitResult: mainListing([MAIN_BEFORE]),
     fixture: 'stream-ok.jsonl',
     result: PR_DONE_RESULT,
     overpourDeploy: { kind: 'none' },
@@ -3003,4 +3025,60 @@ test('github_token_secret: the project uses only its own token; other projects n
   const secondGit = h.gitCalls.filter((call) => call.cwd.includes('second') || call.args.some((arg) => arg.includes('second')));
   assert.ok(secondGit.length > 0);
   for (const call of secondGit) assert.ok(!JSON.stringify(call.env ?? {}).includes(infraValue), 'the infra token reached git for another project');
+});
+
+test('PR mode: main moved by a commit not merged from a pull request blocks the run, whatever the coordinator said', async () => {
+  const h = prHarness({ gitResult: mainListing([MAIN_BEFORE, MAIN_AFTER]), directMainCommits: [MAIN_AFTER] });
+  await dispatchAndWait(h);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
+  assert.match(String((patches(h)[0]?.['blocker'] as Record<string, unknown>)['reason']), /not merged from a pull request: 2{40}/);
+  assert.ok(h.events().some((e) => e.kind === 'warn' && e.payload['stage'] === 'pr_main_pushed'));
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+});
+
+test('PR mode: main moved only by merged pull requests (other PRs merging) does not block; unverifiable movement does', async () => {
+  const merged = prHarness({ gitResult: mainListing([MAIN_BEFORE, MAIN_AFTER]), directMainCommits: [] });
+  await dispatchAndWait(merged);
+  assert.deepEqual(patches(merged).map((p) => p['status']), ['review']);
+  const unknown = prHarness({ gitResult: mainListing([MAIN_BEFORE, MAIN_AFTER]), directMainCommits: new Error('GitHub HTTP 502') });
+  await dispatchAndWait(unknown);
+  assert.deepEqual(patches(unknown).map((p) => p['status']), ['blocked']);
+  assert.match(String((patches(unknown)[0]?.['blocker'] as Record<string, unknown>)['reason']), /could not check/);
+});
+
+test('PR mode: a blocked coordinator result is still checked for a push to main', async () => {
+  const h = prHarness({ gitResult: mainListing([MAIN_BEFORE, MAIN_AFTER]), directMainCommits: [MAIN_AFTER], result: { status: 'blocked', summary: 'x', evidence: {}, blocker_reason: 'tests fail' } });
+  await dispatchAndWait(h);
+  assert.match(String((patches(h)[0]?.['blocker'] as Record<string, unknown>)['reason']), /not merged from a pull request/);
+});
+
+test('PR mode: auto-merge is still required after an unreachable first check', async () => {
+  const h = prHarness({ pullViews: [new Error('GitHub HTTP 502'), pullView({ autoMerge: false })] });
+  await dispatchAndWait(h);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  await h.sup.recheckPullRequests();
+  const last = patches(h).at(-1);
+  assert.equal(last?.['status'], 'blocked');
+  assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), /auto-merge/);
+});
+
+test('PR mode: once verified, a later check does not require auto-merge (GitHub may clear it while merging)', async () => {
+  const h = prHarness({ pullViews: [pullView(), pullView({ autoMerge: false })] });
+  await dispatchAndWait(h);
+  await h.sup.recheckPullRequests();
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+});
+
+test('PR mode: a Workbench failure when the PR is decided keeps the watch and retries', async () => {
+  const updateErrors: number[] = [];
+  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed' })], updateErrors });
+  const runId = await dispatchAndWait(h);
+  updateErrors.push(500, 500, 500);
+  await h.sup.recheckPullRequests();
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
+  assert.equal(h.runRow(runId)?.['status'], 'review');
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });

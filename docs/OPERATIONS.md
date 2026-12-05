@@ -91,7 +91,19 @@ Code Owner review). At the run's end Bullpen reads the PR with the project's Git
 (run row status `review`, a `pr_watches` row); every heartbeat interval (10 min) Bullpen reads it again. Merged is done
 (a retroactive completion: the ticket in review holds no claim; evidence is the merge commit and the PR URL); closed
 unmerged or a failed check run or commit status is blocked, as a failed run is. A ticket someone moved out of review
-is not overwritten. GitHub not answering is logged once per outage and the PR stays watched.
+is not overwritten. GitHub not answering is logged once per outage and the PR stays watched; until one check
+succeeds, every check still requires the branch, base and auto-merge. A failed Workbench write keeps the watch and is
+retried at the next check. A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
+project's PR merges, its `health_url` gets the same deploy watch as a push-mode done.
+
+"Never pushes main" is checked in code, not only by the ruleset: Bullpen lists main's head (`git ls-remote`, as itself,
+with the project's token) before the worktree is prepared and again after the run, on every exit but a lost claim or
+shutdown. If main moved, it walks main's first parents back (at most 50) through the GitHub API; every commit must be
+the merge commit of a merged pull request into main. Otherwise, or when this cannot be checked, the run is blocked
+naming the commits (`warn` event, `stage: pr_main_pushed`). Kevin pushing main during the run blocks it too, by design.
+Every failed check run or commit status blocks the PR, including a check the ruleset does not require.
+
+No two projects may name the same `github_token_secret`.
 
 `github_token_secret` (BULLPEN-61, optional) names a vault secret `github-token-<name>` holding the project's own GitHub
 token. When set, the project's coordinators get only that token (`GITHUB_TOKEN`, also used by `gh`), and Bullpen's

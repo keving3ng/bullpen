@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS pr_watches (
   ticket TEXT NOT NULL,
   pr_url TEXT NOT NULL,
   since TEXT NOT NULL,
-  unreachable_since TEXT
+  unreachable_since TEXT,
+  verified INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS web_sessions (
   id_hash TEXT PRIMARY KEY,
@@ -135,6 +136,8 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+  // BULLPEN-61: 1 once GitHub confirmed the watched PR's branch, base and auto-merge (until then each check requires them).
+  { table: 'pr_watches', column: 'verified', definition: 'INTEGER NOT NULL DEFAULT 0' },
   // Audit trail of a direct directive: the Telegram message (id, redacted text) of the turn that created it.
   { table: 'directives', column: 'source_message_id', definition: 'INTEGER' },
   { table: 'directives', column: 'source_text', definition: 'TEXT' },

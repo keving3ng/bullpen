@@ -10,9 +10,9 @@ import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import { parsePullUrl, pullUrlOf } from '../clients/github-pulls.js';
+import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullReader } from '../clients/github-pulls.js';
-import { deletePrWatch, evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
+import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
@@ -941,10 +941,15 @@ export class Supervisor {
       return;
     }
     const url = pullUrlOf(ref);
+    if (this.deps.githubPulls === undefined) {
+      await this.finish(run, { kind: 'blocked', reason: `PR mode: Bullpen has no GitHub reader to watch pull request ${url}` });
+      return;
+    }
     let step: PrStep | undefined;
     try {
       step = await this.checkPull(run.project, run.ticketId, url, true);
     } catch (error) {
+      // Still watched: until a check succeeds, every check requires the branch, base and auto-merge (verified = 0).
       this.runEvent(run, 'error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
     }
     if (step !== undefined && step.kind !== 'wait') {
@@ -956,7 +961,9 @@ export class Supervisor {
       await this.finish(run, { kind: 'blocked', reason: `PR mode: could not move the ticket to review (${failure}); pull request ${url}` });
       return;
     }
-    insertPrWatch(this.deps.db, { run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.deps.now().toISOString() });
+    insertPrWatch(this.deps.db, {
+      run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.deps.now().toISOString(), verified: step === undefined ? 0 : 1,
+    });
     this.runEvent(run, 'deploy', { runId: run.runId, stage: 'pr_open', url });
     await this.cleanup(run, decision, false, { status: PR_REVIEW_STATUS, outcome: PR_REVIEW_OUTCOME });
     this.prWatches.start();
@@ -990,12 +997,21 @@ export class Supervisor {
     return evaluatePull(pull, checks, { ticketId, ref, requireAutoMerge });
   }
 
+  /** A watched PR's step; a project no longer in projects.json ends its watch blocked instead of retrying forever. */
+  private async checkWatchedPull(row: PrWatchRow): Promise<PrStep> {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
+    if (project === undefined || deliveryModeOf(project) !== 'pr') {
+      return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${row.pr_url}: project ${row.project} is no longer a PR-mode project in projects.json, so Bullpen stopped watching it` } };
+    }
+    return this.checkPull(project, row.ticket, row.pr_url, row.verified === 0);
+  }
+
   private createPrWatches(): PrWatches {
     return new PrWatches({
       db: this.deps.db,
       now: this.deps.now,
       intervalMs: this.deps.heartbeatMs,
-      check: (row) => this.checkPull(this.projectNamed(row.project), row.ticket, row.pr_url, false),
+      check: (row) => this.checkWatchedPull(row),
       finish: (row, decision) => this.finishPrWatch(row, decision),
       logError: (row, message) => {
         const context = row === undefined ? {} : { project: row.project, ticket: row.ticket };
@@ -1008,7 +1024,7 @@ export class Supervisor {
    * A watched PR merged or failed: the ticket is written only while it is still in review (anyone who moved it
    * on decided already; logged, not overwritten). It holds no claim, so a done is a retroactive completion.
    */
-  private async finishPrWatch(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<void> {
+  private async finishPrWatch(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<boolean> {
     const context = { project: row.project, ticket: row.ticket };
     const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
     let status: string;
@@ -1016,13 +1032,12 @@ export class Supervisor {
       status = (await wb.getTicketState(row.ticket)).ticket.status;
     } catch (error) {
       this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not re-read the ticket: ${errorMessage(error)}` } });
-      return;
+      return false;
     }
-    deletePrWatch(this.deps.db, row.run_id);
     if (status !== PR_REVIEW_STATUS) {
       this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket left review (now ${status}) before ${row.pr_url} was decided; not overwritten` } });
       this.endRow(row.run_id, TICKET_CHANGED_STATUS, TICKET_CHANGED_STATUS);
-      return;
+      return true;
     }
     const target = {
       wb,
@@ -1030,19 +1045,33 @@ export class Supervisor {
       claimToken: undefined,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
-      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub after review; the ticket was in review, so it holds no claim`,
+      // Sent with a done only: the ticket in review holds no claim.
+      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket was in review, so it holds no claim`,
     };
-    let failure: string | undefined;
     try {
       await applyDecisionToWorkbench(target, decision);
     } catch (error) {
-      failure = errorMessage(error);
+      // The watch is kept: the next check writes again (the PR's state does not change back).
+      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
+      return false;
     }
     const outcome = outcomeEventFor(decision);
     if (outcome !== undefined) this.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
-    if (failure !== undefined) this.event('error', { ...context, payload: { runId: row.run_id, message: `workbench finalize failed: ${failure}` } });
-    const final = failure === undefined ? FINAL_STATUS[decision.kind] : FINALIZE_FAILED_STATUS;
-    this.endRow(row.run_id, final, failure === undefined ? decision.kind : FINALIZE_FAILED_STATUS);
+    this.endRow(row.run_id, FINAL_STATUS[decision.kind], decision.kind);
+    if (decision.kind === 'done') this.afterPrMerged(row, decision);
+    return true;
+  }
+
+  /** A merged PR of a `push` project with a health_url gets the same deploy watch as a push-mode done. */
+  private afterPrMerged(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' }>): void {
+    const hook = this.deps.onPushDeployDone;
+    const project = this.deps.config.projects.find((candidate) => candidate.name === row.project);
+    if (hook === undefined || project === undefined || project.deploy.kind !== 'push' || project.healthUrl === undefined) return;
+    try {
+      hook({ project, ticket: row.ticket, commit: decision.result.evidence.commit });
+    } catch (error) {
+      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, message: `onPushDeployDone failed: ${errorMessage(error)}` } });
+    }
   }
 
   /** B5: a done push project with a health_url gets its deploy watched; the run itself is already finished. */
@@ -1063,6 +1092,7 @@ export class Supervisor {
    * then goes through the docs-only check.
    */
   private async runCoordinator(run: ActiveRun): Promise<Decision> {
+    if (deliveryModeOf(run.project) === 'pr') return this.runPrModeCoordinator(run);
     if (run.project.kind !== 'docs') return this.runCoordinatorAttempts(run);
     await this.recordDocsBase(run);
     let decision: Decision;
@@ -1082,6 +1112,61 @@ export class Supervisor {
     // heartbeat's docs gap check (checkDocsGaps) or the project's next docs run, whichever comes first.
     await this.killCoordProcessesIfOnlyRun(run.runId);
     return this.withDocsGap(run, await this.checkDocsOnly(run, decision));
+  }
+
+  /**
+   * BULLPEN-61: a PR-mode coordinator must never push main. Main's head is listed (ls-remote, git as Bullpen, the
+   * project's own token) before the worktree is prepared and again after the run, on every exit but a lost claim or
+   * shutdown; if it moved, every first-parent commit since must be the merge commit of a merged pull request into
+   * main, or the run is blocked naming the direct commits. This does not rest on the GitHub ruleset alone.
+   */
+  private async runPrModeCoordinator(run: ActiveRun): Promise<Decision> {
+    const before = await this.mainHead(run.project);
+    let decision: Decision;
+    try {
+      decision = await this.runCoordinatorAttempts(run);
+    } catch (error) {
+      await this.killCoordProcessesIfOnlyRun(run.runId);
+      const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
+      const checked = await this.checkMainUntouched(run, before, failed);
+      if (checked !== failed) return checked;
+      throw error;
+    }
+    // No coordinator process may still be pushing while main is read (as for the docs check).
+    await this.killCoordProcessesIfOnlyRun(run.runId);
+    return this.checkMainUntouched(run, before, decision);
+  }
+
+  private async mainHead(project: ProjectConfig): Promise<string> {
+    const head = (await this.listRemoteRefs(project)).get(DOCS_MAIN_REF);
+    if (head === undefined) throw new Error(`${project.repo} lists no ${DOCS_MAIN_REF}`);
+    return head;
+  }
+
+  private async checkMainUntouched(run: ActiveRun, before: string, decision: Decision): Promise<Decision> {
+    if (decision.kind === 'lost_claim' || decision.kind === 'shutdown') return decision;
+    const blocked = (why: string): Decision => {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'pr_main_pushed', message: why });
+      return { kind: 'blocked', reason: `PR mode: ${why}; Kevin must check main` };
+    };
+    let after: string;
+    try {
+      after = await this.mainHead(run.project);
+    } catch (error) {
+      return blocked(`could not list main after the run (${errorMessage(error)}), so a push to main cannot be ruled out`);
+    }
+    if (after === before) return decision;
+    const reader = this.deps.githubPulls;
+    const slug = repoSlugOf(run.project.repo);
+    if (reader === undefined || slug === undefined) return blocked(`main moved during the run (${before}..${after}) and Bullpen cannot read GitHub to check how`);
+    let direct: string[];
+    try {
+      direct = await reader.directMainCommits(slug, before, after, await this.secret(githubTokenSecretOf(run.project)));
+    } catch (error) {
+      return blocked(`main moved during the run (${before}..${after}) and Bullpen could not check that each commit came from a merged pull request (${errorMessage(error)})`);
+    }
+    if (direct.length === 0) return decision;
+    return blocked(`main moved during the run through ${direct.length} commit(s) not merged from a pull request: ${direct.slice(0, 5).join(', ')}`);
   }
 
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {

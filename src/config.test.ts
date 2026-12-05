@@ -418,5 +418,16 @@ test('github_token_secret is optional and must name a github-token-<name> secret
 test('jonas-config is not in projects.json, and no real project uses PR mode or its own token yet (BULLPEN-61)', () => {
   const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
   assert.ok(!projects.some((project) => project.name === 'jonas-config' || project.repo.includes('jonas-config')));
-  for (const project of projects) assert.equal(deliveryModeOf(project), 'push', project.name);
+  for (const project of projects) {
+    assert.equal(deliveryModeOf(project), 'push', project.name);
+    assert.equal(project.githubTokenSecret, undefined, project.name);
+  }
+});
+
+test('no two projects may share a github_token_secret (BULLPEN-61)', () => {
+  const json = projectsFor([
+    { ...BASE_PROJECT, deploy: { kind: 'none' }, github_token_secret: 'github-token-infra' },
+    { ...BASE_PROJECT, name: 'q', deploy: { kind: 'none' }, github_token_secret: 'github-token-infra' },
+  ]);
+  assert.throws(() => loadConfig(FULL_ENV, json), /github_token_secret used by more than one project: github-token-infra/);
 });

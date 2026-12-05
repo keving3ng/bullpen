@@ -73,16 +73,22 @@ export interface PrWatchRow {
   pr_url: string;
   since: string;
   unreachable_since: string | null;
+  /** 1 once a check confirmed the PR's branch, base and auto-merge; until then every check requires auto-merge. */
+  verified: number;
 }
 
 /** The table is created with the rest of the schema (src/store/db.ts). */
 export function insertPrWatch(db: DatabaseSync, row: Omit<PrWatchRow, 'unreachable_since'>): void {
-  db.prepare('INSERT OR REPLACE INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since) VALUES (?, ?, ?, ?, ?, NULL)')
-    .run(row.run_id, row.project, row.ticket, row.pr_url, row.since);
+  db.prepare('INSERT OR REPLACE INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since, verified) VALUES (?, ?, ?, ?, ?, NULL, ?)')
+    .run(row.run_id, row.project, row.ticket, row.pr_url, row.since, row.verified);
+}
+
+function markVerified(db: DatabaseSync, runId: string): void {
+  db.prepare('UPDATE pr_watches SET verified = 1 WHERE run_id = ?').run(runId);
 }
 
 export function listPrWatches(db: DatabaseSync): PrWatchRow[] {
-  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
+  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since, verified FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
 }
 
 export function deletePrWatch(db: DatabaseSync, runId: string): void {
@@ -100,10 +106,16 @@ export interface PrWatchHost {
   db: DatabaseSync;
   now: () => Date;
   intervalMs: number;
-  /** GitHub's step for this row (read with the project's own token). Rejects when GitHub cannot answer. */
+  /**
+   * GitHub's step for this row (read with the project's own token), requiring auto-merge until the row is verified.
+   * Rejects when GitHub cannot answer.
+   */
   check: (row: PrWatchRow) => Promise<PrStep>;
-  /** Writes the decision to Workbench (when the ticket is still in review), logs it and ends the row. */
-  finish: (row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>) => Promise<void>;
+  /**
+   * Writes the decision to Workbench (when the ticket is still in review), logs it and ends the run row. Resolves
+   * false when the write failed and should be retried at the next check (the watch is kept).
+   */
+  finish: (row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>) => Promise<boolean>;
   logError: (row: PrWatchRow | undefined, message: string) => void;
 }
 
@@ -168,7 +180,10 @@ export class PrWatches {
       return;
     }
     if (row.unreachable_since !== null) setUnreachable(this.host.db, row.run_id, null);
-    if (step.kind === 'wait') return;
-    await this.host.finish(row, step.decision);
+    if (step.kind === 'wait') {
+      if (row.verified === 0) markVerified(this.host.db, row.run_id);
+      return;
+    }
+    if (await this.host.finish(row, step.decision)) deletePrWatch(this.host.db, row.run_id);
   }
 }

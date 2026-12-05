@@ -46,6 +46,32 @@ export interface ChecksView {
 export interface GitHubPullReader {
   readPull(ref: PullRef, token: string): Promise<PullView>;
   readChecks(slug: RepoSlug, sha: string, token: string): Promise<ChecksView>;
+  /**
+   * Walks main's first-parent chain from `head` back to `base` and returns the commits that are not the merge
+   * commit of a merged pull request into main (so were pushed to main directly). Rejects when GitHub cannot
+   * answer or the chain is longer than MAX_MAIN_WALK without reaching `base`.
+   */
+  directMainCommits(slug: RepoSlug, base: string, head: string, token: string): Promise<string[]>;
+}
+
+/** The most first-parent commits walked between main's two heads. */
+export const MAX_MAIN_WALK = 50;
+const SHA_PATTERN = /^[0-9a-f]{40}$/;
+
+/** First parent of GET .../commits/{sha}; undefined for a root commit. */
+export function firstParentOf(raw: unknown): string | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw['parents'])) throw new Error('GitHub commit response has no parents');
+  const first: unknown = raw['parents'][0];
+  return isRecord(first) ? stringAt(first, 'sha') : undefined;
+}
+
+/** Whether GET .../commits/{sha}/pulls lists a merged pull request into main whose merge commit is `sha`. */
+export function isPullMergeCommit(raw: unknown, sha: string): boolean {
+  if (!Array.isArray(raw)) throw new Error('GitHub commit pulls response is not a list');
+  return raw.some((pull) => isRecord(pull)
+    && typeof pull['merged_at'] === 'string'
+    && stringAt(pull, 'merge_commit_sha') === sha
+    && isRecord(pull['base']) && stringAt(pull['base'], 'ref') === 'main');
 }
 
 function segmentOk(value: string | undefined): value is string {
@@ -195,6 +221,19 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
       const runs = failedCheckRuns(await get(`${base}/check-runs?per_page=${CHECK_RUNS_PAGE_SIZE}`, token));
       const statuses = failedStatuses(await get(`${base}/status`, token));
       return { failed: [...runs, ...statuses] };
+    },
+    async directMainCommits(slug, base, head, token) {
+      if (!SHA_PATTERN.test(base) || !SHA_PATTERN.test(head)) throw new Error('main heads are not commit ids');
+      const direct: string[] = [];
+      let sha: string | undefined = head;
+      for (let steps = 0; sha !== base; steps += 1) {
+        if (sha === undefined || steps >= MAX_MAIN_WALK) throw new Error(`main's history from ${head} does not reach ${base} within ${MAX_MAIN_WALK} commits`);
+        if (!SHA_PATTERN.test(sha)) throw new Error('GitHub returned a parent that is not a commit id');
+        const path = `/repos/${slugText(slug)}/commits/${sha}`;
+        if (!isPullMergeCommit(await get(`${path}/pulls`, token), sha)) direct.push(sha);
+        sha = firstParentOf(await get(path, token));
+      }
+      return direct;
     },
   };
 }
