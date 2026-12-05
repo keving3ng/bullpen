@@ -2552,7 +2552,7 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
   assert.equal(row?.['outcome'], 'human_only');
 });
 
-/** `git diff-tree -r --raw -z` output for regular files modified at these paths. */
+/** `git log --raw -z` output for regular files modified at these paths. */
 function rawDiff(paths: string[]): string {
   return paths.map((path) => `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${path}\0`).join('');
 }
@@ -2576,7 +2576,7 @@ function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: stri
         const extra = options.extraRefAfter === undefined ? '' : `fff\t${options.extraRefAfter}\n`;
         return { code: 0, stdout: `${DOCS_HEAD}\trefs/heads/main\n${extra}` };
       }
-      if (args.includes('diff-tree')) return changed === 'fail' ? { code: 128, stdout: '' } : { code: 0, stdout: rawDiff(changed) };
+      if (args.includes('log')) return changed === 'fail' ? { code: 128, stdout: '' } : { code: 0, stdout: rawDiff(changed) };
       return undefined;
     },
   });
@@ -2597,9 +2597,9 @@ test('docs project: a run that changed only documentation on main is done; refs 
     assert.equal(call.cwd, h.dataDir, 'outside any clone');
   }
   // Fetched by URL into a fresh bare repo (never the shared clone), then compared by sha.
-  const diff = h.gitCalls.find((call) => call.args.includes('diff-tree'));
+  const diff = h.gitCalls.find((call) => call.args.includes('log'));
   assert.ok(diff !== undefined);
-  assert.deepEqual(diff.args.slice(-2), [DOCS_BASE, DOCS_HEAD]);
+  assert.equal(diff.args.at(-1), `${DOCS_BASE}..${DOCS_HEAD}`);
   assert.ok(diff.args.includes('--no-replace-objects'));
   assert.ok(diff.args.includes('--raw') && diff.args.includes('-z'));
   const checkDir = diff.args[1] ?? '';
@@ -2616,7 +2616,7 @@ test('docs project: a code path on main turns a done result into a block naming 
   await dispatchAndWait(h);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"blocked"/);
-  assert.match(write, /not documentation \(src\/tv\.py\)/);
+  assert.match(write, /not documentation during the run \(src\/tv\.py\)/);
   const warn = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_violation');
   assert.deepEqual(warn?.payload['paths'], ['src/tv.py']);
 });
@@ -2626,7 +2626,7 @@ test('docs project: a branch pushed during the run blocks it even when main chan
   await dispatchAndWait(h);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"blocked"/);
-  assert.match(write, /refs other than main changed since the last docs check \(refs\/heads\/sneaky\)/);
+  assert.match(write, /refs other than main changed during the run \(refs\/heads\/sneaky\)/);
 });
 
 test('docs project: when the diff cannot be read the run is blocked, never done', async () => {
@@ -2637,24 +2637,81 @@ test('docs project: when the diff cannot be read the run is blocked, never done'
   assert.match(write, /could not check that only documentation changed on main/);
 });
 
-test('docs project: the next run measures from the last check, so a push that landed after it is caught', async () => {
+/** A docs harness whose remote lists `head` every time, with `log` answering by range. */
+function gapHarness(logFor: (range: string) => string[], options: { workbenchProject?: string } = {}): Harness {
+  return makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    overpourWorkbenchProject: options.workbenchProject,
+    claimProjectId: options.workbenchProject,
+    fixture: 'stream-ok.jsonl',
+    result: DONE_RESULT,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') return { code: 0, stdout: `${DOCS_HEAD}\trefs/heads/main\n` };
+      if (args.includes('log')) return { code: 0, stdout: rawDiff(logFor(args.at(-1) ?? '')) };
+      return undefined;
+    },
+  });
+}
+
+test('docs project: a push between docs runs is named by the next run as a gap note, not blamed on it', async () => {
+  const h = gapHarness((range) => (range === `checked0..${DOCS_HEAD}` ? ['scripts/late.sh'] : []));
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  await dispatchAndWait(h);
+  assert.deepEqual(h.gitCalls.filter((call) => call.args.includes('log')).map((call) => call.args.at(-1)), [`checked0..${DOCS_HEAD}`]);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /"status":"done"/, 'a code-free run is not blocked for a push it did not make');
+  const gap = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_gap');
+  assert.match(String(gap?.payload['note']), /between the last docs run and this one .*main changed scripts\/late\.sh/);
+  assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['refs/heads/main', DOCS_HEAD]]), 'the next gap starts at this check');
+});
+
+test('protected docs project: a push between docs runs blocks the next run for Kevin\'s review', async () => {
+  const h = gapHarness((range) => (range === `checked0..${DOCS_HEAD}` ? ['workspace-router.md'] : []), { workbenchProject: 'agentconfig' });
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  await dispatchAndWait(h);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /"status":"blocked"/);
+  assert.match(write, /main changed workspace-router\.md; Kevin should review it/);
+});
+
+test('docs project: a non-doc commit that was pushed and reverted during the run is still caught', async () => {
+  const added = `:000000 100644 ${'0'.repeat(40)} ${'b'.repeat(40)} A\0.github/workflows/x.yml\0`;
+  const deleted = `:100644 000000 ${'b'.repeat(40)} ${'0'.repeat(40)} D\0.github/workflows/x.yml\0`;
+  let listings = 0;
   const h = makeHarness({
     overpourDeploy: { kind: 'none' },
     overpourKind: 'docs',
     fixture: 'stream-ok.jsonl',
     result: DONE_RESULT,
     gitResult: (args) => {
-      if (args[0] === 'ls-remote') return { code: 0, stdout: `${DOCS_HEAD}\trefs/heads/main\n` };
-      if (args.includes('diff-tree')) return { code: 0, stdout: rawDiff(['scripts/late.sh']) };
+      if (args[0] === 'ls-remote') { listings += 1; return { code: 0, stdout: `${listings === 1 ? DOCS_BASE : DOCS_HEAD}\trefs/heads/main\n` }; }
+      if (args.includes('log')) return { code: 0, stdout: `\n${deleted}\0\n${added}` };
       return undefined;
     },
   });
-  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
   await dispatchAndWait(h);
-  assert.equal(h.gitCalls.filter((call) => call.args[0] === 'ls-remote').length, 1, 'the base comes from the last check, not a new listing');
-  assert.deepEqual(h.gitCalls.find((call) => call.args.includes('diff-tree'))?.args.slice(-2), ['checked0', DOCS_HEAD]);
-  assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation \(scripts\/late\.sh\)/);
-  assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['refs/heads/main', DOCS_HEAD]]), 'the next base is this check');
+  assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation during the run \(\.github\/workflows\/x\.yml, \.github\/workflows\/x\.yml\)/);
+});
+
+test('protected docs project: a blocked run that changed main is still blocked for review, keeping its own reason', async () => {
+  let listings = 0;
+  const h = makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    overpourWorkbenchProject: 'agentconfig',
+    claimProjectId: 'agentconfig',
+    fixture: 'stream-ok.jsonl',
+    result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'link target unclear' },
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') { listings += 1; return { code: 0, stdout: `${listings === 1 ? DOCS_BASE : DOCS_HEAD}\trefs/heads/main\n` }; }
+      if (args.includes('log')) return { code: 0, stdout: rawDiff(['workspace-router.md']) };
+      return undefined;
+    },
+  });
+  await dispatchAndWait(h);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /protected docs project overpour: main changed workspace-router\.md .*Kevin must review.*the run itself ended blocked: link target unclear/);
 });
 
 test('docs project: the first run records its listing as the next base', async () => {
@@ -2696,7 +2753,7 @@ test('protected docs project with nothing changed on main stays done', async () 
 test('code projects run no docs-only check', async () => {
   const h = makeHarness({ overpourDeploy: { kind: 'none' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
-  assert.equal(h.gitCalls.some((call) => call.args.includes('diff-tree') || call.args[0] === 'ls-remote'), false);
+  assert.equal(h.gitCalls.some((call) => call.args.includes('log') || call.args[0] === 'ls-remote'), false);
   assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
 });
 
@@ -2712,10 +2769,10 @@ test('docs project: the check also runs when the run ends without a result (fail
         listings += 1;
         return { code: 0, stdout: listings === 1 ? `${DOCS_BASE}\trefs/heads/main\n` : `${DOCS_HEAD}\trefs/heads/main\n` };
       }
-      if (args.includes('diff-tree')) return { code: 0, stdout: rawDiff(['src/app.py']) };
+      if (args.includes('log')) return { code: 0, stdout: rawDiff(['src/app.py']) };
       return undefined;
     },
   });
   await dispatchAndWait(h);
-  assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation \(src\/app\.py\)/);
+  assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation during the run \(src\/app\.py\)/);
 });

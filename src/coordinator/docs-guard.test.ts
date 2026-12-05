@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedOtherRefs, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, nonDocPaths, parseLsRemote } from './docs-guard.js';
+import { changedOtherRefs, docsGapNote, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, nonDocPaths, parseLsRemote } from './docs-guard.js';
 
 test('isDocPath: documentation extensions anywhere, images only under docs/', () => {
   for (const path of ['README.md', 'notes/work-queue.md', 'research/HDMI.MD', 'a/b/c.mdx', 'guide.rst', 'x.adoc', 'notes.txt', 'docs/diagram.png', 'docs/notes-on-claude.md']) {
@@ -36,11 +36,11 @@ test('parseLsRemote and changedOtherRefs: created, moved and deleted refs other 
 test('reasons name at most MAX_NAMED_PATHS items and count the rest', () => {
   const paths = Array.from({ length: MAX_NAMED_PATHS + 3 }, (_, index) => `src/f${index}.py`);
   const reason = docsViolationReason(paths);
-  assert.match(reason, /^docs project: main changed paths that are not documentation \(src\/f0\.py, /);
+  assert.match(reason, /^docs project: main changed paths that are not documentation during the run \(src\/f0\.py, /);
   assert.match(reason, / and 3 more\)/);
   assert.doesNotMatch(reason, new RegExp(`src/f${MAX_NAMED_PATHS}\\.py`));
   assert.equal(docsViolationReason(['a.py']).includes('more'), false);
-  assert.match(docsOtherRefsReason(['refs/heads/x']), /refs other than main changed since the last docs check \(refs\/heads\/x\)/);
+  assert.match(docsOtherRefsReason(['refs/heads/x']), /refs other than main changed during the run \(refs\/heads\/x\)/);
   assert.match(docsUncheckedReason('git fetch failed'), /could not check that only documentation changed on main: git fetch failed/);
 });
 
@@ -60,4 +60,18 @@ test('parseRawDiff and nonDocChanges: non-doc paths, and doc paths that are not 
   assert.deepEqual(changes[1], { path: 'notes/new file é.md', oldMode: '000000', newMode: '100644' });
   assert.deepEqual(nonDocChanges(changes), ['link.md (mode 120000)', 'run.md (mode 100755)', 'vendor.md (mode 160000)', 'src/a.py']);
   assert.deepEqual(parseRawDiff(''), []);
+});
+
+test('parseRawDiff reads git log --raw -z --format= output, skipping the separators between commits', () => {
+  const one = `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0README.md\0`;
+  const two = `:000000 120000 ${'0'.repeat(40)} ${'c'.repeat(40)} A\0docs/link.md\0`;
+  assert.deepEqual(parseRawDiff(`\n${one}\0\n${two}`), [
+    { path: 'README.md', oldMode: '100644', newMode: '100644' },
+    { path: 'docs/link.md', oldMode: '000000', newMode: '120000' },
+  ]);
+});
+
+test('docsGapNote names paths and refs, or the error', () => {
+  assert.match(docsGapNote(['src/a.py'], ['refs/heads/x']), /main changed src\/a\.py and refs changed \(refs\/heads\/x\); Kevin should review it$/);
+  assert.match(docsGapNote([], [], 'git log failed'), /could not check what changed on the repo: git log failed/);
 });

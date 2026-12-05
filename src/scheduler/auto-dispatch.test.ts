@@ -236,7 +236,7 @@ test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any proje
   assert.deepEqual(s.admitted, [2]);
 });
 
-test('a docs project\'s tickets are offered and paced as P3, after code work of any priority', async () => {
+test('a docs project\'s tickets are offered and paced as P3: after code P0-P2 work, tied with code P3 tickets by the usual order', async () => {
   const s = setup();
   const projects: ProjectConfig[] = [
     { name: 'notes', kind: 'docs', workbenchProject: 'notes', repo: 'r', testCommand: [], deploy: { kind: 'none' } },

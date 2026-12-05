@@ -39,8 +39,9 @@ RUN apt-get update \
 
 RUN npm i -g @anthropic-ai/claude-code@2.1.332
 
-# uv runs the tests of Python projects with dependencies (kwant, kegrun); it fetches the Python version
-# a project needs into the coordinator's own home. Pinned like claude-code.
+# uv runs the tests of Python projects with dependencies (kwant, kegrun). Only uv's own version is pinned
+# here (by tag, like claude-code); at test time it fetches the Python version and dependencies each project
+# asks for (its own lock file) into the coordinator's home, so that part of the gate is the project's to pin.
 COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /uvx /usr/local/bin/
 
 # Coordinators run as this unprivileged user (Ruling R16); the Bullpen main process stays root

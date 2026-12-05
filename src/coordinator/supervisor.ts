@@ -38,7 +38,7 @@ import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv, buildTicketEnv } fro
 import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
-import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason } from './docs-guard.js';
+import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isProtectedProject } from '../dispatch-authority.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
@@ -162,6 +162,18 @@ interface RunContext {
   runId: string;
 }
 
+/** Decisions a docs review may turn into a block: not a lost claim (Workbench no longer lets us write) or a shutdown. */
+function canBecomeBlocked(decision: Decision): boolean {
+  return decision.kind !== 'lost_claim' && decision.kind !== 'shutdown';
+}
+
+/** The run's own reason, kept in a review block so neither is lost. */
+function decisionReason(decision: Decision): string | undefined {
+  if (decision.kind === 'blocked' || decision.kind === 'stopped' || decision.kind === 'timed_out') return decision.reason;
+  if (decision.kind === 'setup_failed') return decision.message;
+  return undefined;
+}
+
 /** The ref a docs run's changes are measured on (what actually landed on the remote, not what the coordinator reports). */
 const DOCS_MAIN_REF = 'refs/heads/main';
 /** Prefix of the temporary bare repository a docs-only check fetches into. */
@@ -249,8 +261,10 @@ interface ActiveRun {
   kegToken: string;
   /** Id of the credential minted for this run, until it is revoked; undefined for a per-service token. */
   kegCredentialId: string | undefined;
-  /** Docs projects only: the base of the docs-only check (the last check's listing, else the remote's refs at run start). */
+  /** Docs projects only: the remote's refs at run start, the base of the docs-only check. */
   docsRefsBefore: Map<string, string> | undefined;
+  /** Docs projects only: a note naming what changed between the project's last docs check and this run's start. */
+  docsGap: string | undefined;
 }
 
 /** The Keg credential a dispatch obtained: the per-service token, or one minted for the run (`mintedId` set). */
@@ -753,6 +767,7 @@ export class Supervisor {
       kegToken: credential.token,
       kegCredentialId: credential.mintedId,
       docsRefsBefore: undefined,
+      docsGap: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
@@ -920,8 +935,8 @@ export class Supervisor {
       throw error;
     }
     // No coordinator process may still be pushing while the check reads the remote. Coordinators share one uid,
-    // so this kills only when no other run is active. A push that lands after the check is caught by the next
-    // docs run of the project, whose base is this check's listing (docs_check_base), not its own start.
+    // so this kills only when no other run is active. A push that lands after the check is named by the
+    // project's next docs run, which compares the last check's listing with its own start (the gap).
     await this.killCoordProcessesIfOnlyRun(run.runId);
     return this.checkDocsOnly(run, decision);
   }
@@ -949,9 +964,10 @@ export class Supervisor {
   }
 
   /**
-   * Docs projects: every path changed on main since the worktree was prepared must be documentation, and no
+   * Docs projects: every path changed by any commit on main since the run started must be documentation, and no
    * other branch or tag may have changed (src/coordinator/docs-guard.ts); otherwise the run's decision becomes
-   * a block naming them. Code projects pass through unchanged.
+   * a block naming them. What changed between the project's last check and this run's start (the gap) is named
+   * too. Code projects pass through unchanged.
    */
   private async checkDocsOnly(run: ActiveRun, decision: Decision): Promise<Decision> {
     if (run.project.kind !== 'docs') return decision;
@@ -962,32 +978,69 @@ export class Supervisor {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     }
     try {
-      return await this.judgeDocsChanges(run, decision, after);
+      return this.withDocsGap(run, await this.judgeDocsChanges(run, decision, after));
     } catch (error) {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     } finally {
-      // The next docs run measures from this listing, whatever this check found: each change is named once.
+      // The next docs run compares this listing with its own start, so a push after this check is named once.
       writeDocsCheckBase(this.deps.db, run.project.name, after, this.deps.now());
     }
   }
 
   /**
    * Blocks on a non-documentation path or another ref that changed. A protected docs project (kegclaude: agent
-   * instructions) whose main changed at all is blocked for Kevin's review instead of done, because whether a text
-   * grants agents more than it should is not something code can check.
+   * instructions) whose main changed at all is blocked for Kevin's review, whatever the run's own outcome,
+   * because whether a text grants agents more than it should is not something code can check.
    */
   private async judgeDocsChanges(run: ActiveRun, decision: Decision, after: Map<string, string>): Promise<Decision> {
-    const otherRefs = changedOtherRefs(run.docsRefsBefore ?? new Map(), after, DOCS_MAIN_REF);
-    const changes = await this.changesOnMain(run, after);
+    const before = run.docsRefsBefore ?? new Map<string, string>();
+    const otherRefs = changedOtherRefs(before, after, DOCS_MAIN_REF);
+    const changes = await this.changesOnMain(run, before.get(DOCS_MAIN_REF), after.get(DOCS_MAIN_REF));
     const offending = nonDocChanges(changes);
     if (offending.length > 0 || otherRefs.length > 0) {
       this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
       return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
     }
-    if (changes.length === 0 || !isProtectedProject(run.project) || decision.kind !== 'done') return decision;
-    const paths = changes.map((change) => change.path);
-    this.runEvent(run, 'warn', { stage: 'docs_review', runId: run.runId, paths: paths.slice(0, MAX_NAMED_PATHS), count: paths.length });
-    return { kind: 'blocked', reason: protectedDocsReviewReason(run.project.name, run.docsRefsBefore?.get(DOCS_MAIN_REF) ?? '', after.get(DOCS_MAIN_REF) ?? '', paths), cause: 'user_input' };
+    if (changes.length === 0 || !isProtectedProject(run.project)) return decision;
+    const paths = [...new Set(changes.map((change) => change.path))];
+    this.runEvent(run, 'warn', { stage: 'docs_review', runId: run.runId, paths: paths.slice(0, MAX_NAMED_PATHS), count: paths.length, outcome: decision.kind });
+    if (!canBecomeBlocked(decision)) return decision;
+    const review = protectedDocsReviewReason(run.project.name, before.get(DOCS_MAIN_REF) ?? '', after.get(DOCS_MAIN_REF) ?? '', paths);
+    const own = decisionReason(decision);
+    return { kind: 'blocked', reason: own === undefined ? review : `${review}; the run itself ended ${decision.kind}: ${own}`, cause: 'user_input' };
+  }
+
+  /**
+   * Names what changed between the project's last docs check and this run's start (run.docsGap): a push from
+   * outside Bullpen, or from a coordinator process that outlived its run. It is not this run's doing, so a code
+   * project's run only carries it as a note; a protected docs project's run is blocked for Kevin's review.
+   */
+  private withDocsGap(run: ActiveRun, decision: Decision): Decision {
+    const gap = run.docsGap;
+    if (gap === undefined) return decision;
+    this.runEvent(run, 'warn', { stage: 'docs_gap', runId: run.runId, note: gap });
+    if (decision.kind === 'blocked') return { ...decision, reason: `${decision.reason}; ${gap}` };
+    if (decision.kind === 'done') {
+      if (isProtectedProject(run.project)) return { kind: 'blocked', reason: gap, cause: 'user_input' };
+      return { ...decision, result: { ...decision.result, summary: `${decision.result.summary} Note from Bullpen: ${gap}` } };
+    }
+    return decision;
+  }
+
+  /**
+   * What changed between the last check's listing and this run's start, as a note, or undefined when nothing
+   * needs naming: non-documentation paths and other refs, or, for a protected project, any path at all.
+   */
+  private async describeDocsGap(run: ActiveRun, last: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Promise<string | undefined> {
+    try {
+      const otherRefs = changedOtherRefs(last, now, DOCS_MAIN_REF);
+      const changes = await this.changesOnMain(run, last.get(DOCS_MAIN_REF), now.get(DOCS_MAIN_REF));
+      const paths = isProtectedProject(run.project) ? [...new Set(changes.map((change) => change.path))] : nonDocChanges(changes);
+      if (paths.length === 0 && otherRefs.length === 0) return undefined;
+      return docsGapNote(paths, otherRefs);
+    } catch (error) {
+      return docsGapNote([], [], errorMessage(error));
+    }
   }
 
   /**
@@ -1002,24 +1055,23 @@ export class Supervisor {
   }
 
   /**
-   * The paths that differ between main at prepare and main now, both taken from ls-remote. Main is fetched by
-   * URL into a fresh bare repository Bullpen owns (never the coordinator-writable shared clone, whose objects
-   * and config a coordinator could have forged) and the two commits are compared with diff-tree.
+   * Every path changed by any commit in base..head (both shas from ls-remote), so a non-documentation commit
+   * that was pushed and then reverted is still seen. Main is fetched by URL into a fresh bare repository Bullpen
+   * owns (never the coordinator-writable shared clone, whose objects and config a coordinator could have forged)
+   * and walked with `git log --raw -m` (merges against each parent).
    */
-  private async changesOnMain(run: ActiveRun, after: ReadonlyMap<string, string>): Promise<RawChange[]> {
-    const base = run.docsRefsBefore?.get(DOCS_MAIN_REF);
-    const head = after.get(DOCS_MAIN_REF);
-    if (base === undefined || head === undefined) throw new Error('main was not listed by the remote at prepare and after the run');
+  private async changesOnMain(run: ActiveRun, base: string | undefined, head: string | undefined): Promise<RawChange[]> {
+    if (base === undefined || head === undefined) throw new Error('main was not listed by the remote at both ends of the check');
     if (base === head) return [];
     const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
     try {
-      return await this.diffMainInFreshRepo(run, checkDir, base, head);
+      return await this.walkMainInFreshRepo(run, checkDir, base, head);
     } finally {
       rmSync(checkDir, { recursive: true, force: true });
     }
   }
 
-  private async diffMainInFreshRepo(run: ActiveRun, checkDir: string, base: string, head: string): Promise<RawChange[]> {
+  private async walkMainInFreshRepo(run: ActiveRun, checkDir: string, base: string, head: string): Promise<RawChange[]> {
     const git = this.trustedGit;
     const gitEnv = { ...buildGitAuthEnv(await this.secret('github-token')), GIT_NO_REPLACE_OBJECTS: '1' };
     const steps: string[][] = [
@@ -1030,10 +1082,10 @@ export class Supervisor {
       const result = await git(args, this.deps.config.dataDir, gitEnv);
       if (result.code !== 0) throw new Error(`git ${args.includes('fetch') ? 'fetch' : 'init'} failed (exit ${result.code})`);
     }
-    const diffArgs = ['-C', checkDir, '--no-replace-objects', 'diff-tree', '-r', '--raw', '-z', '--no-renames', base, head];
-    const diff = await git(diffArgs, this.deps.config.dataDir, gitEnv);
-    if (diff.code !== 0) throw new Error(`git diff-tree failed (exit ${diff.code}); main may have been rewritten since the run started`);
-    return parseRawDiff(diff.stdout);
+    const logArgs = ['-C', checkDir, '--no-replace-objects', 'log', '--raw', '-z', '--no-renames', '--no-abbrev', '-m', '--format=', `${base}..${head}`];
+    const walk = await git(logArgs, this.deps.config.dataDir, gitEnv);
+    if (walk.code !== 0) throw new Error(`git log failed (exit ${walk.code}); main may have been rewritten since the base`);
+    return parseRawDiff(walk.stdout);
   }
 
   /** Git as Bullpen itself for the docs-only check (SupervisorDeps.trustedGit). */
@@ -1042,12 +1094,14 @@ export class Supervisor {
   }
 
   /**
-   * Docs projects: the docs-only check's base is the listing of the project's last check (docs_check_base), else the
-   * remote's refs now (its first run). Read before the worktree is prepared, so a failed setup is checked too.
+   * Docs projects: the docs-only check's base is the remote's refs at run start, listed before the worktree is
+   * prepared so a failed setup is checked too. What changed since the project's last check is kept as the gap.
    */
   private async recordDocsBase(run: ActiveRun): Promise<void> {
     if (run.project.kind !== 'docs') return;
-    run.docsRefsBefore = readDocsCheckBase(this.deps.db, run.project.name) ?? await this.listRemoteRefs(run);
+    run.docsRefsBefore = await this.listRemoteRefs(run);
+    const last = readDocsCheckBase(this.deps.db, run.project.name);
+    if (last !== undefined) run.docsGap = await this.describeDocsGap(run, last, run.docsRefsBefore);
   }
 
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */

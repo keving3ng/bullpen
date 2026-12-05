@@ -1,7 +1,7 @@
 /**
  * A docs project's coordinator may change documentation only. The prompt says so, but authority stays in
- * code: after the run, Bullpen lists every path that changed on main since the project's last docs check (and every
- * other branch or tag that changed) and turns the result into a block naming anything that is not documentation.
+ * code: after the run, Bullpen lists every path changed by any commit on main during the run (and every other
+ * branch or tag that changed) and turns the result into a block naming anything that is not documentation.
  * A docs project never deploys, so a violation can only reach the repo, where the block puts it in front of Kevin.
  */
 
@@ -76,16 +76,24 @@ export interface RawChange {
 /** Modes a docs change may have on either side: a regular non-executable file, or absent (added or deleted). */
 const ALLOWED_MODES: readonly string[] = ['100644', '000000'];
 
-/** Parses `git diff-tree -r --raw -z --no-renames` output (`:old new oldsha newsha status NUL path NUL`, repeated). */
+/**
+ * Parses `git log --raw -z --no-renames --format=` (or `git diff-tree -r --raw -z --no-renames`) output: records of
+ * `:old new oldsha newsha status NUL path NUL`, with stray separators between commits skipped.
+ */
 export function parseRawDiff(output: string): RawChange[] {
   const fields = output.split('\0');
   const changes: RawChange[] = [];
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    const header = fields[index] ?? '';
+  let index = 0;
+  while (index < fields.length) {
+    const header = (fields[index] ?? '').replace(/^\n+/, '');
     const path = fields[index + 1] ?? '';
-    if (!header.startsWith(':') || path === '') continue;
+    if (!header.startsWith(':') || path === '') {
+      index += 1;
+      continue;
+    }
     const [oldMode, newMode] = header.slice(1).split(' ');
     changes.push({ path, oldMode: oldMode ?? '', newMode: newMode ?? '' });
+    index += 2;
   }
   return changes;
 }
@@ -127,12 +135,12 @@ function namedList(items: readonly string[]): string {
 
 /** The block reason for a docs run that changed non-documentation paths. */
 export function docsViolationReason(offending: readonly string[]): string {
-  return `docs project: main changed paths that are not documentation (${namedList(offending)}); review and revert them on main if they are not wanted`;
+  return `docs project: main changed paths that are not documentation during the run (${namedList(offending)}); review and revert them on main if they are not wanted`;
 }
 
-/** The block reason for a docs run when other branches or tags changed since the project's last docs check. */
+/** The block reason for a docs run during which other branches or tags changed. */
 export function docsOtherRefsReason(refs: readonly string[]): string {
-  return `docs project: refs other than main changed since the last docs check (${namedList(refs)}); review them on GitHub`;
+  return `docs project: refs other than main changed during the run (${namedList(refs)}); review them on GitHub`;
 }
 
 /**
@@ -142,6 +150,16 @@ export function docsOtherRefsReason(refs: readonly string[]): string {
  */
 export function protectedDocsReviewReason(project: string, base: string, head: string, paths: readonly string[]): string {
   return `protected docs project ${project}: main changed ${namedList(paths)} (${base.slice(0, 12)}..${head.slice(0, 12)}); Kevin must review the change, since agents load these files as instructions, and revert it on main if it is not wanted`;
+}
+
+/**
+ * The note for what changed on the remote between a docs project's last check and this run's start: not this
+ * run's doing (a push from outside Bullpen, or from a coordinator process that outlived its run).
+ */
+export function docsGapNote(paths: readonly string[], refs: readonly string[], error?: string): string {
+  if (error !== undefined) return `between docs runs, Bullpen could not check what changed on the repo: ${error}`;
+  const parts = [paths.length > 0 ? `main changed ${namedList(paths)}` : '', refs.length > 0 ? `refs changed (${namedList(refs)})` : ''].filter((part) => part !== '');
+  return `between the last docs run and this one (a push from outside Bullpen or from a leftover coordinator), ${parts.join(' and ')}; Kevin should review it`;
 }
 
 /** The block reason when Bullpen could not list what changed, so docs-only could not be checked. */

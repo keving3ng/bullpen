@@ -79,11 +79,11 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
 - its `deploy` must be `{"kind": "none"}`, and `test_command` may be left out (no gate unless the repo has one);
 - its coordinator gets the docs lifecycle: documentation only, no invented facts, relative links checked, never a deploy;
 - authority is in code. Bullpen runs git as itself (never the coordinator user) for this check:
-  - its base is the refs listed at the project's last docs check (table `docs_check_base`), or, on its first run,
-    the refs listed with `git ls-remote <repo URL>` outside any clone at run start. After the run it lists them
-    again and stores that listing as the next base, whatever the check found, so each change is named once;
+  - it lists the repo's refs with `git ls-remote <repo URL>` outside any clone at run start (before the worktree is
+    prepared) and again after the run;
   - it fetches `main` by URL into a fresh temporary bare repository, never the coordinator-writable shared clone;
-  - it compares the two `main` shas with `diff-tree`, with replace objects off.
+  - it walks every commit between the two `main` shas with `git log --raw -m` (merges against each parent), with
+    replace objects off, so a non-documentation commit that was pushed and then reverted is still seen.
 
   On every exit of the run (result, failed attempts, a setup failure, stop or usage limit), the result becomes a block, with a `warn`
   event (`stage: docs_violation`), when:
@@ -95,11 +95,16 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
     - anything in a dot directory (`.github/`, `.claude/`) or in a `requirements/` or `constraints/` directory;
     - `.txt` files naming requirements or constraints, and `CMakeLists.txt`;
   - a documentation path is not a plain file (a symlink, submodule or executable mode);
-  - any other branch or tag changed since the base.
+  - any other branch or tag changed during the run.
 
   Before the check, Bullpen kills leftover coordinator processes, but only when no other run is active, because
-  coordinators share one uid. A process that survives could still push later; the project's next docs run measures
-  from this check's listing, so it catches and names that push. An instruction file in the repo that imports a doc file is not tracked.
+  coordinators share one uid. A process that survives could still push later. So each check stores its after-run
+  listing (table `docs_check_base`), and the project's next docs run compares it with its own start listing (the
+  gap). Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
+  not blamed on the run: non-documentation paths and other refs in the gap get a `warn` event (`stage: docs_gap`)
+  and a note in the run's summary or block reason. For a protected docs project, any gap change blocks the run for
+  review. An instruction file in the repo that imports a doc file is not tracked. Residual risk: a branch or tag
+  created and deleted within one run is not seen, because ls-remote shows only the endpoints.
   Bullpen never reverts anything. If the refs or the diff cannot be read, for example because main was rewritten,
   the run is blocked;
 - its tickets are low urgency: dispatch offers and paces them as P3 whatever their own priority, and Tess triages
@@ -125,8 +130,9 @@ instructions. For all three:
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. kegclaude: change only what the ticket asks, and
   never add text that grants agents permissions or weakens a safety rule. Code cannot check that, so a kegclaude
-  run whose main changed at all ends blocked for Kevin's review (`blocker_cause: user_input`, a `warn` event with
-  `stage: docs_review`), naming the paths and the sha range, never done.
+  run whose main changed at all ends blocked for Kevin's review, whatever the run's own outcome (`blocker_cause:
+  user_input`, a `warn` event with `stage: docs_review`). The block names the paths and the sha range, keeps the run's
+  own reason, and is never done. A lost claim or a shutdown is not turned into a block (it only gets the event).
 Workbench is `none`: Bullpen never deploys it, and Kevin deploys it through Keg. Its gate is `npm test` (stdlib
 unittest plus node). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the
 agent instruction files.
