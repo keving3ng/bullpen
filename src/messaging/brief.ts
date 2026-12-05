@@ -137,16 +137,12 @@ function reasonOf(payload: Record<string, unknown>): string {
   return flatten(typeof reason === 'string' && reason.trim() !== '' ? reason : NO_REASON, MAX_REASON_LENGTH);
 }
 
-/** A ticket's latest done/blocked/stuck event in the window: the only one the brief and digest count. */
-interface TicketState {
-  kind: 'done' | 'blocked' | 'stuck';
+/** A blocked or stuck event, listed only when it is still its ticket's latest state in the window. */
+interface PendingState {
+  kind: 'blocked' | 'stuck';
   project: string;
   ticket: string;
   reason: string;
-}
-
-function isStateKind(kind: string): kind is TicketState['kind'] {
-  return kind === 'done' || kind === 'blocked' || kind === 'stuck';
 }
 
 /** Events naming no ticket cannot supersede each other, so each keeps its own key. */
@@ -154,12 +150,14 @@ function stateKey(row: EventRow, index: number): string {
   return row.ticket === null ? `#${index}` : JSON.stringify([row.project ?? '', row.ticket]);
 }
 
-function addState(stats: WindowStats, state: TicketState): void {
+function addDone(stats: WindowStats, project: string): void {
+  stats.done += 1;
+  projectStats(stats, project).done += 1;
+}
+
+function addPending(stats: WindowStats, state: PendingState): void {
   const project = projectStats(stats, state.project);
-  if (state.kind === 'done') {
-    stats.done += 1;
-    project.done += 1;
-  } else if (state.kind === 'blocked') {
+  if (state.kind === 'blocked') {
     stats.blocked += 1;
     stats.blockedReasons.push(state.reason);
     project.blocked.push({ ticket: state.ticket, reason: state.reason });
@@ -170,8 +168,9 @@ function addState(stats: WindowStats, state: TicketState): void {
 }
 
 /**
- * Counts each ticket once, by its latest state in the window: a ticket that parked (blocked) and later
- * finished done is done only, and a ticket blocked twice is listed once with its newest reason.
+ * Every done event counts (a ticket done in two runs is two done). A blocked or stuck event counts only
+ * while it is its ticket's latest done/blocked/stuck event in the window: a ticket that parked (blocked)
+ * and later finished done is done only, and a ticket blocked twice is listed once with its newest reason.
  */
 function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
   const stats: WindowStats = { ran: false, done: 0, blocked: 0, stuck: 0, projects: new Map(), blockedReasons: [], usageReadings: [] };
@@ -180,22 +179,24 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
       "SELECT ts, kind, project, ticket, payload FROM events WHERE ts > ? AND ts <= ? AND kind IN ('run_start', 'done', 'blocked', 'stuck', 'usage') ORDER BY id",
     )
     .all(since.toISOString(), now.toISOString()) as unknown as EventRow[];
-  const latest = new Map<string, TicketState>();
+  const pending = new Map<string, PendingState>();
   rows.forEach((row, index) => {
     if (row.kind === 'run_start') stats.ran = true;
     if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payloadOf(row), 'coordinator', row.ts));
-    if (!isStateKind(row.kind)) return;
+    const project = flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
     const key = stateKey(row, index);
-    // Re-inserted so the map keeps the order in which tickets last changed state.
-    latest.delete(key);
-    latest.set(key, {
-      kind: row.kind,
-      project: flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH),
-      ticket: flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH),
-      reason: row.kind === 'blocked' ? reasonOf(payloadOf(row)) : '',
-    });
+    if (row.kind === 'done') {
+      pending.delete(key);
+      addDone(stats, project);
+    }
+    if (row.kind === 'blocked' || row.kind === 'stuck') {
+      // Re-inserted so the map keeps the order in which tickets last changed state.
+      pending.delete(key);
+      const ticket = flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
+      pending.set(key, { kind: row.kind, project, ticket, reason: row.kind === 'blocked' ? reasonOf(payloadOf(row)) : '' });
+    }
   });
-  for (const state of latest.values()) addState(stats, state);
+  for (const state of pending.values()) addPending(stats, state);
   return stats;
 }
 

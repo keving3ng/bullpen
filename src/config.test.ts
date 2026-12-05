@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, healthServiceKey, kegServiceOf, loadConfig } from './config.js';
+import { ConfigError, healthServiceKey, kegServiceOf, loadConfig, ticketPrefixOf } from './config.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
 
@@ -305,6 +305,17 @@ test('health_url is optional', () => {
   const project = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' } }])).projects[0];
   assert.equal(project?.healthUrl, undefined);
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' }, health_url: '' }])), ConfigError);
+});
+
+test('ticket_prefix is optional, upper-cased, and defaults to the upper-cased workbench_project (BULLPEN-51)', () => {
+  const plain = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' } }])).projects[0];
+  assert.equal(plain?.ticketPrefix, undefined);
+  assert.equal(plain === undefined ? '' : ticketPrefixOf(plain), BASE_PROJECT.workbench_project.toUpperCase());
+  const set = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, ticket_prefix: 'overPour' }])).projects[0];
+  assert.equal(set === undefined ? '' : ticketPrefixOf(set), 'OVERPOUR');
+  for (const bad of ['', 'POUR-', '1POUR', 'po ur']) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, ticket_prefix: bad }])), ConfigError, bad);
+  }
 });
 
 test('test_command is required', () => {

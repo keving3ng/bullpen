@@ -27,6 +27,13 @@ export interface ProjectConfig {
   testCommand: string[];
   deploy: ProjectDeploy;
   healthUrl?: string;
+  /** Workbench ticket id prefix (`ticket_prefix`, upper-cased); when unset, ticketPrefixOf uses the upper-cased workbenchProject. */
+  ticketPrefix?: string;
+}
+
+/** The prefix of this project's Workbench ticket ids (BULLPEN in BULLPEN-51): `ticket_prefix`, else the upper-cased workbench_project. */
+export function ticketPrefixOf(project: ProjectConfig): string {
+  return project.ticketPrefix ?? project.workbenchProject.toUpperCase();
 }
 
 /** The Keg service of a `keg` project; undefined for `push` and `none` (no Keg credential, token or status). */
@@ -224,6 +231,7 @@ const projectSchema = z
     test_command: commandSchema,
     deploy: deploySchema,
     health_url: requiredString.optional(),
+    ticket_prefix: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'letters, digits and _ only, starting with a letter').optional(),
   });
 
 /** Names the new form when an entry still uses the old flat keys (checked before the schema, so the message is not buried). */
@@ -270,6 +278,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
     deploy: toProjectDeploy(project.deploy),
   };
   if (project.health_url !== undefined) config.healthUrl = project.health_url;
+  if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
   return config;
 }
 

@@ -31,6 +31,8 @@ export interface LeonToolDeps {
   keg: KegClient;
   /** Keg's bullpen self-deploys created at or after an ISO time (read with the minter token); read by self_deploy_status. */
   selfDeploys: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
+  /** The clock for look-back windows (self_deploy_status); defaults to the system clock. */
+  now?: () => Date;
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
   /** The notifier: the only way a message reaches Kevin. Throws when the send fails. */
   notify: (notice: Notice) => Promise<NotifyResult>;

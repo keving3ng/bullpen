@@ -63,7 +63,9 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 ## Managed projects
 
 `config/projects.json` lists the projects coordinators work on. Each entry has `name`,
-`workbench_project`, `repo`, `test_command`, an optional `health_url`, and `deploy`, which is one of:
+`workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, and `deploy`.
+`ticket_prefix` is the prefix of the project's Workbench ticket ids (`BULLPEN` in `BULLPEN-51`). It defaults to the upper-cased
+`workbench_project`. Leon's `dispatch` refuses a ticket id whose prefix is not the target project's (BULLPEN-51). `deploy` is one of:
 - `{"kind": "keg", "keg_service": "...", "command": [...]}`: the coordinator runs `command` with a
   Keg credential minted per run. Without a `health_url` the heartbeat does not check it. The service's Keg catalog entry must list `deployers: ["bullpen"]`.
   No per-project secret is needed.

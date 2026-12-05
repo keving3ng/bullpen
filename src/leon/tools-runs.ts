@@ -1,6 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
@@ -67,19 +68,20 @@ function priorHoldNote(deps: LeonToolDeps, ticket: string): string {
 }
 
 /**
- * Workbench ids are `<PROJECT>-<number>`, PROJECT being the Workbench project id upper-cased (BULLPEN-51 is in
- * Workbench project bullpen). Checked before anything is read, so a ticket named under the wrong project
- * (VIVI-74 dispatched into overpour) is refused with a reason that says which project it belongs to.
+ * Workbench ids are `<PREFIX>-<number>`; a project's PREFIX is its `ticket_prefix` in projects.json, else its
+ * upper-cased workbench_project (ticketPrefixOf). Checked before anything is read, so a ticket named under the
+ * wrong project (VIVI-74 dispatched into overpour) is refused with a reason that names the expected prefix and,
+ * when another managed project uses the id's prefix, that project.
  */
 export function ticketPrefixRefusal(id: string, project: ProjectConfig, projects: ProjectConfig[]): string | undefined {
-  const expected = project.workbenchProject.toUpperCase();
+  const expected = ticketPrefixOf(project);
   const trimmed = id.trim();
   const dash = trimmed.lastIndexOf('-');
   const prefix = dash > 0 ? trimmed.slice(0, dash).toUpperCase() : '';
   if (prefix === expected && /^\d+$/.test(trimmed.slice(dash + 1))) return undefined;
   if (prefix === '') return `ticket id ${trimmed} has no project prefix; project ${project.name} takes ${expected}-<number> ids`;
-  const owner = projects.find((candidate) => candidate.workbenchProject.toUpperCase() === prefix);
-  const belongs = owner === undefined ? `prefix ${prefix} is not a managed project` : `it looks like a ${owner.name} ticket`;
+  const owner = projects.find((candidate) => ticketPrefixOf(candidate) === prefix);
+  const belongs = owner === undefined ? `prefix ${prefix} is not a managed project's (set ticket_prefix in projects.json if ${project.name}'s ids differ)` : `it looks like a ${owner.name} ticket`;
   return `ticket id ${trimmed} does not match project ${project.name}, which takes ${expected}-<number> ids (${belongs})`;
 }
 

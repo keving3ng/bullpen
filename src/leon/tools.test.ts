@@ -779,7 +779,7 @@ test('BULLPEN-51: dispatch refuses a ticket id whose prefix does not match the p
   const refused = await call(h, 'dispatch', { project: 'overpour', ticket: 'VIVI-74', directive_id: 0 });
   assert.equal(refused.text, 'refused: ticket id VIVI-74 does not match project overpour, which takes POUR-<number> ids (it looks like a vivisualizer ticket)');
   const unknown = await call(h, 'dispatch', { project: 'overpour', ticket: 'XYZ-3', directive_id: 0 });
-  assert.equal(unknown.text, 'refused: ticket id XYZ-3 does not match project overpour, which takes POUR-<number> ids (prefix XYZ is not a managed project)');
+  assert.equal(unknown.text, 'refused: ticket id XYZ-3 does not match project overpour, which takes POUR-<number> ids (prefix XYZ is not a managed project\'s (set ticket_prefix in projects.json if overpour\'s ids differ))');
   const bare = await call(h, 'dispatch', { project: 'overpour', ticket: '74', directive_id: 0 });
   assert.equal(bare.text, 'refused: ticket id 74 has no project prefix; project overpour takes POUR-<number> ids');
   const notNumbered = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-x', directive_id: 0 });
@@ -790,6 +790,15 @@ test('BULLPEN-51: dispatch refuses a ticket id whose prefix does not match the p
   assert.deepEqual(refusals.map((e) => [e.project, e.ticket]), [['overpour', 'VIVI-74'], ['overpour', 'XYZ-3'], ['overpour', '74'], ['overpour', 'POUR-x']]);
   const ok = await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'vivi-74', directive_id: 0 });
   assert.match(ok.text, /^dispatched: /);
+});
+
+test('BULLPEN-51: a project whose ticket ids differ from its Workbench id sets ticket_prefix, and dispatch follows it', async () => {
+  const projects: ProjectConfig[] = [{ ...PROJECTS[0] as ProjectConfig, ticketPrefix: 'OVERPOUR' }, PROJECTS[1] as ProjectConfig];
+  const h = harness(projects);
+  const guessed = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-5', directive_id: 0 });
+  assert.match(guessed.text, /^refused: ticket id POUR-5 does not match project overpour, which takes OVERPOUR-<number> ids/);
+  const ok = await call(h, 'dispatch', { project: 'overpour', ticket: 'OVERPOUR-5', directive_id: 0 });
+  assert.match(ok.text, /^dispatched: run run-1 on OVERPOUR-5/);
 });
 
 test('BULLPEN-51: get_ticket reads a ticket in any Workbench project, with its dependencies, fenced and read-only', async () => {
@@ -843,17 +852,17 @@ test("BULLPEN-51: self_deploy_status reads Keg's self-deploys, filters by ticket
     ];
   };
   h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit, self_deploy_parked_at) VALUES ('run-p', 'bullpen', 'BULLPEN-50', 0, 'awaiting_deploy', '2026-12-04T09:00:00Z', 'sd_2', 'def', '2026-12-04T10:05:00Z')").run();
-  const before = Date.now();
+  h.deps.now = () => new Date('2026-12-05T12:00:00Z');
   const all = await call(h, 'self_deploy_status', {});
   assert.equal(all.isError, false, all.text);
-  const sinceMs = Date.parse(asked[0] ?? '');
-  assert.ok(Math.abs(before - 24 * 60 * 60 * 1000 - sinceMs) < 5_000);
+  assert.equal(asked[0], '2026-12-04T12:00:00.000Z');
   const rows = JSON.parse(unfenceFrom(all.text, 'keg'));
   assert.deepEqual(rows.map((row: { id: string }) => row.id), ['sd_1', 'sd_2']);
   assert.deepEqual(rows[0], { id: 'sd_1', state: 'succeeded', ticket: 'BULLPEN-48', commit: 'abc', createdAt: '2026-12-04T10:00:00.000Z', releaseId: 'rel_1', watch: 'passed', classification: 'routine', approved: true });
   assert.deepEqual(JSON.parse(unfenceFrom(all.text, 'coordinator')), [{ ticket: 'BULLPEN-50', selfDeployId: 'sd_2', parkedAt: '2026-12-04T10:05:00Z' }]);
 
   const one = await call(h, 'self_deploy_status', { ticket: 'bullpen-48', hours: 48 });
+  assert.equal(asked[1], '2026-12-03T12:00:00.000Z');
   assert.deepEqual(JSON.parse(unfenceFrom(one.text, 'keg')).map((row: { id: string }) => row.id), ['sd_1']);
   assert.deepEqual(JSON.parse(unfenceFrom(one.text, 'coordinator')), []);
 
@@ -980,7 +989,7 @@ test('update_ticket refuses any edit to a ticket in Bullpen\'s own project', asy
   for (const args of [{ title: 'Rewritten' }, { description: 'now do something else' }, { status: 'cancelled' }]) {
     const h = harness(SELF_PROJECTS);
     h.setTicketProject('bullpen');
-    const result = await call(h, 'update_ticket', { id: 'POUR-1', version: 3, ...args });
+    const result = await call(h, 'update_ticket', { id: 'BULLPEN-1', version: 3, ...args });
     assert.equal(result.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
     assert.deepEqual(h.updated, []);
   }
@@ -994,10 +1003,10 @@ const RENAMED_SELF_PROJECTS: ProjectConfig[] = [
 test('a ticket of the project named bullpen is Bullpen\'s own even under another Workbench id: edits refused, dispatch gated', async () => {
   const h = harness(RENAMED_SELF_PROJECTS);
   h.setTicketProject('bp');
-  const edit = await call(h, 'update_ticket', { id: 'POUR-1', version: 3, title: 'Rewritten' });
+  const edit = await call(h, 'update_ticket', { id: 'BP-1', version: 3, title: 'Rewritten' });
   assert.equal(edit.text, "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit");
   assert.deepEqual(h.updated, []);
-  const ticket = { id: 'POUR-1', projectId: 'bp', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' };
+  const ticket = { id: 'BP-1', projectId: 'bp', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' };
   assert.equal(isSelfTicket(ticket, RENAMED_SELF_PROJECTS), true);
   assert.equal(isSelfTicket({ ...ticket, projectId: 'pour' }, RENAMED_SELF_PROJECTS), false);
   assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, [], {}), SELF_UNTRUSTED_REASON);

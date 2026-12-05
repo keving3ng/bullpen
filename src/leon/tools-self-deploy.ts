@@ -45,7 +45,8 @@ export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinit
     "Read Keg's record of Bullpen's own self-deploys (newest first: state, ticket, commit, release, health watch, approved), and which tickets Bullpen still holds parked for Kevin's keg-stamper approval. Read-only. Check it before telling Kevin a self-deploy is still waiting for him.",
     SELF_DEPLOY_STATUS_SHAPE,
     async (input) => {
-      const since = new Date(Date.now() - input.hours * MS_PER_HOUR).toISOString();
+      const now = deps.now?.() ?? new Date();
+      const since = new Date(now.getTime() - input.hours * MS_PER_HOUR).toISOString();
       const rows = (await deps.selfDeploys(since)).filter((row) => sameTicket(row.ticket, input.ticket));
       const parked = parkedSelfDeploys(deps.db)
         .filter((entry) => sameTicket(entry.ticket, input.ticket))

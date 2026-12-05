@@ -91,3 +91,22 @@ test('the brief lists a ticket blocked twice once, with its newest reason', () =
   assert.match(text, /Done 0 · Blocked 1 · Stuck 0/);
   assert.match(text, /^bullpen: BULLPEN-40 blocked: stale_base$/m);
 });
+
+test('a ticket done in two runs counts as two done in the brief', () => {
+  const db = openDatabase(':memory:');
+  event(db, 'run_start', 'BULLPEN-45', { runId: 'a' }, '2026-12-04T14:00:00Z');
+  event(db, 'done', 'BULLPEN-45', { runId: 'a', summary: 'first' }, '2026-12-04T14:30:00Z');
+  event(db, 'run_start', 'BULLPEN-45', { runId: 'b' }, '2026-12-04T15:00:00Z');
+  event(db, 'done', 'BULLPEN-45', { runId: 'b', summary: 'second' }, '2026-12-04T15:30:00Z');
+  assert.match(brief(db), /Done 2 · Blocked 0 · Stuck 0/);
+});
+
+test('a ticket blocked again after a done is listed blocked, and its done still counts', () => {
+  const db = openDatabase(':memory:');
+  event(db, 'run_start', 'BULLPEN-46', { runId: 'a' }, '2026-12-04T14:00:00Z');
+  event(db, 'done', 'BULLPEN-46', { runId: 'a', summary: 'ok' }, '2026-12-04T14:30:00Z');
+  event(db, 'blocked', 'BULLPEN-46', { runId: 'b', reason: 'tests fail' }, '2026-12-04T15:30:00Z');
+  const text = brief(db);
+  assert.match(text, /Done 1 · Blocked 1 · Stuck 0/);
+  assert.match(text, /^bullpen: 1 done; BULLPEN-46 blocked: tests fail$/m);
+});
