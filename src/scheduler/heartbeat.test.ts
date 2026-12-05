@@ -724,6 +724,27 @@ test('a run started while Leon cannot be woken is reported on the next wake, onc
   assert.equal(spy.calls.length, 1);
 });
 
+test('a repo whose Workbench check failed is skipped, and auto-started again once the check recovers', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  h.world.failingWorkbench.add('pour');
+  await runHeartbeat(h.deps);
+  assert.equal(spy.calls.length, 0);
+  h.world.failingWorkbench.delete('pour');
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1']);
+});
+
+test('an accepted dispatch without a run id is logged and reported with a pointer to list_runs', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  h.deps.dispatcher = { dispatch: async () => ({ ok: true, directiveId: 0 }) };
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  const result = await runHeartbeat(h.deps);
+  assert.equal(errorEventCount(h.db), 1);
+  assert.match(result.started?.[0]?.runId ?? '', /list_runs/);
+});
+
 test('a throwing dispatcher is logged and the beat goes on', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   h.deps.dispatcher = { dispatch: async () => { throw new Error('boom'); } };

@@ -289,7 +289,7 @@ Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the 
   - Code dispatches nothing (Decision 3; amended by BULLPEN-52: the heartbeat now starts each idle repo's top admissible #0 ticket from this list). It lists, for each idle project, its Ready tickets in priority then age order, with each one's directive resolution and pacer verdict, so Leon can choose.
   - Tickets past the 3-per-24 h autonomous cap (from `dispatch` events with `payload.auto === true`) are listed as `capped`, and Leon's `dispatch` tool refuses them in a system turn.
 - `type ReadyCandidate = { project: string; ticket: string; title: string; priority: number; directiveId: number | undefined; verdict: 'admissible' | 'refused' | 'capped'; reason?: string }`
-- Overnight, `Supervisor.onRunEnd` triggers an immediate heartbeat for `[run.project]`, so Leon is offered the next ticket at once rather than in up to 30 min.
+- Overnight, `Supervisor.onRunEnd` triggers an immediate heartbeat for `[run.project]`, so Leon is offered the next ticket at once rather than in up to 30 min. *Amended by BULLPEN-52: this runs after every run end in every band, and the heartbeat starts the repo's top admissible #0 ticket itself.*
 
 - [ ] **Step 1: Failing tests:** `Ready ticket offered under #0`; `linked directive preferred over #0`; `revoked #0 → refused verdict`; `4th autonomous attempt in 24h → capped and dispatch tool refuses`; `busy project skipped`; `P0 listed before older P2`; `Leon dispatch tool tests still pass unchanged`.
 - [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: Ready candidates for Leon dispatch`.
