@@ -36,6 +36,13 @@ export const UPDATE_TICKET_SHAPE = {
   status: z.enum(['backlog', 'cancelled']).optional(),
 };
 
+export const GET_TICKET_SHAPE = {
+  id: z.string().min(1).describe('Workbench ticket id, in any project (e.g. VIVI-74)'),
+};
+
+/** Dependencies read per get_ticket call; the rest are named by id only. */
+export const MAX_DEPENDENCIES_READ = 10;
+
 export const LIST_QUEUE_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
 };
@@ -76,6 +83,51 @@ function buildPatch(input: UpdateTicketInput): Record<string, unknown> {
   if (input.acceptance !== undefined) patch['acceptance'] = input.acceptance;
   if (input.status !== undefined) patch['status'] = input.status;
   return patch;
+}
+
+interface DependencyView {
+  id: string;
+  title?: string;
+  status?: string;
+  error?: string;
+}
+
+async function dependencyView(deps: LeonToolDeps, id: string): Promise<DependencyView> {
+  try {
+    const dependency = await deps.workbench.getTicket(id);
+    return { id: dependency.id || id, title: dependency.title, status: dependency.status };
+  } catch (error) {
+    return { id, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Read-only: one ticket from any Workbench project, with each dependency's title and status. A dependency
+ * that cannot be read is listed with its error rather than failing the whole read. All of it is fenced.
+ */
+async function getTicketView(deps: LeonToolDeps, id: string): Promise<string> {
+  const ticket = await deps.workbench.getTicket(id);
+  const dependsOn = ticket.dependsOn ?? [];
+  const managed = deps.projects.find((project) => project.workbenchProject === ticket.projectId);
+  const dependencies = await Promise.all(dependsOn.slice(0, MAX_DEPENDENCIES_READ).map((dependency) => dependencyView(deps, dependency)));
+  const view = {
+    id: ticket.id,
+    workbenchProject: ticket.projectId,
+    bullpenProject: managed?.name ?? null,
+    title: ticket.title,
+    status: ticket.status,
+    version: ticket.version,
+    priority: ticket.priority,
+    labels: ticket.labels,
+    createdBy: ticket.createdBy,
+    description: ticket.description,
+    acceptance: ticket.acceptance,
+    dependsOn,
+    blockedBy: ticket.blockedBy ?? [],
+    dependencies,
+    unreadDependencies: dependsOn.slice(MAX_DEPENDENCIES_READ),
+  };
+  return fenceUntrusted('workbench', JSON.stringify(view));
 }
 
 export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
@@ -130,5 +182,13 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [createTicket, updateTicket, listQueue];
+  const getTicket = defineTool(
+    deps,
+    'get_ticket',
+    'Read one Workbench ticket in any project (managed or not): status, description, acceptance, and each dependency with its title and status. Read-only.',
+    GET_TICKET_SHAPE,
+    async (input) => getTicketView(deps, input.id),
+  );
+
+  return [createTicket, updateTicket, listQueue, getTicket];
 }

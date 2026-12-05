@@ -19,6 +19,7 @@ import { buildHoldTools } from './tools-holds.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
 import { buildTriageTools } from './tools-triage.js';
+import { buildSelfDeployStatusTool } from './tools-self-deploy.js';
 
 export type { LeonToolDeps } from './tool-kit.js';
 
@@ -179,7 +180,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
-/** Leon's whole tool set. Plan B adds usage_status, the job tools, the memory tools, the triage tools and the hold tools. */
+/** Leon's whole tool set. Plan B adds usage_status, self_deploy_status, the job tools, the memory tools, the triage tools and the hold tools. */
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),
@@ -189,6 +190,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     buildAskKevinTool(deps),
     buildNotifyKevinTool(deps),
     buildUsageStatusTool(deps),
+    buildSelfDeployStatusTool(deps),
     ...buildJobTools(deps),
     ...buildMemoryTools(deps),
     ...buildTriageTools(deps),

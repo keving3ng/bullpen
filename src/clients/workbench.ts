@@ -20,6 +20,8 @@ export interface WorkbenchTicket {
   createdAt?: number;
   /** Upper-case ids of dependencies not yet done (Workbench `blocked_by`); Workbench refuses a claim while any remain. Undefined reads as none. */
   blockedBy?: string[];
+  /** Upper-case ids this ticket depends on, done or not (Workbench `depends_on`). Undefined reads as none. */
+  dependsOn?: string[];
 }
 
 /** A listed task with the fields backlog triage needs on top of WorkbenchTicket. */
@@ -184,6 +186,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     createdByAuthenticated: raw['created_by_authenticated'] === true,
     createdAt: epochSecondsField(raw['created_at']),
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
+    dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
   };
 }
 

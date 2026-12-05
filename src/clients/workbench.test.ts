@@ -52,7 +52,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [],
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [], dependsOn: [],
   });
 });
 

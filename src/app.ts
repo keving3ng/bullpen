@@ -245,6 +245,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const { readServiceKegToken, hasServiceKegToken, hasDispatchKegToken, readMinterToken } = createKegTokenResolver(getSecret, {
     catalog: (minterToken) => kegMinter.serviceCatalog(minterToken),
   });
+  // The minter token reads Bullpen's own self-deploy list (B5): the brief and Leon's self_deploy_status.
+  const listOwnSelfDeploys = async (sinceIso: string) => {
+    const minterToken = await readMinterToken();
+    if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+    return kegMinter.listSelfDeploys(sinceIso, minterToken);
+  };
 
   // BENCH-85: one Bullpen token for every Workbench client, main process only (never in a coordinator env).
   const workbenchToken = await loadWorkbenchToken(getSecret, (payload) => {
@@ -401,7 +407,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
@@ -461,12 +467,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
-    // The minter token reads Bullpen's own self-deploy list (B5); without it the brief omits the lines.
-    selfDeploys: async (sinceIso: string) => {
-      const minterToken = await readMinterToken();
-      if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
-      return kegMinter.listSelfDeploys(sinceIso, minterToken);
-    },
+    // Without the minter token the brief omits the self-deploy lines.
+    selfDeploys: listOwnSelfDeploys,
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.
   const audit = createAuditRunner({

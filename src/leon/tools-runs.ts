@@ -1,6 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
@@ -65,6 +66,23 @@ function priorHoldNote(deps: LeonToolDeps, ticket: string): string {
   return `\nnote: Kevin earlier held ${ticket} (${fenceUntrusted('leon', reason)}); that hold has expired or was released. Say so plainly in your reply.`;
 }
 
+/**
+ * Workbench ids are `<PROJECT>-<number>`, PROJECT being the Workbench project id upper-cased (BULLPEN-51 is in
+ * Workbench project bullpen). Checked before anything is read, so a ticket named under the wrong project
+ * (VIVI-74 dispatched into overpour) is refused with a reason that says which project it belongs to.
+ */
+export function ticketPrefixRefusal(id: string, project: ProjectConfig, projects: ProjectConfig[]): string | undefined {
+  const expected = project.workbenchProject.toUpperCase();
+  const trimmed = id.trim();
+  const dash = trimmed.lastIndexOf('-');
+  const prefix = dash > 0 ? trimmed.slice(0, dash).toUpperCase() : '';
+  if (prefix === expected && /^\d+$/.test(trimmed.slice(dash + 1))) return undefined;
+  if (prefix === '') return `ticket id ${trimmed} has no project prefix; project ${project.name} takes ${expected}-<number> ids`;
+  const owner = projects.find((candidate) => candidate.workbenchProject.toUpperCase() === prefix);
+  const belongs = owner === undefined ? `prefix ${prefix} is not a managed project` : `it looks like a ${owner.name} ticket`;
+  return `ticket id ${trimmed} does not match project ${project.name}, which takes ${expected}-<number> ids (${belongs})`;
+}
+
 function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, reason: string): string {
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', project, ticket, payload: { reason } });
   return `refused: ${reason}`;
@@ -74,10 +92,12 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
     'dispatch',
-    'Start a coordinator on a ticket. The work must trace to a directive; the dispatcher refuses otherwise.',
+    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise.',
     DISPATCH_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
+      const prefixRefusal = ticketPrefixRefusal(input.ticket, project, deps.projects);
+      if (prefixRefusal !== undefined) return refuseDispatch(deps, project.name, input.ticket, prefixRefusal);
       const ticket = await requireManagedTicket(deps, input.ticket);
       if (ticket.projectId !== project.workbenchProject) {
         const owner = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);

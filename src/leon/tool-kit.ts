@@ -3,6 +3,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { KegError } from '../clients/keg.js';
 import type { KegClient } from '../clients/keg.js';
+import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
@@ -28,6 +29,8 @@ export interface LeonToolDeps {
   /** Workbench client acting as agent `bullpen-leon`. */
   workbench: WorkbenchClient;
   keg: KegClient;
+  /** Keg's bullpen self-deploys created at or after an ISO time (read with the minter token); read by self_deploy_status. */
+  selfDeploys: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
   supervisor: Pick<Supervisor, 'dispatch' | 'stop' | 'message' | 'activeRuns'>;
   /** The notifier: the only way a message reaches Kevin. Throws when the send fails. */
   notify: (notice: Notice) => Promise<NotifyResult>;

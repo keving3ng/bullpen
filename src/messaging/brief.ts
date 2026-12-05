@@ -137,27 +137,42 @@ function reasonOf(payload: Record<string, unknown>): string {
   return flatten(typeof reason === 'string' && reason.trim() !== '' ? reason : NO_REASON, MAX_REASON_LENGTH);
 }
 
-function addEvent(stats: WindowStats, row: EventRow): void {
-  if (row.kind === 'run_start') stats.ran = true;
-  if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payloadOf(row), 'coordinator', row.ts));
-  const project = flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
-  const ticket = flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
-  if (row.kind === 'done') {
+/** A ticket's latest done/blocked/stuck event in the window: the only one the brief and digest count. */
+interface TicketState {
+  kind: 'done' | 'blocked' | 'stuck';
+  project: string;
+  ticket: string;
+  reason: string;
+}
+
+function isStateKind(kind: string): kind is TicketState['kind'] {
+  return kind === 'done' || kind === 'blocked' || kind === 'stuck';
+}
+
+/** Events naming no ticket cannot supersede each other, so each keeps its own key. */
+function stateKey(row: EventRow, index: number): string {
+  return row.ticket === null ? `#${index}` : JSON.stringify([row.project ?? '', row.ticket]);
+}
+
+function addState(stats: WindowStats, state: TicketState): void {
+  const project = projectStats(stats, state.project);
+  if (state.kind === 'done') {
     stats.done += 1;
-    projectStats(stats, project).done += 1;
-  }
-  if (row.kind === 'blocked') {
-    const reason = reasonOf(payloadOf(row));
+    project.done += 1;
+  } else if (state.kind === 'blocked') {
     stats.blocked += 1;
-    stats.blockedReasons.push(reason);
-    projectStats(stats, project).blocked.push({ ticket, reason });
-  }
-  if (row.kind === 'stuck') {
+    stats.blockedReasons.push(state.reason);
+    project.blocked.push({ ticket: state.ticket, reason: state.reason });
+  } else {
     stats.stuck += 1;
-    projectStats(stats, project).stuck.push(ticket);
+    project.stuck.push(state.ticket);
   }
 }
 
+/**
+ * Counts each ticket once, by its latest state in the window: a ticket that parked (blocked) and later
+ * finished done is done only, and a ticket blocked twice is listed once with its newest reason.
+ */
 function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
   const stats: WindowStats = { ran: false, done: 0, blocked: 0, stuck: 0, projects: new Map(), blockedReasons: [], usageReadings: [] };
   const rows = db
@@ -165,7 +180,22 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
       "SELECT ts, kind, project, ticket, payload FROM events WHERE ts > ? AND ts <= ? AND kind IN ('run_start', 'done', 'blocked', 'stuck', 'usage') ORDER BY id",
     )
     .all(since.toISOString(), now.toISOString()) as unknown as EventRow[];
-  for (const row of rows) addEvent(stats, row);
+  const latest = new Map<string, TicketState>();
+  rows.forEach((row, index) => {
+    if (row.kind === 'run_start') stats.ran = true;
+    if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payloadOf(row), 'coordinator', row.ts));
+    if (!isStateKind(row.kind)) return;
+    const key = stateKey(row, index);
+    // Re-inserted so the map keeps the order in which tickets last changed state.
+    latest.delete(key);
+    latest.set(key, {
+      kind: row.kind,
+      project: flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH),
+      ticket: flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH),
+      reason: row.kind === 'blocked' ? reasonOf(payloadOf(row)) : '',
+    });
+  });
+  for (const state of latest.values()) addState(stats, state);
   return stats;
 }
 
