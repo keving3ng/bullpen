@@ -528,15 +528,17 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
   week: per-project counts, top blocked reasons, peak usage, overflow spend, standing rules fired and
   the Ready count. If Workbench cannot be asked, the Ready count is left out and an `error` event
   (`stage: brief_ready_count`) is logged.
-- The heartbeat, the overnight kickoff and the overnight run-end heartbeat share one queue, so beats
+- The heartbeat, the overnight kickoff and the run-end heartbeat share one queue, so beats
   never interleave. The run-end heartbeat is started without waiting: a coordinator's end never
   waits on a Leon turn.
 
 ## Pausing autonomy
 
-- **`/revoke 0` stops autonomous dispatch.** Ready tickets under #0 are no longer offered to Leon
+- **`/revoke 0` stops autonomous dispatch.** The heartbeat no longer starts Ready tickets on its own
+  (see "Keep work flowing"), Ready tickets under #0 are no longer offered to Leon
   (the heartbeat lists them as refused, so they wake nobody; the 23:00 kickoff still wakes Leon,
-  with nothing admissible under #0) and his `dispatch` tool refuses them.
+  with nothing admissible under #0) and his `dispatch` tool refuses them. A run already started
+  keeps going: stop it as in "Stopping coordinators".
   `/approve 0` resumes. See "Directives and approvals".
 - Briefs, the digest, heartbeat checks (stuck runs, service health, secrets due) and rotation
   reminders continue, so Kevin still hears about trouble.
@@ -595,13 +597,36 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
 - **Silent unless something appeared.** Leon is woken (a `heartbeat` system turn) only when
   something is new since the last beat: a ticket turning admissible, a ticket reaching the
   autonomous cap, a newly stuck or badly ended run, an unhealthy service, a failing check or a
-  secret falling due. A disappearance or recovery wakes nobody. A quiet beat makes no model call
-  and sends nothing. Leon's reply is logged by his turn, never sent; the heartbeat never dispatches.
+  secret falling due, or a run the beat started itself (below). A disappearance or recovery wakes
+  nobody. A quiet beat makes no model call and sends nothing. Leon's reply is logged by his turn, never sent.
+- **Keep work flowing (BULLPEN-52, amends Decision 3).** On every beat (the overnight kickoff
+  included) and right after every run ends, in every band, Bullpen starts the top admissible Ready
+  ticket of each idle repo itself, through the supervisor's normal `dispatch` with directive #0 and
+  `autonomous: true`. Before this, a run that ended in the daytime started nothing until Leon chose
+  to act, and repos sat idle for hours with runnable work waiting. Every brake still applies:
+  - the pacer: a refused priority is never admissible, and the supervisor asks the pacer again;
+  - holds: a held ticket is skipped (checked again just before the dispatch), and the next unheld one is taken;
+  - the autonomous cap (3 in 24 h per ticket, `dispatch` events with `payload.auto`);
+  - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
+  - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
+  - `/revoke 0`: nothing is started while #0 is inactive.
+  Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
+  to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
+  skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
+  admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
+  Leon is woken with a "Started by Bullpen" section (project, priority, run id, ticket) and an
+  `auto_started` change; he can stop a run with `stop_coordinator`, and Kevin can `/hold` the ticket
+  or `/revoke 0`. The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
+  If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
+  on the next beat until Leon has seen them.
+- **Run end:** after any run ends (any band), a heartbeat restricted to that repo runs at once. It
+  starts the repo's next ticket as above, and wakes Leon while that repo still has an admissible
+  ticket (BULLPEN-28), even one he has already seen.
 - **Failing checks:** each Workbench (`workbench:<project>`) and Keg (`keg:<service>`) call is its
   own check. A failure logs an `error` event and keeps the last known result; three failures in a
   row report the check to Leon once; a success resets the count.
 - **Overnight kickoff** (job `overnight-kickoff`, 23:00) runs a heartbeat that always wakes Leon with
-  every candidate.
+  every candidate (after starting idle repos' top tickets, as on any beat).
 - **Record:** one `heartbeat` event per beat with counts. The table `heartbeat_state` (one row:
   `snapshot` JSON with the last snapshot and the failure counts, and `at`) is created with
   `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start and a restart does not

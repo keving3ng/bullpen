@@ -66,7 +66,10 @@ export interface RunSummary {
   startedAt: string;
 }
 
-/** One dispatch request. `autonomous` (not started by Kevin) is for logging and the B7 cap only, never the pacer. */
+/**
+ * One dispatch request. `autonomous` (not started by Kevin: Leon's system turns and the heartbeat's
+ * auto-start, BULLPEN-52) is for logging and the B7 cap only, never the pacer.
+ */
 export interface DispatchRequest {
   project: string;
   ticket: string;
@@ -99,7 +102,10 @@ export interface SupervisorDeps {
   coordExec?: CoordExec;
   /** Usage pacer: admits each dispatch and is fed every coordinator usage reading. None: no usage gating. */
   pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
-  /** Called once a run has ended (not on shutdown), after it left the active set. */
+  /**
+   * Called once a run has ended (not on shutdown), after it left the active set, so the heartbeat's
+   * run-end hook sees the repo idle and can start its next ticket through dispatch (BULLPEN-52).
+   */
   onRunEnd?: (run: RunSummary) => void;
   /** Called once per local month, when the monthly overflow cap first refuses a dispatch (the same moment as the `overflow_cap` event). */
   onOverflowCap?: (info: OverflowCapInfo) => void;

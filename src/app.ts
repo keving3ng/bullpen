@@ -435,6 +435,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     leon,
     now,
     secretsDue,
+    // BULLPEN-52: each beat and run end starts the top runnable #0 ticket of every idle repo.
+    dispatcher: supervisor,
   });
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.

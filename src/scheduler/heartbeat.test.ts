@@ -8,8 +8,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { KegServiceStatus } from '../clients/keg.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
-import type { RunSummary } from '../coordinator/supervisor.js';
+import type { DispatchRequest, RunSummary } from '../coordinator/supervisor.js';
 import { seedDirectiveZero, setDirectiveActive } from '../directives.js';
+import type { GuardResult } from '../directives.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
@@ -248,12 +249,15 @@ const DISPATCH_CALL = /\.dispatch\s*\(/;
 /** Any route to Kevin: the notifier, a turn-reply delivery, the Telegram client, or a .notify/.send call. */
 const VOICE_USE = /notifier|deliverTurnReply|telegram|\.notify\s*\(|\.send\s*\(/i;
 
-test('code never calls supervisor.dispatch', () => {
+test('only the heartbeat auto-start dispatches, once, through deps.dispatcher (BULLPEN-52)', () => {
   const files = readdirSync(SCHEDULER_SRC_DIR).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
   assert.ok(files.includes('heartbeat.ts'));
   assert.ok(files.includes('auto-dispatch.ts'));
-  const offenders = files.filter((name) => DISPATCH_CALL.test(readFileSync(join(SCHEDULER_SRC_DIR, name), 'utf8')));
-  assert.deepEqual(offenders, []);
+  const callers = files.filter((name) => DISPATCH_CALL.test(readFileSync(join(SCHEDULER_SRC_DIR, name), 'utf8')));
+  assert.deepEqual(callers, ['heartbeat.ts']);
+  const text = readFileSync(join(SCHEDULER_SRC_DIR, 'heartbeat.ts'), 'utf8');
+  assert.equal(text.split(/\.dispatch\s*\(/).length - 1, 1);
+  assert.match(text, /dispatcher\.dispatch\(/);
   assert.match('await deps.supervisor.dispatch(request)', DISPATCH_CALL);
 });
 
@@ -545,12 +549,188 @@ test('after a run ends overnight, Leon is woken for already-seen admissible tick
   assert.equal(h.prompts.length, 2);
 });
 
-test('after a run ends in the daytime, no heartbeat runs', async () => {
+test('after a run ends in the daytime without a dispatcher, Leon is still woken for the idle repo (BULLPEN-52)', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
   await heartbeatAfterRunEnd(h.deps, activeRun('run-1', 'overpour', 'P-0', DAYTIME_NOW));
+  assert.equal(h.prompts.length, 2);
+  assert.match(h.prompts[1] ?? '', /P-1/);
+});
+
+// ---- auto-start (BULLPEN-52) ------------------------------------------------------------------------
+
+interface DispatchSpy {
+  calls: DispatchRequest[];
+  /** When set, the supervisor refuses with this reason. */
+  refuse?: GuardResult & { ok: false };
+}
+
+/** A supervisor stand-in: an accepted dispatch makes the repo busy, like a real run start. */
+function withDispatcher(h: Harness): DispatchSpy {
+  const spy: DispatchSpy = { calls: [] };
+  h.deps.dispatcher = {
+    dispatch: async (request) => {
+      spy.calls.push(request);
+      if (spy.refuse !== undefined) return spy.refuse;
+      const runId = `run-${request.ticket}`;
+      h.world.active.push(activeRun(runId, request.project, request.ticket, h.world.now));
+      return { ok: true, directiveId: request.directiveId ?? 0, runId };
+    },
+  };
+  return spy;
+}
+
+test('a daytime run end with a runnable ticket in the idle repo dispatches it under #0 and tells Leon', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.active = [activeRun('run-1', 'vivisualizer', 'V-0', DAYTIME_NOW)];
+  h.world.ready = { pour: [ticket('P-2', 'pour', 2), ticket('P-1', 'pour', 1)], vivi: [ticket('V-1', 'vivi')] };
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-0', 'overpour', 'P-0', DAYTIME_NOW));
+  assert.deepEqual(spy.calls, [{ project: 'overpour', ticket: 'P-1', directiveId: 0, priority: 1, autonomous: true }]);
+  assert.equal(h.prompts.length, 1);
+  const prompt = h.prompts[0] ?? '';
+  assert.match(prompt, /Started by Bullpen under directive #0[^\n]*\n- overpour P1 run run-P-1: <untrusted source="workbench">P-1 title P-1<\/untrusted>/);
+  assert.match(prompt, /auto_started: <untrusted source="workbench">overpour:P-1<\/untrusted>/);
+  // The started repo is busy: its other tickets are not offered as admissible.
+  const admissible = prompt.split('Admissible Ready tickets')[1]?.split('\n\n')[0] ?? '';
+  assert.doesNotMatch(admissible, /P-2/);
+  const event = heartbeatEvents(h.db)[0];
+  assert.deepEqual(event?.['started'], ['overpour:P-1']);
+});
+
+test('a heartbeat starts the top runnable ticket of every idle repo, in any band', async () => {
+  for (const now of [DAYTIME_NOW, OVERNIGHT_NOW]) {
+    const h = harness({ world: emptyWorld(now) });
+    const spy = withDispatcher(h);
+    h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi'), ticket('V-2', 'vivi')] };
+    const result = await runHeartbeat(h.deps);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1', 'V-1']);
+    assert.deepEqual(result.started?.map((run) => run.ticket), ['P-1', 'V-1']);
+    // Both repos are busy now: the next beat starts nothing and stays quiet.
+    const quiet = await runHeartbeat(h.deps);
+    assert.equal(quiet.wokeLeon, false);
+    assert.equal(spy.calls.length, 2);
+  }
+});
+
+test('nothing is dispatched when the pacer refuses', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.deps.pacer = { admit: async () => ({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined }) };
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-0', 'overpour', 'P-0', DAYTIME_NOW));
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls, []);
   assert.equal(h.prompts.length, 0);
-  assert.equal(heartbeatEvents(h.db).length, 0);
+});
+
+test('nothing is dispatched for a held ticket; the next unheld ticket of the repo is started', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  placeHold(h.db, h.redactor, { ticket: 'P-1', reason: 'wait for Kevin', actor: 'kevin', until: undefined, now: DAYTIME_NOW });
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-0', 'overpour', 'P-0', DAYTIME_NOW));
+  assert.equal(spy.calls.length, 0);
+  h.world.ready = { pour: [ticket('P-1', 'pour', 1), ticket('P-2', 'pour', 2)] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
+});
+
+test('a hold placed after the candidates were read still stops the auto-start', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  // The pacer is the last thing the candidate list asks; a hold lands right after it.
+  h.deps.pacer = {
+    admit: async () => {
+      placeHold(h.db, h.redactor, { ticket: 'P-1', reason: 'late hold', actor: 'kevin', until: undefined, now: DAYTIME_NOW });
+      return ALLOW;
+    },
+  };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls, []);
+});
+
+test('/revoke 0 stops the auto-start', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  setDirectiveActive(h.db, 0, false);
+  h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  await runHeartbeat(h.deps);
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-0', 'overpour', 'P-0', DAYTIME_NOW));
+  assert.deepEqual(spy.calls, []);
+});
+
+test('a ticket at the autonomous cap is not auto-started', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  for (let i = 0; i < 3; i += 1) {
+    appendEvent(h.db, h.redactor, { actor: 'supervisor', kind: 'dispatch', project: 'overpour', ticket: 'P-1', payload: { auto: true } });
+  }
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls, []);
+});
+
+test('a busy repo, an untrusted self-ticket or a failing Workbench check starts nothing', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };
+  h.world.active = [activeRun('run-1', 'overpour', 'P-0', DAYTIME_NOW)];
+  h.world.failingWorkbench.add('vivi');
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls, []);
+
+  const self = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const selfSpy = withDispatcher(self);
+  self.deps.projects = [{ name: 'bullpen', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  self.world.ready = { bullpen: [{ ...ticket('BULLPEN-9', 'bullpen'), createdBy: 'someone-else' }] };
+  await runHeartbeat(self.deps);
+  assert.equal(selfSpy.calls.length, 0);
+  // Control: the same ticket from a trusted creator is started.
+  self.world.ready = { bullpen: [ticket('BULLPEN-9', 'bullpen')] };
+  await runHeartbeat(self.deps);
+  assert.deepEqual(selfSpy.calls.map((call) => call.ticket), ['BULLPEN-9']);
+});
+
+test('a supervisor refusal starts nothing, is not reported as started, and leaves the ticket for Leon', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  spy.refuse = { ok: false, reason: 'repo_busy' };
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  const result = await runHeartbeat(h.deps);
+  assert.equal(spy.calls.length, 1);
+  assert.equal(result.started, undefined);
+  assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'overpour:P-1' }]);
+  assert.match(h.prompts[0]?.split('Admissible Ready tickets')[1] ?? '', /P-1/);
+});
+
+test('a run started while Leon cannot be woken is reported on the next wake, once', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  h.deps.leon = { handle: async () => { throw new Error('system turn timed out'); } };
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  assert.equal(spy.calls.length, 1);
+  const prompts: string[] = [];
+  h.deps.leon = { handle: async (text) => { prompts.push(text); return LEON_REPLY; } };
+  const retried = await runHeartbeat(h.deps);
+  assert.equal(retried.wokeLeon, true);
+  assert.equal(retried.started, undefined);
+  assert.deepEqual(retried.changes, [{ kind: 'auto_started', ref: 'overpour:P-1' }]);
+  assert.match(prompts[0] ?? '', /overpour P2 run run-P-1/);
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  assert.equal(spy.calls.length, 1);
+});
+
+test('a throwing dispatcher is logged and the beat goes on', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  h.deps.dispatcher = { dispatch: async () => { throw new Error('boom'); } };
+  h.world.ready = { pour: [ticket('P-1', 'pour')] };
+  const result = await runHeartbeat(h.deps);
+  assert.equal(result.wokeLeon, true);
+  assert.equal(errorEventCount(h.db), 1);
 });
 
 test('a failed wake is logged and the heartbeat event still written', async () => {
