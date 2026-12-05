@@ -75,3 +75,9 @@ test('docsGapNote names paths and refs, or the error', () => {
   assert.match(docsGapNote(['src/a.py'], ['refs/heads/x']), /main changed src\/a\.py and refs changed \(refs\/heads\/x\); Kevin should review it$/);
   assert.match(docsGapNote([], [], 'git log failed'), /could not check what changed on the repo: git log failed/);
 });
+
+test('changedOtherRefs ignores HEAD (it follows main) and GitHub pull request refs', () => {
+  const before = parseLsRemote('aaa\tHEAD\naaa\trefs/heads/main\nppp\trefs/pull/3/head\n');
+  const after = parseLsRemote('bbb\tHEAD\nbbb\trefs/heads/main\nqqq\trefs/pull/3/head\nnew\trefs/pull/4/merge\nzzz\trefs/heads/x\n');
+  assert.deepEqual(changedOtherRefs(before, after, 'refs/heads/main'), ['refs/heads/x']);
+});

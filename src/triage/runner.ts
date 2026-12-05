@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { NO_CUTOVER } from '../creator-auth.js';
+import { PROTECTED_WORKBENCH_PROJECTS } from '../dispatch-authority.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
@@ -52,6 +53,11 @@ export interface TriageRunDeps {
   now?: () => Date;
   /** Workbench ids of docs projects: their backlog is triaged after every other project's. Absent: none. */
   lowUrgencyProjects?: readonly string[];
+  /**
+   * Workbench ids of protected projects (src/dispatch-authority.ts), beyond the built-in PROTECTED_WORKBENCH_PROJECTS.
+   * Their dispatch trusts the ticket's creator, so triage never writes text (acceptance) into their tickets.
+   */
+  protectedProjects?: readonly string[];
 }
 
 export interface TriageRunSummary {
@@ -143,6 +149,20 @@ function noDecision(deps: TriageRunDeps, candidate: TriageCandidate, failure: st
   return 'query_failed';
 }
 
+function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): boolean {
+  return PROTECTED_WORKBENCH_PROJECTS.includes(candidate.projectId) || (deps.protectedProjects ?? []).includes(candidate.projectId);
+}
+
+/**
+ * A protected project's ticket (Bullpen, Workbench, kegclaude) is dispatched on its creator's trust, so text the
+ * model wrote must not reach its coordinator: the acceptance criteria triage would add are dropped. Status, work
+ * type and dependencies still apply.
+ */
+function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decision: T): T {
+  if (decision.action === 'duplicate') return decision;
+  return { ...decision, fields: { ...decision.fields, acceptance: undefined } };
+}
+
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const result = await deps.decide(await promptFor(deps, state, candidate));
   if (result.submitted === undefined) return noDecision(deps, candidate, result.failure);
@@ -154,7 +174,8 @@ async function triageOne(deps: TriageRunDeps, state: RunState, candidate: Triage
   }
   const redact = (text: string): string => deps.redactor.redact(text);
   // Code, not the model, decides whether a ticket from outside may become Ready (provenance.ts).
-  const decision = cleanDecision(enforceProvenance(candidate.ticket, validation.decision, state.cutover), redact);
+  const provenanced = enforceProvenance(candidate.ticket, validation.decision, state.cutover);
+  const decision = cleanDecision(isProtectedCandidate(deps, candidate) ? withoutTriageText(provenanced) : provenanced, redact);
   const outcome = await applyDecision(deps.workbench, candidate.ticket, decision, redact);
   if (outcome.kind === 'conflict') {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'version_conflict');

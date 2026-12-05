@@ -1,6 +1,6 @@
-import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2572,9 +2572,10 @@ function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: stri
     gitResult: (args) => {
       if (args[0] === 'ls-remote') {
         listings += 1;
-        if (listings === 1) return { code: 0, stdout: `${DOCS_BASE}\trefs/heads/main\n` };
+        // As real ls-remote output: HEAD follows main, so it moves too.
+        if (listings === 1) return { code: 0, stdout: `${DOCS_BASE}\tHEAD\n${DOCS_BASE}\trefs/heads/main\n` };
         const extra = options.extraRefAfter === undefined ? '' : `fff\t${options.extraRefAfter}\n`;
-        return { code: 0, stdout: `${DOCS_HEAD}\trefs/heads/main\n${extra}` };
+        return { code: 0, stdout: `${DOCS_HEAD}\tHEAD\n${DOCS_HEAD}\trefs/heads/main\n${extra}` };
       }
       if (args.includes('log')) return changed === 'fail' ? { code: 128, stdout: '' } : { code: 0, stdout: rawDiff(changed) };
       return undefined;
@@ -2662,7 +2663,7 @@ test('docs project: a push between docs runs is named by the next run as a gap n
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"done"/, 'a code-free run is not blocked for a push it did not make');
   const gap = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_gap');
-  assert.match(String(gap?.payload['note']), /between the last docs run and this one .*main changed scripts\/late\.sh/);
+  assert.match(String(gap?.payload['note']), /since Bullpen's last docs check .*main changed scripts\/late\.sh/);
   assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['refs/heads/main', DOCS_HEAD]]), 'the next gap starts at this check');
 });
 
@@ -2718,7 +2719,26 @@ test('docs project: the first run records its listing as the next base', async (
   const h = docsHarness(['README.md']);
   assert.equal(readDocsCheckBase(h.db, 'overpour'), undefined);
   await dispatchAndWait(h);
+  assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['HEAD', DOCS_HEAD], ['refs/heads/main', DOCS_HEAD]]));
+});
+
+test('checkDocsGaps (heartbeat): names a docs repo changed since the last check once, and skips code projects', async () => {
+  const h = gapHarness((range) => (range === `checked0..${DOCS_HEAD}` ? ['scripts/late.sh', 'README.md'] : []));
+  assert.deepEqual(await h.sup.checkDocsGaps(), [], 'no stored check yet: nothing to compare');
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  const found = await h.sup.checkDocsGaps();
+  assert.equal(found.length, 1);
+  assert.match(found[0] ?? '', /^overpour: since Bullpen's last docs check .*main changed scripts\/late\.sh; Kevin should review it$/);
   assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['refs/heads/main', DOCS_HEAD]]));
+  assert.deepEqual(await h.sup.checkDocsGaps(), [], 'reported once');
+  const warn = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_gap');
+  assert.equal(warn?.payload['source'], 'heartbeat');
+});
+
+test('checkDocsGaps (heartbeat): a protected docs project reports documentation changes too', async () => {
+  const h = gapHarness(() => ['workspace-router.md'], { workbenchProject: 'agentconfig' });
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  assert.match((await h.sup.checkDocsGaps())[0] ?? '', /main changed workspace-router\.md/);
 });
 
 test('protected docs project (kegclaude): any change on main is blocked for Kevin\'s review, naming the paths', async () => {

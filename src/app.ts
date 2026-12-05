@@ -13,6 +13,7 @@ import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
+import { isProtectedProject } from './dispatch-authority.js';
 import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -439,6 +440,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     secretsDue,
     // BULLPEN-52: each beat and run end starts the top runnable #0 ticket of every idle repo.
     dispatcher: supervisor,
+    // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).
+    docsGaps: () => supervisor.checkDocsGaps(),
   });
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.
@@ -525,6 +528,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       workbench: triageWorkbench,
       authCutover,
       lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
+      protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
       repoDocs: createRepoDocsReader({

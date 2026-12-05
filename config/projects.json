@@ -13,7 +13,7 @@
   {"name":"claudespace","workbench_project":"space","repo":"https://github.com/keving3ng/claudespace.git","test_command":["python3","-m","compileall","-q","projects"],"deploy":{"kind":"none"}},
   {"name":"workbench","workbench_project":"bench","repo":"https://github.com/keving3ng/workbench.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
   {"name":"kegclaude","kind":"docs","workbench_project":"agentconfig","repo":"https://github.com/keving3ng/kegclaude.git","deploy":{"kind":"none"}},
-  {"name":"kegrun","workbench_project":"kegrun","repo":"https://github.com/keving3ng/kegrun.git","test_command":["uv","run","pytest","-q"],"deploy":{"kind":"none"}},
+  {"name":"kegrun","workbench_project":"kegrun","repo":"https://github.com/keving3ng/kegrun.git","test_command":["uv","run","--locked","pytest","-q"],"deploy":{"kind":"none"}},
   {"name":"icloud-mover","workbench_project":"icloudmove","repo":"https://github.com/keving3ng/icloud-mover.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
   {"name":"tv-but-better","kind":"docs","workbench_project":"tv","repo":"https://github.com/keving3ng/tv-but-better.git","deploy":{"kind":"none"}}
 ]

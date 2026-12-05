@@ -42,10 +42,12 @@ export interface HeartbeatSnapshot {
   failingChecks: string[];
   /** Secret names due for rotation (Task B11). */
   secretsDue: string[];
+  /** Docs repos changed since Bullpen's last docs check, one `<project>: <note>` each (BULLPEN-58). Absent in older stored state. */
+  docsGaps?: string[];
 }
 
 export type HeartbeatChange = {
-  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started';
+  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap';
   ref: string;
 };
 
@@ -61,6 +63,11 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    * starts nothing and only wakes Leon.
    */
   dispatcher?: Pick<Supervisor, 'dispatch'>;
+  /**
+   * The docs gap check (Supervisor.checkDocsGaps, BULLPEN-58): docs repos changed since Bullpen's last docs check,
+   * for example by a coordinator process that outlived its run. Each change is returned once. Absent: none.
+   */
+  docsGaps?: () => Promise<string[]>;
 }
 
 /** A run the heartbeat started under directive #0 (BULLPEN-52). */
@@ -128,6 +135,7 @@ const ENDED_BAD_VALUES = ['blocked', 'finalize_failed', 'timed_out', 'setup_fail
 const STUCK_CHECK = 'runs:stuck';
 const ENDED_CHECK = 'runs:ended';
 const SECRETS_CHECK = 'secrets';
+const DOCS_GAPS_CHECK = 'docs:gaps';
 const EMPTY_SNAPSHOT: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
 const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefined> = {
   ready_changed: 'workbench',
@@ -139,6 +147,8 @@ const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefine
   // Built by Bullpen from config and code-pinned names.
   check_failing: undefined,
   secret_due: undefined,
+  // Paths and ref names come from the repo, which a coordinator could have written.
+  docs_gap: 'repo',
 };
 const WAKE_HEADERS: Record<WakeReason, string> = {
   heartbeat: '[Heartbeat] Bullpen checked its state in code and found something new since your last wake.',
@@ -282,10 +292,11 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
   const stuck = await runCheck(deps, failures, STUCK_CHECK, async () => stuckRunIds(deps, now), last.stuck);
   const endedBad = await runCheck(deps, failures, ENDED_CHECK, async () => endedBadRuns(deps.db, since), last.endedBad);
   const secretsDue = only === undefined ? await collectSecretsDue(deps, failures, last.secretsDue) : last.secretsDue;
+  const docsGaps = only === undefined ? await collectDocsGaps(deps, failures) : [];
   // The cursor moves only on a full beat whose ended-runs query succeeded, so no bad ending is skipped.
   const endedOk = failures[ENDED_CHECK] === undefined;
   return {
-    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: failingChecks(failures), secretsDue },
+    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: failingChecks(failures), secretsDue, docsGaps },
     failures,
     endedBadSince: only === undefined && endedOk ? now.toISOString() : since,
     at: now.toISOString(),
@@ -301,6 +312,13 @@ async function collectSecretsDue(deps: HeartbeatDeps, failures: Record<string, n
   const secretsDue = deps.secretsDue;
   if (secretsDue === undefined) return [];
   return runCheck(deps, failures, SECRETS_CHECK, secretsDue, last);
+}
+
+/** Each docs gap is returned once (the check moves its base), so a failed check reports nothing new, not the last list. */
+async function collectDocsGaps(deps: HeartbeatDeps, failures: Record<string, number>): Promise<string[]> {
+  const docsGaps = deps.docsGaps;
+  if (docsGaps === undefined) return [];
+  return runCheck(deps, failures, DOCS_GAPS_CHECK, docsGaps, []);
 }
 
 /** The current snapshot, read against the stored state (which this does not change). */
@@ -334,6 +352,7 @@ export function diffSnapshots(prev: HeartbeatSnapshot | undefined, next: Heartbe
     ...changesOf('service_unhealthy', appeared(before.unhealthy, next.unhealthy)),
     ...changesOf('check_failing', appeared(before.failingChecks, next.failingChecks)),
     ...changesOf('secret_due', appeared(before.secretsDue, next.secretsDue)),
+    ...changesOf('docs_gap', appeared(before.docsGaps ?? [], next.docsGaps ?? [])),
   ];
 }
 
@@ -364,7 +383,8 @@ function isSnapshot(value: unknown): value is HeartbeatSnapshot {
   return Array.isArray(ready) && ready.every(isReadyCandidate)
     && Array.isArray(endedBad) && endedBad.every(isEndedBad)
     && isStringArray(value['stuck']) && isStringArray(value['unhealthy'])
-    && isStringArray(value['failingChecks']) && isStringArray(value['secretsDue']);
+    && isStringArray(value['failingChecks']) && isStringArray(value['secretsDue'])
+    && (value['docsGaps'] === undefined || isStringArray(value['docsGaps']));
 }
 
 function isAutoStart(value: unknown): value is AutoStart {
@@ -474,6 +494,7 @@ export function buildWakePrompt(
     ...section('Unhealthy services:', snapshot.unhealthy.map((service) => fenceUntrusted('keg', service))),
     ...section('Checks failing 3 or more times in a row:', snapshot.failingChecks),
     ...section('Secrets due for rotation:', snapshot.secretsDue),
+    ...section('Docs repos changed since Bullpen\'s last docs check (not by a running docs run; Bullpen never reverts: tell Kevin with notify_kevin):', (snapshot.docsGaps ?? []).map((gap) => fenceUntrusted('repo', gap))),
     '',
     WAKE_INSTRUCTIONS,
   ].join('\n');
@@ -499,6 +520,7 @@ function logHeartbeat(
       unhealthy: snapshot.unhealthy.length,
       failingChecks: snapshot.failingChecks.length,
       secretsDue: snapshot.secretsDue.length,
+      docsGaps: (snapshot.docsGaps ?? []).length,
       changes: changes.length,
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,

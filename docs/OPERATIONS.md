@@ -95,12 +95,14 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
     - anything in a dot directory (`.github/`, `.claude/`) or in a `requirements/` or `constraints/` directory;
     - `.txt` files naming requirements or constraints, and `CMakeLists.txt`;
   - a documentation path is not a plain file (a symlink, submodule or executable mode);
-  - any other branch or tag changed during the run.
+  - any other branch or tag changed during the run (`HEAD`, which follows main, and GitHub's read-only `refs/pull/*`
+    are ignored).
 
   Before the check, Bullpen kills leftover coordinator processes, but only when no other run is active, because
   coordinators share one uid. A process that survives could still push later. So each check stores its after-run
-  listing (table `docs_check_base`), and the project's next docs run compares it with its own start listing (the
-  gap). Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
+  listing (table `docs_check_base`). Every full heartbeat compares it with the remote for each docs project with no
+  active run (`Supervisor.checkDocsGaps`), and so does the project's next docs run at its start (the gap). Each gap
+  is reported once: the heartbeat wakes Leon with a `docs_gap` change (repo text, fenced) for him to tell Kevin. Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
   not blamed on the run: non-documentation paths and other refs in the gap get a `warn` event (`stage: docs_gap`)
   and a note in the run's summary or block reason. For a protected docs project, any gap change blocks the run for
   review. An instruction file in the repo that imports a doc file is not tracked. Residual risk: a branch or tag
@@ -127,6 +129,8 @@ instructions. For all three:
 - dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
 - Leon cannot edit their tickets;
 - the heartbeat never auto-starts them, so each run is Leon's (or Kevin's) dispatch decision;
+- Tess's triage may still move their tickets, but never writes acceptance criteria into them, because model text
+  would reach a coordinator under the creator's trust;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. kegclaude: change only what the ticket asks, and
   never add text that grants agents permissions or weakens a safety rule. Code cannot check that, so a kegclaude
@@ -137,7 +141,9 @@ Workbench is `none`: Bullpen never deploys it, and Kevin deploys it through Keg.
 unittest plus node). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the
 agent instruction files.
 
-Python projects with dependencies (`kwant`, `kegrun`) run their tests with `uv`, which the image pins.
+Python projects with dependencies (`kwant`, `kegrun`) run their tests with `uv`, whose version the image pins.
+`kegrun` runs `uv run --locked`, so a stale `uv.lock` fails the gate. `kwant` has no `uv.lock` yet, so its
+dependencies resolve at test time; add a lock to kwant, then `--locked` to its test command.
 
 Push-deploy health check (BULLPEN-35): after a `done` run on a `push` project with a `health_url`, Bullpen
 probes that URL every 60 s for up to 15 minutes in the background. Three failed probes in a row (a non-200

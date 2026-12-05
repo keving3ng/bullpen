@@ -84,7 +84,7 @@ ${deployAndVerifySteps(project)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
-/** Step 3 of the docs lifecycle: the project's own gate when it configures one, otherwise none. */
+/** Step 4 of the docs lifecycle: the project's own gate when it configures one, otherwise none. */
 function docsGateStep(project: ProjectConfig): string {
   if (project.testCommand.length === 0) return '4. This project configures no test or build gate; do not invent one.';
   return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\``;

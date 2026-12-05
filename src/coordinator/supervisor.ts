@@ -931,14 +931,15 @@ export class Supervisor {
       await this.killCoordProcessesIfOnlyRun(run.runId);
       const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
       const checked = await this.checkDocsOnly(run, failed);
-      if (checked !== failed) return checked;
+      if (checked !== failed) return this.withDocsGap(run, checked);
+      this.withDocsGap(run, failed); // logs the gap; the error itself is rethrown unchanged
       throw error;
     }
     // No coordinator process may still be pushing while the check reads the remote. Coordinators share one uid,
     // so this kills only when no other run is active. A push that lands after the check is named by the
-    // project's next docs run, which compares the last check's listing with its own start (the gap).
+    // heartbeat's docs gap check (checkDocsGaps) or the project's next docs run, whichever comes first.
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    return this.checkDocsOnly(run, decision);
+    return this.withDocsGap(run, await this.checkDocsOnly(run, decision));
   }
 
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
@@ -973,12 +974,12 @@ export class Supervisor {
     if (run.project.kind !== 'docs') return decision;
     let after: Map<string, string>;
     try {
-      after = await this.listRemoteRefs(run);
+      after = await this.listRemoteRefs(run.project);
     } catch (error) {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     }
     try {
-      return this.withDocsGap(run, await this.judgeDocsChanges(run, decision, after));
+      return await this.judgeDocsChanges(run, decision, after);
     } catch (error) {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     } finally {
@@ -995,7 +996,7 @@ export class Supervisor {
   private async judgeDocsChanges(run: ActiveRun, decision: Decision, after: Map<string, string>): Promise<Decision> {
     const before = run.docsRefsBefore ?? new Map<string, string>();
     const otherRefs = changedOtherRefs(before, after, DOCS_MAIN_REF);
-    const changes = await this.changesOnMain(run, before.get(DOCS_MAIN_REF), after.get(DOCS_MAIN_REF));
+    const changes = await this.changesOnMain(run.project, before.get(DOCS_MAIN_REF), after.get(DOCS_MAIN_REF));
     const offending = nonDocChanges(changes);
     if (offending.length > 0 || otherRefs.length > 0) {
       this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
@@ -1012,30 +1013,65 @@ export class Supervisor {
 
   /**
    * Names what changed between the project's last docs check and this run's start (run.docsGap): a push from
-   * outside Bullpen, or from a coordinator process that outlived its run. It is not this run's doing, so a code
-   * project's run only carries it as a note; a protected docs project's run is blocked for Kevin's review.
+   * outside Bullpen, or from a coordinator process that outlived its run. It is not this run's doing, so an
+   * unprotected docs project's run only carries it as a note; a protected docs project's run is blocked for Kevin's review.
    */
   private withDocsGap(run: ActiveRun, decision: Decision): Decision {
     const gap = run.docsGap;
     if (gap === undefined) return decision;
     this.runEvent(run, 'warn', { stage: 'docs_gap', runId: run.runId, note: gap });
     if (decision.kind === 'blocked') return { ...decision, reason: `${decision.reason}; ${gap}` };
-    if (decision.kind === 'done') {
-      if (isProtectedProject(run.project)) return { kind: 'blocked', reason: gap, cause: 'user_input' };
-      return { ...decision, result: { ...decision.result, summary: `${decision.result.summary} Note from Bullpen: ${gap}` } };
+    if (isProtectedProject(run.project) && canBecomeBlocked(decision)) {
+      const own = decisionReason(decision);
+      return { kind: 'blocked', reason: own === undefined ? gap : `${gap}; the run itself ended ${decision.kind}: ${own}`, cause: 'user_input' };
     }
+    if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary} Note from Bullpen: ${gap}` } };
     return decision;
+  }
+
+  /**
+   * The heartbeat's docs gap check: for each docs project with no active run whose last check is stored, what
+   * changed on the remote since (src/scheduler/heartbeat.ts reports each entry to Leon once). This is how a push
+   * from a coordinator process that outlived its run is named without waiting for the project's next run. The
+   * listing becomes the next base, so each change is reported once (by this check or the next run, not both).
+   */
+  async checkDocsGaps(): Promise<string[]> {
+    const found: string[] = [];
+    for (const project of this.deps.config.projects) {
+      if (project.kind !== 'docs' || this.isProjectActive(project.name)) continue;
+      const last = readDocsCheckBase(this.deps.db, project.name);
+      if (last === undefined) continue;
+      let now: Map<string, string>;
+      try {
+        now = await this.listRemoteRefs(project);
+      } catch (error) {
+        found.push(`${project.name}: ${docsGapNote([], [], errorMessage(error))}`);
+        continue;
+      }
+      const note = await this.describeDocsGap(project, last, now);
+      // A run that started meanwhile measures from its own start and stores its own listing at the end.
+      if (this.isProjectActive(project.name)) continue;
+      writeDocsCheckBase(this.deps.db, project.name, now, this.deps.now());
+      if (note === undefined) continue;
+      this.event('warn', { project: project.name, payload: { stage: 'docs_gap', source: 'heartbeat', note } });
+      found.push(`${project.name}: ${note}`);
+    }
+    return found;
+  }
+
+  private isProjectActive(name: string): boolean {
+    return this.activeRuns().some((run) => run.project === name);
   }
 
   /**
    * What changed between the last check's listing and this run's start, as a note, or undefined when nothing
    * needs naming: non-documentation paths and other refs, or, for a protected project, any path at all.
    */
-  private async describeDocsGap(run: ActiveRun, last: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Promise<string | undefined> {
+  private async describeDocsGap(project: ProjectConfig, last: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Promise<string | undefined> {
     try {
       const otherRefs = changedOtherRefs(last, now, DOCS_MAIN_REF);
-      const changes = await this.changesOnMain(run, last.get(DOCS_MAIN_REF), now.get(DOCS_MAIN_REF));
-      const paths = isProtectedProject(run.project) ? [...new Set(changes.map((change) => change.path))] : nonDocChanges(changes);
+      const changes = await this.changesOnMain(project, last.get(DOCS_MAIN_REF), now.get(DOCS_MAIN_REF));
+      const paths = isProtectedProject(project) ? [...new Set(changes.map((change) => change.path))] : nonDocChanges(changes);
       if (paths.length === 0 && otherRefs.length === 0) return undefined;
       return docsGapNote(paths, otherRefs);
     } catch (error) {
@@ -1047,9 +1083,9 @@ export class Supervisor {
    * The project's refs straight from its repo URL (`git ls-remote <url>`), run outside any clone so no
    * coordinator-writable git config (a redirected origin, an insteadOf) can change the answer.
    */
-  private async listRemoteRefs(run: ActiveRun): Promise<Map<string, string>> {
+  private async listRemoteRefs(project: ProjectConfig): Promise<Map<string, string>> {
     const gitEnv = buildGitAuthEnv(await this.secret('github-token'));
-    const listing = await this.trustedGit(['ls-remote', run.project.repo], this.deps.config.dataDir, gitEnv);
+    const listing = await this.trustedGit(['ls-remote', project.repo], this.deps.config.dataDir, gitEnv);
     if (listing.code !== 0) throw new Error(`git ls-remote failed (exit ${listing.code})`);
     return parseLsRemote(listing.stdout);
   }
@@ -1060,23 +1096,23 @@ export class Supervisor {
    * owns (never the coordinator-writable shared clone, whose objects and config a coordinator could have forged)
    * and walked with `git log --raw -m` (merges against each parent).
    */
-  private async changesOnMain(run: ActiveRun, base: string | undefined, head: string | undefined): Promise<RawChange[]> {
+  private async changesOnMain(project: ProjectConfig, base: string | undefined, head: string | undefined): Promise<RawChange[]> {
     if (base === undefined || head === undefined) throw new Error('main was not listed by the remote at both ends of the check');
     if (base === head) return [];
     const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
     try {
-      return await this.walkMainInFreshRepo(run, checkDir, base, head);
+      return await this.walkMainInFreshRepo(project, checkDir, base, head);
     } finally {
       rmSync(checkDir, { recursive: true, force: true });
     }
   }
 
-  private async walkMainInFreshRepo(run: ActiveRun, checkDir: string, base: string, head: string): Promise<RawChange[]> {
+  private async walkMainInFreshRepo(project: ProjectConfig, checkDir: string, base: string, head: string): Promise<RawChange[]> {
     const git = this.trustedGit;
     const gitEnv = { ...buildGitAuthEnv(await this.secret('github-token')), GIT_NO_REPLACE_OBJECTS: '1' };
     const steps: string[][] = [
       ['init', '--quiet', '--bare', checkDir],
-      ['-C', checkDir, 'fetch', '--quiet', '--no-tags', run.project.repo, DOCS_MAIN_REF],
+      ['-C', checkDir, 'fetch', '--quiet', '--no-tags', project.repo, DOCS_MAIN_REF],
     ];
     for (const args of steps) {
       const result = await git(args, this.deps.config.dataDir, gitEnv);
@@ -1099,9 +1135,9 @@ export class Supervisor {
    */
   private async recordDocsBase(run: ActiveRun): Promise<void> {
     if (run.project.kind !== 'docs') return;
-    run.docsRefsBefore = await this.listRemoteRefs(run);
+    run.docsRefsBefore = await this.listRemoteRefs(run.project);
     const last = readDocsCheckBase(this.deps.db, run.project.name);
-    if (last !== undefined) run.docsGap = await this.describeDocsGap(run, last, run.docsRefsBefore);
+    if (last !== undefined) run.docsGap = await this.describeDocsGap(run.project, last, run.docsRefsBefore);
   }
 
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */

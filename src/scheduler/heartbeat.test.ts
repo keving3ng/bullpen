@@ -502,6 +502,19 @@ test('secrets due come from the optional dep and are reported once', async () =>
   assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
 });
 
+test('docs gaps come from the optional dep: reported once, fenced as repo text, and a failing check reports nothing', async () => {
+  const h = harness();
+  let gaps = ['kegclaude: since Bullpen\'s last docs check (...), main changed workspace-router.md; Kevin should review it'];
+  h.deps.docsGaps = async () => { const now = gaps; gaps = []; return now; };
+  const first = await runHeartbeat(h.deps);
+  assert.deepEqual(first.changes.map((change) => change.kind), ['docs_gap']);
+  assert.equal(first.wokeLeon, true);
+  assert.match(h.prompts[0] ?? '', /Docs repos changed since Bullpen's last docs check[^\n]*\n- <untrusted source="repo">kegclaude: /);
+  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
+  h.deps.docsGaps = async () => { throw new Error('ls-remote failed'); };
+  assert.equal((await runHeartbeat(h.deps)).changes.some((change) => change.kind === 'docs_gap'), false);
+});
+
 test('overnight kickoff wakes Leon with every candidate even when nothing changed', async () => {
   const h = harness();
   h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi')] };

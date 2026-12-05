@@ -121,10 +121,18 @@ export function parseLsRemote(output: string): Map<string, string> {
   return refs;
 }
 
-/** Refs other than `mainRef` that were created, moved or deleted between the two listings, sorted. */
+/**
+ * Refs no push can move on their own: `HEAD` (the symref that follows the default branch, so it moves with main)
+ * and GitHub's read-only pull request refs, which change when anyone updates a pull request.
+ */
+function isIgnoredRef(ref: string): boolean {
+  return ref === 'HEAD' || ref.startsWith('refs/pull/');
+}
+
+/** Refs other than `mainRef` (and HEAD or pull request refs) that were created, moved or deleted between the two listings, sorted. */
 export function changedOtherRefs(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>, mainRef: string): string[] {
   const names = new Set([...before.keys(), ...after.keys()]);
-  return [...names].filter((ref) => ref !== mainRef && before.get(ref) !== after.get(ref)).sort();
+  return [...names].filter((ref) => ref !== mainRef && !isIgnoredRef(ref) && before.get(ref) !== after.get(ref)).sort();
 }
 
 function namedList(items: readonly string[]): string {
@@ -157,9 +165,9 @@ export function protectedDocsReviewReason(project: string, base: string, head: s
  * run's doing (a push from outside Bullpen, or from a coordinator process that outlived its run).
  */
 export function docsGapNote(paths: readonly string[], refs: readonly string[], error?: string): string {
-  if (error !== undefined) return `between docs runs, Bullpen could not check what changed on the repo: ${error}`;
+  if (error !== undefined) return `since Bullpen's last docs check, Bullpen could not check what changed on the repo: ${error}`;
   const parts = [paths.length > 0 ? `main changed ${namedList(paths)}` : '', refs.length > 0 ? `refs changed (${namedList(refs)})` : ''].filter((part) => part !== '');
-  return `between the last docs run and this one (a push from outside Bullpen or from a leftover coordinator), ${parts.join(' and ')}; Kevin should review it`;
+  return `since Bullpen's last docs check (a push from outside Bullpen or from a leftover coordinator), ${parts.join(' and ')}; Kevin should review it`;
 }
 
 /** The block reason when Bullpen could not list what changed, so docs-only could not be checked. */
