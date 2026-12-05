@@ -116,6 +116,15 @@ CREATE TABLE IF NOT EXISTS docs_check_base (
   refs TEXT NOT NULL,
   at TEXT NOT NULL
 );
+-- BULLPEN-61: open pull requests of PR-mode projects, watched until GitHub merges or closes them (src/coordinator/pr-watch.ts).
+CREATE TABLE IF NOT EXISTS pr_watches (
+  run_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  pr_url TEXT NOT NULL,
+  since TEXT NOT NULL,
+  unreachable_since TEXT
+);
 CREATE TABLE IF NOT EXISTS web_sessions (
   id_hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

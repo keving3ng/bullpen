@@ -478,3 +478,11 @@ test('rotation event payloads carry only the secret name, stage and KV versions 
     }
   }
 });
+
+test('github-token-infra has the same manual 90-day policy as github-token (BULLPEN-61)', () => {
+  const github = SECRET_POLICIES.find((policy) => policy.name === 'github-token');
+  const infra = SECRET_POLICIES.find((policy) => policy.name === 'github-token-infra');
+  assert.ok(github !== undefined && infra !== undefined);
+  assert.deepEqual({ ...infra, name: 'github-token' }, github);
+  assert.equal(infra.maxAgeDays, 90);
+});

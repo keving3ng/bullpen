@@ -3,13 +3,17 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { dispatchPriorityOf } from '../config.js';
+import { deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
+import { parsePullUrl, pullUrlOf } from '../clients/github-pulls.js';
+import type { GitHubPullReader } from '../clients/github-pulls.js';
+import { deletePrWatch, evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
+import type { PrStep, PrWatchRow } from './pr-watch.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
@@ -141,6 +145,11 @@ export interface SupervisorDeps {
    * coordinator reported (Task B5: the push-deploy health check). Never awaited; a throw is logged.
    */
   onPushDeployDone?: (deploy: PushDeployDone) => void;
+  /**
+   * Reads pull requests of PR-mode projects (BULLPEN-61) with the project's own GitHub token. None: a PR-mode
+   * run's PR is never judged, so its ticket stays in review (the row is kept for when a reader is configured).
+   */
+  githubPulls?: GitHubPullReader;
 }
 
 /** A push project's finished run, for the push-deploy health check. */
@@ -358,6 +367,7 @@ function formatDuration(ms: number): string {
 export class Supervisor {
   private readonly active = new Map<string, ActiveRun>();
   private readonly awaiting: AwaitingDeploys;
+  private readonly prWatches: PrWatches;
   private readonly nextRunId: () => string;
   private readonly maxRunMs: number;
   /** TTL of each credential minted for a run: covers the whole run plus the margin. */
@@ -386,6 +396,7 @@ export class Supervisor {
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.awaiting = this.createAwaitingDeploys();
+    this.prWatches = this.createPrWatches();
   }
 
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
@@ -693,11 +704,18 @@ export class Supervisor {
   /** After the HTTP server listens: starts the checks of runs awaiting Keg's self-deploy outcome. */
   startBackgroundChecks(): void {
     this.awaiting.start();
+    this.prWatches.start();
   }
 
   /** Shutdown, before the DB closes: stops those checks and waits for one in flight. */
   async stopBackgroundChecks(): Promise<void> {
     await this.awaiting.stop();
+    await this.prWatches.stop();
+  }
+
+  /** One pass over the open pull requests of PR-mode projects. Never rejects. */
+  async recheckPullRequests(): Promise<void> {
+    await this.prWatches.recheck();
   }
 
   /** One pass over the runs awaiting Keg's self-deploy outcome. Never rejects. */
@@ -902,8 +920,129 @@ export class Supervisor {
       await this.handToAwaiting(run, end.record, end.step);
       return;
     }
+    if (deliveryModeOf(run.project) === 'pr' && end.decision.kind === 'done') {
+      await this.deliverPullRequest(run, end.decision);
+      return;
+    }
     await this.finish(run, end.decision);
     this.afterPushDeploy(run, end.decision);
+  }
+
+  /**
+   * BULLPEN-61: a PR-mode run's "done" means its PR is open, never that the work merged. The PR URL must name this
+   * project's repository; GitHub's view decides: merged is done now, closed unmerged, a failed check, a wrong
+   * branch or auto-merge off is blocked, and an open PR (or GitHub not answering) moves the ticket to review
+   * with the PR URL on it, watched until GitHub merges or closes it.
+   */
+  private async deliverPullRequest(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<void> {
+    const ref = parsePullUrl(decision.result.evidence.url ?? '', run.project.repo);
+    if (ref === undefined) {
+      await this.finish(run, { kind: 'blocked', reason: `PR mode: the result names no pull request of ${run.project.repo} in evidence.url` });
+      return;
+    }
+    const url = pullUrlOf(ref);
+    let step: PrStep | undefined;
+    try {
+      step = await this.checkPull(run.project, run.ticketId, url, true);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'pr_check', message: errorMessage(error) });
+    }
+    if (step !== undefined && step.kind !== 'wait') {
+      await this.finish(run, step.decision);
+      return;
+    }
+    const failure = await this.moveToReview(run, url, decision.result.summary);
+    if (failure !== undefined) {
+      await this.finish(run, { kind: 'blocked', reason: `PR mode: could not move the ticket to review (${failure}); pull request ${url}` });
+      return;
+    }
+    insertPrWatch(this.deps.db, { run_id: run.runId, project: run.project.name, ticket: run.ticketId, pr_url: url, since: this.deps.now().toISOString() });
+    this.runEvent(run, 'deploy', { runId: run.runId, stage: 'pr_open', url });
+    await this.cleanup(run, decision, false, { status: PR_REVIEW_STATUS, outcome: PR_REVIEW_OUTCOME });
+    this.prWatches.start();
+  }
+
+  /** Puts the ticket in review under the run's claim and the PR URL on it as a comment; the failure message, else undefined. */
+  private async moveToReview(run: ActiveRun, url: string, summary: string): Promise<string | undefined> {
+    try {
+      const version = (await run.wb.getTicket(run.ticketId)).version;
+      await run.wb.updateTicket(run.ticketId, version, { status: PR_REVIEW_STATUS }, run.claimToken);
+    } catch (error) {
+      return this.deps.redactor.redact(errorMessage(error));
+    }
+    try {
+      await run.wb.comment(run.ticketId, this.deps.redactor.redact(`Pull request: ${url}\nIn review until GitHub merges it (auto-merge on).\n\n${summary}`));
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'pr_comment', message: errorMessage(error) });
+    }
+    return undefined;
+  }
+
+  /** GitHub's step for a PR of this project, read with the project's own token. Rejects when GitHub cannot answer. */
+  private async checkPull(project: ProjectConfig, ticketId: string, url: string, requireAutoMerge: boolean): Promise<PrStep> {
+    const reader = this.deps.githubPulls;
+    if (reader === undefined) throw new Error('no GitHub pull request reader is configured');
+    const ref = parsePullUrl(url, project.repo);
+    if (ref === undefined) throw new Error(`${url} is not a pull request of ${project.repo}`);
+    const token = await this.secret(githubTokenSecretOf(project));
+    const pull = await reader.readPull(ref, token);
+    const checks = pull.merged || pull.state === 'closed' ? undefined : await reader.readChecks(ref.slug, pull.headSha, token);
+    return evaluatePull(pull, checks, { ticketId, ref, requireAutoMerge });
+  }
+
+  private createPrWatches(): PrWatches {
+    return new PrWatches({
+      db: this.deps.db,
+      now: this.deps.now,
+      intervalMs: this.deps.heartbeatMs,
+      check: (row) => this.checkPull(this.projectNamed(row.project), row.ticket, row.pr_url, false),
+      finish: (row, decision) => this.finishPrWatch(row, decision),
+      logError: (row, message) => {
+        const context = row === undefined ? {} : { project: row.project, ticket: row.ticket };
+        this.event('error', { ...context, payload: { runId: row?.run_id ?? null, stage: 'pr_check', message } });
+      },
+    });
+  }
+
+  /**
+   * A watched PR merged or failed: the ticket is written only while it is still in review (anyone who moved it
+   * on decided already; logged, not overwritten). It holds no claim, so a done is a retroactive completion.
+   */
+  private async finishPrWatch(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<void> {
+    const context = { project: row.project, ticket: row.ticket };
+    const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
+    let status: string;
+    try {
+      status = (await wb.getTicketState(row.ticket)).ticket.status;
+    } catch (error) {
+      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not re-read the ticket: ${errorMessage(error)}` } });
+      return;
+    }
+    deletePrWatch(this.deps.db, row.run_id);
+    if (status !== PR_REVIEW_STATUS) {
+      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket left review (now ${status}) before ${row.pr_url} was decided; not overwritten` } });
+      this.endRow(row.run_id, TICKET_CHANGED_STATUS, TICKET_CHANGED_STATUS);
+      return;
+    }
+    const target = {
+      wb,
+      ticketId: row.ticket,
+      claimToken: undefined,
+      redact: (text: string): string => this.deps.redactor.redact(text),
+      retryDelayMs: this.finalizeBackoffMs,
+      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub after review; the ticket was in review, so it holds no claim`,
+    };
+    let failure: string | undefined;
+    try {
+      await applyDecisionToWorkbench(target, decision);
+    } catch (error) {
+      failure = errorMessage(error);
+    }
+    const outcome = outcomeEventFor(decision);
+    if (outcome !== undefined) this.event(outcome.kind, { ...context, payload: { runId: row.run_id, ...outcome.payload } });
+    if (failure !== undefined) this.event('error', { ...context, payload: { runId: row.run_id, message: `workbench finalize failed: ${failure}` } });
+    const final = failure === undefined ? FINAL_STATUS[decision.kind] : FINALIZE_FAILED_STATUS;
+    this.endRow(row.run_id, final, failure === undefined ? decision.kind : FINALIZE_FAILED_STATUS);
   }
 
   /** B5: a done push project with a health_url gets its deploy watched; the run itself is already finished. */
@@ -1093,7 +1232,7 @@ export class Supervisor {
    * coordinator-writable git config (a redirected origin, an insteadOf) can change the answer.
    */
   private async listRemoteRefs(project: ProjectConfig): Promise<Map<string, string>> {
-    const gitEnv = buildGitAuthEnv(await this.secret('github-token'));
+    const gitEnv = buildGitAuthEnv(await this.secret(githubTokenSecretOf(project)));
     const listing = await this.trustedGit(['ls-remote', project.repo], this.deps.config.dataDir, gitEnv);
     if (listing.code !== 0) throw new Error(`git ls-remote failed (exit ${listing.code})`);
     return parseLsRemote(listing.stdout);
@@ -1118,7 +1257,7 @@ export class Supervisor {
 
   private async walkMainInFreshRepo(project: ProjectConfig, checkDir: string, base: string, head: string): Promise<RawChange[]> {
     const git = this.trustedGit;
-    const gitEnv = { ...buildGitAuthEnv(await this.secret('github-token')), GIT_NO_REPLACE_OBJECTS: '1' };
+    const gitEnv = { ...buildGitAuthEnv(await this.secret(githubTokenSecretOf(project))), GIT_NO_REPLACE_OBJECTS: '1' };
     const steps: string[][] = [
       ['init', '--quiet', '--bare', checkDir],
       ['-C', checkDir, 'fetch', '--quiet', '--no-tags', project.repo, DOCS_MAIN_REF],
@@ -1152,7 +1291,8 @@ export class Supervisor {
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeAuth = await this.claudeAuthFor(run);
-    const githubToken = await this.secret('github-token');
+    // BULLPEN-61: the project's own GitHub token when it has one; no other project's run ever reads it.
+    const githubToken = await this.secret(githubTokenSecretOf(run.project));
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
     this.prepareRunDir(run.paths, run.kegToken, reviewerAuth);
     this.ensureReposDir();
@@ -1431,7 +1571,8 @@ export class Supervisor {
     }
   }
 
-  private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean): Promise<void> {
+  /** `end` overrides the row's final status and outcome (a PR-mode run handed to review). */
+  private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean, end?: { status: string; outcome: string }): Promise<void> {
     const context = this.contextOf(run);
     this.unlinkIfPresent(run.paths.kegTokenFile, context);
     // I1: nothing the coordinator started may outlive its run (other runs' processes share the uid).
@@ -1441,8 +1582,8 @@ export class Supervisor {
     await this.removeRunDir(run.paths.runDir, context);
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
-    const status = finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind];
-    const outcome = finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind;
+    const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
+    const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
     this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId);
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).

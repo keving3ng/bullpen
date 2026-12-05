@@ -27,6 +27,20 @@ export type ProjectDeploy =
  */
 export type ProjectKind = 'code' | 'docs';
 
+/**
+ * How a coordinator delivers its commit: `push` (the default) pushes main; `pr` pushes branch `bullpen/<ticket id>`,
+ * opens a pull request to main and turns on auto-merge, and never pushes main. In PR mode GitHub decides the merge
+ * (the repo's rulesets: required checks, Code Owner review); Bullpen watches the PR (src/coordinator/pr-watch.ts).
+ */
+export type DeliveryMode = 'push' | 'pr';
+export const DELIVERY_MODES: readonly DeliveryMode[] = ['push', 'pr'];
+
+/** The default GitHub credential: Kevin's `github-token`, used by every project without github_token_secret. */
+export const DEFAULT_GITHUB_TOKEN_SECRET = 'github-token';
+/** A per-project GitHub credential must be a vault name of this shape (`github-token-infra`), never another secret. */
+export const PROJECT_GITHUB_TOKEN_SECRET_PATTERN = /^github-token-[a-z0-9]+(-[a-z0-9]+)*$/;
+export type GithubTokenSecretName = typeof DEFAULT_GITHUB_TOKEN_SECRET | `github-token-${string}`;
+
 export interface ProjectConfig {
   name: string;
   kind: ProjectKind;
@@ -38,6 +52,29 @@ export interface ProjectConfig {
   healthUrl?: string;
   /** Workbench ticket id prefix (`ticket_prefix`, upper-cased); when unset, ticketPrefixOf uses the upper-cased workbenchProject. */
   ticketPrefix?: string;
+  /** `delivery.mode`: `push` or `pr`; undefined (no `delivery`) is `push`. Read it through deliveryModeOf. */
+  deliveryMode?: DeliveryMode;
+  /**
+   * `github_token_secret`: the vault secret holding this project's own GitHub credential. When set, this
+   * project's coordinators and Bullpen's git and GitHub calls for it use only that token, and no other project
+   * ever receives it. Unset: `github-token`.
+   */
+  githubTokenSecret?: GithubTokenSecretName;
+}
+
+/** How this project's coordinators deliver: `pr` only when projects.json says so, else `push` to main. */
+export function deliveryModeOf(project: Pick<ProjectConfig, 'deliveryMode'>): DeliveryMode {
+  return project.deliveryMode ?? 'push';
+}
+
+/** The vault secret of the GitHub token used for this project (and only for this project when it is its own). */
+export function githubTokenSecretOf(project: Pick<ProjectConfig, 'githubTokenSecret'>): GithubTokenSecretName {
+  return project.githubTokenSecret ?? DEFAULT_GITHUB_TOKEN_SECRET;
+}
+
+/** The branch a PR-mode coordinator pushes for a ticket: `bullpen/<ticket id>`. */
+export function prBranchFor(ticketId: string): string {
+  return `bullpen/${ticketId}`;
 }
 
 /** The priority docs tickets are dispatched and paced at, whatever their own: P3, the lowest. */
@@ -242,6 +279,8 @@ const deploySchema = z.discriminatedUnion('kind', [
 
 const DOCS_KIND = 'docs';
 
+const deliverySchema = z.object({ mode: z.enum(DELIVERY_MODES as [DeliveryMode, ...DeliveryMode[]]) }).strict();
+
 const projectSchema = z
   .object({
     name: requiredString,
@@ -252,8 +291,23 @@ const projectSchema = z
     deploy: deploySchema,
     health_url: requiredString.optional(),
     ticket_prefix: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'letters, digits and _ only, starting with a letter').optional(),
+    delivery: deliverySchema.optional(),
+    github_token_secret: z.string().regex(PROJECT_GITHUB_TOKEN_SECRET_PATTERN, 'must name a vault secret like "github-token-infra"').optional(),
   })
   .superRefine((project, ctx) => {
+    if (project.delivery?.mode === 'pr' && project.kind === DOCS_KIND) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['delivery', 'mode'], message: 'a docs project pushes main only: PR mode is for code projects' });
+    }
+    if (project.delivery?.mode === 'pr' && project.github_token_secret === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['github_token_secret'],
+        message: 'PR mode needs the project\'s own GitHub token: Kevin\'s github-token bypasses the main ruleset, so GitHub could not stop a push to main',
+      });
+    }
+    if (project.delivery?.mode === 'pr' && project.deploy.kind === 'keg') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['delivery', 'mode'], message: 'a Keg-deployed project deploys its pushed main commit: PR mode needs deploy "push" or "none"' });
+    }
     if (project.kind === DOCS_KIND && project.deploy.kind !== 'none') {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['deploy', 'kind'], message: 'a docs project never deploys: use {"kind": "none"}' });
     }
@@ -306,6 +360,8 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
     testCommand: project.test_command ?? [],
     deploy: toProjectDeploy(project.deploy),
   };
+  if (project.delivery !== undefined) config.deliveryMode = project.delivery.mode;
+  if (project.github_token_secret !== undefined) config.githubTokenSecret = project.github_token_secret as GithubTokenSecretName;
   if (project.health_url !== undefined) config.healthUrl = project.health_url;
   if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
   return config;

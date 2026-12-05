@@ -22,6 +22,8 @@ const CANARY_SECRET: SecretName = 'rotation-canary';
 /** Every policy except the canary, whose age is configurable. */
 const FIXED_POLICIES: readonly SecretPolicy[] = [
   { name: 'github-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
+  // BULLPEN-61: the machine account's classic PAT for jonas-config (projects.json github_token_secret); same as github-token.
+  { name: 'github-token-infra', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
   { name: 'claude-oauth-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'telegram-bot-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'anthropic-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },

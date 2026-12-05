@@ -37,7 +37,12 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 
 - `telegram-bot-token`
 - `claude-oauth-token`
-- `github-token`
+- `github-token`: Kevin's GitHub token, used by every project without its own.
+- `github-token-<name>` (optional, e.g. `github-token-infra`): a project's own GitHub token, named by its
+  `github_token_secret` in projects.json (BULLPEN-61). Only that project's coordinators, git calls and PR checks use
+  it; no other project ever receives it. `github-token-infra` is the machine account's classic PAT (repo scope only,
+  no workflow scope) for jonas-config, so GitHub can tell Bullpen from Kevin (whose account bypasses the main ruleset).
+  Until it is seeded its age check logs an error.
 - `keg-minter-token`: mint-only Keg credential (minter `bullpen`). The supervisor mints a short-lived
   credential per coordinator run for each service whose Keg catalog lists `deployers: ["bullpen"]`,
   and revokes it when the run ends. Never given to a coordinator. Rotated by hand (reminder only).
@@ -63,7 +68,8 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 ## Managed projects
 
 `config/projects.json` lists the projects coordinators work on. Each entry has `name`, an optional `kind`,
-`workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, and `deploy`.
+`workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, an optional
+`delivery`, an optional `github_token_secret`, and `deploy`.
 `ticket_prefix` is the prefix of the project's Workbench ticket ids (`BULLPEN` in `BULLPEN-51`). It defaults to the upper-cased
 `workbench_project`. Leon's `dispatch` refuses a ticket id whose prefix is not the target project's (BULLPEN-51). `deploy` is one of:
 - `{"kind": "keg", "keg_service": "...", "command": [...]}`: the coordinator runs `command` with a
@@ -74,6 +80,22 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 - `{"kind": "none"}`: a library or other project with no deploy. It is never health-checked. Any `health_url` on it is ignored.
 
 The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup.
+
+`delivery` (BULLPEN-61) is `{"mode": "push"}` (the default when left out: coordinators push main) or `{"mode": "pr"}`.
+Any other mode is refused at startup, as is PR mode on a `docs` project, on a `keg` deploy, or without
+`github_token_secret` (Kevin's `github-token` bypasses the main ruleset, so GitHub could not stop a push to main). In PR mode the coordinator
+pushes only `bullpen/<ticket id>`, opens a pull request to main with `gh pr create` and turns on auto-merge with
+`gh pr merge --auto --squash`; it never pushes main. GitHub decides the merge (the repo's rulesets: required checks,
+Code Owner review). At the run's end Bullpen reads the PR with the project's GitHub token: it must be this repo's
+`bullpen/<ticket id>` into main with auto-merge on. An open PR moves the ticket to `review` with the PR URL as a comment
+(run row status `review`, a `pr_watches` row); every heartbeat interval (10 min) Bullpen reads it again. Merged is done
+(a retroactive completion: the ticket in review holds no claim; evidence is the merge commit and the PR URL); closed
+unmerged or a failed check run or commit status is blocked, as a failed run is. A ticket someone moved out of review
+is not overwritten. GitHub not answering is logged once per outage and the PR stays watched.
+
+`github_token_secret` (BULLPEN-61, optional) names a vault secret `github-token-<name>` holding the project's own GitHub
+token. When set, the project's coordinators get only that token (`GITHUB_TOKEN`, also used by `gh`), and Bullpen's
+git and GitHub calls for the project use it too; other projects keep `github-token` and never receive it.
 
 `kind` is `code` (the default) or `docs` (BULLPEN-58). A `docs` project is a documentation-only repo:
 - its `deploy` must be `{"kind": "none"}`, and `test_command` may be left out (no gate unless the repo has one);
@@ -734,6 +756,7 @@ with a fixed table (`src/rotation/policy.ts`):
 |---|---|---|---|
 | `rotation-canary` | random | `BULLPEN_CANARY_MAX_AGE_DAYS` (7) | same |
 | `github-token` | manual | 90 | 76 |
+| `github-token-infra` | manual | 90 | 76 |
 | `claude-oauth-token` | manual | 365 | 351 |
 | `telegram-bot-token` | manual | 365 | 351 |
 | `anthropic-overflow-key` | manual | 365 | 351 |

@@ -15,7 +15,8 @@ import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
-import type { AppConfig, CoordUser, ProjectDeploy } from '../config.js';
+import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
+import type { ChecksView, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -50,6 +51,7 @@ const SECRETS: Record<string, string> = {
   'keg-token-overpour': 'keg-secret-value-overpour',
   'keg-minter-token': 'keg-minter-secret-value-never-to-coordinators',
   'anthropic-overflow-key': 'overflow-api-key-value-123',
+  'github-token-infra': 'github-infra-machine-token-value-only-for-overpour',
 };
 const MINTER_VALUE = SECRETS['keg-minter-token'] ?? '';
 const MINTED_TOKEN = 'minted-keg-token-value-for-one-run';
@@ -94,6 +96,13 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  /** The `overpour` project's delivery mode (default: unset, a push to main). */
+  overpourDelivery?: DeliveryMode;
+  /** The `overpour` project's own GitHub token secret (default: none, github-token). */
+  overpourGithubTokenSecret?: GithubTokenSecretName;
+  /** GitHub's view of pull requests (BULLPEN-61); each read takes the next view (the last repeats). */
+  pullViews?: (PullView | Error)[];
+  pullChecks?: ChecksView;
   /** Workbench id of the overpour project (for example 'agentconfig' to make it a protected project). */
   overpourWorkbenchProject?: string;
   /** Replaces the `overpour` project's deploy settings (default: keg). */
@@ -200,6 +209,7 @@ interface FsCall {
 }
 
 interface Harness {
+  pullReads: { url: string; token: string }[];
   /** How often each secret was read through getSecret. */
   secretReads: Map<string, number>;
   ticketStates: FakeTicketStates;
@@ -448,6 +458,8 @@ function makeHarness(options: FakeOptions): Harness {
         testCommand: ['npm', 'run', 'build'],
         deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
         healthUrl: 'https://overpour.keglab.dev/',
+        ...(options.overpourDelivery === undefined ? {} : { deliveryMode: options.overpourDelivery }),
+        ...(options.overpourGithubTokenSecret === undefined ? {} : { githubTokenSecret: options.overpourGithubTokenSecret }),
       },
       {
         name: 'second',
@@ -516,6 +528,18 @@ function makeHarness(options: FakeOptions): Harness {
       return view;
     },
   };
+  const pullReads: { url: string; token: string }[] = [];
+  const githubPulls: GitHubPullReader = {
+    readPull: async (ref, token) => {
+      pullReads.push({ url: `${ref.slug.owner}/${ref.slug.repo}#${ref.number}`, token });
+      const views = options.pullViews ?? [];
+      const view = views[Math.min(pullReads.length - 1, views.length - 1)];
+      if (view === undefined) throw new Error('no pull view');
+      if (view instanceof Error) throw view;
+      return view;
+    },
+    readChecks: async () => options.pullChecks ?? { failed: [] },
+  };
   const sup = new Supervisor({
     db,
     redactor: new Redactor(),
@@ -545,8 +569,10 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
     ...(options.selfDeployViews === undefined ? {} : { kegSelfDeploys }),
+    ...(options.pullViews === undefined ? {} : { githubPulls }),
   });
   return {
+    pullReads,
     secretReads,
     sup,
     db,
@@ -982,7 +1008,7 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
 
 test('event log has no registered secret after a run', async () => {
   // A subscription run never reads the overflow key (the overflow test covers its redaction); a per-service run never reads the minter token.
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token').map(([, value]) => value);
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
   const echo = `echo ${runSecrets.join(' ')}`;
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
   await dispatchAndWait(h);
@@ -992,7 +1018,7 @@ test('event log has no registered secret after a run', async () => {
 });
 
 test('coordinator stream is teed to a redacted 0600 transcript', async () => {
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token').map(([, value]) => value);
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${runSecrets.join(' ')}`, transcripts: true });
   const runId = await dispatchAndWait(h);
   const path = join(h.dataDir, 'transcripts', `${runId}.jsonl`);
@@ -2818,4 +2844,163 @@ test('docs project: the check also runs when the run ends without a result (fail
   });
   await dispatchAndWait(h);
   assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation during the run \(src\/app\.py\)/);
+});
+
+// ---- BULLPEN-61: PR mode and per-project GitHub tokens ----------------------------------------------------
+
+const PR_URL = 'https://github.com/keving3ng/overpour/pull/12';
+const PR_DONE_RESULT = {
+  status: 'done',
+  summary: 'Opened the pour timer PR',
+  evidence: { commit: 'f'.repeat(40), release_id: 'f'.repeat(40), url: PR_URL, health: 'pr opened, auto-merge on' },
+};
+
+function pullView(overrides: Partial<PullView> = {}): PullView {
+  return {
+    state: 'open',
+    merged: false,
+    mergeCommitSha: undefined,
+    headRef: `bullpen/${TICKET_ID}`,
+    headSha: 'f'.repeat(40),
+    headRepo: 'keving3ng/overpour',
+    baseRef: 'main',
+    baseRepo: 'keving3ng/overpour',
+    autoMerge: true,
+    ...overrides,
+  };
+}
+
+function prHarness(options: Partial<FakeOptions> = {}): Harness {
+  return makeHarness({
+    fixture: 'stream-ok.jsonl',
+    result: PR_DONE_RESULT,
+    overpourDeploy: { kind: 'none' },
+    overpourDelivery: 'pr',
+    pullViews: [pullView()],
+    ...options,
+  });
+}
+
+const patches = (h: Harness): Record<string, unknown>[] =>
+  h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => c.args[2] as Record<string, unknown>);
+
+test('PR mode: an open PR with auto-merge moves the ticket to review with the PR URL; merge later finishes it done', async () => {
+  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  const comment = h.wbCalls.find((c) => c.method === 'comment');
+  assert.ok(String(comment?.args[1]).includes(PR_URL));
+  assert.equal(h.runRow(runId)?.['status'], 'review');
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 1);
+  assert.ok(!h.events().some((e) => e.kind === 'done'), 'not done before GitHub merges');
+
+  await h.sup.recheckPullRequests();
+  const last = patches(h).at(-1);
+  assert.equal(last?.['status'], 'done');
+  assert.ok(String(last?.['result']).includes(PR_URL));
+  assert.ok(String(last?.['result']).includes('a'.repeat(40)));
+  assert.equal(typeof last?.['retroactive_reason'], 'string');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+  assert.equal(h.events().filter((e) => e.kind === 'done').length, 1);
+});
+
+test('PR mode: a PR closed unmerged is reported blocked like a failed run', async () => {
+  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed' })] });
+  await dispatchAndWait(h);
+  await h.sup.recheckPullRequests();
+  const last = patches(h).at(-1);
+  assert.equal(last?.['status'], 'blocked');
+  assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), /closed without being merged/);
+  assert.ok(h.events().some((e) => e.kind === 'blocked'));
+});
+
+test('PR mode: failing checks block the ticket', async () => {
+  const h = prHarness({ pullChecks: { failed: ['keg-config Test'] } });
+  await dispatchAndWait(h);
+  const last = patches(h).at(-1);
+  assert.equal(last?.['status'], 'blocked');
+  assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), /failed its checks: keg-config Test/);
+});
+
+test('PR mode: a PR from another branch, auto-merge off, or a URL of another repo is blocked', async () => {
+  const cases: [Partial<FakeOptions>, RegExp][] = [
+    [{ pullViews: [pullView({ headRef: 'main' })] }, /not bullpen\/POUR-7/],
+    [{ pullViews: [pullView({ autoMerge: false })] }, /auto-merge/],
+    [{ result: { ...PR_DONE_RESULT, evidence: { ...PR_DONE_RESULT.evidence, url: 'https://github.com/evil/overpour/pull/1' } } }, /names no pull request/],
+  ];
+  for (const [options, reason] of cases) {
+    const h = prHarness(options);
+    await dispatchAndWait(h);
+    const last = patches(h).at(-1);
+    assert.equal(last?.['status'], 'blocked');
+    assert.match(String((last?.['blocker'] as Record<string, unknown>)['reason']), reason);
+  }
+});
+
+test('PR mode: GitHub not answering still moves the ticket to review and keeps watching', async () => {
+  const h = prHarness({ pullViews: [new Error('GitHub HTTP 502'), new Error('GitHub HTTP 502'), pullView({ state: 'closed', merged: true, mergeCommitSha: 'b'.repeat(40) })] });
+  await dispatchAndWait(h);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  await h.sup.recheckPullRequests();
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  await h.sup.recheckPullRequests();
+  assert.equal(patches(h).at(-1)?.['status'], 'done');
+});
+
+test('PR mode: a ticket moved out of review is not overwritten when the PR is decided', async () => {
+  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed' })] });
+  await dispatchAndWait(h);
+  h.ticketStates.set(TICKET_ID, { status: 'backlog', blocker: undefined });
+  await h.sup.recheckPullRequests();
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+});
+
+test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR with auto-merge and never pushes main', async () => {
+  const h = prHarness();
+  await dispatchAndWait(h);
+  const prompt = h.spawns[0]?.args[1] ?? '';
+  assert.match(prompt, /git push --force-with-lease origin HEAD:refs\/heads\/bullpen\/POUR-7/);
+  assert.match(prompt, /gh pr create --repo keving3ng\/overpour --base main --head bullpen\/POUR-7/);
+  assert.match(prompt, /gh pr merge <PR URL> --auto --squash/);
+  assert.ok(!prompt.includes('HEAD:main'), 'PR-mode prompt must never push main');
+  assert.ok(!prompt.includes('Do not open pull requests'));
+});
+
+test('push mode is unchanged: the prompt pushes main, done closes the ticket, no PR is read', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pullViews: [pullView()] });
+  await dispatchAndWait(h);
+  const prompt = h.spawns[0]?.args[1] ?? '';
+  assert.match(prompt, /git push origin HEAD:main/);
+  assert.ok(!prompt.includes('gh pr'));
+  assert.deepEqual(patches(h).map((p) => p['status']), ['done']);
+  assert.equal(h.pullReads.length, 0);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+});
+
+test('github_token_secret: the project uses only its own token; other projects never receive it', async () => {
+  const infraValue = SECRETS['github-token-infra'] ?? '';
+  const defaultValue = SECRETS['github-token'] ?? '';
+  const h = prHarness({ overpourGithubTokenSecret: 'github-token-infra' });
+  await dispatchAndWait(h);
+  const spawned = h.spawns[0];
+  assert.ok(spawned);
+  assert.equal(spawned.env['GITHUB_TOKEN'], infraValue);
+  assert.ok(!JSON.stringify(spawned).includes(defaultValue), 'the default github-token reached the infra coordinator');
+  assert.equal(h.secretReads.get('github-token'), undefined, 'the default github-token was read for the infra project');
+  for (const call of h.gitCalls) if (call.env?.['GITHUB_TOKEN'] !== undefined) assert.equal(call.env['GITHUB_TOKEN'], infraValue);
+  assert.ok(h.pullReads.length > 0 && h.pullReads.every((read) => read.token === infraValue));
+
+  // Another project in the same Bullpen: the default token only, never the infra one.
+  const guard = await h.sup.dispatch({ project: 'second', ticket: 'POUR-8', directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  const other = h.spawns[1];
+  assert.ok(other);
+  assert.equal(other.env['GITHUB_TOKEN'], defaultValue);
+  assert.ok(!JSON.stringify(other).includes(infraValue), 'the infra token reached another project');
+  const secondGit = h.gitCalls.filter((call) => call.cwd.includes('second') || call.args.some((arg) => arg.includes('second')));
+  assert.ok(secondGit.length > 0);
+  for (const call of secondGit) assert.ok(!JSON.stringify(call.env ?? {}).includes(infraValue), 'the infra token reached git for another project');
 });

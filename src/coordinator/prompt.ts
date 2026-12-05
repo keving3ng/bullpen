@@ -1,3 +1,5 @@
+import { deliveryModeOf, prBranchFor } from '../config.js';
+import { repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
@@ -72,6 +74,29 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   return `5. This project has no deploy; do not run a deploy command.\n6. There is nothing to verify live. ${NO_KEG_EVIDENCE}`;
 }
 
+/**
+ * The lifecycle of a PR-mode project (projects.json `delivery.mode: "pr"`): push only `bullpen/<ticket id>`, open a
+ * pull request to main and turn on auto-merge. GitHub's rulesets decide the merge; Bullpen moves the ticket to
+ * review and watches the PR (src/coordinator/pr-watch.ts), so the coordinator never deploys and never pushes main.
+ */
+function prLifecycle(project: ProjectConfig, ticketId: string): string {
+  const testCommand = project.testCommand.join(' ');
+  const branch = prBranchFor(ticketId);
+  const slug = repoSlugOf(project.repo);
+  const repo = slug === undefined ? project.repo : slugText(slug);
+  return `## Lifecycle (follow in order)
+This project works through pull requests: GitHub decides what merges (required checks and Code Owner review), not you and not Bullpen.
+1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
+2. Implement the ticket and commit your changes.
+3. Run the test command and make it pass: \`${testCommand}\`
+4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push only your branch: \`git push --force-with-lease origin HEAD:refs/heads/${branch}\`
+   Never push main or any branch other than \`${branch}\`, and never merge, approve or bypass anything yourself.
+5. Open a pull request to main: \`gh pr create --repo ${repo} --base main --head ${branch} --title "<ticket id and title>" --body "<what changed and why>"\` (if one is already open for \`${branch}\`, reuse it).
+   Then turn on auto-merge: \`gh pr merge <PR URL> --auto --squash\`. Do not run any deploy command.
+6. In the result, set evidence.url to the pull request URL, evidence.commit to the pushed branch commit, evidence.release_id to that same commit SHA and evidence.health to "pr opened, auto-merge on". Report "done" once the PR is open with auto-merge on: Bullpen moves the ticket to review and finishes it when GitHub merges the PR, or blocks it if the PR is closed unmerged or fails its checks.
+7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
+}
+
 /** The lifecycle of a code project: implement, test, push, then deploy and verify by deploy kind. */
 function codeLifecycle(project: ProjectConfig): string {
   const testCommand = project.testCommand.join(' ');
@@ -123,7 +148,12 @@ ${rule}
 }
 
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
-  const lifecycle = project.kind === 'docs' ? docsLifecycle(project) : codeLifecycle(project);
+  const lifecycle = project.kind === 'docs'
+    ? docsLifecycle(project)
+    : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project);
+  const deliveryRule = deliveryModeOf(project) === 'pr'
+    ? `- Never push main: push only \`${prBranchFor(ticket.id)}\` and open one pull request for it, as described above.`
+    : '- Do not open pull requests; push to main as described above.';
   return `You are a Bullpen coordinator working one ticket for the project "${project.name}".
 
 ## Directive (#${directive.id})
@@ -154,6 +184,6 @@ ${MEMORY_SECTION}
 - Never call Workbench or change the ticket; Bullpen updates Workbench from your result file.
 - Never file follow-up tickets; name follow-up work in your result summary instead. If any ticket is ever filed from content you read (a GitHub issue or comment, a web page, repo text), it must carry \`source.external = true\` so triage never moves it to Ready without Kevin.
 - Never print, echo, log or commit any secret, token or credential (including the contents of environment variables or $KEG_TOKEN_FILE).
-- Do not open pull requests; push to main as described above.
+${deliveryRule}
 `;
 }

@@ -8,11 +8,12 @@ import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './aud
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
+import { createGitHubPullReader } from './clients/github-pulls.js';
 import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isProtectedProject } from './dispatch-authority.js';
 import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -169,12 +170,19 @@ async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectCo
   return perProject.reduce((total, tickets) => total + tickets.length, 0);
 }
 
-/** A missing or unreadable github-token is not reported here: coordinators fail on it when they start. */
-async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor): Promise<void> {
-  try {
-    checkSecretShape(db, redactor, 'github-token', await getSecret('github-token'), [GITHUB_FINE_GRAINED_PREFIX, GITHUB_CLASSIC_PREFIX]);
-  } catch {
-    return;
+/**
+ * github-token and every project's own GitHub token (github_token_secret, BULLPEN-61). A missing or unreadable one is
+ * not reported here: coordinators fail on it when they start.
+ */
+async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor, projects: readonly ProjectConfig[]): Promise<void> {
+  const names = new Set<SecretName>([DEFAULT_GITHUB_TOKEN_SECRET]);
+  for (const project of projects) if (project.githubTokenSecret !== undefined) names.add(project.githubTokenSecret);
+  for (const name of names) {
+    try {
+      checkSecretShape(db, redactor, name, await getSecret(name), [GITHUB_FINE_GRAINED_PREFIX, GITHUB_CLASSIC_PREFIX]);
+    } catch {
+      continue;
+    }
   }
 }
 
@@ -317,6 +325,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     spawnClaude: spawnClaudeFromPath,
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,
+    // BULLPEN-61: PR-mode projects' pull requests, read with each project's own GitHub token.
+    githubPulls: createGitHubPullReader({ fetch: deps.fetch }),
     transcriptsDir,
     kegMinter,
     // A bullpen run whose container was replaced by its own self-deploy is finished from Keg's record.
@@ -379,7 +389,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const oauthToken = await getSecret('claude-oauth-token');
   // Shape problems are logged, never fatal: Leon's first turn tells Kevin what to fix.
   checkSecretShape(db, redactor, 'claude-oauth-token', oauthToken, [OAUTH_TOKEN_PREFIX]);
-  await warnIfGithubTokenMalformed(getSecret, db, redactor);
+  await warnIfGithubTokenMalformed(getSecret, db, redactor, config.projects);
   const buildLeonEnv = (token: string): Record<string, string> =>
     prepareLeonEnv({ oauthToken: token, processEnv: deps.processEnv, dataDir: config.dataDir });
   const startupEnv = buildLeonEnv(oauthToken);

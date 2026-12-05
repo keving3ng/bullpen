@@ -21,6 +21,11 @@ export type SecretName =
    * Workbench auth is `off` or `warn`. Main process only (the Workbench client), NEVER given to a coordinator.
    */
   | 'workbench-token'
+  /**
+   * A project's own GitHub credential (projects.json `github_token_secret`, e.g. `github-token-infra`): given only to
+   * that project's coordinators and used only for that project's git and GitHub calls, never another project's.
+   */
+  | `github-token-${string}`
   | `keg-token-${string}`;
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';

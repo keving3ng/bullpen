@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, dispatchPriorityOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { ConfigError, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
@@ -383,4 +383,40 @@ test('dispatchPriorityOf: docs tickets are never above P3; code keeps its own', 
     assert.equal(dispatchPriorityOf({ kind: 'docs' }, priority), 3);
     assert.equal(dispatchPriorityOf({ kind: 'code' }, priority), priority);
   }
+});
+
+test('delivery is optional (push); "pr" is accepted for code projects deployed by push or none; unknown modes are rejected (BULLPEN-61)', () => {
+  const plain = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' } }])).projects[0];
+  assert.equal(plain?.deliveryMode, undefined);
+  assert.equal(plain === undefined ? '' : deliveryModeOf(plain), 'push');
+  for (const deploy of [{ kind: 'push' }, { kind: 'none' }]) {
+    const pr = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy, delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }])).projects[0];
+    assert.equal(pr === undefined ? '' : deliveryModeOf(pr), 'pr');
+  }
+  const push = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, delivery: { mode: 'push' } }])).projects[0];
+  assert.equal(push === undefined ? '' : deliveryModeOf(push), 'push');
+  for (const delivery of [{ mode: 'merge' }, { mode: 'PR' }, { mode: '' }, {}, { mode: 'pr', extra: 1 }, 'pr']) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, delivery }])), ConfigError, JSON.stringify(delivery));
+  }
+  const keg = { kind: 'keg', keg_service: 'p', command: ['npm', 'run', 'deploy'] };
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }])), /PR mode needs deploy/);
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, delivery: { mode: 'pr' } }])), /PR mode needs the project's own GitHub token/);
+  const { test_command: _unused, ...docs } = BASE_PROJECT;
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...docs, kind: 'docs', deploy: { kind: 'none' }, delivery: { mode: 'pr' } }])), /docs project pushes main only/);
+});
+
+test('github_token_secret is optional and must name a github-token-<name> secret (BULLPEN-61)', () => {
+  const plain = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' } }])).projects[0];
+  assert.equal(plain === undefined ? '' : githubTokenSecretOf(plain), 'github-token');
+  const own = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, github_token_secret: 'github-token-infra' }])).projects[0];
+  assert.equal(own === undefined ? '' : githubTokenSecretOf(own), 'github-token-infra');
+  for (const bad of ['', 'github-token', 'keg-minter-token', 'claude-oauth-token', 'github-token-', 'github-token-../x', 'github-token-Infra']) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, github_token_secret: bad }])), ConfigError, bad);
+  }
+});
+
+test('jonas-config is not in projects.json, and no real project uses PR mode or its own token yet (BULLPEN-61)', () => {
+  const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
+  assert.ok(!projects.some((project) => project.name === 'jonas-config' || project.repo.includes('jonas-config')));
+  for (const project of projects) assert.equal(deliveryModeOf(project), 'push', project.name);
 });

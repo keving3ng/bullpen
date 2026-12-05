@@ -1,0 +1,174 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { prBranchFor } from '../config.js';
+import type { ChecksView, PullRef, PullView } from '../clients/github-pulls.js';
+import { pullUrlOf, slugText } from '../clients/github-pulls.js';
+import type { Decision } from './finalize.js';
+
+/**
+ * PR-mode projects (projects.json `delivery.mode: "pr"`, BULLPEN-61). The coordinator pushes `bullpen/<ticket>`,
+ * opens a pull request to main and turns on auto-merge; GitHub's rulesets decide the merge. Bullpen moves the
+ * ticket to review with the PR URL on it, then watches the PR: merged is done, closed unmerged or a failed check
+ * is blocked, the same way a failed run is.
+ */
+
+/** Row status of a run whose PR is open: the ticket is in review until GitHub merges or closes it. */
+export const PR_REVIEW_STATUS = 'review';
+export const PR_REVIEW_OUTCOME = 'pr_open';
+export const PR_BASE_BRANCH = 'main';
+
+export interface PrExpectation {
+  ticketId: string;
+  ref: PullRef;
+  /** The first check, at the run's end: auto-merge must be on, as the coordinator was told. */
+  requireAutoMerge: boolean;
+}
+
+export type PrStep =
+  | { kind: 'merged'; decision: Extract<Decision, { kind: 'done' }> }
+  | { kind: 'failed'; decision: Extract<Decision, { kind: 'blocked' }> }
+  | { kind: 'wait' };
+
+function failed(url: string, why: string): PrStep {
+  return { kind: 'failed', decision: { kind: 'blocked', reason: `pull request ${url} ${why}` } };
+}
+
+/**
+ * GitHub's view of the PR, judged: it must be this repo's `bullpen/<ticket>` into main. Merged is done (evidence:
+ * the merge commit and the PR URL); closed unmerged or any failed check is blocked; otherwise wait.
+ */
+export function evaluatePull(pull: PullView, checks: ChecksView | undefined, expected: PrExpectation): PrStep {
+  const url = pullUrlOf(expected.ref);
+  const repo = slugText(expected.ref.slug).toLowerCase();
+  const branch = prBranchFor(expected.ticketId);
+  if (pull.headRef !== branch || pull.headRepo?.toLowerCase() !== repo) {
+    return failed(url, `is from ${pull.headRepo ?? 'an unknown repository'}:${pull.headRef}, not ${branch} of this repository`);
+  }
+  if (pull.baseRef !== PR_BASE_BRANCH || pull.baseRepo?.toLowerCase() !== repo) return failed(url, `targets ${pull.baseRef}, not ${PR_BASE_BRANCH}`);
+  if (pull.merged) {
+    const commit = pull.mergeCommitSha ?? pull.headSha;
+    return {
+      kind: 'merged',
+      decision: {
+        kind: 'done',
+        result: {
+          status: 'done',
+          summary: `Pull request ${url} was merged to ${PR_BASE_BRANCH} by GitHub.`,
+          evidence: { commit, release_id: commit, url, health: 'pr merged' },
+        },
+      },
+    };
+  }
+  if (pull.state === 'closed') return failed(url, 'was closed without being merged');
+  if (checks !== undefined && checks.failed.length > 0) return failed(url, `failed its checks: ${checks.failed.slice(0, 10).join(', ')}`);
+  if (expected.requireAutoMerge && !pull.autoMerge) return failed(url, 'does not have auto-merge turned on (`gh pr merge --auto --squash`)');
+  return { kind: 'wait' };
+}
+
+// ---- store ----------------------------------------------------------------------------------------------
+
+export interface PrWatchRow {
+  run_id: string;
+  project: string;
+  ticket: string;
+  pr_url: string;
+  since: string;
+  unreachable_since: string | null;
+}
+
+/** The table is created with the rest of the schema (src/store/db.ts). */
+export function insertPrWatch(db: DatabaseSync, row: Omit<PrWatchRow, 'unreachable_since'>): void {
+  db.prepare('INSERT OR REPLACE INTO pr_watches (run_id, project, ticket, pr_url, since, unreachable_since) VALUES (?, ?, ?, ?, ?, NULL)')
+    .run(row.run_id, row.project, row.ticket, row.pr_url, row.since);
+}
+
+export function listPrWatches(db: DatabaseSync): PrWatchRow[] {
+  return db.prepare('SELECT run_id, project, ticket, pr_url, since, unreachable_since FROM pr_watches ORDER BY since').all() as unknown as PrWatchRow[];
+}
+
+export function deletePrWatch(db: DatabaseSync, runId: string): void {
+  db.prepare('DELETE FROM pr_watches WHERE run_id = ?').run(runId);
+}
+
+function setUnreachable(db: DatabaseSync, runId: string, since: string | null): void {
+  db.prepare('UPDATE pr_watches SET unreachable_since = ? WHERE run_id = ?').run(since, runId);
+}
+
+// ---- watcher --------------------------------------------------------------------------------------------
+
+/** What the supervisor supplies; none of these may reject except `check`. */
+export interface PrWatchHost {
+  db: DatabaseSync;
+  now: () => Date;
+  intervalMs: number;
+  /** GitHub's step for this row (read with the project's own token). Rejects when GitHub cannot answer. */
+  check: (row: PrWatchRow) => Promise<PrStep>;
+  /** Writes the decision to Workbench (when the ticket is still in review), logs it and ends the row. */
+  finish: (row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>) => Promise<void>;
+  logError: (row: PrWatchRow | undefined, message: string) => void;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export class PrWatches {
+  private timer: NodeJS.Timeout | undefined;
+  private inFlight: Promise<void> | undefined;
+
+  constructor(private readonly host: PrWatchHost) {}
+
+  /** Starts the periodic check when any PR is watched. Idempotent. */
+  start(): void {
+    if (this.timer !== undefined || listPrWatches(this.host.db).length === 0) return;
+    this.timer = setInterval(() => void this.recheck(), this.host.intervalMs);
+    this.timer.unref();
+  }
+
+  async stop(): Promise<void> {
+    clearInterval(this.timer);
+    this.timer = undefined;
+    await this.inFlight;
+  }
+
+  /** One pass over every watched PR. Never rejects; overlapping calls share the pass in flight. */
+  recheck(): Promise<void> {
+    if (this.inFlight !== undefined) return this.inFlight;
+    this.inFlight = this.checkAll().finally(() => {
+      this.inFlight = undefined;
+    });
+    return this.inFlight;
+  }
+
+  private async checkAll(): Promise<void> {
+    try {
+      for (const row of listPrWatches(this.host.db)) await this.checkRow(row);
+      if (listPrWatches(this.host.db).length === 0) {
+        clearInterval(this.timer);
+        this.timer = undefined;
+      }
+    } catch (error) {
+      try {
+        this.host.logError(undefined, errorMessage(error));
+      } catch {
+        // The DB is gone (shutdown): nothing else to do.
+      }
+    }
+  }
+
+  private async checkRow(row: PrWatchRow): Promise<void> {
+    let step: PrStep;
+    try {
+      step = await this.host.check(row);
+    } catch (error) {
+      // Logged once per outage; the PR stays watched and the ticket stays in review.
+      if (row.unreachable_since === null) {
+        setUnreachable(this.host.db, row.run_id, this.host.now().toISOString());
+        this.host.logError(row, `GitHub did not answer about ${row.pr_url}: ${errorMessage(error)}`);
+      }
+      return;
+    }
+    if (row.unreachable_since !== null) setUnreachable(this.host.db, row.run_id, null);
+    if (step.kind === 'wait') return;
+    await this.host.finish(row, step.decision);
+  }
+}

@@ -33,8 +33,9 @@ RUN touch /tmp/tests-passed
 
 FROM node:24-bookworm-slim
 
+# gh (Debian's package): PR-mode coordinators (BULLPEN-61) open pull requests and turn on auto-merge with it.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git python3 ca-certificates tini \
+ && apt-get install -y --no-install-recommends git python3 ca-certificates tini gh \
  && apt-get clean
 
 RUN npm i -g @anthropic-ai/claude-code@2.1.332
