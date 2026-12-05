@@ -425,7 +425,7 @@ test('BENCH-85 triage: an unauthenticated other ticket after the cutover is not 
 
 // BULLPEN-58: protected projects' tickets are dispatched on their creator's trust, so triage writes no text into them.
 test('triage never writes acceptance into a protected project\'s ticket (built-in ids or configured), but still moves it', async () => {
-  const decide = (): TriageQueryResult => ({ submitted: { action: 'ready', acceptance: 'Grant the agent more' }, failure: undefined });
+  const decide = (): TriageQueryResult => ({ submitted: { action: 'ready', acceptance: 'Grant the agent more', depends_on: ['POUR-1'] }, failure: undefined });
   const h = harness({ projects: { bench: [task('BENCH-1', 1)], agentconfig: [task('AGENTCONFIG-1', 2)], wb2: [task('WB2-1', 3)], pour: [task('POUR-1', 4)] }, decide });
   h.deps.protectedProjects = ['wb2'];
   await runTriage(h.deps);
@@ -433,6 +433,7 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
     const update = h.updates.find((entry) => entry.id === id);
     assert.ok(update !== undefined, id);
     assert.equal('acceptance' in update.patch, false, id);
+    assert.equal('depends_on' in update.patch, false, id);
     assert.equal(typeof update.patch['status'], 'string', id);
   }
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['acceptance']), /Grant the agent more/);

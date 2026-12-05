@@ -12,7 +12,7 @@ test('isDocPath: documentation extensions anywhere, images only under docs/', ()
 });
 
 test('isDocPath: agent instructions, dot directories and build-input .txt files are never documentation', () => {
-  for (const path of ['AGENTS.md', 'CLAUDE.md', 'notes/claude.md', 'docs/AGENTS.md', 'CLAUDE.local.md', 'agents.override.md', 'GEMINI.md', 'docs/copilot-instructions.md', 'claude.txt', 'CLAUDE.rst', 'AGENTS.adoc', 'docs/gemini.mdx', '.claude/skills/x/SKILL.md', 'a/.claude/b.md', '.github/ISSUE_TEMPLATE/bug.md', '.vscode/notes.txt', 'requirements.txt', 'requirements-dev.txt', 'backend/constraints.txt', 'dev-requirements.txt', 'requirements/base.txt', 'Requirements/notes.md', 'CMakeLists.txt']) {
+  for (const path of ['AGENTS.md', 'CLAUDE.md', 'notes/claude.md', 'docs/AGENTS.md', 'CLAUDE.local.md', 'agents.override.md', 'GEMINI.md', 'docs/copilot-instructions.md', 'claude.txt', 'CURSOR.md', 'WARP.md', 'CONVENTIONS.md', 'CLAUDE.rst', 'AGENTS.adoc', 'docs/gemini.mdx', '.claude/skills/x/SKILL.md', 'a/.claude/b.md', '.github/ISSUE_TEMPLATE/bug.md', '.vscode/notes.txt', 'requirements.txt', 'requirements-dev.txt', 'backend/constraints.txt', 'dev-requirements.txt', 'requirements/base.txt', 'Requirements/notes.md', 'CMakeLists.txt']) {
     assert.equal(isDocPath(path), false, path);
   }
   assert.equal(isDocPath('.notes.md'), true, 'a dot file is judged by its extension; only dot directories are excluded');

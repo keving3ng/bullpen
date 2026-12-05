@@ -705,6 +705,9 @@ export class Supervisor {
     await this.awaiting.recheck();
   }
 
+  /** Docs base writes by a run's check, per project, so the heartbeat's gap check never overwrites a newer listing. */
+  private readonly docsBaseWrites = new Map<string, number>();
+
   activeRuns(): RunSummary[] {
     return [...this.active.values()].map((run) => ({
       runId: run.runId,
@@ -972,6 +975,9 @@ export class Supervisor {
    */
   private async checkDocsOnly(run: ActiveRun, decision: Decision): Promise<Decision> {
     if (run.project.kind !== 'docs') return decision;
+    // A lost claim or a shutdown is never turned into a block (Bullpen no longer holds the ticket, or is stopping),
+    // so it is not checked here and the base stays: the heartbeat's docs gap check or the next run names its changes.
+    if (!canBecomeBlocked(decision)) return decision;
     let after: Map<string, string>;
     try {
       after = await this.listRemoteRefs(run.project);
@@ -985,6 +991,7 @@ export class Supervisor {
     } finally {
       // The next docs run compares this listing with its own start, so a push after this check is named once.
       writeDocsCheckBase(this.deps.db, run.project.name, after, this.deps.now());
+      this.docsBaseWrites.set(run.project.name, (this.docsBaseWrites.get(run.project.name) ?? 0) + 1);
     }
   }
 
@@ -1041,6 +1048,7 @@ export class Supervisor {
       if (project.kind !== 'docs' || this.isProjectActive(project.name)) continue;
       const last = readDocsCheckBase(this.deps.db, project.name);
       if (last === undefined) continue;
+      const writesBefore = this.docsBaseWrites.get(project.name) ?? 0;
       let now: Map<string, string>;
       try {
         now = await this.listRemoteRefs(project);
@@ -1049,8 +1057,9 @@ export class Supervisor {
         continue;
       }
       const note = await this.describeDocsGap(project, last, now);
-      // A run that started meanwhile measures from its own start and stores its own listing at the end.
-      if (this.isProjectActive(project.name)) continue;
+      // A run that started (or started and finished) meanwhile measures from its own start and stores its own,
+      // newer listing at the end: never overwrite it with this older one.
+      if (this.isProjectActive(project.name) || (this.docsBaseWrites.get(project.name) ?? 0) !== writesBefore) continue;
       writeDocsCheckBase(this.deps.db, project.name, now, this.deps.now());
       if (note === undefined) continue;
       this.event('warn', { project: project.name, payload: { stage: 'docs_gap', source: 'heartbeat', note } });

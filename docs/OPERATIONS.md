@@ -85,12 +85,14 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
   - it walks every commit between the two `main` shas with `git log --raw -m` (merges against each parent), with
     replace objects off, so a non-documentation commit that was pushed and then reverted is still seen.
 
-  On every exit of the run (result, failed attempts, a setup failure, stop or usage limit), the result becomes a block, with a `warn`
+  On every exit of the run except a lost claim or a shutdown (result, failed attempts, a setup failure, stop or usage
+  limit; a lost claim or shutdown is left to the heartbeat's gap check), the result becomes a block, with a `warn`
   event (`stage: docs_violation`), when:
   - a changed path is not documentation. Documentation means `.md`, `.mdx`, `.markdown`, `.txt`, `.rst` or `.adoc`
     anywhere, and images under top-level `docs/` (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`; not SVG, which can embed
     script). It never includes:
-    - agent instruction files (names starting `claude`, `agents`, `agent`, `gemini` or `copilot`, in any case and
+    - agent instruction files (names starting `claude`, `agents`, `agent`, `gemini`, `copilot`, `cursor`, `warp`,
+      `windsurf`, `cline` or `conventions`, in any case and
       with any extension);
     - anything in a dot directory (`.github/`, `.claude/`) or in a `requirements/` or `constraints/` directory;
     - `.txt` files naming requirements or constraints, and `CMakeLists.txt`;
@@ -102,7 +104,9 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
   coordinators share one uid. A process that survives could still push later. So each check stores its after-run
   listing (table `docs_check_base`). Every full heartbeat compares it with the remote for each docs project with no
   active run (`Supervisor.checkDocsGaps`), and so does the project's next docs run at its start (the gap). Each gap
-  is reported once: the heartbeat wakes Leon with a `docs_gap` change (repo text, fenced) for him to tell Kevin. Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
+  is reported once: the heartbeat wakes Leon with a `docs_gap` change (repo text, fenced) for him to tell Kevin.
+  The base moves when the gap is found, so if that heartbeat's wake fails, the gap stays only as a `warn` event
+  (`stage: docs_gap`). The check reads `refs/heads/main` only: both docs repos default to `main`. Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
   not blamed on the run: non-documentation paths and other refs in the gap get a `warn` event (`stage: docs_gap`)
   and a note in the run's summary or block reason. For a protected docs project, any gap change blocks the run for
   review. An instruction file in the repo that imports a doc file is not tracked. Residual risk: a branch or tag
@@ -129,7 +133,7 @@ instructions. For all three:
 - dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
 - Leon cannot edit their tickets;
 - the heartbeat never auto-starts them, so each run is Leon's (or Kevin's) dispatch decision;
-- Tess's triage may still move their tickets, but never writes acceptance criteria into them, because model text
+- Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. kegclaude: change only what the ticket asks, and

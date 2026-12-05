@@ -16,10 +16,11 @@ export const DOCS_IMAGE_EXTENSIONS: readonly string[] = ['.png', '.jpg', '.jpeg'
 export const DOCS_DIRECTORY = 'docs';
 
 /**
- * Files that instruct agents, matched by name (any case): CLAUDE.md, AGENTS.md, GEMINI.md, copilot-instructions.md
+ * Files that instruct agents, matched by name (any case): CLAUDE.md, AGENTS.md, GEMINI.md, copilot-instructions.md,
+ * CURSOR.md, WARP.md, WINDSURF.md, CLINE.md, CONVENTIONS.md
  * and variants such as CLAUDE.local.md, agents.override.md or CLAUDE.rst, whatever the extension. Never a docs change.
  */
-const INSTRUCTION_FILE_PATTERN = /^(claude|agents|agent|gemini|copilot)[^/]*$/;
+const INSTRUCTION_FILE_PATTERN = /^(claude|agents|agent|gemini|copilot|cursor|warp|windsurf|cline|conventions)[^/]*$/;
 
 /** `.txt` files that are build or dependency inputs, not documentation. */
 const BUILD_INPUT_TXT_PATTERN = /requirements|constraints|^cmakelists\.txt$/;

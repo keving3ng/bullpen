@@ -2770,6 +2770,29 @@ test('protected docs project with nothing changed on main stays done', async () 
   assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
 });
 
+test('docs project: a lost claim is never turned into a block, and is not checked (the base stays for the gap check)', async () => {
+  let listings = 0;
+  const h = makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    fixture: 'stream-ok.jsonl',
+    result: DONE_RESULT,
+    delayMs: 10_000,
+    heartbeatError: 409,
+    heartbeatMs: 20,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') { listings += 1; return { code: 0, stdout: `${listings === 1 ? DOCS_BASE : DOCS_HEAD}\trefs/heads/main\n` }; }
+      if (args.includes('log')) return { code: 0, stdout: rawDiff(['src/app.py']) };
+      return undefined;
+    },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['outcome'], 'lost_claim');
+  assert.deepEqual(writes(h.wbCalls), []);
+  assert.equal(listings, 1, 'only the run-start listing');
+  assert.equal(readDocsCheckBase(h.db, 'overpour'), undefined);
+});
+
 test('code projects run no docs-only check', async () => {
   const h = makeHarness({ overpourDeploy: { kind: 'none' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
