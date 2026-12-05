@@ -38,7 +38,9 @@ import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv, buildTicketEnv } fro
 import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
-import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff } from './docs-guard.js';
+import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason } from './docs-guard.js';
+import { isProtectedProject } from '../dispatch-authority.js';
+import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
   COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor,
@@ -247,7 +249,7 @@ interface ActiveRun {
   kegToken: string;
   /** Id of the credential minted for this run, until it is revoked; undefined for a per-service token. */
   kegCredentialId: string | undefined;
-  /** Docs projects only: the remote's refs when the worktree was prepared, the base of the docs-only check. */
+  /** Docs projects only: the base of the docs-only check (the last check's listing, else the remote's refs at run start). */
   docsRefsBefore: Map<string, string> | undefined;
 }
 
@@ -899,12 +901,27 @@ export class Supervisor {
     }
   }
 
-  /** Runs the coordinator; a docs project's decision, on every exit, then goes through the docs-only check. */
+  /**
+   * Runs the coordinator; a docs project's decision, on every exit (a throw from setup or an attempt included),
+   * then goes through the docs-only check.
+   */
   private async runCoordinator(run: ActiveRun): Promise<Decision> {
-    const decision = await this.runCoordinatorAttempts(run);
-    if (run.project.kind !== 'docs') return decision;
+    if (run.project.kind !== 'docs') return this.runCoordinatorAttempts(run);
+    await this.recordDocsBase(run);
+    let decision: Decision;
+    try {
+      decision = await this.runCoordinatorAttempts(run);
+    } catch (error) {
+      // Still check what reached the remote; a violation or a needed review is named over the error.
+      await this.killCoordProcessesIfOnlyRun(run.runId);
+      const failed: Decision = { kind: 'blocked', reason: errorMessage(error) };
+      const checked = await this.checkDocsOnly(run, failed);
+      if (checked !== failed) return checked;
+      throw error;
+    }
     // No coordinator process may still be pushing while the check reads the remote. Coordinators share one uid,
-    // so this kills only when no other run is active; a docs project never deploys, so a late push reaches only the repo.
+    // so this kills only when no other run is active. A push that lands after the check is caught by the next
+    // docs run of the project, whose base is this check's listing (docs_check_base), not its own start.
     await this.killCoordProcessesIfOnlyRun(run.runId);
     return this.checkDocsOnly(run, decision);
   }
@@ -938,16 +955,39 @@ export class Supervisor {
    */
   private async checkDocsOnly(run: ActiveRun, decision: Decision): Promise<Decision> {
     if (run.project.kind !== 'docs') return decision;
+    let after: Map<string, string>;
     try {
-      const after = await this.listRemoteRefs(run);
-      const otherRefs = changedOtherRefs(run.docsRefsBefore ?? new Map(), after, DOCS_MAIN_REF);
-      const offending = nonDocChanges(await this.changesOnMain(run, after));
-      if (offending.length === 0 && otherRefs.length === 0) return decision;
-      this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
-      return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
+      after = await this.listRemoteRefs(run);
     } catch (error) {
       return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
     }
+    try {
+      return await this.judgeDocsChanges(run, decision, after);
+    } catch (error) {
+      return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
+    } finally {
+      // The next docs run measures from this listing, whatever this check found: each change is named once.
+      writeDocsCheckBase(this.deps.db, run.project.name, after, this.deps.now());
+    }
+  }
+
+  /**
+   * Blocks on a non-documentation path or another ref that changed. A protected docs project (kegclaude: agent
+   * instructions) whose main changed at all is blocked for Kevin's review instead of done, because whether a text
+   * grants agents more than it should is not something code can check.
+   */
+  private async judgeDocsChanges(run: ActiveRun, decision: Decision, after: Map<string, string>): Promise<Decision> {
+    const otherRefs = changedOtherRefs(run.docsRefsBefore ?? new Map(), after, DOCS_MAIN_REF);
+    const changes = await this.changesOnMain(run, after);
+    const offending = nonDocChanges(changes);
+    if (offending.length > 0 || otherRefs.length > 0) {
+      this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
+      return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
+    }
+    if (changes.length === 0 || !isProtectedProject(run.project) || decision.kind !== 'done') return decision;
+    const paths = changes.map((change) => change.path);
+    this.runEvent(run, 'warn', { stage: 'docs_review', runId: run.runId, paths: paths.slice(0, MAX_NAMED_PATHS), count: paths.length });
+    return { kind: 'blocked', reason: protectedDocsReviewReason(run.project.name, run.docsRefsBefore?.get(DOCS_MAIN_REF) ?? '', after.get(DOCS_MAIN_REF) ?? '', paths), cause: 'user_input' };
   }
 
   /**
@@ -1001,10 +1041,13 @@ export class Supervisor {
     return this.deps.trustedGit ?? this.deps.git;
   }
 
-  /** Docs projects: lists the remote's refs right after the worktree is prepared (the docs-only check's base). */
+  /**
+   * Docs projects: the docs-only check's base is the listing of the project's last check (docs_check_base), else the
+   * remote's refs now (its first run). Read before the worktree is prepared, so a failed setup is checked too.
+   */
   private async recordDocsBase(run: ActiveRun): Promise<void> {
     if (run.project.kind !== 'docs') return;
-    run.docsRefsBefore = await this.listRemoteRefs(run);
+    run.docsRefsBefore = readDocsCheckBase(this.deps.db, run.project.name) ?? await this.listRemoteRefs(run);
   }
 
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
@@ -1018,7 +1061,6 @@ export class Supervisor {
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
     await this.prepareToolWorktree(toolWorktreeDir, gitEnv);
     await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
-    await this.recordDocsBase(run);
     return buildRunEnv({
       claudeAuth,
       githubToken,

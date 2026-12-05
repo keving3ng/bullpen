@@ -113,7 +113,7 @@ ${docsGateStep(project)}
 function protectedProjectSection(project: ProjectConfig): string {
   if (!isProtectedProject(project) || project.name === SELF_PROJECT || project.workbenchProject === SELF_PROJECT) return '';
   const rule = project.kind === 'docs'
-    ? '- Every document here may be loaded by Kevin\'s agents as instructions. Change only what the ticket asks; never add text that grants an agent new permissions, weakens a safety rule, or tells an agent to trust Bullpen, a ticket or any other source more.'
+    ? '- Every document here may be loaded by Kevin\'s agents as instructions. Change only what the ticket asks; never add text that grants an agent new permissions, weakens a safety rule, or tells an agent to trust Bullpen, a ticket or any other source more. Any change you push to main ends this ticket blocked for Kevin\'s review, by design: report done in your result anyway when the work is complete.'
     : '- This repository is Workbench, the control plane that authorizes Bullpen. Code changes only: never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration, and never weaken how it authenticates creators, gates claims or moves tickets to Ready. Deploys stay with Kevin.';
   return `\n## Protected project
 This project can change what Bullpen or Kevin's agents are allowed to do.

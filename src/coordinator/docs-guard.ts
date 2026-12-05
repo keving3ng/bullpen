@@ -1,7 +1,7 @@
 /**
  * A docs project's coordinator may change documentation only. The prompt says so, but authority stays in
- * code: after the run, Bullpen lists every path that changed on main since the run started (and every other
- * branch or tag that changed) and turns the result into a block naming anything that is not documentation.
+ * code: after the run, Bullpen lists every path that changed on main since the project's last docs check (and every
+ * other branch or tag that changed) and turns the result into a block naming anything that is not documentation.
  * A docs project never deploys, so a violation can only reach the repo, where the block puts it in front of Kevin.
  */
 
@@ -9,16 +9,17 @@
 export const DOC_EXTENSIONS: readonly string[] = ['.md', '.mdx', '.markdown', '.txt', '.rst', '.adoc'];
 
 /** Image extensions that also count as documentation, but only under the top-level docs/ directory. */
-export const DOCS_IMAGE_EXTENSIONS: readonly string[] = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
+/** SVG is left out: it can embed script. */
+export const DOCS_IMAGE_EXTENSIONS: readonly string[] = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
 /** The top-level directory whose images and diagrams count as documentation. */
 export const DOCS_DIRECTORY = 'docs';
 
 /**
  * Files that instruct agents, matched by name (any case): CLAUDE.md, AGENTS.md, GEMINI.md, copilot-instructions.md
- * and variants such as CLAUDE.local.md or agents.override.md. Never a docs change.
+ * and variants such as CLAUDE.local.md, agents.override.md or CLAUDE.rst, whatever the extension. Never a docs change.
  */
-const INSTRUCTION_FILE_PATTERN = /^(claude|agents|agent|gemini|copilot)[^/]*\.(md|mdx|markdown|txt)$/;
+const INSTRUCTION_FILE_PATTERN = /^(claude|agents|agent|gemini|copilot)[^/]*$/;
 
 /** `.txt` files that are build or dependency inputs, not documentation. */
 const BUILD_INPUT_TXT_PATTERN = /requirements|constraints|^cmakelists\.txt$/;
@@ -129,9 +130,18 @@ export function docsViolationReason(offending: readonly string[]): string {
   return `docs project: main changed paths that are not documentation (${namedList(offending)}); review and revert them on main if they are not wanted`;
 }
 
-/** The block reason for a docs run during which other branches or tags changed. */
+/** The block reason for a docs run when other branches or tags changed since the project's last docs check. */
 export function docsOtherRefsReason(refs: readonly string[]): string {
-  return `docs project: refs other than main changed during the run (${namedList(refs)}); review them on GitHub`;
+  return `docs project: refs other than main changed since the last docs check (${namedList(refs)}); review them on GitHub`;
+}
+
+/**
+ * The block reason for a protected docs project (kegclaude: Markdown Kevin's agents load as instructions) whose main
+ * changed. Whether a text grants agents more than it should cannot be checked mechanically, so every such change
+ * waits for Kevin's review.
+ */
+export function protectedDocsReviewReason(project: string, base: string, head: string, paths: readonly string[]): string {
+  return `protected docs project ${project}: main changed ${namedList(paths)} (${base.slice(0, 12)}..${head.slice(0, 12)}); Kevin must review the change, since agents load these files as instructions, and revert it on main if it is not wanted`;
 }
 
 /** The block reason when Bullpen could not list what changed, so docs-only could not be checked. */

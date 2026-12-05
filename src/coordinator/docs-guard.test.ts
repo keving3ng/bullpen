@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import { changedOtherRefs, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, nonDocPaths, parseLsRemote } from './docs-guard.js';
 
 test('isDocPath: documentation extensions anywhere, images only under docs/', () => {
-  for (const path of ['README.md', 'notes/work-queue.md', 'research/HDMI.MD', 'a/b/c.mdx', 'guide.rst', 'x.adoc', 'notes.txt', 'docs/diagram.png', 'docs/a/b.SVG', 'docs/notes-on-claude.md']) {
+  for (const path of ['README.md', 'notes/work-queue.md', 'research/HDMI.MD', 'a/b/c.mdx', 'guide.rst', 'x.adoc', 'notes.txt', 'docs/diagram.png', 'docs/notes-on-claude.md']) {
     assert.equal(isDocPath(path), true, path);
   }
-  for (const path of ['src/tv.py', 'package.json', 'Makefile', '.md', 'scripts/render_docs.py', 'notes/data.json', 'mydocs/a.png', 'README.md.sh', 'img.png', 'docs/conf.py', 'docs/a/b.json', '']) {
+  for (const path of ['src/tv.py', 'package.json', 'Makefile', '.md', 'scripts/render_docs.py', 'notes/data.json', 'mydocs/a.png', 'README.md.sh', 'img.png', 'docs/conf.py', 'docs/a/b.json', 'docs/a/b.SVG', 'docs/x.svg', '']) {
     assert.equal(isDocPath(path), false, path);
   }
 });
 
 test('isDocPath: agent instructions, dot directories and build-input .txt files are never documentation', () => {
-  for (const path of ['AGENTS.md', 'CLAUDE.md', 'notes/claude.md', 'docs/AGENTS.md', 'CLAUDE.local.md', 'agents.override.md', 'GEMINI.md', 'docs/copilot-instructions.md', 'claude.txt', '.claude/skills/x/SKILL.md', 'a/.claude/b.md', '.github/ISSUE_TEMPLATE/bug.md', '.vscode/notes.txt', 'requirements.txt', 'requirements-dev.txt', 'backend/constraints.txt', 'dev-requirements.txt', 'requirements/base.txt', 'Requirements/notes.md', 'CMakeLists.txt']) {
+  for (const path of ['AGENTS.md', 'CLAUDE.md', 'notes/claude.md', 'docs/AGENTS.md', 'CLAUDE.local.md', 'agents.override.md', 'GEMINI.md', 'docs/copilot-instructions.md', 'claude.txt', 'CLAUDE.rst', 'AGENTS.adoc', 'docs/gemini.mdx', '.claude/skills/x/SKILL.md', 'a/.claude/b.md', '.github/ISSUE_TEMPLATE/bug.md', '.vscode/notes.txt', 'requirements.txt', 'requirements-dev.txt', 'backend/constraints.txt', 'dev-requirements.txt', 'requirements/base.txt', 'Requirements/notes.md', 'CMakeLists.txt']) {
     assert.equal(isDocPath(path), false, path);
   }
   assert.equal(isDocPath('.notes.md'), true, 'a dot file is judged by its extension; only dot directories are excluded');
@@ -21,7 +21,7 @@ test('isDocPath: agent instructions, dot directories and build-input .txt files 
 });
 
 test('nonDocPaths keeps order and ignores empty lines', () => {
-  assert.deepEqual(nonDocPaths(['README.md', '', 'src/a.py', 'docs/x.svg', 'setup.cfg']), ['src/a.py', 'setup.cfg']);
+  assert.deepEqual(nonDocPaths(['README.md', '', 'src/a.py', 'docs/x.png', 'setup.cfg']), ['src/a.py', 'setup.cfg']);
   assert.deepEqual(nonDocPaths([]), []);
 });
 
@@ -40,7 +40,7 @@ test('reasons name at most MAX_NAMED_PATHS items and count the rest', () => {
   assert.match(reason, / and 3 more\)/);
   assert.doesNotMatch(reason, new RegExp(`src/f${MAX_NAMED_PATHS}\\.py`));
   assert.equal(docsViolationReason(['a.py']).includes('more'), false);
-  assert.match(docsOtherRefsReason(['refs/heads/x']), /refs other than main changed during the run \(refs\/heads\/x\)/);
+  assert.match(docsOtherRefsReason(['refs/heads/x']), /refs other than main changed since the last docs check \(refs\/heads\/x\)/);
   assert.match(docsUncheckedReason('git fetch failed'), /could not check that only documentation changed on main: git fetch failed/);
 });
 

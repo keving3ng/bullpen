@@ -1,3 +1,4 @@
+import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -93,6 +94,8 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  /** Workbench id of the overpour project (for example 'agentconfig' to make it a protected project). */
+  overpourWorkbenchProject?: string;
   /** Replaces the `overpour` project's deploy settings (default: keg). */
   overpourDeploy?: ProjectDeploy;
   /** The `overpour` project's kind (default: code). */
@@ -440,7 +443,7 @@ function makeHarness(options: FakeOptions): Harness {
     projects: [
       {
         name: 'overpour',
-        kind: options.overpourKind ?? 'code', workbenchProject: 'pour',
+        kind: options.overpourKind ?? 'code', workbenchProject: options.overpourWorkbenchProject ?? 'pour',
         repo: 'https://github.com/keving3ng/overpour.git',
         testCommand: ['npm', 'run', 'build'],
         deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
@@ -2557,11 +2560,13 @@ function rawDiff(paths: string[]): string {
 /** A docs run: ls-remote lists main at DOCS_BASE before and DOCS_HEAD after; the diff lists `changed` (or fails). */
 const DOCS_BASE = 'base0000';
 const DOCS_HEAD = 'head1111';
-function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: string } = {}): Harness {
+function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: string; workbenchProject?: string } = {}): Harness {
   let listings = 0;
   return makeHarness({
     overpourDeploy: { kind: 'none' },
     overpourKind: 'docs',
+    overpourWorkbenchProject: options.workbenchProject,
+    claimProjectId: options.workbenchProject,
     fixture: 'stream-ok.jsonl',
     result: DONE_RESULT,
     gitResult: (args) => {
@@ -2621,7 +2626,7 @@ test('docs project: a branch pushed during the run blocks it even when main chan
   await dispatchAndWait(h);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"blocked"/);
-  assert.match(write, /refs other than main changed during the run \(refs\/heads\/sneaky\)/);
+  assert.match(write, /refs other than main changed since the last docs check \(refs\/heads\/sneaky\)/);
 });
 
 test('docs project: when the diff cannot be read the run is blocked, never done', async () => {
@@ -2630,6 +2635,62 @@ test('docs project: when the diff cannot be read the run is blocked, never done'
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"blocked"/);
   assert.match(write, /could not check that only documentation changed on main/);
+});
+
+test('docs project: the next run measures from the last check, so a push that landed after it is caught', async () => {
+  const h = makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    fixture: 'stream-ok.jsonl',
+    result: DONE_RESULT,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') return { code: 0, stdout: `${DOCS_HEAD}\trefs/heads/main\n` };
+      if (args.includes('diff-tree')) return { code: 0, stdout: rawDiff(['scripts/late.sh']) };
+      return undefined;
+    },
+  });
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  await dispatchAndWait(h);
+  assert.equal(h.gitCalls.filter((call) => call.args[0] === 'ls-remote').length, 1, 'the base comes from the last check, not a new listing');
+  assert.deepEqual(h.gitCalls.find((call) => call.args.includes('diff-tree'))?.args.slice(-2), ['checked0', DOCS_HEAD]);
+  assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation \(scripts\/late\.sh\)/);
+  assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['refs/heads/main', DOCS_HEAD]]), 'the next base is this check');
+});
+
+test('docs project: the first run records its listing as the next base', async () => {
+  const h = docsHarness(['README.md']);
+  assert.equal(readDocsCheckBase(h.db, 'overpour'), undefined);
+  await dispatchAndWait(h);
+  assert.deepEqual(readDocsCheckBase(h.db, 'overpour'), new Map([['refs/heads/main', DOCS_HEAD]]));
+});
+
+test('protected docs project (kegclaude): any change on main is blocked for Kevin\'s review, naming the paths', async () => {
+  const h = docsHarness(['workspace-router.md'], { workbenchProject: 'agentconfig' });
+  await dispatchAndWait(h);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /"status":"blocked"/);
+  assert.match(write, /protected docs project overpour: main changed workspace-router\.md \(base0000\.\.head1111\); Kevin must review/);
+  const warn = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_review');
+  assert.deepEqual(warn?.payload['paths'], ['workspace-router.md']);
+});
+
+test('protected docs project with nothing changed on main stays done', async () => {
+  let listings = 0;
+  const h = makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    overpourWorkbenchProject: 'agentconfig',
+    claimProjectId: 'agentconfig',
+    fixture: 'stream-ok.jsonl',
+    result: DONE_RESULT,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') { listings += 1; return { code: 0, stdout: `${DOCS_BASE}\trefs/heads/main\n` }; }
+      return undefined;
+    },
+  });
+  await dispatchAndWait(h);
+  assert.equal(listings, 2);
+  assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
 });
 
 test('code projects run no docs-only check', async () => {
