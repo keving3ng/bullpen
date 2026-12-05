@@ -110,3 +110,24 @@ export function refuseUnmetDependencies(ticket: WorkbenchTicket): string | undef
   if (waitingOn.length === 0) return undefined;
   return `${UNMET_DEPENDENCIES_REASON}: ${waitingOn.join(', ')}`;
 }
+
+/**
+ * Workbench labels that mark a ticket as needing Kevin's hands (vault, GitHub settings, host work, Mac tooling).
+ * Compared trimmed and case-insensitively.
+ */
+export const HUMAN_ONLY_LABELS: readonly string[] = ['human-step', 'human-only'];
+export const HUMAN_ONLY_REASON = 'ticket is labelled human-step or human-only: it needs Kevin\'s hands; Leon may comment or draft steps, but Bullpen never claims or dispatches it';
+
+/** True when the ticket carries a HUMAN_ONLY_LABELS label, in any project. */
+export function isHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): boolean {
+  return (ticket.labels ?? []).some((label) => HUMAN_ONLY_LABELS.includes(label.trim().toLowerCase()));
+}
+
+/**
+ * A human-step or human-only ticket is never offered, dispatched or claimed, in any project, whoever asks
+ * (Kevin included: he does the work himself). Only new dispatches and claims check it; a label added while a
+ * run is in flight does not stop that run. Returns the refusal reason, or undefined.
+ */
+export function refuseHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
+  return isHumanOnlyTicket(ticket) ? HUMAN_ONLY_REASON : undefined;
+}

@@ -35,6 +35,7 @@ import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
+import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
 const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
@@ -116,6 +117,12 @@ interface FakeOptions {
   missingSecrets?: SecretName[];
   ignoreSigterm?: boolean;
   claimProjectId?: string;
+  /** Labels on the ticket getTicket returns (the pre-dispatch human-only read). */
+  ticketLabels?: string[];
+  /** Labels on the ticket the claim returns (a label added after the pre-dispatch read). */
+  claimLabels?: string[];
+  /** getTicket throws (Workbench unreachable). */
+  getTicketFails?: boolean;
   /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
   updateErrors?: number[];
   heartbeatDelayMs?: number;
@@ -247,7 +254,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async getTicket(id) {
         record('getTicket', id);
-        return { ...makeTicket(), status: 'in_progress', version: 5 };
+        if (options.getTicketFails === true) throw new WorkbenchError('unreachable', 0);
+        return { ...makeTicket(), status: 'in_progress', version: 5, labels: options.ticketLabels ?? [] };
       },
       async createTicket() {
         record('createTicket');
@@ -264,7 +272,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async claim(id, leaseSeconds) {
         record('claim', id, leaseSeconds);
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
-        return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), projectId: options.claimProjectId ?? 'pour' } };
+        return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), projectId: options.claimProjectId ?? 'pour', labels: options.claimLabels ?? [] } };
       },
       async heartbeat(id, claimToken) {
         record('heartbeat', id, claimToken);
@@ -833,7 +841,9 @@ test('a claimed ticket from another Workbench project is released and refused wi
 test('finalize re-reads the version and retries after a 409', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, updateErrors: [409] });
   const runId = await dispatchAndWait(h);
-  const finalizeCalls = h.wbCalls.filter((c) => ['getTicket', 'updateTicket'].includes(c.method)).map((c) => c.method);
+  // After the claim: the pre-dispatch human-only label read is not part of finalize.
+  const afterClaim = h.wbCalls.slice(h.wbCalls.findIndex((c) => c.method === 'claim'));
+  const finalizeCalls = afterClaim.filter((c) => ['getTicket', 'updateTicket'].includes(c.method)).map((c) => c.method);
   assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket']);
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
@@ -1781,7 +1791,7 @@ test('missing Keg token refuses the dispatch before any claim, with a refused ev
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-minter-token'] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
-  assert.equal(h.wbCalls.length, 0);
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
   assert.equal(h.spawns.length, 0);
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
   const refusal = h.events().find((e) => e.kind === 'refused');
@@ -1796,7 +1806,7 @@ test('a vault outage during the Keg token check refuses, logs an error and never
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'keg-token-overpour' });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_unavailable' });
-  assert.equal(h.wbCalls.length, 0);
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
   const failure = h.events().find((e) => e.kind === 'error');
   assert.equal(failure?.payload['stage'], 'keg_token_check');
   assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'keg_token_unavailable');
@@ -1812,7 +1822,7 @@ test('no per-service token and no minter token: refused as missing before any cl
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, missingSecrets: ['keg-token-overpour', 'keg-minter-token'] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
-  assert.equal(h.wbCalls.length, 0);
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
   assert.equal(h.spawns.length, 0);
   assert.equal(h.mints.length, 0);
   assert.equal(existsSync(join(h.dataDir, 'run')) ? readdirSync(join(h.dataDir, 'run')).length : 0, 0);
@@ -1966,7 +1976,7 @@ test('a service that has not opted Bullpen in (or is unregistered/protected) is 
     const h = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT, mintError });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
     assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
-    assert.equal(h.wbCalls.length, 0);
+    assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
     assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'keg_token_missing');
     assert.equal(h.events().some((e) => e.kind === 'error'), false);
@@ -1978,7 +1988,7 @@ test('a Keg without the minting endpoint is refused as missing, with a keg_mint 
   const h = makeHarness({ ...MINT_PATH, mintError: new KegError('Endpoint not found', 404) });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
-  assert.equal(h.wbCalls.length, 0);
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
   const failure = h.events().find((e) => e.kind === 'error');
   assert.equal(failure?.payload['stage'], 'keg_mint');
   assert.match(String(failure?.payload['message']), /Endpoint not found/);
@@ -1996,7 +2006,7 @@ test('a Keg or vault outage while minting refuses as unavailable with a keg_mint
     const h = makeHarness({ ...MINT_PATH, ...outage });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
     assert.deepEqual(guard, { ok: false, reason: 'keg_token_unavailable' });
-    assert.equal(h.wbCalls.length, 0);
+    assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
     assert.equal(h.spawns.length, 0);
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
     assert.equal(h.events().find((e) => e.kind === 'error')?.payload['stage'], 'keg_mint');
@@ -2028,7 +2038,7 @@ test('minting not configured (no minter client) refuses as missing without readi
   const h = makeHarness({ ...MINT_PATH, noMinter: true });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(guard, { ok: false, reason: 'keg_token_missing' });
-  assert.equal(h.wbCalls.length, 0);
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
 });
 
 test('a per-service read failure never falls through to minting', async () => {
@@ -2054,7 +2064,7 @@ test('a guard refusal after minting (state changed during the await) revokes the
   assert.deepEqual(guard, { ok: false, reason: 'inactive_directive' });
   assert.equal(h.mints.length, 1);
   assert.deepEqual(h.revokes, [{ id: MINTED_ID, minterToken: MINTER_VALUE }]);
-  assert.equal(h.wbCalls.length, 0);
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket'], 'only the human-only label read; never a claim');
   assert.equal(h.events().some((e) => e.kind === 'error'), false);
 });
 
@@ -2487,4 +2497,48 @@ test('BENCH-85: the Workbench token is never read for a run and reaches no coord
     if (saved === undefined) delete process.env['WORKBENCH_TOKEN'];
     else process.env['WORKBENCH_TOKEN'] = saved;
   }
+});
+
+// BULLPEN-60: a ticket labelled human-step or human-only needs Kevin's hands; the supervisor never claims it.
+for (const label of ['human-step', 'human-only', ' Human-Only ']) {
+  test(`a ticket labelled ${JSON.stringify(label)} is refused before any mint or claim, Kevin's dispatch included`, async () => {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', label] });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false });
+    assert.deepEqual(guard, { ok: false, reason: 'human_only' });
+    assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket']);
+    assert.equal(h.spawns.length, 0);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+    const refusal = h.events().find((e) => e.kind === 'refused');
+    assert.equal(refusal?.payload['reason'], 'human_only');
+    assert.equal(refusal?.ticket, TICKET_ID);
+  });
+}
+
+test('other labels are unaffected by the human-only guard', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', 'human', 'step', 'human-review'] });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.wbCalls.filter((c) => c.method === 'claim').length, 1);
+  assert.equal(h.spawns.length > 0, true);
+});
+
+test('unreadable ticket labels fail closed: refused, never claimed', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, getTicketFails: true });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'human_only_unreadable' });
+  assert.equal(h.wbCalls.some((c) => c.method === 'claim'), false);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+});
+
+test('a human-only label seen on the claim releases the ticket at once, with no coordinator', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLabels: ['human-step'] });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false);
+  assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, HUMAN_ONLY_REASON]);
+  const row = h.db.prepare('SELECT status, outcome FROM runs').get();
+  assert.equal(row?.['outcome'], 'human_only');
 });

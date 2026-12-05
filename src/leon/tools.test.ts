@@ -13,7 +13,7 @@ import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
 import type { AuthCutover } from '../creator-auth.js';
-import { isSelfTicket, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
+import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isSelfTicket, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -62,6 +62,9 @@ interface Harness {
   /** BENCH-85: created_by_authenticated / created_at on the ticket getTicket returns. */
   setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>): void;
   updated: unknown[][];
+  /** [id, body] of each Workbench comment. */
+  comments: string[][];
+  setTicketLabels(labels: string[]): void;
 }
 
 const USAGE_STATUS: UsageStatus = {
@@ -97,13 +100,15 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketPriority = 2;
   let ticketCreator = 'human';
   let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'> = {};
+  let ticketLabels: string[] = [];
+  const comments: string[][] = [];
   let updateFails = false;
   let sendFails = false;
   const updated: unknown[][] = [];
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, ...ticketAuth }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, ...ticketAuth }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'POUR-100', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
@@ -116,7 +121,9 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     claim: notUsed,
     heartbeat: notUsed,
     release: notUsed,
-    comment: notUsed,
+    comment: async (id, body) => {
+      comments.push([id, body]);
+    },
     createDocument: notUsed,
     submitDocument: notUsed,
     listProjects: notUsed,
@@ -155,7 +162,10 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
   };
   return {
-    deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, turn,
+    deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, comments, turn,
+    setTicketLabels: (labels) => {
+      ticketLabels = labels;
+    },
     setSendFails: (fails) => {
       sendFails = fails;
     },
@@ -220,7 +230,7 @@ function events(db: DatabaseSync): StoredEvent[] {
 test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
-    'create_ticket', 'update_ticket', 'list_queue', 'get_ticket',
+    'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket',
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'notify_kevin', 'usage_status', 'self_deploy_status',
@@ -1180,4 +1190,59 @@ test('the dispatch guard (checkDispatch) refuses a held ticket and does not link
   const guard = checkDispatch(h.db, { project: 'overpour', ticket: 'POUR-9', directiveId: 0, knownProjects: ['overpour'] });
   assert.deepEqual(guard, { ok: false, reason: 'held by Kevin: wait' });
   assert.equal(getTicketDirective(h.db, 'POUR-9'), undefined);
+});
+
+// BULLPEN-60: human-step / human-only tickets need Kevin's hands. Leon never dispatches them, in any project, but may comment.
+for (const [label, project, id] of [['human-step', 'pour', 'POUR-7'], ['human-only', 'vivi', 'VIVI-7'], ['HUMAN-ONLY', 'pour', 'POUR-8']] as const) {
+  for (const kind of ['kevin_telegram', 'heartbeat'] as const) {
+    test(`dispatch refuses a ticket labelled ${label} (${project}, ${kind} turn) before the supervisor is asked`, async () => {
+      const h = harness();
+      h.setTicketProject(project);
+      h.setTicketLabels(['infra', label]);
+      const projectName = project === 'pour' ? 'overpour' : 'vivisualizer';
+      h.turn.begin(kind === 'heartbeat' ? { kind } : { kind, messageId: 11, text: 'dispatch it' });
+      const result = await call(h, 'dispatch', { project: projectName, ticket: id, directive_id: 0 });
+      h.turn.end();
+      assert.equal(result.text, `refused: ${HUMAN_ONLY_REASON}`);
+      assert.deepEqual(h.dispatched, []);
+      const refused = events(h.db).find((event) => event.kind === 'refused');
+      assert.equal(refused?.payload['reason'], HUMAN_ONLY_REASON);
+      assert.equal(refused?.ticket, id);
+    });
+  }
+}
+
+test('dispatch is unaffected by other labels', async () => {
+  const h = harness();
+  h.setTicketLabels(['infra', 'human', 'human-review', 'step']);
+  const result = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 });
+  assert.match(result.text, /^dispatched: run run-1 on POUR-1/);
+  assert.equal(h.dispatched.length, 1);
+});
+
+test('comment_ticket lets Leon comment on a human-step or human-only ticket, without claiming or dispatching it', async () => {
+  for (const label of ['human-step', 'human-only']) {
+    const h = harness();
+    h.setTicketLabels([label]);
+    const result = await call(h, 'comment_ticket', { id: 'POUR-1', body: 'Steps for Kevin: 1. rotate the token' });
+    assert.equal(result.isError, false, result.text);
+    assert.equal(result.text, 'commented on POUR-1');
+    assert.deepEqual(h.comments, [['POUR-1', 'Steps for Kevin: 1. rotate the token']]);
+    assert.deepEqual(h.dispatched, []);
+    assert.deepEqual(h.updated, []);
+  }
+});
+
+test('comment_ticket refuses tickets outside the managed projects', async () => {
+  const h = harness();
+  h.setTicketProject('workbench');
+  const result = await call(h, 'comment_ticket', { id: 'W-1', body: 'hi' });
+  assert.equal(result.isError, true);
+  assert.match(result.text, /not in a managed project/);
+  assert.deepEqual(h.comments, []);
+});
+
+test('isHumanOnlyTicket: exactly human-step and human-only, trimmed and case-insensitive', () => {
+  for (const labels of [['human-step'], ['human-only'], ['x', ' Human-Step ']]) assert.equal(isHumanOnlyTicket({ labels }), true, labels.join(','));
+  for (const labels of [[], ['human'], ['human-stepper'], ['not-human-only'], ['human_step'], ['directive:0']]) assert.equal(isHumanOnlyTicket({ labels }), false, labels.join(','));
 });

@@ -334,6 +334,17 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
+- **Human-only tickets (BULLPEN-60):** a ticket labelled `human-step` or `human-only` (trimmed,
+  any case), in any project, needs Kevin's hands (vault, GitHub settings, host work, Mac tooling).
+  It is never dispatched or claimed, whoever asks, Kevin included. Three code checks enforce this
+  (`refuseHumanOnlyTicket` in `src/dispatch-authority.ts`). The Ready candidate list shows the ticket
+  as refused, so the heartbeat never auto-starts it. Leon's `dispatch` tool refuses it. The supervisor
+  reads the ticket's labels before anything is minted or claimed, and refuses with `human_only`
+  (`human_only_unreadable` if Workbench cannot be read, so it fails closed). If the label shows up on
+  the claim itself, the ticket is released at once with outcome `human_only`. A label added while a
+  run is in flight stops only new dispatches; the running coordinator is not killed. Leon may read
+  such a ticket (`get_ticket`) and comment on it (`comment_ticket`, managed projects), for example
+  to draft the steps for Kevin. Tess's triage never claims or dispatches any ticket.
 - **Self-improvement tickets:** Bullpen may deploy itself, so a ticket in the Workbench project
   `bullpen` (also matched by the Bullpen project name) is dispatched only when its Workbench
   `created_by` is `human`, `claude-mac` or `bullpen-audit`, plus any names in

@@ -43,6 +43,11 @@ export const GET_TICKET_SHAPE = {
 /** Dependencies read per get_ticket call; the rest are named by id only. */
 export const MAX_DEPENDENCIES_READ = 10;
 
+export const COMMENT_TICKET_SHAPE = {
+  id: z.string().min(1).describe('Workbench ticket id in a managed project'),
+  body: z.string().min(1).max(8000).describe('The comment, e.g. the exact steps or script Kevin should run'),
+};
+
 export const LIST_QUEUE_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
 };
@@ -190,5 +195,18 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     async (input) => getTicketView(deps, input.id),
   );
 
-  return [createTicket, updateTicket, listQueue, getTicket];
+  // Labels are not checked: a human-step or human-only ticket may be commented on (steps drafted for Kevin), never claimed.
+  const commentTicket = defineTool(
+    deps,
+    'comment_ticket',
+    'Add a comment to a ticket in a managed project, e.g. the steps or script Kevin should run on a human-step or human-only ticket. Never claims or changes the ticket.',
+    COMMENT_TICKET_SHAPE,
+    async (input) => {
+      const ticket = await requireManagedTicket(deps, input.id);
+      await deps.workbench.comment(ticket.id, input.body);
+      return `commented on ${ticket.id}`;
+    },
+  );
+
+  return [createTicket, updateTicket, listQueue, getTicket, commentTicket];
 }

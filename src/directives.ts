@@ -17,9 +17,12 @@ export interface Directive {
 /** Keg refused to mint for Bullpen itself over the ticket's provenance (400 required, 409 unavailable, 403 mismatch). */
 export type KegProvenanceRefusal = 'keg_provenance_required' | 'keg_provenance_unavailable' | 'keg_provenance_mismatch';
 
+/** The supervisor's human-only label guard (dispatch-authority.ts refuseHumanOnlyTicket): labelled, or labels unreadable. */
+export type HumanOnlyRefusal = 'human_only' | 'human_only_unreadable';
+
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
 
 export interface DispatchInput {
   project: string;

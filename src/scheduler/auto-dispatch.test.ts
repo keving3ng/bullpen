@@ -11,6 +11,7 @@ import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
+import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -214,5 +215,23 @@ test('a Ready ticket with unmet dependencies is refused before the pacer, and it
   const candidates = await s.run({ ready: { pour: [waiting, ticket('P-35', 'pour', 2)] } });
   assert.deepEqual(candidates[0], { project: 'overpour', ticket: 'P-43', title: 'title P-43', priority: 1, directiveId: undefined, verdict: 'refused', reason: 'waiting_on_dependencies: P-35' });
   assert.equal(candidates.find((candidate) => candidate.verdict === 'admissible')?.ticket, 'P-35');
+  assert.deepEqual(s.admitted, [2]);
+});
+
+test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any project, is refused before the pacer and never admissible', async () => {
+  const s = setup();
+  const candidates = await s.run({
+    ready: {
+      pour: [{ ...ticket('P-1', 'pour', 0), labels: ['human-step'] }, { ...ticket('P-2', 'pour', 2), labels: ['infra', 'other'] }],
+      vivi: [{ ...ticket('V-1', 'vivi', 1), labels: ['Human-Only'] }],
+    },
+  });
+  const byTicket = new Map(candidates.map((candidate) => [candidate.ticket, candidate]));
+  for (const id of ['P-1', 'V-1']) {
+    assert.equal(byTicket.get(id)?.verdict, 'refused', id);
+    assert.equal(byTicket.get(id)?.reason, HUMAN_ONLY_REASON, id);
+    assert.equal(byTicket.get(id)?.directiveId, undefined, id);
+  }
+  assert.equal(byTicket.get('P-2')?.verdict, 'admissible', 'other labels are unaffected');
   assert.deepEqual(s.admitted, [2]);
 });

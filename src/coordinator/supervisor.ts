@@ -10,8 +10,9 @@ import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
+import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
-import type { Directive, GuardResult, KegProvenanceRefusal } from '../directives.js';
+import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
 import type { KegTokenResolver } from '../keg-token-presence.js';
 import { SecretError } from '../secrets.js';
@@ -182,6 +183,8 @@ export const KILL_GRACE_MS = 10_000;
 const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
 const WRONG_PROJECT_STATUS = 'wrong_project';
+const HUMAN_ONLY_OUTCOME = 'human_only';
+export const HUMAN_ONLY_UNREADABLE_REASON = 'ticket labels unreadable, so a human-only label cannot be ruled out';
 const FINALIZE_FAILED_STATUS = 'finalize_failed';
 /** kill's stderr when a process exited between listing and signalling: nothing left to kill. */
 const NO_SUCH_PROCESS = 'No such process';
@@ -384,6 +387,12 @@ export class Supervisor {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
       return preview;
     }
+    // Every dispatch path ends here, so the human-only label guard holds for Leon, the heartbeat and Kevin alike.
+    const labelRefusal = await this.humanOnlyRefusal(input);
+    if (labelRefusal !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: labelRefusal.reason, detail: labelRefusal.detail, ...request } });
+      return { ok: false, reason: labelRefusal.reason };
+    }
     // Awaited here, not after checkDispatch (R9): the Keg credential (read or minted) before any claim.
     const runId = this.nextRunId();
     const step = await this.kegCredentialFor(input, runId);
@@ -405,6 +414,21 @@ export class Supervisor {
     const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
     const run = this.startRun(runId, target, input, overflowKey, credential);
     return { ...guard, runId: run.runId };
+  }
+
+  /**
+   * Reads the ticket's labels before anything is minted or claimed: a human-step or human-only ticket is refused
+   * (dispatch-authority.ts refuseHumanOnlyTicket). Fails closed: a ticket whose labels cannot be read is not dispatched.
+   */
+  private async humanOnlyRefusal(input: DispatchRequest): Promise<{ reason: HumanOnlyRefusal; detail: string } | undefined> {
+    let ticket: WorkbenchTicket;
+    try {
+      ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
+    } catch (error) {
+      return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
+    }
+    const refusal = refuseHumanOnlyTicket(ticket);
+    return refusal === undefined ? undefined : { reason: 'human_only', detail: refusal };
   }
 
   /**
@@ -726,6 +750,12 @@ export class Supervisor {
         await this.refuseWrongProject(run);
         return;
       }
+      // A label added between the pre-dispatch read and the claim: hand the ticket straight back, untouched.
+      const labelRefusal = run.ticket === undefined ? undefined : refuseHumanOnlyTicket(run.ticket);
+      if (labelRefusal !== undefined) {
+        await this.refuseHumanOnlyClaim(run, labelRefusal);
+        return;
+      }
       await this.workClaimed(run);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
@@ -794,6 +824,18 @@ export class Supervisor {
     }
     this.endRow(run.runId, WRONG_PROJECT_STATUS, WRONG_PROJECT_STATUS);
     this.runEvent(run, 'run_end', { runId: run.runId, status: WRONG_PROJECT_STATUS, outcome: WRONG_PROJECT_STATUS });
+  }
+
+  /** The claim races a human-only label: release at once, before any worktree or coordinator exists. */
+  private async refuseHumanOnlyClaim(run: ActiveRun, reason: string): Promise<void> {
+    this.runEvent(run, 'refused', { runId: run.runId, reason });
+    try {
+      await run.wb.release(run.ticketId, run.claimToken, reason);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `release after human-only label failed: ${errorMessage(error)}` });
+    }
+    this.endRow(run.runId, 'ended', HUMAN_ONLY_OUTCOME);
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME });
   }
 
   private async workClaimed(run: ActiveRun): Promise<void> {
