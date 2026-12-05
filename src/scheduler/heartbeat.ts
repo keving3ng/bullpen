@@ -545,14 +545,54 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
 
 // ---- auto-start (BULLPEN-52) -----------------------------------------------------------------------
 
+/** A ticket whose run ended without `done` this long ago or less is left to Leon (BULLPEN-52). */
+const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
+
 /**
- * Starts, for each idle repo this beat checked, its top admissible Ready ticket when that ticket is
- * under directive #0. The candidate list already applied the self-ticket trust rule, dependencies,
- * holds, the directive check, the autonomous cap and the pacer; /revoke 0, holds and the cap are read
- * again here (a Leon turn may have changed them since), and the supervisor asks the pacer again and
- * takes the repo lock, so no brake is skipped. A repo whose Workbench check failed this beat (stale
- * candidates) or whose top ticket is under another directive is left to Leon. A refusal is logged by
- * the supervisor and leaves the ticket admissible for Leon; a throw is logged and starts nothing.
+ * True when a run of this ticket ended in the last 24 h with any outcome but `done` (stopped, blocked,
+ * failed, timed out). Auto-starting it again would undo a stop_coordinator, or retry a failure at once;
+ * such a ticket is left to Leon.
+ */
+function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
+  const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
+  const row = db
+    .prepare("SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) <> 'done' LIMIT 1")
+    .get(ticket, since);
+  return row !== undefined;
+}
+
+/** Why the auto-start passes over a candidate it re-checks just before dispatch; undefined: start it. */
+function lateRefusal(deps: HeartbeatDeps, ticket: string, now: Date): string | undefined {
+  if (refuseHeldTicket(deps.db, ticket, now) !== undefined) return 'held';
+  if (isAutoDispatchCapped(deps.db, ticket, now)) return 'capped';
+  if (endedUndoneRecently(deps.db, ticket, now)) return 'ended_undone_recently';
+  return undefined;
+}
+
+/**
+ * The ticket to start in one repo: its admissible candidates in priority order, passing over any that
+ * the late re-check refuses. Stops at the first admissible ticket under a directive other than #0, which
+ * is left to Leon (as is everything below it).
+ */
+function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: string, now: Date): ReadyCandidate | undefined {
+  for (const candidate of state.snapshot.ready) {
+    if (candidate.project !== project || candidate.verdict !== 'admissible') continue;
+    if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return undefined;
+    if (lateRefusal(deps, candidate.ticket, now) === undefined) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Starts, for each idle repo, its top runnable Ready ticket under directive #0. `projects` are exactly
+ * the ones this beat checked (collectState ran a Workbench check for each, busy ones included), so a
+ * `workbench:<project>` failure count is this beat's: runCheck deletes it on success. Such a repo
+ * (stale candidates) is skipped. The candidate list already applied the self-ticket trust rule,
+ * dependencies, holds, the directive check, the autonomous cap and the pacer; /revoke 0, holds and the
+ * cap are read again here (a Leon turn may have changed them since), a ticket whose run ended without
+ * `done` in the last 24 h is passed over, and the supervisor asks the pacer again and takes the repo
+ * lock, so no brake is skipped. A refusal is logged by the supervisor and leaves the ticket admissible
+ * for Leon; a throw is logged and starts nothing.
  */
 async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: ProjectConfig[]): Promise<AutoStart[]> {
   const dispatcher = deps.dispatcher;
@@ -560,13 +600,10 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   const busy = new Set(deps.supervisor.activeRuns().map((run) => run.project));
   const started: AutoStart[] = [];
   for (const project of projects) {
-    // runCheck deletes a check's count on success, so a count here means this beat's Workbench call failed.
     if (busy.has(project.name) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
-    const top = state.snapshot.ready.find((candidate) => candidate.project === project.name && candidate.verdict === 'admissible');
-    if (top === undefined || top.directiveId !== READY_QUEUE_DIRECTIVE_ID) continue;
     if (getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active !== true) break;
-    const now = deps.now();
-    if (refuseHeldTicket(deps.db, top.ticket, now) !== undefined || isAutoDispatchCapped(deps.db, top.ticket, now)) continue;
+    const top = pickAutoStart(deps, state, project.name, deps.now());
+    if (top === undefined) continue;
     try {
       const result = await dispatcher.dispatch({
         project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true,

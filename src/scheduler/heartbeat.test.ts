@@ -745,6 +745,24 @@ test('an accepted dispatch without a run id is logged and reported with a pointe
   assert.match(result.started?.[0]?.runId ?? '', /list_runs/);
 });
 
+test('a ticket whose run was stopped or failed in the last 24 h is not auto-started again; the next one is', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('run-x', 'overpour', 'P-1', 0, 'stopped', ?, ?, 'stopped')")
+    .run(DAYTIME_NOW.toISOString(), new Date(DAYTIME_NOW.getTime() - MINUTE_MS).toISOString());
+  h.world.ready = { pour: [ticket('P-1', 'pour', 1), ticket('P-2', 'pour', 2)] };
+  await heartbeatAfterRunEnd(h.deps, activeRun('run-x', 'overpour', 'P-1', DAYTIME_NOW));
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-2']);
+  // A done run does not stop the next ticket.
+  const done = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const doneSpy = withDispatcher(done);
+  done.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('run-d', 'overpour', 'P-1', 0, 'done', ?, ?, 'done')")
+    .run(DAYTIME_NOW.toISOString(), DAYTIME_NOW.toISOString());
+  done.world.ready = { pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(done.deps);
+  assert.deepEqual(doneSpy.calls.map((call) => call.ticket), ['P-1']);
+});
+
 test('a throwing dispatcher is logged and the beat goes on', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   h.deps.dispatcher = { dispatch: async () => { throw new Error('boom'); } };

@@ -605,8 +605,12 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   `autonomous: true`. Before this, a run that ended in the daytime started nothing until Leon chose
   to act, and repos sat idle for hours with runnable work waiting. Every brake still applies:
   - the pacer: a refused priority is never admissible, and the supervisor asks the pacer again;
-  - holds: a held ticket is skipped (checked again just before the dispatch), and the next unheld one is taken;
-  - the autonomous cap (3 in 24 h per ticket, `dispatch` events with `payload.auto`);
+  - holds: a held ticket is skipped and the repo's next admissible #0 ticket is taken (holds are
+    read again just before the dispatch, with the same fall-through);
+  - the autonomous cap (3 in 24 h per ticket, `dispatch` events with `payload.auto`), also re-read;
+  - a stop sticks: a ticket whose run ended without `done` in the last 24 h (stopped with
+    `stop_coordinator`, blocked, failed, timed out) is never auto-started again in that window, so
+    stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry;
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - `/revoke 0`: nothing is started while #0 is inactive.
@@ -615,8 +619,8 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
   Leon is woken with a "Started by Bullpen" section (project, priority, run id, ticket) and an
-  `auto_started` change; he can stop a run with `stop_coordinator`, and Kevin can `/hold` the ticket
-  or `/revoke 0`. The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
+  `auto_started` change; he reviews each and keeps it or stops it with `stop_coordinator`, and Kevin
+  can `/hold` the ticket or `/revoke 0` (which stops all auto-starts at once). The `heartbeat` event's `payload.started` lists `project:ticket` for each start.
   If that wake fails, the starts are kept in `heartbeat_state` (`unreportedStarts`) and offered again
   on the next beat until Leon has seen them.
 - **Run end:** after any run ends (any band), a heartbeat restricted to that repo runs at once. It
