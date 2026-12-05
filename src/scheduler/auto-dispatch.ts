@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { dispatchPriorityOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
@@ -46,6 +47,11 @@ function byPriority(a: WorkbenchTicket, b: WorkbenchTicket): number {
   return a.priority - b.priority;
 }
 
+/** A docs project's tickets are offered and paced as P3 (dispatchPriorityOf), so code work goes first. */
+function withDispatchPriority(project: ProjectConfig, ticket: WorkbenchTicket): WorkbenchTicket {
+  return { ...ticket, priority: dispatchPriorityOf(project, ticket.priority) };
+}
+
 function pacerReason(decision: PacerDecision): string {
   return decision.allow ? '' : decision.reason;
 }
@@ -78,7 +84,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     if (busy.has(project.name)) continue;
     // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
     if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
-    const tickets = [...(await deps.workbench.listReady(project.workbenchProject))].sort(byPriority);
+    const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
     for (const ticket of tickets) {
       const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };
       const humanRefusal = refuseHumanOnlyTicket(ticket);

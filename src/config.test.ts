@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, healthServiceKey, kegServiceOf, loadConfig, ticketPrefixOf } from './config.js';
+import { ConfigError, dispatchPriorityOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
 
@@ -37,15 +37,27 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     'keg-discord': 'push',
     'partiful-api': 'none',
     'keg-watch': 'none',
+    kwant: 'keg',
+    vivoot: 'none',
+    claudespace: 'none',
+    kegrun: 'none',
+    'icloud-mover': 'none',
     'tv-but-better': 'none',
   };
+  const docsProjects = ['tv-but-better'];
   const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
   assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
   for (const project of projects) {
     assert.equal(project.deploy.kind, expected[project.name], project.name);
-    assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
+    assert.equal(project.kind, docsProjects.includes(project.name) ? 'docs' : 'code', project.name);
+    if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
     assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
+  // Not managed yet: workbench is Bullpen's authorization source, and kegclaude holds live agent instructions.
+  assert.equal(projects.some((project) => project.name === 'workbench' || project.workbenchProject === 'bench'), false);
+  assert.equal(projects.some((project) => project.name === 'kegclaude'), false);
+  assert.deepEqual(projects.find((project) => project.name === 'kwant')?.deploy, { kind: 'keg', kegService: 'kwant', deployCommand: ['../jonas-config/scripts/keg', 'deploy'] });
+  assert.deepEqual(projects.find((project) => project.name === 'tv-but-better')?.testCommand, [], 'the repo configures no gate');
   assert.equal(projects.find((project) => project.name === 'kgeng.dev')?.healthUrl, 'https://kgeng.dev');
   const bullpen = projects.find((project) => project.name === 'bullpen');
   assert.equal(bullpen?.workbenchProject, 'bullpen');
@@ -336,4 +348,28 @@ test('BULLPEN_PUBLIC_PROJECTS=all means every project in projects.json, in any c
   }
   const listed = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: 'overpour,all' }, PROJECTS_JSON);
   assert.deepEqual(listed.publicProjects, ['overpour', 'all']);
+});
+
+test('kind defaults to code; a docs project must not deploy and may leave out test_command', () => {
+  const load = (entry: Record<string, unknown>) => loadConfig(FULL_ENV, JSON.stringify([entry]));
+  const code = load({ ...BASE_PROJECT, deploy: { kind: 'none' } }).projects[0];
+  assert.equal(code?.kind, 'code');
+  const docs = load({ name: 'notes', kind: 'docs', workbench_project: 'n', repo: 'https://example.invalid/n.git', deploy: { kind: 'none' } }).projects[0];
+  assert.equal(docs?.kind, 'docs');
+  assert.deepEqual(docs?.testCommand, []);
+  const gated = load({ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'none' } }).projects[0];
+  assert.deepEqual(gated?.testCommand, ['npm', 'test'], 'a docs project keeps a gate it configures');
+  assert.throws(() => load({ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'push' } }), /deploy\.kind: a docs project never deploys/);
+  assert.throws(() => load({ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'keg', keg_service: 's', command: ['d'] } }), /a docs project never deploys/);
+  const { test_command: _omitted, ...noTests } = BASE_PROJECT;
+  assert.throws(() => load({ ...noTests, deploy: { kind: 'none' } }), /test_command: required for a code project/);
+  assert.throws(() => load({ ...BASE_PROJECT, kind: 'prose', deploy: { kind: 'none' } }), /kind/);
+});
+
+test('dispatchPriorityOf: docs tickets are never above P3; code keeps its own', () => {
+  assert.equal(LOW_URGENCY_PRIORITY, 3);
+  for (const priority of [0, 1, 2, 3]) {
+    assert.equal(dispatchPriorityOf({ kind: 'docs' }, priority), 3);
+    assert.equal(dispatchPriorityOf({ kind: 'code' }, priority), priority);
+  }
 });

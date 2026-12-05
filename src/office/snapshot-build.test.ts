@@ -15,7 +15,7 @@ const NOW = new Date('2026-12-03T12:00:00.000Z');
 const SECRET_TICKET_TEXT = 'ZZ-TOP-SECRET ticket title at 192.168.0.126';
 
 function project(name: string): ProjectConfig {
-  return { name, workbenchProject: name, repo: `https://example.test/${name}.git`, testCommand: ['npm', 'test'], deploy: { kind: 'none' } };
+  return { name, kind: 'code', workbenchProject: name, repo: `https://example.test/${name}.git`, testCommand: ['npm', 'test'], deploy: { kind: 'none' } };
 }
 
 function run(runId: string, projectName: string, startedAt: string): RunSummary {

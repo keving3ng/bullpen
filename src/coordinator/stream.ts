@@ -76,7 +76,8 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
   if (command.includes('git commit')) events.push({ kind: 'commit', payload: { command: truncated } });
   if (command.includes('git push')) events.push({ kind: 'push', payload: { command: truncated } });
   if (commands !== undefined) {
-    if (command.includes(commands.testCommand.join(' '))) {
+    // A docs project may configure no test command: an empty one would match every command.
+    if (commands.testCommand.length > 0 && command.includes(commands.testCommand.join(' '))) {
       events.push({ kind: 'test', payload: { command: truncated } });
     }
     if (commands.deployCommand !== undefined && command.includes(commands.deployCommand.join(' '))) {

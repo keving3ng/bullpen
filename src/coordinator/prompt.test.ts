@@ -7,7 +7,7 @@ import type { Directive } from '../directives.js';
 
 const PROJECT: ProjectConfig = {
   name: 'overpour',
-  workbenchProject: 'pour',
+  kind: 'code', workbenchProject: 'pour',
   repo: 'https://github.com/keving3ng/overpour.git',
   testCommand: ['npm', 'run', 'build'],
   deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
@@ -106,7 +106,7 @@ test('push projects are told merging is the deploy, none that there is no deploy
   const push = buildCoordinatorPrompt(TICKET, { ...PROJECT, deploy: { kind: 'push' } }, DIRECTIVE);
   assert.match(push, /Merging to main is the deploy; do not run a deploy command/);
   assert.ok(!push.includes('homelab:deploy'));
-  const none = buildCoordinatorPrompt(TICKET, { name: 'lib', workbenchProject: 'lib', repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } }, DIRECTIVE);
+  const none = buildCoordinatorPrompt(TICKET, { name: 'lib', kind: 'code', workbenchProject: 'lib', repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } }, DIRECTIVE);
   assert.match(none, /no deploy; do not run a deploy command/);
   assert.ok(!none.includes('undefined'));
 });
@@ -114,7 +114,7 @@ test('push projects are told merging is the deploy, none that there is no deploy
 test('the bullpen project deploys only through npm run self-deploy and reports the self_deploy_id', () => {
   const bullpen: ProjectConfig = {
     name: 'bullpen',
-    workbenchProject: 'bullpen',
+    kind: 'code', workbenchProject: 'bullpen',
     repo: 'https://github.com/keving3ng/bullpen.git',
     testCommand: ['npm', 'test'],
     deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] },
@@ -135,4 +135,27 @@ test('other keg projects keep the plain deploy and health steps', () => {
   assert.doesNotMatch(prompt, /self_deploy_id/);
   assert.doesNotMatch(prompt, /blocker_cause/);
   assert.match(prompt, /Verify the live service is healthy: https:\/\/overpour\.keglab\.dev\//);
+});
+
+const DOCS_PROJECT: ProjectConfig = { name: 'tv-but-better', kind: 'docs', workbenchProject: 'tv', repo: 'r', testCommand: [], deploy: { kind: 'none' } };
+
+test('a docs project gets the docs lifecycle: documentation only, accuracy, no gate unless configured, never a deploy', () => {
+  const prompt = buildCoordinatorPrompt(TICKET, DOCS_PROJECT, DIRECTIVE);
+  assert.match(prompt, /This is a documentation project/);
+  assert.match(prompt, /Change documentation only: Markdown and text files/);
+  assert.match(prompt, /blocks the ticket if anything is not documentation/);
+  assert.match(prompt, /agent instruction files \(AGENTS\.md, CLAUDE\.md\)/);
+  assert.match(prompt, /Push only to main: no other branch or tag/);
+  assert.match(prompt, /Never invent facts, commands, versions, numbers, URLs or results/);
+  assert.match(prompt, /every relative link and anchor/);
+  assert.match(prompt, /configures no test or build gate; do not invent one/);
+  assert.match(prompt, /never deploys; do not run any deploy command/);
+  assert.doesNotMatch(prompt, /Implement the ticket/);
+  assert.doesNotMatch(prompt, /Run the test command/);
+  assert.ok(!prompt.includes('undefined'));
+  // The shared rules still apply.
+  assert.match(prompt, /<ticket>/);
+  assert.match(prompt, /Never call Workbench or change the ticket/);
+  const gated = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, testCommand: ['npm', 'run', 'lint:docs'] }, DIRECTIVE);
+  assert.match(gated, /Run the project's gate and make it pass: `npm run lint:docs`/);
 });

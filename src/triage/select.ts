@@ -56,9 +56,17 @@ export function backlogCandidates(projects: readonly ProjectTickets[]): TriageCa
     .map((ticket) => ({ projectId: project.projectId, ticket })));
 }
 
-/** The oldest candidates first (creation time, then id), at most `size`. */
-export function oldestBatch(candidates: readonly TriageCandidate[], size: number): TriageCandidate[] {
-  return [...candidates].sort(oldestFirst).slice(0, size);
+/**
+ * The oldest candidates first (creation time, then id), at most `size`. Candidates of a low-urgency project
+ * (a docs project's Workbench id) come after every other candidate, so code backlog is triaged first.
+ */
+export function oldestBatch(candidates: readonly TriageCandidate[], size: number, lowUrgencyProjects: ReadonlySet<string> = new Set()): TriageCandidate[] {
+  const isLow = (candidate: TriageCandidate): boolean => lowUrgencyProjects.has(candidate.projectId);
+  const urgentFirst = (a: TriageCandidate, b: TriageCandidate): number => {
+    if (isLow(a) !== isLow(b)) return isLow(a) ? 1 : -1;
+    return oldestFirst(a, b);
+  };
+  return [...candidates].sort(urgentFirst).slice(0, size);
 }
 
 /** Unclaimed backlog tickets across all projects, oldest first (creation time, then id), at most `size`. */

@@ -30,10 +30,10 @@ import { TurnContext } from './turn-context.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
-    name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour-svc', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
+    name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour-svc', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
   {
-    name: 'vivisualizer', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
+    name: 'vivisualizer', kind: 'code', workbenchProject: 'vivi', repo: 'https://example.invalid/vivi.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
 ];
 const SECRET = 'super-secret-token-value';
@@ -896,7 +896,7 @@ test('ask_kevin refuses choices in the text and sends nothing; a yes/no question
 
 test('service_status for none, push without health_url, and push with one', async () => {
   const h = harness();
-  const base = { workbenchProject: 'w', repo: 'r', testCommand: ['t'] };
+  const base = { kind: 'code' as const, workbenchProject: 'w', repo: 'r', testCommand: ['t'] };
   h.deps.projects = [
     { ...base, name: 'lib', deploy: { kind: 'none' } },
     { ...base, name: 'bare', deploy: { kind: 'push' } },
@@ -914,7 +914,7 @@ test('service_status for none, push without health_url, and push with one', asyn
 
 const SELF_PROJECTS: ProjectConfig[] = [
   ...PROJECTS,
-  { name: 'bullpen', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
+  { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
 ];
 const SELF_REFUSAL = 'refused: self-improvement tickets need a ticket created by Kevin or the self-audit';
 
@@ -1007,7 +1007,7 @@ test('update_ticket refuses any edit to a ticket in Bullpen\'s own project', asy
 
 const RENAMED_SELF_PROJECTS: ProjectConfig[] = [
   ...PROJECTS,
-  { name: 'bullpen', workbenchProject: 'bp', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
+  { name: 'bullpen', kind: 'code', workbenchProject: 'bp', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
 ];
 
 test('a ticket of the project named bullpen is Bullpen\'s own even under another Workbench id: edits refused, dispatch gated', async () => {

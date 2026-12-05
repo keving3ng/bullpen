@@ -8,5 +8,10 @@
   {"name":"keg-discord","workbench_project":"discord","repo":"https://github.com/keving3ng/keg-discord.git","test_command":["npm","test"],"deploy":{"kind":"push"}},
   {"name":"partiful-api","workbench_project":"partiful","repo":"https://github.com/keving3ng/partiful-api.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
   {"name":"keg-watch","workbench_project":"watch","repo":"https://github.com/keving3ng/keg-watch.git","test_command":["npm","--prefix","preview","test"],"deploy":{"kind":"none"}},
-  {"name":"tv-but-better","workbench_project":"tv","repo":"https://github.com/keving3ng/tv-but-better.git","test_command":["python3","-m","compileall","-q","src"],"deploy":{"kind":"none"}}
+  {"name":"kwant","workbench_project":"kwant","repo":"https://github.com/keving3ng/kwant.git","test_command":["uv","run","--directory","backend","--extra","dev","pytest","-q"],"deploy":{"kind":"keg","keg_service":"kwant","command":["../jonas-config/scripts/keg","deploy"]},"health_url":"https://kwant.keglab.dev/api/health"},
+  {"name":"vivoot","workbench_project":"vivoot","repo":"https://github.com/keving3ng/vivoot.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
+  {"name":"claudespace","workbench_project":"space","repo":"https://github.com/keving3ng/claudespace.git","test_command":["python3","-m","compileall","-q","projects"],"deploy":{"kind":"none"}},
+  {"name":"kegrun","workbench_project":"kegrun","repo":"https://github.com/keving3ng/kegrun.git","test_command":["uv","run","pytest","-q"],"deploy":{"kind":"none"}},
+  {"name":"icloud-mover","workbench_project":"icloudmove","repo":"https://github.com/keving3ng/icloud-mover.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
+  {"name":"tv-but-better","kind":"docs","workbench_project":"tv","repo":"https://github.com/keving3ng/tv-but-better.git","deploy":{"kind":"none"}}
 ]

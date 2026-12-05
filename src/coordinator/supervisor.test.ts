@@ -95,6 +95,10 @@ interface WbCall {
 interface FakeOptions {
   /** Replaces the `overpour` project's deploy settings (default: keg). */
   overpourDeploy?: ProjectDeploy;
+  /** The `overpour` project's kind (default: code). */
+  overpourKind?: 'code' | 'docs';
+  /** A fake git call's result for these args, instead of success with no output. */
+  gitResult?: (args: string[]) => { code: number; stdout: string } | undefined;
   /** `fs.kind` throws for any path containing this text. */
   failKindFor?: string;
   failToolClone?: boolean;
@@ -310,10 +314,12 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
   };
 }
 
-function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOptions['onGit']): GitRunner {
+function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOptions['onGit'], gitResult?: FakeOptions['gitResult']): GitRunner {
   return async (args, cwd, env) => {
     calls.push({ args, cwd, env });
     await onGit?.(args, cwd);
+    const scripted = gitResult?.(args);
+    if (scripted !== undefined) return { ...scripted, stderr: '' };
     if (failToolClone && args[0] === 'clone' && args[1] === KEG_CLI_REPO) return { code: 128, stdout: '', stderr: 'fatal: repository not found' };
     if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'add' && args[2] === '--detach' && args[3] !== undefined) mkdirSync(args[3], { recursive: true });
@@ -434,7 +440,7 @@ function makeHarness(options: FakeOptions): Harness {
     projects: [
       {
         name: 'overpour',
-        workbenchProject: 'pour',
+        kind: options.overpourKind ?? 'code', workbenchProject: 'pour',
         repo: 'https://github.com/keving3ng/overpour.git',
         testCommand: ['npm', 'run', 'build'],
         deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
@@ -442,7 +448,7 @@ function makeHarness(options: FakeOptions): Harness {
       },
       {
         name: 'second',
-        workbenchProject: 'pour',
+        kind: 'code', workbenchProject: 'pour',
         repo: 'https://github.com/keving3ng/second.git',
         testCommand: ['npm', 'test'],
         deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] },
@@ -519,7 +525,7 @@ function makeHarness(options: FakeOptions): Harness {
       if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
       return SECRETS[name] ?? 'unknown-secret-value';
     },
-    git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit),
+    git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
     spawnClaude,
     now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
     heartbeatMs: options.heartbeatMs ?? 60_000,
@@ -2541,4 +2547,114 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
   assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, HUMAN_ONLY_REASON]);
   const row = h.db.prepare('SELECT status, outcome FROM runs').get();
   assert.equal(row?.['outcome'], 'human_only');
+});
+
+/** `git diff-tree -r --raw -z` output for regular files modified at these paths. */
+function rawDiff(paths: string[]): string {
+  return paths.map((path) => `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${path}\0`).join('');
+}
+
+/** A docs run: ls-remote lists main at DOCS_BASE before and DOCS_HEAD after; the diff lists `changed` (or fails). */
+const DOCS_BASE = 'base0000';
+const DOCS_HEAD = 'head1111';
+function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: string } = {}): Harness {
+  let listings = 0;
+  return makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    fixture: 'stream-ok.jsonl',
+    result: DONE_RESULT,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') {
+        listings += 1;
+        if (listings === 1) return { code: 0, stdout: `${DOCS_BASE}\trefs/heads/main\n` };
+        const extra = options.extraRefAfter === undefined ? '' : `fff\t${options.extraRefAfter}\n`;
+        return { code: 0, stdout: `${DOCS_HEAD}\trefs/heads/main\n${extra}` };
+      }
+      if (args.includes('diff-tree')) return changed === 'fail' ? { code: 128, stdout: '' } : { code: 0, stdout: rawDiff(changed) };
+      return undefined;
+    },
+  });
+}
+
+function finalTicketWrite(h: Harness): WbCall | undefined {
+  return writes(h.wbCalls).filter((call) => call.method === 'updateTicket').at(-1);
+}
+
+test('docs project: a run that changed only documentation on main is done; refs come from the repo URL, the diff is by sha', async () => {
+  const h = docsHarness(['README.md', 'notes/work-queue.md', 'docs/diagram.png']);
+  await dispatchAndWait(h);
+  assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
+  const listings = h.gitCalls.filter((call) => call.args[0] === 'ls-remote');
+  assert.equal(listings.length, 2, 'once at prepare, once after the run');
+  for (const call of listings) {
+    assert.deepEqual(call.args, ['ls-remote', 'https://github.com/keving3ng/overpour.git']);
+    assert.equal(call.cwd, h.dataDir, 'outside any clone');
+  }
+  // Fetched by URL into a fresh bare repo (never the shared clone), then compared by sha.
+  const diff = h.gitCalls.find((call) => call.args.includes('diff-tree'));
+  assert.ok(diff !== undefined);
+  assert.deepEqual(diff.args.slice(-2), [DOCS_BASE, DOCS_HEAD]);
+  assert.ok(diff.args.includes('--no-replace-objects'));
+  assert.ok(diff.args.includes('--raw') && diff.args.includes('-z'));
+  const checkDir = diff.args[1] ?? '';
+  assert.match(checkDir, /bullpen-docs-check-/);
+  assert.equal(existsSync(checkDir), false, 'the check repo is removed afterwards');
+  const index = h.gitCalls.indexOf(diff);
+  assert.deepEqual(h.gitCalls[index - 2]?.args, ['init', '--quiet', '--bare', checkDir]);
+  assert.deepEqual(h.gitCalls[index - 1]?.args, ['-C', checkDir, 'fetch', '--quiet', '--no-tags', 'https://github.com/keving3ng/overpour.git', 'refs/heads/main']);
+  for (const call of [diff, h.gitCalls[index - 1], h.gitCalls[index - 2]]) assert.equal(call?.cwd, h.dataDir);
+});
+
+test('docs project: a code path on main turns a done result into a block naming it', async () => {
+  const h = docsHarness(['README.md', 'src/tv.py']);
+  await dispatchAndWait(h);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /"status":"blocked"/);
+  assert.match(write, /not documentation \(src\/tv\.py\)/);
+  const warn = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === 'docs_violation');
+  assert.deepEqual(warn?.payload['paths'], ['src/tv.py']);
+});
+
+test('docs project: a branch pushed during the run blocks it even when main changed only docs', async () => {
+  const h = docsHarness(['README.md'], { extraRefAfter: 'refs/heads/sneaky' });
+  await dispatchAndWait(h);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /"status":"blocked"/);
+  assert.match(write, /refs other than main changed during the run \(refs\/heads\/sneaky\)/);
+});
+
+test('docs project: when the diff cannot be read the run is blocked, never done', async () => {
+  const h = docsHarness('fail');
+  await dispatchAndWait(h);
+  const write = JSON.stringify(finalTicketWrite(h));
+  assert.match(write, /"status":"blocked"/);
+  assert.match(write, /could not check that only documentation changed on main/);
+});
+
+test('code projects run no docs-only check', async () => {
+  const h = makeHarness({ overpourDeploy: { kind: 'none' }, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  assert.equal(h.gitCalls.some((call) => call.args.includes('diff-tree') || call.args[0] === 'ls-remote'), false);
+  assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
+});
+
+test('docs project: the check also runs when the run ends without a result (failed attempts)', async () => {
+  let listings = 0;
+  const h = makeHarness({
+    overpourDeploy: { kind: 'none' },
+    overpourKind: 'docs',
+    fixture: 'stream-ok.jsonl',
+    exit: 1,
+    gitResult: (args) => {
+      if (args[0] === 'ls-remote') {
+        listings += 1;
+        return { code: 0, stdout: listings === 1 ? `${DOCS_BASE}\trefs/heads/main\n` : `${DOCS_HEAD}\trefs/heads/main\n` };
+      }
+      if (args.includes('diff-tree')) return { code: 0, stdout: rawDiff(['src/app.py']) };
+      return undefined;
+    },
+  });
+  await dispatchAndWait(h);
+  assert.match(JSON.stringify(finalTicketWrite(h)), /not documentation \(src\/app\.py\)/);
 });

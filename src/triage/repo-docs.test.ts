@@ -10,7 +10,7 @@ import type { CoordExec } from '../coordinator/coord-exec.js';
 import { createRepoDocsReader, DOC_READ_BYTES, readDocCommand, READ_DOC_SCRIPT } from './repo-docs.js';
 
 const PROJECTS: ProjectConfig[] = [{
-  name: 'overpour', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git',
+  name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'https://example.invalid/overpour.git',
   deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] },
   testCommand: ['npm', 'test'], healthUrl: 'https://example.invalid/',
 }];

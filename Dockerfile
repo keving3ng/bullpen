@@ -39,6 +39,10 @@ RUN apt-get update \
 
 RUN npm i -g @anthropic-ai/claude-code@2.1.332
 
+# uv runs the tests of Python projects with dependencies (kwant, kegrun); it fetches the Python version
+# a project needs into the coordinator's own home. Pinned like claude-code.
+COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /uvx /usr/local/bin/
+
 # Coordinators run as this unprivileged user (Ruling R16); the Bullpen main process stays root
 # so it can keep the DB, Leon's sessions and the secret-id file root-only. No Docker socket.
 RUN groupadd -g 1001 coord \

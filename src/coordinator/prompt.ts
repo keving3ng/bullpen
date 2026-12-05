@@ -71,9 +71,42 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   return `5. This project has no deploy; do not run a deploy command.\n6. There is nothing to verify live. ${NO_KEG_EVIDENCE}`;
 }
 
-export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
+/** The lifecycle of a code project: implement, test, push, then deploy and verify by deploy kind. */
+function codeLifecycle(project: ProjectConfig): string {
   const testCommand = project.testCommand.join(' ');
-  const deployAndVerify = deployAndVerifySteps(project);
+  return `## Lifecycle (follow in order)
+1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
+2. Implement the ticket and commit your changes.
+3. Run the test command and make it pass: \`${testCommand}\`
+4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\`
+${deployAndVerifySteps(project)}
+7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
+}
+
+/** Step 3 of the docs lifecycle: the project's own gate when it configures one, otherwise none. */
+function docsGateStep(project: ProjectConfig): string {
+  if (project.testCommand.length === 0) return '4. This project configures no test or build gate; do not invent one.';
+  return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\``;
+}
+
+/**
+ * The lifecycle of a docs project: documentation only, accuracy first, never a deploy. The docs-only rule
+ * is enforced in code after the run (src/coordinator/docs-guard.ts); this text tells the coordinator why.
+ */
+function docsLifecycle(project: ProjectConfig): string {
+  return `## Lifecycle (follow in order)
+This is a documentation project: its repository holds notes, research and documentation, not a product.
+1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
+2. Change documentation only: Markdown and text files (.md, .mdx, .markdown, .txt, .rst, .adoc) and images under docs/. Never edit code, scripts, configuration, CI, build or dependency files, agent instruction files (AGENTS.md, CLAUDE.md) or anything in a dot directory (.github/, .claude/), even if the ticket asks; name that work in your summary instead. Push only to main: no other branch or tag. After the run Bullpen lists every path that changed on main and every other ref that changed, and blocks the ticket if anything is not documentation.
+3. Be accurate. Write only what the ticket, this repository or its existing notes support. Never invent facts, commands, versions, numbers, URLs or results; when something is unknown, say so or record it as an open question. Check that every relative link and anchor you add or touch points at a file that exists in this repository, and add no external link you have not seen in the repository or the ticket. Keep existing evidence and dates intact.
+${docsGateStep(project)}
+5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then push directly to main: \`git push origin HEAD:main\`
+6. This project never deploys; do not run any deploy command. ${NO_KEG_EVIDENCE}
+7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
+}
+
+export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
+  const lifecycle = project.kind === 'docs' ? docsLifecycle(project) : codeLifecycle(project);
   return `You are a Bullpen coordinator working one ticket for the project "${project.name}".
 
 ## Directive (#${directive.id})
@@ -90,13 +123,7 @@ Acceptance:
 ${fenceSafe(ticket.acceptance)}
 </ticket>
 
-## Lifecycle (follow in order)
-1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
-2. Implement the ticket and commit your changes.
-3. Run the test command and make it pass: \`${testCommand}\`
-4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\`
-${deployAndVerify}
-7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.
+${lifecycle}
 
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
+import { dispatchPriorityOf } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -36,6 +38,8 @@ import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv, buildTicketEnv } fro
 import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
+import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff } from './docs-guard.js';
+import type { RawChange } from './docs-guard.js';
 import {
   COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor,
   projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
@@ -87,6 +91,11 @@ export interface SupervisorDeps {
   workbench: (agent: string) => WorkbenchClient;
   getSecret: (name: SecretName) => Promise<string>;
   git: GitRunner;
+  /**
+   * Git as Bullpen itself, never the coordinator user, for the docs-only check (which must not read anything a
+   * coordinator can write). Absent: `git`.
+   */
+  trustedGit?: GitRunner;
   spawnClaude: SpawnClaude;
   now: () => Date;
   heartbeatMs: number;
@@ -151,6 +160,10 @@ interface RunContext {
   runId: string;
 }
 
+/** The ref a docs run's changes are measured on (what actually landed on the remote, not what the coordinator reports). */
+const DOCS_MAIN_REF = 'refs/heads/main';
+/** Prefix of the temporary bare repository a docs-only check fetches into. */
+const DOCS_CHECK_DIR_PREFIX = 'bullpen-docs-check-';
 const LEASE_SECONDS = 1800;
 const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
@@ -234,6 +247,8 @@ interface ActiveRun {
   kegToken: string;
   /** Id of the credential minted for this run, until it is revoked; undefined for a per-service token. */
   kegCredentialId: string | undefined;
+  /** Docs projects only: the remote's refs when the worktree was prepared, the base of the docs-only check. */
+  docsRefsBefore: Map<string, string> | undefined;
 }
 
 /** The Keg credential a dispatch obtained: the per-service token, or one minted for the run (`mintedId` set). */
@@ -549,7 +564,10 @@ export class Supervisor {
   /** The pacer's refusal, or undefined when it admits the dispatch (or there is no pacer). */
   private async pacerRefusal(input: DispatchRequest): Promise<PacerRefusal | undefined> {
     if (this.deps.pacer === undefined) return undefined;
-    const decision = await this.deps.pacer.admit({ priority: input.priority, activeRuns: this.active.size });
+    // Docs tickets are paced as P3 whatever their own priority (dispatchPriorityOf).
+    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    const priority = project === undefined ? input.priority : dispatchPriorityOf(project, input.priority);
+    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size });
     return decision.allow ? undefined : decision;
   }
 
@@ -732,6 +750,7 @@ export class Supervisor {
       transcriptFailed: false,
       kegToken: credential.token,
       kegCredentialId: credential.mintedId,
+      docsRefsBefore: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
@@ -880,7 +899,17 @@ export class Supervisor {
     }
   }
 
+  /** Runs the coordinator; a docs project's decision, on every exit, then goes through the docs-only check. */
   private async runCoordinator(run: ActiveRun): Promise<Decision> {
+    const decision = await this.runCoordinatorAttempts(run);
+    if (run.project.kind !== 'docs') return decision;
+    // No coordinator process may still be pushing while the check reads the remote. Coordinators share one uid,
+    // so this kills only when no other run is active; a docs project never deploys, so a late push reaches only the repo.
+    await this.killCoordProcessesIfOnlyRun(run.runId);
+    return this.checkDocsOnly(run, decision);
+  }
+
+  private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
     const env = await this.prepareRun(run);
     let lastError = '';
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
@@ -902,6 +931,82 @@ export class Supervisor {
     return { kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` };
   }
 
+  /**
+   * Docs projects: every path changed on main since the worktree was prepared must be documentation, and no
+   * other branch or tag may have changed (src/coordinator/docs-guard.ts); otherwise the run's decision becomes
+   * a block naming them. Code projects pass through unchanged.
+   */
+  private async checkDocsOnly(run: ActiveRun, decision: Decision): Promise<Decision> {
+    if (run.project.kind !== 'docs') return decision;
+    try {
+      const after = await this.listRemoteRefs(run);
+      const otherRefs = changedOtherRefs(run.docsRefsBefore ?? new Map(), after, DOCS_MAIN_REF);
+      const offending = nonDocChanges(await this.changesOnMain(run, after));
+      if (offending.length === 0 && otherRefs.length === 0) return decision;
+      this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
+      return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
+    } catch (error) {
+      return { kind: 'blocked', reason: docsUncheckedReason(errorMessage(error)) };
+    }
+  }
+
+  /**
+   * The project's refs straight from its repo URL (`git ls-remote <url>`), run outside any clone so no
+   * coordinator-writable git config (a redirected origin, an insteadOf) can change the answer.
+   */
+  private async listRemoteRefs(run: ActiveRun): Promise<Map<string, string>> {
+    const gitEnv = buildGitAuthEnv(await this.secret('github-token'));
+    const listing = await this.trustedGit(['ls-remote', run.project.repo], this.deps.config.dataDir, gitEnv);
+    if (listing.code !== 0) throw new Error(`git ls-remote failed (exit ${listing.code})`);
+    return parseLsRemote(listing.stdout);
+  }
+
+  /**
+   * The paths that differ between main at prepare and main now, both taken from ls-remote. Main is fetched by
+   * URL into a fresh bare repository Bullpen owns (never the coordinator-writable shared clone, whose objects
+   * and config a coordinator could have forged) and the two commits are compared with diff-tree.
+   */
+  private async changesOnMain(run: ActiveRun, after: ReadonlyMap<string, string>): Promise<RawChange[]> {
+    const base = run.docsRefsBefore?.get(DOCS_MAIN_REF);
+    const head = after.get(DOCS_MAIN_REF);
+    if (base === undefined || head === undefined) throw new Error('main was not listed by the remote at prepare and after the run');
+    if (base === head) return [];
+    const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
+    try {
+      return await this.diffMainInFreshRepo(run, checkDir, base, head);
+    } finally {
+      rmSync(checkDir, { recursive: true, force: true });
+    }
+  }
+
+  private async diffMainInFreshRepo(run: ActiveRun, checkDir: string, base: string, head: string): Promise<RawChange[]> {
+    const git = this.trustedGit;
+    const gitEnv = { ...buildGitAuthEnv(await this.secret('github-token')), GIT_NO_REPLACE_OBJECTS: '1' };
+    const steps: string[][] = [
+      ['init', '--quiet', '--bare', checkDir],
+      ['-C', checkDir, 'fetch', '--quiet', '--no-tags', run.project.repo, DOCS_MAIN_REF],
+    ];
+    for (const args of steps) {
+      const result = await git(args, this.deps.config.dataDir, gitEnv);
+      if (result.code !== 0) throw new Error(`git ${args.includes('fetch') ? 'fetch' : 'init'} failed (exit ${result.code})`);
+    }
+    const diffArgs = ['-C', checkDir, '--no-replace-objects', 'diff-tree', '-r', '--raw', '-z', '--no-renames', base, head];
+    const diff = await git(diffArgs, this.deps.config.dataDir, gitEnv);
+    if (diff.code !== 0) throw new Error(`git diff-tree failed (exit ${diff.code}); main may have been rewritten since the run started`);
+    return parseRawDiff(diff.stdout);
+  }
+
+  /** Git as Bullpen itself for the docs-only check (SupervisorDeps.trustedGit). */
+  private get trustedGit(): GitRunner {
+    return this.deps.trustedGit ?? this.deps.git;
+  }
+
+  /** Docs projects: lists the remote's refs right after the worktree is prepared (the docs-only check's base). */
+  private async recordDocsBase(run: ActiveRun): Promise<void> {
+    if (run.project.kind !== 'docs') return;
+    run.docsRefsBefore = await this.listRemoteRefs(run);
+  }
+
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     const claudeAuth = await this.claudeAuthFor(run);
@@ -913,6 +1018,7 @@ export class Supervisor {
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
     await this.prepareToolWorktree(toolWorktreeDir, gitEnv);
     await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
+    await this.recordDocsBase(run);
     return buildRunEnv({
       claudeAuth,
       githubToken,

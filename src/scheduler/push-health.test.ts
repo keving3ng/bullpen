@@ -11,7 +11,7 @@ const URL_OK = 'https://kgeng.dev';
 function project(overrides: Partial<ProjectConfig> = {}): ProjectConfig {
   return {
     name: 'kgeng.dev',
-    workbenchProject: 'site',
+    kind: 'code', workbenchProject: 'site',
     repo: 'https://github.com/keving3ng/kgeng.dev.git',
     testCommand: ['npm', 'test'],
     deploy: { kind: 'push' },

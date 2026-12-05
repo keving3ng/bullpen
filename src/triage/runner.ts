@@ -50,6 +50,8 @@ export interface TriageRunDeps {
   authCutover: () => Promise<AuthCutover>;
   /** For Kevin's holds (a held ticket is never triaged). Absent: the system clock. */
   now?: () => Date;
+  /** Workbench ids of docs projects: their backlog is triaged after every other project's. Absent: none. */
+  lowUrgencyProjects?: readonly string[];
 }
 
 export interface TriageRunSummary {
@@ -204,7 +206,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
   const candidates = backlogCandidates(gathered.projects).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
-  const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE);
+  const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };
   const cutover = batch.length === 0 ? NO_CUTOVER : await deps.authCutover();
   const summary = await triageBatch(deps, initialState(gathered.projects, cutover), batch, start);

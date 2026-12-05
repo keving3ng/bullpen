@@ -20,15 +20,32 @@ export type ProjectDeploy =
   | { kind: 'push' }
   | { kind: 'none' };
 
+/**
+ * What a project holds: `code` (the default) or `docs`, a documentation-only repo. A docs project never deploys,
+ * its coordinator gets the docs prompt and may change only documentation paths (src/coordinator/docs-guard.ts),
+ * and its tickets are low urgency for dispatch and triage (dispatchPriorityOf, LOW_URGENCY_PRIORITY).
+ */
+export type ProjectKind = 'code' | 'docs';
+
 export interface ProjectConfig {
   name: string;
+  kind: ProjectKind;
   workbenchProject: string;
   repo: string;
+  /** The test gate; empty only for a docs project that configures none. */
   testCommand: string[];
   deploy: ProjectDeploy;
   healthUrl?: string;
   /** Workbench ticket id prefix (`ticket_prefix`, upper-cased); when unset, ticketPrefixOf uses the upper-cased workbenchProject. */
   ticketPrefix?: string;
+}
+
+/** The priority docs tickets are dispatched and paced at, whatever their own: P3, the lowest. */
+export const LOW_URGENCY_PRIORITY = 3;
+
+/** The priority a dispatch of this project's ticket is admitted and ordered at: docs tickets never above P3. */
+export function dispatchPriorityOf(project: Pick<ProjectConfig, 'kind'>, ticketPriority: number): number {
+  return project.kind === 'docs' ? Math.max(ticketPriority, LOW_URGENCY_PRIORITY) : ticketPriority;
 }
 
 /** The prefix of this project's Workbench ticket ids (BULLPEN in BULLPEN-51): `ticket_prefix`, else the upper-cased workbench_project. */
@@ -223,15 +240,26 @@ const deploySchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('none') }).strict(),
 ]);
 
+const DOCS_KIND = 'docs';
+
 const projectSchema = z
   .object({
     name: requiredString,
+    kind: z.enum(['code', DOCS_KIND]).default('code'),
     workbench_project: requiredString,
     repo: requiredString,
-    test_command: commandSchema,
+    test_command: commandSchema.optional(),
     deploy: deploySchema,
     health_url: requiredString.optional(),
     ticket_prefix: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'letters, digits and _ only, starting with a letter').optional(),
+  })
+  .superRefine((project, ctx) => {
+    if (project.kind === DOCS_KIND && project.deploy.kind !== 'none') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['deploy', 'kind'], message: 'a docs project never deploys: use {"kind": "none"}' });
+    }
+    if (project.kind !== DOCS_KIND && project.test_command === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['test_command'], message: 'required for a code project (only a docs project may leave it out)' });
+    }
   });
 
 /** Names the new form when an entry still uses the old flat keys (checked before the schema, so the message is not buried). */
@@ -272,9 +300,10 @@ function toProjectDeploy(deploy: z.infer<typeof deploySchema>): ProjectDeploy {
 function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig {
   const config: ProjectConfig = {
     name: project.name,
+    kind: project.kind,
     workbenchProject: project.workbench_project,
     repo: project.repo,
-    testCommand: project.test_command,
+    testCommand: project.test_command ?? [],
     deploy: toProjectDeploy(project.deploy),
   };
   if (project.health_url !== undefined) config.healthUrl = project.health_url;

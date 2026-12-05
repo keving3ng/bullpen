@@ -1,0 +1,63 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { changedOtherRefs, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, nonDocPaths, parseLsRemote } from './docs-guard.js';
+
+test('isDocPath: documentation extensions anywhere, images only under docs/', () => {
+  for (const path of ['README.md', 'notes/work-queue.md', 'research/HDMI.MD', 'a/b/c.mdx', 'guide.rst', 'x.adoc', 'notes.txt', 'docs/diagram.png', 'docs/a/b.SVG', 'docs/notes-on-claude.md']) {
+    assert.equal(isDocPath(path), true, path);
+  }
+  for (const path of ['src/tv.py', 'package.json', 'Makefile', '.md', 'scripts/render_docs.py', 'notes/data.json', 'mydocs/a.png', 'README.md.sh', 'img.png', 'docs/conf.py', 'docs/a/b.json', '']) {
+    assert.equal(isDocPath(path), false, path);
+  }
+});
+
+test('isDocPath: agent instructions, dot directories and build-input .txt files are never documentation', () => {
+  for (const path of ['AGENTS.md', 'CLAUDE.md', 'notes/claude.md', 'docs/AGENTS.md', 'CLAUDE.local.md', 'agents.override.md', 'GEMINI.md', 'docs/copilot-instructions.md', 'claude.txt', '.claude/skills/x/SKILL.md', 'a/.claude/b.md', '.github/ISSUE_TEMPLATE/bug.md', '.vscode/notes.txt', 'requirements.txt', 'requirements-dev.txt', 'backend/constraints.txt', 'dev-requirements.txt', 'requirements/base.txt', 'Requirements/notes.md', 'CMakeLists.txt']) {
+    assert.equal(isDocPath(path), false, path);
+  }
+  assert.equal(isDocPath('.notes.md'), true, 'a dot file is judged by its extension; only dot directories are excluded');
+  assert.equal(isDocPath('notes/agenda.md'), true);
+  assert.equal(isDocPath('notes/requirements.md'), true, 'only .txt requirement files are build inputs');
+});
+
+test('nonDocPaths keeps order and ignores empty lines', () => {
+  assert.deepEqual(nonDocPaths(['README.md', '', 'src/a.py', 'docs/x.svg', 'setup.cfg']), ['src/a.py', 'setup.cfg']);
+  assert.deepEqual(nonDocPaths([]), []);
+});
+
+test('parseLsRemote and changedOtherRefs: created, moved and deleted refs other than main, sorted', () => {
+  const before = parseLsRemote('aaa\trefs/heads/main\nbbb\trefs/heads/old\nccc\trefs/tags/v1\n\n');
+  assert.equal(before.get('refs/heads/main'), 'aaa');
+  const after = parseLsRemote('ddd\trefs/heads/main\nccc\trefs/tags/v1\neee\trefs/heads/new\n');
+  assert.deepEqual(changedOtherRefs(before, after, 'refs/heads/main'), ['refs/heads/new', 'refs/heads/old']);
+  assert.deepEqual(changedOtherRefs(before, before, 'refs/heads/main'), []);
+});
+
+test('reasons name at most MAX_NAMED_PATHS items and count the rest', () => {
+  const paths = Array.from({ length: MAX_NAMED_PATHS + 3 }, (_, index) => `src/f${index}.py`);
+  const reason = docsViolationReason(paths);
+  assert.match(reason, /^docs project: main changed paths that are not documentation \(src\/f0\.py, /);
+  assert.match(reason, / and 3 more\)/);
+  assert.doesNotMatch(reason, new RegExp(`src/f${MAX_NAMED_PATHS}\\.py`));
+  assert.equal(docsViolationReason(['a.py']).includes('more'), false);
+  assert.match(docsOtherRefsReason(['refs/heads/x']), /refs other than main changed during the run \(refs\/heads\/x\)/);
+  assert.match(docsUncheckedReason('git fetch failed'), /could not check that only documentation changed on main: git fetch failed/);
+});
+
+test('parseRawDiff and nonDocChanges: non-doc paths, and doc paths that are not plain files', () => {
+  const sha = '0'.repeat(40);
+  const raw = [
+    `:100644 100644 ${sha} ${sha} M\0README.md\0`,
+    `:000000 100644 ${sha} ${sha} A\0notes/new file é.md\0`,
+    `:100644 000000 ${sha} ${sha} D\0old.md\0`,
+    `:000000 120000 ${sha} ${sha} A\0link.md\0`,
+    `:100644 100755 ${sha} ${sha} M\0run.md\0`,
+    `:000000 160000 ${sha} ${sha} A\0vendor.md\0`,
+    `:100644 100644 ${sha} ${sha} M\0src/a.py\0`,
+  ].join('');
+  const changes = parseRawDiff(raw);
+  assert.equal(changes.length, 7);
+  assert.deepEqual(changes[1], { path: 'notes/new file é.md', oldMode: '000000', newMode: '100644' });
+  assert.deepEqual(nonDocChanges(changes), ['link.md (mode 120000)', 'run.md (mode 100755)', 'vendor.md (mode 160000)', 'src/a.py']);
+  assert.deepEqual(parseRawDiff(''), []);
+});

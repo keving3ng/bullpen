@@ -62,7 +62,7 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 
 ## Managed projects
 
-`config/projects.json` lists the projects coordinators work on. Each entry has `name`,
+`config/projects.json` lists the projects coordinators work on. Each entry has `name`, an optional `kind`,
 `workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, and `deploy`.
 `ticket_prefix` is the prefix of the project's Workbench ticket ids (`BULLPEN` in `BULLPEN-51`). It defaults to the upper-cased
 `workbench_project`. Leon's `dispatch` refuses a ticket id whose prefix is not the target project's (BULLPEN-51). `deploy` is one of:
@@ -73,8 +73,46 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
   When `health_url` is set, the heartbeat checks it.
 - `{"kind": "none"}`: a library or other project with no deploy. It is never health-checked. Any `health_url` on it is ignored.
 
-The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup. Today
-`overpour`, `vivisualizer`, `vball-tracker` and `bullpen` (gated self-deploy: see Self-deploy) are `keg` projects; `kgeng.dev`, `matchamap` and `keg-discord` are `push`; `partiful-api`, `keg-watch` and `tv-but-better` are `none`.
+The old flat form (top-level `keg_service` and `deploy_command`) is refused at startup.
+
+`kind` is `code` (the default) or `docs` (BULLPEN-58). A `docs` project is a documentation-only repo:
+- its `deploy` must be `{"kind": "none"}`, and `test_command` may be left out (no gate unless the repo has one);
+- its coordinator gets the docs lifecycle: documentation only, no invented facts, relative links checked, never a deploy;
+- authority is in code. Bullpen runs git as itself (never the coordinator user) for this check:
+  - it lists the repo's refs with `git ls-remote <repo URL>` outside any clone when the worktree is prepared, and
+    again after the run;
+  - it fetches `main` by URL into a fresh temporary bare repository, never the coordinator-writable shared clone;
+  - it compares the two `main` shas with `diff-tree`, with replace objects off.
+
+  On every exit of the run (result, failed attempts, stop or usage limit), the result becomes a block, with a `warn`
+  event (`stage: docs_violation`), when:
+  - a changed path is not documentation. Documentation means `.md`, `.mdx`, `.markdown`, `.txt`, `.rst` or `.adoc`
+    anywhere, and images under top-level `docs/`. It never includes:
+    - agent instruction files (names starting `claude`, `agents`, `agent`, `gemini` or `copilot`, in any case);
+    - anything in a dot directory (`.github/`, `.claude/`) or in a `requirements/` or `constraints/` directory;
+    - `.txt` files naming requirements or constraints, and `CMakeLists.txt`;
+  - a documentation path is not a plain file (a symlink, submodule or executable mode);
+  - any other branch or tag changed during the run.
+
+  Before the check, Bullpen kills leftover coordinator processes, but only when no other run is active, because
+  coordinators share one uid. A process that survives could still push later; a docs project never deploys, so
+  that push could only reach the repo. An instruction file in the repo that imports a doc file is not tracked.
+  Bullpen never reverts anything. If the refs or the diff cannot be read, for example because main was rewritten,
+  the run is blocked;
+- its tickets are low urgency: dispatch offers and paces them as P3 whatever their own priority, and Tess triages
+  docs projects' backlog after every other project's.
+
+Today:
+- `keg`: `overpour`, `vivisualizer`, `vball-tracker`, `bullpen` (gated self-deploy: see Self-deploy) and `kwant`.
+  Auto-dispatch skips kwant until its Keg catalog entry lists `deployers: ["bullpen"]`.
+- `push`: `kgeng.dev`, `matchamap` and `keg-discord`.
+- `none`: `partiful-api`, `keg-watch`, `vivoot` (Keg registration-only; Compose owns it), `claudespace`, `kegrun` and
+  `icloud-mover`.
+- `docs`: `tv-but-better`.
+- Not managed yet: `workbench` is Bullpen's authorization source (creator trust, claims), so it needs the same
+  trusted-creator gate and gated deploy as Bullpen's own tickets. `kegclaude`'s Markdown is live agent instructions.
+
+Python projects with dependencies (`kwant`, `kegrun`) run their tests with `uv`, which the image pins.
 
 Push-deploy health check (BULLPEN-35): after a `done` run on a `push` project with a `health_url`, Bullpen
 probes that URL every 60 s for up to 15 minutes in the background. Three failed probes in a row (a non-200

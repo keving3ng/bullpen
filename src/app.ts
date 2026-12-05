@@ -311,6 +311,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     workbench: workbenchFor,
     getSecret,
     git: createGitRunner(gitRunnerOptions(config)),
+    // The docs-only check runs git as Bullpen itself, in a directory no coordinator can write.
+    trustedGit: createGitRunner(),
     spawnClaude: spawnClaudeFromPath,
     now: () => new Date(),
     heartbeatMs: HEARTBEAT_MS,
@@ -522,6 +524,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       redactor,
       workbench: triageWorkbench,
       authCutover,
+      lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
       repoDocs: createRepoDocsReader({

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchProject, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { gatherOpenTickets, pickBatch, TRIAGE_BATCH_SIZE } from './select.js';
+import { backlogCandidates, gatherOpenTickets, oldestBatch, pickBatch, TRIAGE_BATCH_SIZE } from './select.js';
 import type { TriageListing } from './select.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
@@ -49,4 +49,15 @@ test('gatherOpenTickets lists every Workbench project and reports one that fails
   assert.deepEqual(listed, ['pour:active', 'bench:active', 'infra:active']);
   assert.deepEqual(gathered.projects.map((project) => project.projectId), ['pour', 'infra']);
   assert.deepEqual(gathered.failures.map((failure) => failure.projectId), ['bench']);
+});
+
+test('oldestBatch puts low-urgency (docs) projects after every other project, oldest first within each', () => {
+  const candidates = backlogCandidates([
+    { projectId: 'tv', open: [task('TV-1', 1), task('TV-2', 2)] },
+    { projectId: 'pour', open: [task('POUR-9', 50), task('POUR-1', 10)] },
+  ]);
+  const low = new Set(['tv']);
+  assert.deepEqual(oldestBatch(candidates, 10, low).map((candidate) => candidate.ticket.id), ['POUR-1', 'POUR-9', 'TV-1', 'TV-2']);
+  assert.deepEqual(oldestBatch(candidates, 3, low).map((candidate) => candidate.ticket.id), ['POUR-1', 'POUR-9', 'TV-1']);
+  assert.deepEqual(oldestBatch(candidates, 10).map((candidate) => candidate.ticket.id), ['TV-1', 'TV-2', 'POUR-1', 'POUR-9'], 'no low-urgency set: oldest first');
 });

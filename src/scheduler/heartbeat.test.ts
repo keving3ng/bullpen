@@ -29,8 +29,8 @@ const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
 const DAYTIME_NOW = new Date('2026-12-02T17:00:00Z');
 const MINUTE_MS = 60_000;
 const PROJECTS: ProjectConfig[] = [
-  { name: 'overpour', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'pour-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
-  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'vivi-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
+  { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'pour-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
+  { name: 'vivisualizer', kind: 'code', workbenchProject: 'vivi', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'vivi-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
 ];
 const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 const LEON_REPLY = 'Dispatched P-1 because it is the oldest P2; leaving the rest.';
@@ -392,9 +392,9 @@ test('every configured service is health-checked, minted-only ones included (BUL
 test('heartbeat checks push projects with health_url only', async () => {
   const h = harness();
   const projects: ProjectConfig[] = [
-    { name: 'site', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
-    { name: 'bare', workbenchProject: 'bare', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
-    { name: 'lib', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' }, healthUrl: 'https://lib.invalid/' },
+    { name: 'site', kind: 'code', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    { name: 'bare', kind: 'code', workbenchProject: 'bare', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
+    { name: 'lib', kind: 'code', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' }, healthUrl: 'https://lib.invalid/' },
     ...PROJECTS,
   ];
   h.world.unhealthy.add('push:site');
@@ -406,7 +406,7 @@ test('heartbeat checks push projects with health_url only', async () => {
 test('a push project named like another keg service keeps both checks distinct', async () => {
   const h = harness();
   const projects: ProjectConfig[] = [
-    { name: 'pour-svc', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    { name: 'pour-svc', kind: 'code', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
     ...PROJECTS,
   ];
   h.world.unhealthy.add('push:pour-svc');
@@ -418,7 +418,7 @@ test('a push project named like another keg service keeps both checks distinct',
 test('a keg project without health_url is not checked and never fails', async () => {
   const h = harness();
   const projects: ProjectConfig[] = [
-    { name: 'nohealth', workbenchProject: 'n', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'n-svc', deployCommand: ['d'] } },
+    { name: 'nohealth', kind: 'code', workbenchProject: 'n', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'n-svc', deployCommand: ['d'] } },
     ...PROJECTS,
   ];
   h.world.failingKeg.add('n-svc');
@@ -684,7 +684,7 @@ test('a busy repo, an untrusted self-ticket or a failing Workbench check starts 
 
   const self = harness({ world: emptyWorld(DAYTIME_NOW) });
   const selfSpy = withDispatcher(self);
-  self.deps.projects = [{ name: 'bullpen', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  self.deps.projects = [{ name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
   self.world.ready = { bullpen: [{ ...ticket('BULLPEN-9', 'bullpen'), createdBy: 'someone-else' }] };
   await runHeartbeat(self.deps);
   assert.equal(selfSpy.calls.length, 0);
@@ -693,7 +693,7 @@ test('a busy repo, an untrusted self-ticket or a failing Workbench check starts 
 test("Bullpen's own repo is never auto-started, even for a trusted self-ticket; Leon is offered it", async () => {
   const self = harness({ world: emptyWorld(DAYTIME_NOW) });
   const selfSpy = withDispatcher(self);
-  self.deps.projects = [{ name: 'bullpen', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }, ...PROJECTS];
+  self.deps.projects = [{ name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }, ...PROJECTS];
   self.world.ready = { bullpen: [ticket('BULLPEN-9', 'bullpen')], pour: [ticket('P-1', 'pour')] };
   const result = await runHeartbeat(self.deps);
   assert.deepEqual(selfSpy.calls.map((call) => call.ticket), ['P-1']);

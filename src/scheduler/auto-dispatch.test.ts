@@ -17,8 +17,8 @@ import type { ReadyCandidate } from './auto-dispatch.js';
 
 const NOW = new Date();
 const PROJECTS: ProjectConfig[] = [
-  { name: 'overpour', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
-  { name: 'vivisualizer', workbenchProject: 'vivi', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
+  { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
+  { name: 'vivisualizer', kind: 'code', workbenchProject: 'vivi', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'vivisualizer', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
 ];
 const ALLOW: PacerDecision = { allow: true, band: 'overnight' };
 
@@ -89,7 +89,7 @@ test('Ready ticket offered under #0', async () => {
 });
 
 const SELF_PROJECTS: ProjectConfig[] = [
-  { name: 'bullpen', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
+  { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
 ];
 const SELF_REFUSAL = 'self-improvement tickets need a ticket created by Kevin or the self-audit';
 
@@ -192,8 +192,8 @@ test('a project without a Keg token is skipped before Workbench and the pacer', 
 test('push and none projects are offered even when no Keg token exists', async () => {
   const s = setup();
   const projects: ProjectConfig[] = [
-    { name: 'site', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
-    { name: 'lib', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
+    { name: 'site', kind: 'code', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
+    { name: 'lib', kind: 'code', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
   ];
   const candidates = await s.run({ projects, ready: { site: [ticket('S-1', 'site', 2)], lib: [ticket('L-1', 'lib', 2)] }, missing: ['site', 'lib'] });
   assert.deepEqual(candidates.map((candidate) => candidate.project).sort(), ['lib', 'site']);
@@ -234,4 +234,15 @@ test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any proje
   }
   assert.equal(byTicket.get('P-2')?.verdict, 'admissible', 'other labels are unaffected');
   assert.deepEqual(s.admitted, [2]);
+});
+
+test('a docs project\'s tickets are offered and paced as P3, after code work of any priority', async () => {
+  const s = setup();
+  const projects: ProjectConfig[] = [
+    { name: 'notes', kind: 'docs', workbenchProject: 'notes', repo: 'r', testCommand: [], deploy: { kind: 'none' } },
+    { name: 'lib', kind: 'code', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
+  ];
+  const candidates = await s.run({ projects, ready: { notes: [ticket('N-1', 'notes', 0)], lib: [ticket('L-1', 'lib', 3), ticket('L-2', 'lib', 2)] } });
+  assert.deepEqual(candidates.map((candidate) => [candidate.ticket, candidate.priority]), [['L-2', 2], ['N-1', 3], ['L-1', 3]]);
+  assert.deepEqual(s.admitted, [3, 2], 'the docs P0 is admitted as P3');
 });
