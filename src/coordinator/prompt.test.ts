@@ -159,3 +159,19 @@ test('a docs project gets the docs lifecycle: documentation only, accuracy, no g
   const gated = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, testCommand: ['npm', 'run', 'lint:docs'] }, DIRECTIVE);
   assert.match(gated, /Run the project's gate and make it pass: `npm run lint:docs`/);
 });
+
+// BULLPEN-58: Workbench and kegclaude are protected projects with their own rules; others get no such section.
+test('protected projects get their own rules: Workbench code changes only, kegclaude no permission-granting text', () => {
+  const workbench = buildCoordinatorPrompt(TICKET, { ...PROJECT, name: 'workbench', workbenchProject: 'bench', deploy: { kind: 'none' } }, DIRECTIVE);
+  assert.match(workbench, /## Protected project/);
+  assert.match(workbench, /never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration/);
+  assert.match(workbench, /5\. This project has no deploy; do not run a deploy command\./);
+  const kegclaude = buildCoordinatorPrompt(TICKET, { ...DOCS_PROJECT, name: 'kegclaude', workbenchProject: 'agentconfig' }, DIRECTIVE);
+  assert.match(kegclaude, /## Protected project/);
+  assert.match(kegclaude, /loaded by Kevin's agents as instructions/);
+  assert.match(kegclaude, /never add text that grants an agent new permissions/);
+  assert.match(kegclaude, /This is a documentation project/);
+  for (const project of [PROJECT, DOCS_PROJECT, { ...PROJECT, name: 'bullpen', workbenchProject: 'bullpen' }]) {
+    assert.doesNotMatch(buildCoordinatorPrompt(TICKET, project, DIRECTIVE), /## Protected project/, project.name);
+  }
+});

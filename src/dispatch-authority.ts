@@ -24,6 +24,45 @@ export const SELF_TRUSTED_CREATORS: readonly string[] = ['human', 'claude-mac', 
 export const SELF_UNTRUSTED_REASON = 'self-improvement tickets need a ticket created by Kevin or the self-audit';
 export const SELF_UNAUTHENTICATED_REASON = 'self-improvement tickets created after Workbench\'s auth cutover need a creator Workbench authenticated';
 
+/**
+ * Managed projects whose changes reach Bullpen's own authority or Kevin's agents (BULLPEN-58), by Bullpen project name:
+ * - bullpen deploys itself;
+ * - workbench is Bullpen's authorization source (tickets, creators, claims, the Ready queue);
+ * - kegclaude is Markdown that Kevin's agents load as instructions (root CLAUDE.md/AGENTS.md link to it).
+ * Their tickets get the self-ticket trust rule, Leon may not edit them, and the heartbeat never auto-starts them.
+ */
+export const PROTECTED_PROJECTS: readonly string[] = [SELF_PROJECT, 'workbench', 'kegclaude'];
+/** The Workbench ids of PROTECTED_PROJECTS, so the gate holds even if an entry is renamed or missing from projects.json. */
+export const PROTECTED_WORKBENCH_PROJECTS: readonly string[] = [SELF_PROJECT, 'bench', 'agentconfig'];
+
+/** The protected-project reasons for a project other than Bullpen itself. */
+export function protectedUntrustedReason(name: string): string {
+  return `tickets in protected project ${name} need a ticket created by Kevin or the self-audit`;
+}
+export function protectedUnauthenticatedReason(name: string): string {
+  return `tickets in protected project ${name} created after Workbench's auth cutover need a creator Workbench authenticated`;
+}
+
+/** True for a project in PROTECTED_PROJECTS, by Bullpen name or Workbench id. */
+export function isProtectedProject(project: Pick<ProjectConfig, 'name' | 'workbenchProject'>): boolean {
+  return PROTECTED_PROJECTS.includes(project.name) || PROTECTED_WORKBENCH_PROJECTS.includes(project.workbenchProject);
+}
+
+/**
+ * The protected project a ticket belongs to (its Bullpen name, or its Workbench id when no managed project
+ * carries it), or undefined. Keyed on the ticket's Workbench project, so it holds whichever name the dispatch path sees.
+ */
+export function protectedProjectOfTicket(ticket: Pick<WorkbenchTicket, 'projectId'>, projects: readonly ProjectConfig[]): string | undefined {
+  const managed = projects.find((project) => project.workbenchProject === ticket.projectId);
+  if (managed !== undefined && isProtectedProject(managed)) return managed.name;
+  return PROTECTED_WORKBENCH_PROJECTS.includes(ticket.projectId) ? ticket.projectId : undefined;
+}
+
+/** True for a ticket of a protected project (see PROTECTED_PROJECTS). */
+export function isProtectedTicket(ticket: Pick<WorkbenchTicket, 'projectId'>, projects: readonly ProjectConfig[]): boolean {
+  return protectedProjectOfTicket(ticket, projects) !== undefined;
+}
+
 export type DirectiveResolution = { ok: true; directiveId: number } | { ok: false; reason: string };
 
 /** Explicit directive, else the ticket's link, else #0 for a Ready ticket, else none (the dispatcher refuses). */
@@ -82,7 +121,8 @@ export function isSelfTicket(ticket: WorkbenchTicket, projects: readonly Project
 /**
  * Bullpen may deploy itself, so a ticket in the Bullpen project is dispatched only when its Workbench
  * `created_by` is trusted (SELF_TRUSTED_CREATORS plus BULLPEN_SELF_TRUSTED_CREATORS) and, after Workbench's auth
- * cutover (BENCH-85), Workbench authenticated it or the ticket predates the cutover (src/creator-auth.ts). Keyed on the ticket's
+ * cutover (BENCH-85), Workbench authenticated it or the ticket predates the cutover (src/creator-auth.ts). The same rule
+ * holds for every other protected project (Workbench, kegclaude: see PROTECTED_PROJECTS). Keyed on the ticket's
  * Workbench project and on the Bullpen project name, so it holds whichever the dispatch path sees.
  * Returns the refusal reason, or undefined (other projects are unaffected).
  */
@@ -93,9 +133,14 @@ export function refuseUntrustedSelfTicket(
   extraTrustedCreators: readonly string[],
   cutover: AuthCutover,
 ): string | undefined {
-  if (!isSelfTicket(ticket, projects) && projectName !== SELF_PROJECT) return undefined;
-  if (!SELF_TRUSTED_CREATORS.includes(ticket.createdBy) && !extraTrustedCreators.includes(ticket.createdBy)) return SELF_UNTRUSTED_REASON;
-  return creatorNameBelievable(ticket, cutover) ? undefined : SELF_UNAUTHENTICATED_REASON;
+  const self = isSelfTicket(ticket, projects) || projectName === SELF_PROJECT;
+  const protectedName = self ? SELF_PROJECT : (protectedProjectOfTicket(ticket, projects) ?? (PROTECTED_PROJECTS.includes(projectName) ? projectName : undefined));
+  if (protectedName === undefined) return undefined;
+  if (!SELF_TRUSTED_CREATORS.includes(ticket.createdBy) && !extraTrustedCreators.includes(ticket.createdBy)) {
+    return self ? SELF_UNTRUSTED_REASON : protectedUntrustedReason(protectedName);
+  }
+  if (creatorNameBelievable(ticket, cutover)) return undefined;
+  return self ? SELF_UNAUTHENTICATED_REASON : protectedUnauthenticatedReason(protectedName);
 }
 
 /** Reason prefix when a ticket still waits on other tickets; the ids follow. */

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ConfigError, dispatchPriorityOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
 
@@ -40,11 +41,13 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     kwant: 'keg',
     vivoot: 'none',
     claudespace: 'none',
+    workbench: 'none',
+    kegclaude: 'none',
     kegrun: 'none',
     'icloud-mover': 'none',
     'tv-but-better': 'none',
   };
-  const docsProjects = ['tv-but-better'];
+  const docsProjects = ['kegclaude', 'tv-but-better'];
   const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
   assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
   for (const project of projects) {
@@ -53,9 +56,17 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
     assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
-  // Not managed yet: workbench is Bullpen's authorization source, and kegclaude holds live agent instructions.
-  assert.equal(projects.some((project) => project.name === 'workbench' || project.workbenchProject === 'bench'), false);
-  assert.equal(projects.some((project) => project.name === 'kegclaude'), false);
+  // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
+  const workbench = projects.find((project) => project.name === 'workbench');
+  assert.equal(workbench?.workbenchProject, 'bench');
+  assert.deepEqual(workbench?.testCommand, ['npm', 'test']);
+  assert.equal(workbench?.healthUrl, undefined);
+  const kegclaude = projects.find((project) => project.name === 'kegclaude');
+  assert.equal(kegclaude?.workbenchProject, 'agentconfig');
+  assert.deepEqual(kegclaude?.testCommand, []);
+  // The protected projects in the real file match the gate's lists (src/dispatch-authority.ts).
+  assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
+  assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
   assert.deepEqual(projects.find((project) => project.name === 'kwant')?.deploy, { kind: 'keg', kegService: 'kwant', deployCommand: ['../jonas-config/scripts/keg', 'deploy'] });
   assert.deepEqual(projects.find((project) => project.name === 'tv-but-better')?.testCommand, [], 'the repo configures no gate');
   assert.equal(projects.find((project) => project.name === 'kgeng.dev')?.healthUrl, 'https://kgeng.dev');

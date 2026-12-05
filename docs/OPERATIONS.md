@@ -106,11 +106,24 @@ Today:
 - `keg`: `overpour`, `vivisualizer`, `vball-tracker`, `bullpen` (gated self-deploy: see Self-deploy) and `kwant`.
   Auto-dispatch skips kwant until its Keg catalog entry lists `deployers: ["bullpen"]`.
 - `push`: `kgeng.dev`, `matchamap` and `keg-discord`.
-- `none`: `partiful-api`, `keg-watch`, `vivoot` (Keg registration-only; Compose owns it), `claudespace`, `kegrun` and
-  `icloud-mover`.
-- `docs`: `tv-but-better`.
-- Not managed yet: `workbench` is Bullpen's authorization source (creator trust, claims), so it needs the same
-  trusted-creator gate and gated deploy as Bullpen's own tickets. `kegclaude`'s Markdown is live agent instructions.
+- `none`: `partiful-api`, `keg-watch`, `vivoot` (Keg registration-only; Compose owns it), `claudespace`, `workbench`
+  (Workbench id `bench`), `kegrun` and `icloud-mover`.
+- `docs`: `kegclaude` (Workbench id `agentconfig`) and `tv-but-better`.
+
+Protected projects (BULLPEN-58; `PROTECTED_PROJECTS` in src/dispatch-authority.ts): `bullpen`, `workbench` and
+`kegclaude`, matched by Bullpen name or by Workbench id (`bullpen`, `bench`, `agentconfig`), so the rule holds even
+for a renamed or unmanaged entry. Their changes reach Bullpen's own authority: Bullpen deploys itself, Workbench
+authorizes Bullpen (creator trust, claims, the Ready queue), and kegclaude's Markdown is loaded by Kevin's agents as
+instructions. For all three:
+- dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
+- Leon cannot edit their tickets;
+- the heartbeat never auto-starts them, so each run is Leon's (or Kevin's) dispatch decision;
+- the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
+  Workbench, never touch its data, secrets or auth configuration. kegclaude: change only what the ticket asks, and
+  never add text that grants agents permissions or weakens a safety rule.
+Workbench is `none`: Bullpen never deploys it, and Kevin deploys it through Keg. Its gate is `npm test` (stdlib
+unittest plus node). kegclaude is a docs project, so the docs-only check below also applies, and it never touches the
+agent instruction files.
 
 Python projects with dependencies (`kwant`, `kegrun`) run their tests with `uv`, which the image pins.
 
@@ -389,7 +402,9 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   `BULLPEN_SELF_TRUSTED_CREATORS`. Otherwise Leon's `dispatch` tool refuses it (logged as a `refused`
   event) and the Ready candidate list shows it as refused, both with
   `self-improvement tickets need a ticket created by Kevin or the self-audit`. This matches Keg's
-  `self_deploy.trusted_creators` default. Other projects are unaffected.
+  `self_deploy.trusted_creators` default. The same rule covers the other protected projects (`workbench`,
+  `kegclaude`: see "Managed projects"), whose refusal reads `tickets in protected project <name> need a ticket
+  created by Kevin or the self-audit`. Other projects are unaffected.
 - **Authenticated creators (BENCH-85, BULLPEN-49):** `created_by` is self-asserted until Workbench's
   auth cutover. Both trust checks (this one and Tess's triage provenance) read the cutover from
   `GET /api/auth/info` (`mode`, `authenticated_since`; cached 60 s, src/creator-auth.ts). With mode
@@ -665,7 +680,7 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   - `/revoke 0`: nothing is started while #0 is inactive.
   Bullpen's own repo (`bullpen`) is never auto-started: a self-ticket changes and self-deploys
   Bullpen, so it stays Leon's dispatch decision (Decision 3 still holds for it), and he is woken for
-  it as before. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
+  it as before. The same goes for the other protected projects (`workbench`, `kegclaude`). Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
@@ -850,7 +865,9 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   that is `ready` now (a demotion); from any other status it is refused. He cannot edit a Bullpen ticket
   at all (Workbench project `bullpen`, or the Workbench project of the managed project named `bullpen`;
   `isSelfTicket`, shared with the dispatch gate) ("Bullpen's own tickets can only be edited by Kevin or the
-  self-audit"), since the self-improvement dispatch gate trusts such a ticket's creator.
+  self-audit"), since the self-improvement dispatch gate trusts such a ticket's creator. The same refusal
+  covers `workbench` and `kegclaude` tickets ("tickets in protected project <name> can only be edited by
+  Kevin or the self-audit").
 - **Ready tickets** are covered by directive #0 whoever moved them there. Coordinators still pick up
   managed projects only; Ready tickets elsewhere wait for Claude Code sessions.
 - **How:** one SDK query per ticket on `claude-haiku-5-5` (at most 4 turns, 2 min), never Leon's

@@ -701,6 +701,19 @@ test("Bullpen's own repo is never auto-started, even for a trusted self-ticket; 
   assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'bullpen:BULLPEN-9' }, { kind: 'auto_started', ref: 'overpour:P-1' }]);
 });
 
+test('Workbench and kegclaude (protected projects) are never auto-started, even for trusted tickets', async () => {
+  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const spy = withDispatcher(h);
+  h.deps.projects = [
+    { name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
+    { name: 'kegclaude', kind: 'docs', workbenchProject: 'agentconfig', repo: 'r', testCommand: [], deploy: { kind: 'none' } },
+    ...PROJECTS,
+  ];
+  h.world.ready = { bench: [ticket('BENCH-9', 'bench')], agentconfig: [ticket('AGENTCONFIG-9', 'agentconfig')], pour: [ticket('P-1', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1']);
+});
+
 test('a supervisor refusal starts nothing, is not reported as started, and leaves the ticket for Leon', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   const spy = withDispatcher(h);

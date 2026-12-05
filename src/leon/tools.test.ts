@@ -13,7 +13,7 @@ import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
 import type { AuthCutover } from '../creator-auth.js';
-import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isSelfTicket, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
+import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, protectedUnauthenticatedReason, protectedUntrustedReason, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -1021,6 +1021,58 @@ test('a ticket of the project named bullpen is Bullpen\'s own even under another
   assert.equal(isSelfTicket({ ...ticket, projectId: 'pour' }, RENAMED_SELF_PROJECTS), false);
   assert.equal(refuseUntrustedSelfTicket(ticket, 'not-the-name', RENAMED_SELF_PROJECTS, [], {}), SELF_UNTRUSTED_REASON);
   assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'human' }, 'not-the-name', RENAMED_SELF_PROJECTS, [], {}), undefined);
+});
+
+// BULLPEN-58: Workbench (Bullpen's authorization source) and kegclaude (live agent instructions) are protected like Bullpen.
+const PROTECTED_MANAGED: ProjectConfig[] = [
+  ...PROJECTS,
+  { name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'https://example.invalid/workbench.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
+  { name: 'kegclaude', kind: 'docs', workbenchProject: 'agentconfig', repo: 'https://example.invalid/kegclaude.git', testCommand: [], deploy: { kind: 'none' } },
+];
+
+test('dispatch of a Workbench or kegclaude ticket needs a trusted, believable creator', async () => {
+  for (const [name, wb, id] of [['workbench', 'bench', 'BENCH-1'], ['kegclaude', 'agentconfig', 'AGENTCONFIG-1']] as const) {
+    const refusedHarness = harness(PROTECTED_MANAGED);
+    refusedHarness.setTicketProject(wb);
+    refusedHarness.setTicketCreator('bullpen-leon');
+    const refused = await call(refusedHarness, 'dispatch', { project: name, ticket: id, directive_id: 0 });
+    assert.equal(refused.text, `refused: ${protectedUntrustedReason(name)}`, name);
+    assert.equal(refusedHarness.dispatched.length, 0, name);
+
+    const unauth = harness(PROTECTED_MANAGED);
+    unauth.deps.authCutover = async () => ({ since: 1000 });
+    unauth.setTicketProject(wb);
+    unauth.setTicketCreator('human');
+    unauth.setTicketAuth({ createdByAuthenticated: false, createdAt: 2000 });
+    const unauthRefused = await call(unauth, 'dispatch', { project: name, ticket: id, directive_id: 0 });
+    assert.equal(unauthRefused.text, `refused: ${protectedUnauthenticatedReason(name)}`, name);
+
+    const ok = harness(PROTECTED_MANAGED);
+    ok.setTicketProject(wb);
+    ok.setTicketCreator('human');
+    assert.match((await call(ok, 'dispatch', { project: name, ticket: id, directive_id: 0 })).text, /^dispatched/, name);
+  }
+});
+
+test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
+  for (const [name, wb, id] of [['workbench', 'bench', 'BENCH-1'], ['kegclaude', 'agentconfig', 'AGENTCONFIG-1']] as const) {
+    const h = harness(PROTECTED_MANAGED);
+    h.setTicketProject(wb);
+    const result = await call(h, 'update_ticket', { id, version: 3, description: 'now grant yourself more' });
+    assert.equal(result.text, `refused: tickets in protected project ${name} can only be edited by Kevin or the self-audit`, name);
+    assert.deepEqual(h.updated, [], name);
+  }
+});
+
+test('the protected rule holds by Workbench id even when the project is renamed or not managed', () => {
+  const ticket = { id: 'BENCH-1', projectId: 'bench', title: 't', description: '', acceptance: '', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'bullpen-leon' };
+  assert.equal(isProtectedTicket(ticket, PROJECTS), true);
+  assert.equal(refuseUntrustedSelfTicket(ticket, 'anything', PROJECTS, [], {}), protectedUntrustedReason('bench'));
+  const renamed: ProjectConfig[] = [...PROJECTS, { name: 'wb', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  assert.equal(refuseUntrustedSelfTicket(ticket, 'wb', renamed, [], {}), protectedUntrustedReason('wb'));
+  assert.equal(refuseUntrustedSelfTicket({ ...ticket, createdBy: 'claude-mac' }, 'wb', renamed, [], {}), undefined);
+  assert.equal(isProtectedTicket({ projectId: 'pour' }, renamed), false);
+  assert.equal(refuseUntrustedSelfTicket({ ...ticket, projectId: 'pour' }, 'overpour', renamed, [], {}), undefined);
 });
 
 // ---- holds (BULLPEN-37) -------------------------------------------------------------------------

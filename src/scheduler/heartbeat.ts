@@ -4,7 +4,7 @@ import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary, Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
-import { isAutoDispatchCapped, READY_QUEUE_DIRECTIVE_ID, SELF_PROJECT } from '../dispatch-authority.js';
+import { isAutoDispatchCapped, isProtectedProject, READY_QUEUE_DIRECTIVE_ID } from '../dispatch-authority.js';
 import { holdUntilText, refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
@@ -585,7 +585,7 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: str
 }
 
 /**
- * Starts, for each idle repo except Bullpen's own, its top runnable Ready ticket under directive #0. `projects` are exactly
+ * Starts, for each idle repo except the protected ones (Bullpen, Workbench, kegclaude), its top runnable Ready ticket under directive #0. `projects` are exactly
  * the ones this beat checked (collectState ran a Workbench check for each, busy ones included), so a
  * `workbench:<project>` failure count is this beat's: runCheck deletes it on success. Such a repo
  * (stale candidates) is skipped. The candidate list already applied the self-ticket trust rule,
@@ -600,9 +600,10 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   if (dispatcher === undefined) return [];
   const started: AutoStart[] = [];
   for (const project of projects) {
-    // Bullpen's own repo is never auto-started: a self-ticket changes and self-deploys Bullpen, so it
-    // waits for Leon's dispatch decision (Decision 3 stands for it).
-    if (project.name === SELF_PROJECT || project.workbenchProject === SELF_PROJECT) continue;
+    // A protected repo is never auto-started: a self-ticket changes and self-deploys Bullpen, and Workbench
+    // (Bullpen's authorization source) and kegclaude (live agent instructions) reach as far, so each waits
+    // for Leon's dispatch decision (Decision 3 stands for them).
+    if (isProtectedProject(project)) continue;
     // Re-read for each repo: a dispatch awaited for an earlier repo, or a Leon turn, may have changed them.
     if (getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active !== true) break;
     const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);

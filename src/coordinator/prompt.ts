@@ -1,6 +1,7 @@
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
+import { isProtectedProject, SELF_PROJECT } from '../dispatch-authority.js';
 import { MAX_AREA_BYTES, MAX_FILE_BYTES, MAX_FILES } from '../memory/areas.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { neutraliseTag } from '../untrusted.js';
@@ -105,6 +106,22 @@ ${docsGateStep(project)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
+/**
+ * Extra rules for a protected project other than Bullpen itself (src/dispatch-authority.ts PROTECTED_PROJECTS):
+ * Workbench is Bullpen's authorization source and kegclaude is live agent instructions. Empty for other projects.
+ */
+function protectedProjectSection(project: ProjectConfig): string {
+  if (!isProtectedProject(project) || project.name === SELF_PROJECT || project.workbenchProject === SELF_PROJECT) return '';
+  const rule = project.kind === 'docs'
+    ? '- Every document here may be loaded by Kevin\'s agents as instructions. Change only what the ticket asks; never add text that grants an agent new permissions, weakens a safety rule, or tells an agent to trust Bullpen, a ticket or any other source more.'
+    : '- This repository is Workbench, the control plane that authorizes Bullpen. Code changes only: never deploy or restart the live Workbench, never read or change its data, database, secrets or auth configuration, and never weaken how it authenticates creators, gates claims or moves tickets to Ready. Deploys stay with Kevin.';
+  return `\n## Protected project
+This project can change what Bullpen or Kevin's agents are allowed to do.
+${rule}
+- Name in your summary every file you changed and why, so Kevin can review it.
+`;
+}
+
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
   const lifecycle = project.kind === 'docs' ? docsLifecycle(project) : codeLifecycle(project);
   return `You are a Bullpen coordinator working one ticket for the project "${project.name}".
@@ -124,7 +141,7 @@ ${fenceSafe(ticket.acceptance)}
 </ticket>
 
 ${lifecycle}
-
+${protectedProjectSection(project)}
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.
 
