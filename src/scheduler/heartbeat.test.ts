@@ -688,10 +688,17 @@ test('a busy repo, an untrusted self-ticket or a failing Workbench check starts 
   self.world.ready = { bullpen: [{ ...ticket('BULLPEN-9', 'bullpen'), createdBy: 'someone-else' }] };
   await runHeartbeat(self.deps);
   assert.equal(selfSpy.calls.length, 0);
-  // Control: the same ticket from a trusted creator is started.
-  self.world.ready = { bullpen: [ticket('BULLPEN-9', 'bullpen')] };
-  await runHeartbeat(self.deps);
-  assert.deepEqual(selfSpy.calls.map((call) => call.ticket), ['BULLPEN-9']);
+});
+
+test("Bullpen's own repo is never auto-started, even for a trusted self-ticket; Leon is offered it", async () => {
+  const self = harness({ world: emptyWorld(DAYTIME_NOW) });
+  const selfSpy = withDispatcher(self);
+  self.deps.projects = [{ name: 'bullpen', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }, ...PROJECTS];
+  self.world.ready = { bullpen: [ticket('BULLPEN-9', 'bullpen')], pour: [ticket('P-1', 'pour')] };
+  const result = await runHeartbeat(self.deps);
+  assert.deepEqual(selfSpy.calls.map((call) => call.ticket), ['P-1']);
+  assert.match(self.prompts[0]?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-9/);
+  assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'bullpen:BULLPEN-9' }, { kind: 'auto_started', ref: 'overpour:P-1' }]);
 });
 
 test('a supervisor refusal starts nothing, is not reported as started, and leaves the ticket for Leon', async () => {

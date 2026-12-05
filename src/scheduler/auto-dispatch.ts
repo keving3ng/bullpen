@@ -53,7 +53,7 @@ function pacerReason(decision: PacerDecision): string {
 /**
  * Ready tickets of each idle project, most urgent first, each with its directive resolution and the
  * pacer's verdict. Decision 3 as amended by BULLPEN-52: the heartbeat starts the top admissible
- * ticket of each idle repo when it is under directive #0 (on every beat and after every run end, in
+ * ticket of each idle repo (Bullpen's own excepted) when it is under directive #0 (on every beat and after every run end, in
  * every band) and tells Leon; Leon chooses among the rest and can stop what was started.
  * The pacer is asked once per priority per call (its answer depends on priority and the active-run
  * count, not the ticket), which also keeps `usage_resume` logging to one per call.

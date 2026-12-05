@@ -103,8 +103,10 @@ export interface SupervisorDeps {
   /** Usage pacer: admits each dispatch and is fed every coordinator usage reading. None: no usage gating. */
   pacer?: Pick<Pacer, 'admit' | 'observe' | 'onLimitHit'>;
   /**
-   * Called once a run has ended (not on shutdown), after it left the active set, so the heartbeat's
-   * run-end hook sees the repo idle and can start its next ticket through dispatch (BULLPEN-52).
+   * Called once a run has ended (not on shutdown), after it left the active set and after its runs row
+   * was ended (status, outcome and ended_at written: notifyRunEnd reads the row and skips a running one),
+   * so the heartbeat's run-end hook sees the repo idle and the ended row, and can start the repo's next
+   * ticket through dispatch without restarting a stopped one (BULLPEN-52).
    */
   onRunEnd?: (run: RunSummary) => void;
   /** Called once per local month, when the monthly overflow cap first refuses a dispatch (the same moment as the `overflow_cap` event). */

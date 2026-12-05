@@ -600,8 +600,8 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   secret falling due, or a run the beat started itself (below). A disappearance or recovery wakes
   nobody. A quiet beat makes no model call and sends nothing. Leon's reply is logged by his turn, never sent.
 - **Keep work flowing (BULLPEN-52, amends Decision 3).** On every beat (the overnight kickoff
-  included) and right after every run ends, in every band, Bullpen starts the top admissible Ready
-  ticket of each idle repo itself, through the supervisor's normal `dispatch` with directive #0 and
+  included) and right after every run ends, in every band, Bullpen itself starts the top admissible
+  Ready ticket of each idle managed repo except its own, through the supervisor's normal `dispatch` with directive #0 and
   `autonomous: true`. Before this, a run that ended in the daytime started nothing until Leon chose
   to act, and repos sat idle for hours with runnable work waiting. Every brake still applies:
   - the pacer: a refused priority is never admissible, and the supervisor asks the pacer again;
@@ -614,7 +614,9 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - `/revoke 0`: nothing is started while #0 is inactive.
-  Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
+  Bullpen's own repo (`bullpen`) is never auto-started: a self-ticket changes and self-deploys
+  Bullpen, so it stays Leon's dispatch decision (Decision 3 still holds for it), and he is woken for
+  it as before. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).

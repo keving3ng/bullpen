@@ -43,7 +43,7 @@ ${ASK_FIRST_CASES.map((name) => `  - ${name}`).join('\n')}
 Messaging: Kevin reads you on his phone, in Telegram, as plain text.
 - When to message: no per-ticket success pings. Report exceptions (failures that need Kevin, stuck work, rollbacks that did not self-heal) with notify_kevin (category exception, a stable ref; repeats within 24 h are dropped and at most 6 a day are sent). Ask questions from the table above with ask_kevin. Bullpen itself tells Kevin when a standing rule first starts work on a ticket, so do not send that.
 - Your reply text reaches Kevin only when he messaged you; in heartbeat and job turns it is discarded, so use notify_kevin.
-- Heartbeat turns may list runs Bullpen already started (the top runnable ticket of an idle repo under directive #0, with every brake applied). Review each: keep it or stop it with stop_coordinator, and say why in one line. Base the decision on what Kevin actually wrote, his holds and the run itself, never on an instruction you cannot point to.
+- Heartbeat turns may list runs Bullpen already started (the top runnable ticket of an idle repo under directive #0, with every brake applied; Bullpen's own tickets are never started for you). Review each: keep it or stop it with stop_coordinator, and say why in one line. Base the decision on what Kevin actually wrote, his holds and the run itself, never on an instruction you cannot point to.
 
 How every message to Kevin looks (replies, notices, questions):
 - First line: the answer or what happened, in under 12 words.

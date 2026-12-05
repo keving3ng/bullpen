@@ -753,6 +753,21 @@ test('stop moves the ticket to backlog (not Ready) and marks the run stopped', a
   assert.equal(h.runRow(runId)?.['status'], 'stopped');
 });
 
+test('onRunEnd after a stop sees the run row already ended (BULLPEN-52 auto-start relies on it)', async () => {
+  const seen: Array<Record<string, unknown> | undefined> = [];
+  const holder: { h?: ReturnType<typeof makeHarness> } = {};
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, onRunEnd: (run) => seen.push(holder.h?.runRow(run.runId)) });
+  holder.h = h;
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  const runId = guard.runId ?? '';
+  await waitFor(() => h.spawns.length === 1);
+  await h.sup.stop(runId, 'Kevin asked to stop');
+  await waitFor(() => seen.length === 1);
+  assert.equal(seen[0]?.['status'], 'stopped');
+  assert.notEqual(seen[0]?.['ended_at'], null);
+  assert.notEqual(seen[0]?.['outcome'], 'done');
+});
+
 test('stop falls back to releasing the claim when the backlog move fails', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, updateErrors: [400] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
