@@ -18,33 +18,35 @@ async function runGit(git: GitRunner, args: string[], cwd: string, env: Record<s
   throw new Error(`git ${subcommand} failed (exit ${result.code}): ${result.stderr.slice(0, MAX_STDERR_CHARS)}`);
 }
 
-/** Clones `repoUrl` into `repoDir` if needed, fetches, and adds `worktreeDir` on branch bullpen/<ticket> at origin/main. */
-export async function prepareWorktree(
+/**
+ * BULLPEN-62: brings `repoDir` (a coordinator-writable clone) up to date with no credential at all. Main comes only
+ * from `bundlePath`, written by Bullpen from its own fetch in a fresh repository it owns (guarded-push.ts
+ * seedMainBundle), so no token-bearing git ever runs in a directory a coordinator can write: nothing planted in the
+ * clone's config (credential helpers, hooks, fsmonitor, proxies, URL rewrites, includes) can see or redirect a token.
+ * A missing clone is created with `git init`; `origin` names the real repo URL, and main lands in origin/main.
+ */
+export async function seedRepoFromBundle(
   git: GitRunner,
   repoDir: string,
-  worktreeDir: string,
-  ticketId: string,
+  bundlePath: string,
   repoUrl: string,
   env?: Record<string, string>,
 ): Promise<void> {
   if (!existsSync(join(repoDir, '.git'))) {
-    // The repos directory may not exist yet on a fresh volume; git clone needs its cwd. (With isolation
-    // on, the Supervisor and boot prep have already created it owned by coord, so this is a no-op.)
+    // The repos directory may not exist yet on a fresh volume; git init needs its cwd. (With isolation on, the
+    // Supervisor and boot prep have already created it owned by the clone's user, so this is a no-op.)
     mkdirSync(dirname(repoDir), { recursive: true });
-    await runGit(git, ['clone', repoUrl, repoDir], dirname(repoDir), env);
+    await runGit(git, ['init', '--quiet', repoDir], dirname(repoDir), env);
   }
-  await runGit(git, ['fetch', 'origin'], repoDir, env);
-  await runGit(git, ['worktree', 'prune'], repoDir, env);
-  await runGit(git, ['worktree', 'add', '-B', branchName(ticketId), worktreeDir, BASE_REF], repoDir, env);
+  await runGit(git, ['config', 'remote.origin.url', repoUrl], repoDir, env);
+  await runGit(git, ['fetch', '--quiet', '--no-tags', bundlePath, `+refs/heads/main:refs/remotes/${BASE_REF}`], repoDir, env);
 }
 
 /**
- * BULLPEN-62: the guarded clone's setup, run as the guarded user with no credential at all. Main comes only from
- * `bundlePath` (written by Bullpen from its own fetch, see guarded-push.ts seedMainBundle), so no token-bearing git
- * ever runs in this guarded-writable repository. `origin` names the real repo URL (unauthenticated: a coordinator's
- * own fetch or push fails), and the worktree starts at the bundle's main on branch bullpen/<ticket>.
+ * The run's worktree on branch bullpen/<ticket> at the bundle's main (seedRepoFromBundle first). Used for every
+ * project clone: coord's under `${data}/repos`, the guarded user's under `${data}/guarded-repos`.
  */
-export async function prepareGuardedWorktree(
+export async function prepareWorktreeFromBundle(
   git: GitRunner,
   repoDir: string,
   worktreeDir: string,
@@ -53,27 +55,9 @@ export async function prepareGuardedWorktree(
   repoUrl: string,
   env?: Record<string, string>,
 ): Promise<void> {
-  if (!existsSync(join(repoDir, '.git'))) {
-    mkdirSync(dirname(repoDir), { recursive: true });
-    await runGit(git, ['init', '--quiet', repoDir], dirname(repoDir), env);
-  }
-  await runGit(git, ['config', 'remote.origin.url', repoUrl], repoDir, env);
-  await runGit(git, ['fetch', '--quiet', '--no-tags', bundlePath, `+refs/heads/main:refs/remotes/${BASE_REF}`], repoDir, env);
+  await seedRepoFromBundle(git, repoDir, bundlePath, repoUrl, env);
   await runGit(git, ['worktree', 'prune'], repoDir, env);
   await runGit(git, ['worktree', 'add', '-B', branchName(ticketId), worktreeDir, BASE_REF], repoDir, env);
-}
-
-/**
- * Keeps the shared jonas-config clone current as a fetch cache: clones it if missing, otherwise only
- * fetches. It is never reset or checked out, because runs read their own per-run worktrees of it.
- */
-export async function ensureToolRepo(git: GitRunner, toolRepoDir: string, repoUrl: string, env?: Record<string, string>): Promise<void> {
-  if (!existsSync(join(toolRepoDir, '.git'))) {
-    mkdirSync(dirname(toolRepoDir), { recursive: true });
-    await runGit(git, ['clone', repoUrl, toolRepoDir], dirname(toolRepoDir), env);
-    return;
-  }
-  await runGit(git, ['fetch', 'origin'], toolRepoDir, env);
 }
 
 /** Adds the run's own detached jonas-config worktree at origin/main, so no other run can rewrite what it executes. */

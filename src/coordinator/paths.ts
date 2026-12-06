@@ -34,7 +34,8 @@ export const REVIEWER_AUTH_FILE_MODE = 0o600;
 export const GUARDED_REPOS_DIR_MODE = 0o700;
 
 const GUARDED_REPOS_DIR_NAME = 'guarded-repos';
-const GUARDED_SEED_BUNDLE_NAME = 'main.bundle';
+const SEED_BUNDLE_NAME = 'main.bundle';
+const TOOL_SEED_BUNDLE_NAME = 'jonas-config-main.bundle';
 const RESULT_FILE_NAME = 'result.json';
 const REPOS_DIR_NAME = 'repos';
 const RUN_DIR_NAME = 'run';
@@ -61,9 +62,14 @@ export function reposDirOf(dataDir: string, guarded: boolean): string {
   return guarded ? guardedReposDirFor(dataDir) : reposDirFor(dataDir);
 }
 
-/** `${data}/run/<runId>/main.bundle`: main as Bullpen fetched it, the guarded clone's only source (no token in its dir). */
-export function guardedSeedBundleFor(runDir: string): string {
-  return join(runDir, GUARDED_SEED_BUNDLE_NAME);
+/** `${data}/run/<runId>/main.bundle`: the project's main as Bullpen fetched it, the clone's only source (no token in its dir). */
+export function seedBundleFor(runDir: string): string {
+  return join(runDir, SEED_BUNDLE_NAME);
+}
+
+/** `${data}/run/<runId>/jonas-config-main.bundle`: jonas-config's main as Bullpen fetched it, for the tool cache. */
+export function toolSeedBundleFor(runDir: string): string {
+  return join(runDir, TOOL_SEED_BUNDLE_NAME);
 }
 
 const TOOL_REPO_NAME = 'jonas-config';

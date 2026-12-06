@@ -358,6 +358,7 @@ function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOption
     if (scripted !== undefined) return { ...scripted, stderr: '' };
     if (failToolClone && args[0] === 'clone' && args[1] === KEG_CLI_REPO) return { code: 128, stdout: '', stderr: 'fatal: repository not found' };
     if (args[0] === 'clone' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
+    if (args[0] === 'init' && args[1] === '--quiet' && args[2] !== undefined) mkdirSync(join(args[2], '.git'), { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'add' && args[2] === '--detach' && args[3] !== undefined) mkdirSync(args[3], { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'add' && args[2] === '-B' && args[4] !== undefined) mkdirSync(args[4], { recursive: true });
     if (args[0] === 'worktree' && args[1] === 'remove' && args[3] !== undefined) rmSync(args[3], { recursive: true, force: true });
@@ -578,6 +579,7 @@ function makeHarness(options: FakeOptions): Harness {
   const seedInputs: SeedInput[] = [];
   const guardedSeed = async (input: SeedInput): Promise<SeedBundle> => {
     seedInputs.push(input);
+    if (options.failToolClone === true && input.repoUrl === KEG_CLI_REPO) throw new Error('git fetch of main failed (exit 128): fatal: repository not found');
     const dir = mkdtempSync(join(input.checkParentDir, 'seed-'));
     const bundlePath = join(dir, 'main.bundle');
     writeFileSync(bundlePath, 'fake bundle of main');
@@ -1129,56 +1131,63 @@ test('setup failure after claim (secret unavailable) → ticket blocked, not rel
   assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
 });
 
-test('supervisor git operations authenticate via the credential helper env, never via arguments', async () => {
+test('token-bearing git runs only as Bullpen in its own fresh repositories, hardened, with the token only in the env (BULLPEN-62)', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
   const token = SECRETS['github-token'] ?? '';
-  const networked = h.gitCalls.filter((c) => ['clone', 'fetch'].includes(c.args[0] ?? '') || c.args[1] === 'add');
-  assert.equal(networked.length, 5);
-  for (const call of networked) {
-    assert.equal(call.env?.['GITHUB_TOKEN'], token);
-    // Hardened (BULLPEN-62): repo-planted helpers reset, then only Bullpen's helper; no hooks or fsmonitor.
-    assert.equal(call.env?.['GIT_CONFIG_COUNT'], '5');
-    assert.equal(call.env?.['GIT_CONFIG_KEY_0'], 'credential.helper');
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], '');
-    assert.equal(call.env?.['GIT_CONFIG_KEY_1'], 'credential.https://github.com.helper');
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_2'], '/dev/null');
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_3'], 'false');
-    assert.equal(call.env?.['GIT_AUTHOR_NAME'], 'Test Committer');
-    assert.equal(call.env?.['GIT_COMMITTER_NAME'], 'Test Committer');
-    assert.equal(call.env?.['GIT_AUTHOR_EMAIL'], 'committer@example.invalid');
-    assert.equal(call.env?.['GIT_COMMITTER_EMAIL'], 'committer@example.invalid');
+  assert.deepEqual(h.seedInputs.map((input) => input.repoUrl), ['https://github.com/keving3ng/overpour.git', KEG_CLI_REPO]);
+  for (const input of h.seedInputs) {
+    assert.equal(input.checkParentDir, join(h.dataDir, 'guarded-push'), 'a Bullpen-owned dir, never a coordinator-writable one');
+    assert.equal(input.authEnv['GITHUB_TOKEN'], token);
+    // Hardened: repo-planted helpers reset, then only Bullpen's helper; no hooks or fsmonitor.
+    assert.equal(input.authEnv['GIT_CONFIG_COUNT'], '5');
+    assert.equal(input.authEnv['GIT_CONFIG_KEY_0'], 'credential.helper');
+    assert.equal(input.authEnv['GIT_CONFIG_VALUE_0'], '');
+    assert.equal(input.authEnv['GIT_CONFIG_KEY_1'], 'credential.https://github.com.helper');
+    assert.equal(input.authEnv['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
+    assert.equal(input.authEnv['GIT_CONFIG_VALUE_2'], '/dev/null');
+    assert.equal(input.authEnv['GIT_CONFIG_VALUE_3'], 'false');
   }
+  // Every git call in the coord-writable clone and tool cache carries no credential and never talks to GitHub.
+  assert.ok(h.gitCalls.length > 0);
   for (const call of h.gitCalls) {
+    assert.equal(call.env?.['GITHUB_TOKEN'], undefined, `token in coord git ${call.args.join(' ')}`);
+    assert.equal(call.env?.['GIT_CONFIG_COUNT'], undefined);
+    assert.ok(!(call.args[0] === 'fetch' && call.args.includes('origin')), 'no fetch of origin in a coord-writable clone');
+    assert.notEqual(call.args[0], 'clone');
     for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(token), `token in git argument: ${call.args.join(' ')}`);
   }
+  const fetches = h.gitCalls.filter((c) => c.args[0] === 'fetch');
+  assert.equal(fetches.length, 2);
+  assert.ok(fetches[0]?.args[3]?.endsWith(`${sep}jonas-config-main.bundle`), 'the tool cache fetches its bundle');
+  assert.ok(fetches[1]?.args[3]?.endsWith(`${sep}main.bundle`), 'the project clone fetches its bundle');
+  assert.equal(h.gitCalls.find((c) => c.args[1] === 'add' && c.args[2] === '-B')?.env?.['GIT_AUTHOR_NAME'], 'Test Committer');
 });
 
-test('jonas-config is cloned (token-free args) before the coordinator spawns, and it uses the same git auth env', async () => {
+test('jonas-config: the tool cache is created from Bullpen\'s bundle before the coordinator spawns, with no credential', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
   const toolDir = join(h.dataDir, 'repos', 'jonas-config');
-  const first = h.gitCalls[0];
-  assert.deepEqual(first?.args, ['clone', KEG_CLI_REPO, toolDir]);
-  assert.equal(first?.env?.['GITHUB_TOKEN'], SECRETS['github-token']);
-  assert.equal(first?.env?.['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
+  assert.deepEqual(h.gitCalls[0]?.args, ['init', '--quiet', toolDir]);
+  assert.deepEqual(h.gitCalls[1]?.args, ['config', 'remote.origin.url', KEG_CLI_REPO]);
+  assert.equal(h.gitCalls[2]?.args[0], 'fetch');
+  assert.ok(h.gitCalls[2]?.args[3]?.endsWith('jonas-config-main.bundle'));
+  assert.equal(h.gitCalls[0]?.env?.['GITHUB_TOKEN'], undefined);
   assert.equal(h.spawns.length, 1);
   assert.ok(existsSync(join(toolDir, '.git')));
 });
 
-test('an existing jonas-config clone is only fetched (never reset), and the run gets its own detached worktree at origin/main', async () => {
+test('an existing jonas-config clone is only fetched from the bundle (never reset), and the run gets its own detached worktree at origin/main', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
   const toolWorktree = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'jonas-config');
   mkdirSync(join(cacheDir, '.git'), { recursive: true });
   await dispatchAndWait(h);
-  assert.deepEqual(h.gitCalls[0]?.args, ['fetch', 'origin']);
-  assert.equal(h.gitCalls[0]?.cwd, cacheDir);
-  assert.deepEqual(h.gitCalls[1]?.args, ['worktree', 'prune']);
-  assert.deepEqual(h.gitCalls[2]?.args, ['worktree', 'add', '--detach', toolWorktree, 'origin/main']);
-  assert.equal(h.gitCalls[2]?.cwd, cacheDir);
-  assert.equal(h.gitCalls.some((c) => c.args[0] === 'reset'), false);
+  assert.deepEqual(h.gitCalls.slice(0, 4).map((c) => c.args[0] === 'worktree' ? c.args.join(' ') : c.args[0]), [
+    'config', 'fetch', 'worktree prune', `worktree add --detach ${toolWorktree} origin/main`,
+  ]);
+  assert.ok(h.gitCalls.slice(0, 4).every((c) => c.cwd === cacheDir));
+  assert.equal(h.gitCalls.some((c) => c.args[0] === 'reset' || (c.args[0] === 'init' && c.args[2] === cacheDir)), false);
 });
 
 test('two concurrent runs on different projects each get their own jonas-config checkout; the shared clone is never reset; both are removed at run end', async () => {
@@ -1263,22 +1272,19 @@ test('startup orphan cleanup removes the interrupted run\'s jonas-config worktre
   assert.equal(existsSync(workDir), false);
 });
 
-test('BULLPEN-63: with github-keg-cli-token stored, the tool-repo clone uses only it and the coordinator env never holds it', async () => {
+test('BULLPEN-63: with github-keg-cli-token stored, the tool repo\'s main is fetched with only it and the coordinator env never holds it', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken: true, echo: `echo ${KEG_CLI_TOKEN}` });
   await dispatchAndWait(h);
-  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
   const githubToken = SECRETS['github-token'] ?? '';
-  const toolCalls = h.gitCalls.filter((c) => (c.cwd === toolDir || c.args[2] === toolDir) && c.env !== undefined);
-  assert.deepEqual(toolCalls.slice(0, 3).map((c) => c.args.slice(0, 2)), [['clone', KEG_CLI_REPO], ['worktree', 'prune'], ['worktree', 'add']]);
-  for (const call of toolCalls) {
-    assert.equal(call.env?.['GITHUB_TOKEN'], KEG_CLI_TOKEN, `tool repo ${call.args.join(' ')} uses the CLI token`);
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
-    assert.ok(!Object.values(call.env ?? {}).includes(githubToken), 'github-token in a tool-repo git env');
+  const toolSeed = h.seedInputs.find((input) => input.repoUrl === KEG_CLI_REPO);
+  const projectSeed = h.seedInputs.find((input) => input.repoUrl !== KEG_CLI_REPO);
+  assert.equal(toolSeed?.authEnv['GITHUB_TOKEN'], KEG_CLI_TOKEN, 'the tool fetch uses the CLI token');
+  assert.ok(!Object.values(toolSeed?.authEnv ?? {}).includes(githubToken), 'github-token in the tool fetch env');
+  assert.equal(projectSeed?.authEnv['GITHUB_TOKEN'], githubToken, 'the project repo still uses github-token');
+  for (const call of h.gitCalls) {
+    assert.ok(!Object.values(call.env ?? {}).includes(KEG_CLI_TOKEN), 'CLI token in a coord git env');
+    for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(KEG_CLI_TOKEN), 'CLI token in a git argument');
   }
-  const projectCalls = h.gitCalls.filter((c) => !toolCalls.includes(c) && c.env?.['GITHUB_TOKEN'] !== undefined);
-  assert.ok(projectCalls.length > 0);
-  for (const call of projectCalls) assert.equal(call.env?.['GITHUB_TOKEN'], githubToken, 'the project repo still uses github-token');
-  for (const call of h.gitCalls) for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(KEG_CLI_TOKEN), 'CLI token in a git argument');
   const env = h.spawns[0]?.env ?? {};
   assert.equal(env['GITHUB_TOKEN'], githubToken);
   assert.ok(!Object.values(env).some((value) => value.includes(KEG_CLI_TOKEN)), 'CLI token in the coordinator env');
@@ -1286,13 +1292,11 @@ test('BULLPEN-63: with github-keg-cli-token stored, the tool-repo clone uses onl
   assert.ok(!JSON.stringify(h.events()).includes(KEG_CLI_TOKEN), 'CLI token reached the event log');
 });
 
-test('BULLPEN-63: an existing tool cache is fetched with github-keg-cli-token when it is stored', async () => {
+test('BULLPEN-63: an existing tool cache is updated from a fetch made with github-keg-cli-token when it is stored', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken: true });
-  const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
-  mkdirSync(join(cacheDir, '.git'), { recursive: true });
+  mkdirSync(join(h.dataDir, 'repos', 'jonas-config', '.git'), { recursive: true });
   await dispatchAndWait(h);
-  assert.deepEqual(h.gitCalls[0]?.args, ['fetch', 'origin']);
-  assert.equal(h.gitCalls[0]?.env?.['GITHUB_TOKEN'], KEG_CLI_TOKEN);
+  assert.equal(h.seedInputs.find((input) => input.repoUrl === KEG_CLI_REPO)?.authEnv['GITHUB_TOKEN'], KEG_CLI_TOKEN);
   assert.equal(h.spawns[0]?.env['GITHUB_TOKEN'], SECRETS['github-token']);
 });
 
@@ -1300,10 +1304,7 @@ test('BULLPEN-63: without github-keg-cli-token the tool repo falls back to githu
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
   assert.equal(h.secretReads.get('github-keg-cli-token'), 1, 'the CLI token was looked up');
-  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
-  const toolCalls = h.gitCalls.filter((c) => (c.cwd === toolDir || c.args[2] === toolDir) && c.env !== undefined);
-  assert.deepEqual(toolCalls.slice(0, 3).map((c) => c.args.slice(0, 2)), [['clone', KEG_CLI_REPO], ['worktree', 'prune'], ['worktree', 'add']]);
-  for (const call of toolCalls) assert.equal(call.env?.['GITHUB_TOKEN'], SECRETS['github-token']);
+  assert.equal(h.seedInputs.find((input) => input.repoUrl === KEG_CLI_REPO)?.authEnv['GITHUB_TOKEN'], SECRETS['github-token']);
   assert.equal(h.spawns.length, 1);
 });
 
@@ -1311,7 +1312,7 @@ test('BULLPEN-63: a vault failure reading github-keg-cli-token fails the setup i
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'github-keg-cli-token' });
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 0);
-  assert.equal(h.gitCalls.some((c) => c.args[0] === 'clone' && c.args[1] === KEG_CLI_REPO), false);
+  assert.equal(h.seedInputs.length, 0);
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
@@ -3444,7 +3445,7 @@ test('guarded run: the reverse holds; a normal run never uses the guarded user, 
   assert.equal(spawn?.env['BULLPEN_MEMORY_PROJECT'], join(h.dataDir, 'memory', 'projects', 'overpour'));
   assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'shared'));
   assert.equal(h.guardedGitCalls.length, 0, 'no guarded git');
-  assert.equal(h.seedInputs.length, 0);
+  assert.ok(h.seedInputs.every((input) => input.checkParentDir === join(h.dataDir, 'guarded-push')));
   assert.ok(!h.fsCalls.some((c) => c.op === 'chown' && c.uid === GUARDED_USER.uid), 'nothing chowned to the guarded user');
   assert.ok(!h.guardedExecCalls.some((args) => asCommand(args) !== KILL_COMMAND), 'the guarded user only ever runs its own kill-all');
 });

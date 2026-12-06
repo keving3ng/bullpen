@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
 import { copyCoordFile, guardedPush, parseChangedPaths, seedMainBundle } from './guarded-push.js';
-import { prepareGuardedWorktree } from './worktree.js';
+import { prepareWorktreeFromBundle } from './worktree.js';
 import type { GuardedPushInput } from './guarded-push.js';
 
 const git = createGitRunner();
@@ -242,7 +242,7 @@ test('seed + guarded worktree: Bullpen bundles main, the guarded clone is set up
   const reposDir = join(f.root, 'guarded-repos');
   const clone = join(reposDir, 'infra');
   const worktree = join(reposDir, 'infra--INFRA-2', 'infra');
-  await prepareGuardedWorktree(git, clone, worktree, 'INFRA-2', bundle, 'https://github.com/example/infra.git', IDENTITY);
+  await prepareWorktreeFromBundle(git, clone, worktree, 'INFRA-2', bundle, 'https://github.com/example/infra.git', IDENTITY);
   assert.equal(await run(['rev-parse', 'HEAD'], worktree), main, 'the worktree starts at main');
   assert.equal(await run(['rev-parse', '--abbrev-ref', 'HEAD'], worktree), 'bullpen/INFRA-2');
   assert.equal(await run(['config', '--get', 'remote.origin.url'], clone), 'https://github.com/example/infra.git');
@@ -259,7 +259,7 @@ test('seed + guarded worktree: Bullpen bundles main, the guarded clone is set up
   copyCoordFile(seed2.bundlePath, bundle2);
   rmSync(seed2.dir, { recursive: true, force: true });
   const worktree2 = join(reposDir, 'infra--INFRA-3', 'infra');
-  await prepareGuardedWorktree(git, clone, worktree2, 'INFRA-3', bundle2, 'https://github.com/example/infra.git', IDENTITY);
+  await prepareWorktreeFromBundle(git, clone, worktree2, 'INFRA-3', bundle2, 'https://github.com/example/infra.git', IDENTITY);
   assert.equal(await run(['rev-parse', 'HEAD'], worktree2), newMain);
   assert.deepEqual(readdirSync(join(f.root, 'check')), [], 'no seed or check repository is left behind');
 });

@@ -6,7 +6,7 @@
 |---|---|---|
 | `WORKBENCH_URL` | yes | Workbench base URL |
 | `KEG_URL` | yes | Keg base URL, resolved with normal DNS (inside Keg containers `*.keglab.dev` resolves to Jonas). Also passed to coordinators |
-| `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen clones it to `repos/jonas-config` and fetches it before each coordinator run; that clone is only a fetch cache (never reset or run from), and each run gets its own detached worktree of `origin/main` at `<run work dir>/jonas-config`. Non-https values are a config error |
+| `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen keeps it at `repos/jonas-config` and updates it (from a bundle of main Bullpen fetched itself, BULLPEN-62) before each coordinator run; that clone is only a fetch cache (never reset or run from), and each run gets its own detached worktree of `origin/main` at `<run work dir>/jonas-config`. Non-https values are a config error |
 | `BAO_ADDR` | yes | OpenBao address, resolved with normal DNS. Leftover IP-override variables from older releases are ignored |
 | `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
 | `BAO_SECRET_ID_FILE` | yes | Path of the mounted AppRole secret-id file |
@@ -146,10 +146,17 @@ directories (a trailing `**` matches any name below, newlines included), `*` and
   after which Bullpen opens the pull request to main and asks for squash auto-merge with the project's token; the PR
   is then watched as above;
 - blocked or failed runs are never pushed.
-Token-bearing git Bullpen runs (setup clone/fetch of normal projects, the tool-cache fetch, the guarded seed and push,
-`ls-remote`) uses a hardened env: an empty `credential.helper` first (so no repository-planted helper, scoped or not,
-runs or sees the token), then only Bullpen's GitHub helper, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and an
-explicit `safe.directory`.
+Token-bearing git never runs in a directory any coordinator can write (BULLPEN-62). Before every run Bullpen fetches
+main of the project (and, for normal runs, of jonas-config) with the token into a fresh bare repository it owns under
+`${data}/guarded-push`, bundles it, and copies the bundle into the run dir; the clone (`repos/<project>`,
+`guarded-repos/<project>`) and the tool cache (`repos/jonas-config`) are then updated from that bundle by their own
+user with no credential (`git init` when missing, `origin` set to the repo URL, main fetched into `origin/main`). So
+nothing planted in a clone's config (credential helpers, hooks, fsmonitor, proxies or TLS settings, URL rewrites,
+includes) ever runs with, sees or redirects a token Bullpen holds. Bullpen's own token-bearing git (those fetches, the
+guarded push, `ls-remote`, the docs check) also uses a hardened env as defence in depth: an empty `credential.helper`
+first, then only Bullpen's GitHub helper, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and an explicit
+`safe.directory`. A normal coordinator's own git (its `fetch`/`push` with its project token) still runs in its clone,
+as before.
 This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's approved list (INFRA-82):
 `["services/openbao/**", "scripts/openbao-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
 "services/keg-config/upgrade-control-plane.sh", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md"]`.
@@ -1277,10 +1284,10 @@ is the base URL); unset, nothing is built or sent.
 
 1. Provide the env vars and mount the secret-id file (root-owned, mode 0400).
 2. No manual `jonas-config` clone: Bullpen maintains `/data/repos/jonas-config` itself as a fetch
-   cache (clone if missing, else fetch only; never reset, because concurrent runs may be using
+   cache (created with `git init` if missing, else only updated; never reset, because concurrent runs may be using
    copies of it) and, before every coordinator run, adds that run's own detached worktree of
-   `origin/main` at `<run work dir>/jonas-config`. Both use the same coord-uid git and GitHub
-   token auth as project clones. A failure blocks the ticket as a setup failure.
+   `origin/main` at `<run work dir>/jonas-config`. Like project clones, it is updated as coord with no
+   credential, from a bundle of main Bullpen fetched itself (see denied_paths above). A failure blocks the ticket as a setup failure.
 3. Start the container. `GET /healthz` is 200 once the DB opens; `GET /readyz` is 200 after
    a successful Telegram poll within the last 120 s and a scheduler tick within the last 180 s
    (the scheduler starts after startup reconciliation and ticks every 60 s).

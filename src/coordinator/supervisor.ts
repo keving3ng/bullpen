@@ -50,7 +50,7 @@ import { isProtectedProject } from '../dispatch-authority.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
-  COORD_DIR_MODE, coordinatorAgent, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, guardedSeedBundleFor, KEG_TOKEN_FILE_MODE, kegTokenFileFor, reposDirFor,
+  COORD_DIR_MODE, coordinatorAgent, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, seedBundleFor, toolSeedBundleFor, KEG_TOKEN_FILE_MODE, kegTokenFileFor, reposDirFor,
   REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor, projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
@@ -66,7 +66,7 @@ import { readResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
-import { addToolWorktree, ensureToolRepo, prepareGuardedWorktree, prepareWorktree, pruneAndDeleteBranch, removeToolWorktree, removeWorktree } from './worktree.js';
+import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
 export type { ChildProcessLike } from './attempt.js';
@@ -169,6 +169,12 @@ export interface SupervisorDeps {
   guardedGit?: GitRunner;
   /** Commands as the guarded user (its kill-all, removals, memory prune); used only when guardedCoordUser is configured. */
   guardedExec?: CoordExec;
+}
+
+/** A bundle Bullpen fetched (`source`, in its own dir) and where the run dir gets its copy. */
+interface RunSeed {
+  source: string;
+  target: string;
 }
 
 /** The guarded user's runners: present only when BULLPEN_GUARDED_COORD_UID/GID is configured. */
@@ -1543,19 +1549,21 @@ export class Supervisor {
     // BULLPEN-61: the project's own GitHub token when it has one; no other project's run ever reads it.
     const githubToken = await this.secret(githubTokenSecretOf(run.project));
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
-    this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, this.deps.config.coordUser);
-    this.ensureReposDir();
-    const { repoDir, worktreeDir, toolWorktreeDir } = run.paths;
-    // Token-bearing git in a coord-writable clone: hardened against repo-planted helpers, hooks and fsmonitor.
-    const gitEnv = { ...buildHardenedGitAuthEnv(githubToken, repoDir), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
-    // BULLPEN-63: the Keg CLI clone authenticates with its own read-only token when Kevin has stored it.
+    // BULLPEN-63: the Keg CLI clone's main is fetched with its own read-only token when Kevin has stored it.
     const kegCliToken = (await this.kegCliToken()) ?? githubToken;
-    const cacheDir = toolRepoDirFor(this.deps.config.dataDir);
-    await this.prepareToolWorktree(toolWorktreeDir, { ...buildHardenedGitAuthEnv(kegCliToken, cacheDir), ...buildGitIdentityEnv(this.deps.config.gitIdentity) });
-    await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
+    // BULLPEN-62: token-bearing git runs only as Bullpen, in fresh repositories it owns; the coord-writable clone and
+    // tool cache are then brought up to date from those bundles with no credential (seedRepoFromBundle).
+    const { runDir, repoDir, worktreeDir, toolWorktreeDir } = run.paths;
+    await this.withSeeds([
+      { repoUrl: run.project.repo, token: githubToken, target: seedBundleFor(runDir) },
+      { repoUrl: this.deps.config.kegCliRepo, token: kegCliToken, target: toolSeedBundleFor(runDir) },
+    ], (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, this.deps.config.coordUser, seeds));
+    this.ensureReposDir();
+    const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
+    await this.prepareToolWorktree(toolWorktreeDir, toolSeedBundleFor(runDir), identity);
+    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(this.deps.git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, identity));
     return buildRunEnv({
       claudeAuth,
-      // BULLPEN-62: a denied_paths project's coordinator gets no GitHub credential; Bullpen pushes after its check.
       githubToken,
       kegUrl: this.deps.config.kegUrl,
       kegTokenFile: run.paths.kegTokenFile,
@@ -1589,23 +1597,13 @@ export class Supervisor {
     await this.killCoordProcessesOrThrow(run.runId);
     const claudeAuth = await this.claudeAuthFor(run);
     const githubToken = await this.secret(githubTokenSecretOf(run.project));
-    const checkParentDir = this.guardedCheckParentDir();
-    const seed = await (this.deps.guardedSeed ?? seedMainBundle)({
-      trustedGit: this.trustedGit,
-      checkParentDir,
-      repoUrl: run.project.repo,
-      authEnv: buildHardenedGitAuthEnv(githubToken, checkParentDir),
-    });
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
-    try {
-      this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, guarded.user, seed.bundlePath);
-    } finally {
-      rmSync(seed.dir, { recursive: true, force: true });
-    }
-    this.ensureGuardedReposDir(guarded.user);
     const { repoDir, worktreeDir, runDir } = run.paths;
+    await this.withSeeds([{ repoUrl: run.project.repo, token: githubToken, target: seedBundleFor(runDir) }],
+      (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, guarded.user, seeds));
+    this.ensureGuardedReposDir(guarded.user);
     const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
-    await this.withRepoLock(repoDir, () => prepareGuardedWorktree(guarded.git, repoDir, worktreeDir, run.ticketId, guardedSeedBundleFor(runDir), run.project.repo, identity));
+    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(guarded.git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, identity));
     const dataDir = this.deps.config.dataDir;
     return buildRunEnv({
       claudeAuth,
@@ -1623,6 +1621,28 @@ export class Supervisor {
       memorySharedDir: sharedAreaOf(dataDir, true),
       processEnv: process.env,
     });
+  }
+
+  /**
+   * BULLPEN-62: fetches each repo's main as Bullpen (hardened env, fresh repositories under `${data}/guarded-push`),
+   * hands `use` the bundles to copy into the run dir, then removes the fresh repositories whatever happens.
+   */
+  private async withSeeds(requests: Array<{ repoUrl: string; token: string; target: string }>, use: (seeds: RunSeed[]) => void): Promise<void> {
+    const checkParentDir = this.guardedCheckParentDir();
+    const made: SeedBundle[] = [];
+    try {
+      for (const request of requests) {
+        made.push(await (this.deps.guardedSeed ?? seedMainBundle)({
+          trustedGit: this.trustedGit,
+          checkParentDir,
+          repoUrl: request.repoUrl,
+          authEnv: buildHardenedGitAuthEnv(request.token, checkParentDir),
+        }));
+      }
+      use(made.map((seed, index) => ({ source: seed.bundlePath, target: requests[index]?.target ?? '' })));
+    } finally {
+      for (const seed of made) rmSync(seed.dir, { recursive: true, force: true });
+    }
   }
 
   /** The guarded runners; throws when they are not configured (a guarded run never falls back to the coord user). */
@@ -1664,15 +1684,13 @@ export class Supervisor {
    * The shared jonas-config clone is only a fetch cache (never reset); the run gets its own detached
    * worktree of it at `<workDir>/jonas-config`, which is what the project's `../jonas-config/scripts/keg` resolves to.
    */
-  private async prepareToolWorktree(toolWorktreeDir: string, gitEnv: Record<string, string>): Promise<void> {
+  private async prepareToolWorktree(toolWorktreeDir: string, bundlePath: string, env: Record<string, string>): Promise<void> {
     const { git, config } = this.deps;
     const cacheDir = toolRepoDirFor(config.dataDir);
-    const cacheExists = existsSync(join(cacheDir, '.git'));
-    // A fetch of an existing cache runs outside the lock; only the first clone and the worktree add are serialised.
-    if (cacheExists) await ensureToolRepo(git, cacheDir, config.kegCliRepo, gitEnv);
+    // No credential: main comes from the bundle Bullpen fetched (seedRepoFromBundle), never from GitHub in the cache.
     await this.withRepoLock(cacheDir, async () => {
-      if (!cacheExists) await ensureToolRepo(git, cacheDir, config.kegCliRepo, gitEnv);
-      await addToolWorktree(git, cacheDir, toolWorktreeDir, gitEnv);
+      await seedRepoFromBundle(git, cacheDir, bundlePath, config.kegCliRepo, env);
+      await addToolWorktree(git, cacheDir, toolWorktreeDir, env);
     });
   }
 
@@ -1708,7 +1726,7 @@ export class Supervisor {
    * root; everything inside is created and chowned before the dir is handed to coord, so coord never
    * controls a path root writes to. The credential is the run's auth as it starts; it does not change between attempts.
    */
-  private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined, user: CoordUser | undefined, seedBundle?: string): void {
+  private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined, user: CoordUser | undefined, seeds: readonly RunSeed[] = []): void {
     this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
     // Exclusive create in the root-owned `${data}/run`: a pre-planted symlink or dir makes setup fail.
     this.fs.mkdirNew(paths.runDir, RUN_DIR_MODE);
@@ -1716,13 +1734,12 @@ export class Supervisor {
     this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
     this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
     if (reviewerAuth !== undefined) this.writeReviewerAuthFile(paths.reviewerAuthFile, reviewerAuth);
-    // BULLPEN-62: the guarded clone's source, copied by root (exclusive create) before the dir is handed over.
-    const seedCopy = seedBundle === undefined ? undefined : guardedSeedBundleFor(paths.runDir);
-    if (seedBundle !== undefined && seedCopy !== undefined) copyCoordFile(seedBundle, seedCopy);
+    // BULLPEN-62: the clones' sources, copied by root (exclusive create) before the dir is handed over.
+    for (const seed of seeds) copyCoordFile(seed.source, seed.target);
     this.fs.mkdirNew(paths.homeDir, COORD_DIR_MODE);
     this.fs.chmod(paths.homeDir, COORD_DIR_MODE);
     if (user === undefined) return;
-    if (seedCopy !== undefined) this.fs.chown(seedCopy, user.uid, user.gid);
+    for (const seed of seeds) this.fs.chown(seed.target, user.uid, user.gid);
     this.fs.chown(paths.kegTokenFile, user.uid, user.gid);
     if (reviewerAuth !== undefined) this.fs.chown(paths.reviewerAuthFile, user.uid, user.gid);
     this.fs.chown(paths.homeDir, user.uid, user.gid);
