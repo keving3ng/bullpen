@@ -73,7 +73,7 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    * `<id> (<dependency> done)` for each. Runs before the Ready queue is read, so a freed ticket can start this beat.
    * Absent: none.
    */
-  unblockDependencies?: () => Promise<string[]>;
+  unblockDependencies?: (only?: readonly string[]) => Promise<string[]>;
 }
 
 /** A run the heartbeat started under directive #0 (BULLPEN-52). */
@@ -663,10 +663,10 @@ function withoutStartedRepos(state: StoredHeartbeat, started: AutoStart[]): Stor
   return { ...state, snapshot: { ...state.snapshot, ready: state.snapshot.ready.filter((candidate) => !busy.has(candidate.project)) } };
 }
 
-async function runUnblockDependencies(deps: HeartbeatDeps): Promise<string[]> {
+async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string[] | undefined): Promise<string[]> {
   if (deps.unblockDependencies === undefined) return [];
   try {
-    return await deps.unblockDependencies();
+    return await deps.unblockDependencies(only);
   } catch (error) {
     logError(deps, 'dependency_unblock', error);
     return [];
@@ -674,7 +674,8 @@ async function runUnblockDependencies(deps: HeartbeatDeps): Promise<string[]> {
 }
 
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
-  const unblocked = await runUnblockDependencies(deps);
+  // A project-scoped beat (after a run end) sweeps only its projects.
+  const unblocked = await runUnblockDependencies(deps, options.only);
   const now = deps.now();
   const previous = readStoredState(deps);
   const collected = await collectState(deps, now, previous, options.only);

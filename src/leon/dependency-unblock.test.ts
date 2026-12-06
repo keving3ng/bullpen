@@ -20,12 +20,14 @@ interface Spec {
   labels?: string[];
   blocker?: TicketBlocker;
   blockedBy?: string[];
+  /** Default: the blocker's task, when it names one. */
+  dependsOn?: string[];
 }
 
 function detail(id: string, spec: Spec): WorkbenchTaskDetail {
   return {
     id, projectId: spec.projectId ?? 'bullpen', title: id, description: '', acceptance: '', status: spec.status, version: 3, labels: spec.labels ?? [],
-    priority: 2, createdBy: 'human', createdAt: 1, claimActive: false, workType: '', dependsOn: [], externalSource: false, blockedBy: spec.blockedBy ?? [],
+    priority: 2, createdBy: 'human', createdAt: 1, claimActive: false, workType: '', dependsOn: spec.dependsOn ?? (spec.blocker?.resolutionTaskId === undefined ? [] : [spec.blocker.resolutionTaskId]), externalSource: false, blockedBy: spec.blockedBy ?? [],
   };
 }
 
@@ -125,4 +127,13 @@ test('a listed blocker that is not a dependency needs no per-ticket read', async
   };
   assert.deepEqual(await unblockDoneDependencies({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench }), []);
   assert.equal(reads, 0);
+});
+
+test('a blocker task that is not a declared dependency (depends_on) is not trusted', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62'), dependsOn: [] },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, []);
 });

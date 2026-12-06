@@ -41,11 +41,9 @@ export const MAX_BRIEF_DECISIONS = 8;
 const HOLD_FIRST_WORDS: readonly string[] = [
   'no', 'nope', 'not', 'never', 'none', 'neither', 'nothing', 'wait', 'later', 'hold', 'pause', 'stop', 'cancel', 'skip',
   "don't", 'dont', "won't", 'wont', 'reject', 'decline', 'deny', 'veto', 'refuse', 'revise', 'rework', 'redo', 'rethink',
-  'change', 'adjust', 'amend', 'edit', 'abort', 'drop', 'kill', 'close', 'defer', 'postpone', 'delay', 'park', 'shelve',
-  'discuss', 'talk', 'ask', 'explain', 'clarify', 'more', 'other', 'else', 'unsure', 'undecided', 'maybe', 'leave', 'keep',
-  'block', 'blocked', 'remind', 'tomorrow', 'next',
+  'abort', 'drop', 'defer', 'postpone', 'delay', 'shelve', 'discuss', 'unsure', 'undecided', 'maybe',
 ];
-const HOLD_PHRASE_PATTERN = /\b(?:not now|not yet|hold off|let'?s talk|talk first|more info|need more|something else|keep blocked|leave it|leave blocked|let me think|i'?ll do it|myself)\b/i;
+const HOLD_PHRASE_PATTERN = /\b(?:later|not now|not yet|but not|hold off|let'?s talk|talk first|more info|need more|something else|keep blocked|leave it|leave blocked|let me think|i'?ll do it myself)\b/i;
 
 function isHoldOption(label: string): boolean {
   const first = label.trim().toLowerCase().replace(/^[^a-z']+/, '').split(/[^a-z']+/)[0] ?? '';
@@ -408,6 +406,10 @@ export async function planTicketAsk(
   if (!WHOLE_TICKET_ID.test(ticket)) return { ok: false, reason: 'not sent: the ticket must be a Workbench ticket id such as BULLPEN-62' };
   const project = deps.projects.find((candidate) => candidate.workbenchProject === state.ticket.projectId);
   if (project === undefined) return { ok: false, reason: `not sent: ticket ${ticket} is not in a managed project` };
+  // A ticket question is about a blocker: Kevin's answer is bound to it. Other questions go without the ticket field.
+  if (state.ticket.status !== BLOCKED_STATUS || state.blocker === undefined) {
+    return { ok: false, reason: `not sent: ${ticket} is not blocked; ask without the ticket field` };
+  }
   const inConversation = origin.kind === 'kevin_telegram';
   const waiting = openTicketAsks(deps.db, deps.now()).find((ask) => ask.ticket === ticket);
   if (!inConversation && waiting !== undefined) {
@@ -417,7 +419,7 @@ export async function planTicketAsk(
   const named = new RegExp(`\\b${escapeRegExp(ticket)}\\b`, 'i').test(question) ? question : `${ticket}: ${question}`;
   const payload: Record<string, unknown> = {
     ticket,
-    blockerReason: state.ticket.status === BLOCKED_STATUS ? state.blocker?.reason ?? null : null,
+    blockerReason: state.blocker.reason,
     resolving: resolvingOptions(options, keepBlocked),
     priority: state.ticket.priority,
   };

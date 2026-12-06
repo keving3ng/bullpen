@@ -469,7 +469,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).
     docsGaps: () => supervisor.checkDocsGaps(),
     // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done.
-    unblockDependencies: () => unblockDoneDependencies({ db, redactor, projects: config.projects, workbench: leonWorkbench }),
+    unblockDependencies: (only) => unblockDoneDependencies({ db, redactor, projects: config.projects, workbench: leonWorkbench }, only),
   });
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.

@@ -7,7 +7,8 @@ import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 
 /**
- * BULLPEN-66: a ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`) goes to Ready once that
+ * BULLPEN-66: a ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`, a
+ * task the ticket declares in `depends_on`) goes to Ready once that
  * ticket is done and no other dependency is open. Run on every heartbeat, including the project heartbeat after each run end (heartbeatAfterRunEnd), so a
  * dependent ticket (BULLPEN-63 waiting on BULLPEN-62) moves as soon as its dependency finishes. The same guard
  * as Kevin's answers applies: managed projects only, never human-step/human-only, owner agent or user only.
@@ -40,6 +41,8 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   const dependency = state.blocker?.resolutionTaskId;
   if (dependency === undefined || state.blocker?.cause !== DEPENDENCY_CAUSE) return undefined;
   if (unblockRefusal(state, deps.projects) !== undefined) return undefined;
+  // The blocker's task must be a declared dependency (Workbench depends_on), not just a task named in blocker text.
+  if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
   // Every dependency must be done: the blocker's task and anything Workbench still lists in blocked_by.
   for (const id of new Set([dependency, ...(state.ticket.blockedBy ?? [])])) {
     if ((await statusOf(id)) !== DONE_STATUS) return undefined;
@@ -65,7 +68,7 @@ function mayWaitOnDependency(task: WorkbenchTaskDetail): boolean {
 }
 
 /** One sweep over every managed project's blocked tickets. A failure on one ticket is logged and the sweep goes on. */
-export async function unblockDoneDependencies(deps: DependencyUnblockDeps): Promise<string[]> {
+export async function unblockDoneDependencies(deps: DependencyUnblockDeps, only?: readonly string[]): Promise<string[]> {
   const statuses = new Map<string, Promise<string>>();
   const statusOf = (id: string): Promise<string> => {
     let status = statuses.get(id);
@@ -76,7 +79,7 @@ export async function unblockDoneDependencies(deps: DependencyUnblockDeps): Prom
     return status;
   };
   const unblocked: string[] = [];
-  for (const project of deps.projects) {
+  for (const project of deps.projects.filter((candidate) => only === undefined || only.includes(candidate.name))) {
     let tasks: WorkbenchTaskDetail[];
     try {
       tasks = await deps.workbench.listTasks(project.workbenchProject, 'active');

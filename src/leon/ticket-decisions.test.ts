@@ -330,3 +330,13 @@ test('a deferred question counts as Kevin\'s last seen once the brief delivered 
   db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'question', ?, 1, 0, 'x')").run(new Date(Date.now() + 1000).toISOString(), `ask:${askId}`);
   assert.equal(answerFromTyped(db, 'yes', NOW)?.answer, 'Yes');
 });
+
+test('the hold heuristic: real answers resolve, deferrals inside an answer do not', () => {
+  assert.deepEqual(resolvingOptions(['Change the default to X', 'Keep the current cache', 'Yes, but later', 'Never mind']), [0, 1]);
+});
+
+test('planTicketAsk refuses a ticket that is not blocked', async () => {
+  const { deps } = setup({ status: 'ready' });
+  const planned = await planTicketAsk(deps, 'BULLPEN-62', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
+  assert.equal(planned.ok, false);
+});
