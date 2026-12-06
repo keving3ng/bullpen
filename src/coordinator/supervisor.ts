@@ -167,6 +167,8 @@ export function heldBranchFor(ticketId: string): string {
 }
 
 const GUARDED_BUNDLE_NAME = 'guarded-push.bundle';
+const GUARDED_CHECK_DIR_NAME = 'guarded-push';
+const GUARDED_CHECK_DIR_MODE = 0o700;
 const MAIN_HEAD_REF = 'refs/heads/main';
 
 /** A push project's finished run, for the push-deploy health check. */
@@ -446,6 +448,7 @@ export class Supervisor {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
       return preview;
     }
+    if (this.guardedRunConflict(input.project)) return this.refuseGuardedConflict(input, request);
     // Every dispatch path ends here, so the human-only label guard holds for Leon, the heartbeat and Kevin alike.
     const labelRefusal = await this.humanOnlyRefusal(input);
     if (labelRefusal !== undefined) {
@@ -466,6 +469,11 @@ export class Supervisor {
       await this.revokeUnused(input, runId, step.credential);
       return guard;
     }
+    // Binding too (a run may have started during the awaits); nothing below awaits before startRun.
+    if (this.guardedRunConflict(input.project)) {
+      await this.revokeUnused(input, runId, step.credential);
+      return this.refuseGuardedConflict(input, request);
+    }
     const credential = step.credential;
     // Unreachable: the guard refuses an unknown project, the only case without a credential.
     if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
@@ -473,6 +481,24 @@ export class Supervisor {
     const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
     const run = this.startRun(runId, target, input, overflowKey, credential);
     return { ...guard, runId: run.runId };
+  }
+
+  /**
+   * BULLPEN-62: coordinators share one Unix user, so a coordinator can read the environment (and run-dir files) of
+   * any other coordinator process. A denied_paths run holds no GitHub credential only if no credentialed
+   * coordinator runs beside it: it starts only when no other run is active, and no other run starts while it is
+   * active. (Its own setup kills every coordinator process before preparing, and its end kills them again.)
+   */
+  private guardedRunConflict(projectName: string): boolean {
+    if (this.active.size === 0) return false;
+    const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
+    if (project !== undefined && hasGuardedPush(project)) return true;
+    return [...this.active.values()].some((run) => hasGuardedPush(run.project));
+  }
+
+  private refuseGuardedConflict(input: DispatchRequest, request: Record<string, unknown>): GuardResult {
+    this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'guarded_run_exclusive', ...request } });
+    return { ok: false, reason: 'guarded_run_exclusive' };
   }
 
   /**
@@ -962,11 +988,13 @@ export class Supervisor {
     if (pr && (this.deps.githubPullOpener === undefined || slug === undefined)) {
       return { kind: 'blocked', reason: `denied paths: Bullpen cannot open a pull request for ${run.project.repo}, so it pushed nothing; the run's work is in its worktree only` };
     }
-    let authEnv: Record<string, string>;
+    let token: string;
+    let checkParentDir: string;
     try {
-      authEnv = buildGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)));
+      token = await this.secret(githubTokenSecretOf(run.project));
+      checkParentDir = this.guardedCheckParentDir();
     } catch (error) {
-      return { kind: 'blocked', reason: `denied paths: Bullpen could not read the project's GitHub token, so it pushed nothing (${errorMessage(error)})` };
+      return { kind: 'blocked', reason: `denied paths: Bullpen could not set up its check (GitHub token or check dir), so it pushed nothing (${errorMessage(error)})` };
     }
     const branch = prBranchFor(run.ticketId);
     const outcome = await (this.deps.guardedPush ?? guardedPush)({
@@ -974,9 +1002,9 @@ export class Supervisor {
       trustedGit: this.trustedGit,
       worktreeDir: run.paths.worktreeDir,
       bundlePath: join(run.paths.runDir, GUARDED_BUNDLE_NAME),
-      checkParentDir: tmpdir(),
+      checkParentDir,
       repoUrl: run.project.repo,
-      authEnv,
+      authEnv: buildGitAuthEnv(token),
       targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
       deniedPatterns: deniedPathsOf(run.project),
     });
@@ -1004,12 +1032,20 @@ export class Supervisor {
     try {
       const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
       const body = this.deps.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${outcome.paths.length} changed path(s), none denied).`);
-      const opened = await this.deps.githubPullOpener.open(slug, branch, this.deps.redactor.redact(title), body, await this.secret(githubTokenSecretOf(run.project)));
+      const opened = await this.deps.githubPullOpener.open(slug, branch, this.deps.redactor.redact(title), body, token);
       if (opened.autoMergeError !== undefined) this.runEvent(run, 'warn', { runId: run.runId, stage: 'pr_auto_merge', message: opened.autoMergeError });
       return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, url: opened.url, health: 'pr opened by Bullpen after the denied-paths check' } } };
     } catch (error) {
       return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${branch} (${outcome.commit}), but could not open its pull request: ${errorMessage(error)}; Kevin can open it` };
     }
+  }
+
+  /** `${data}/guarded-push` (0700, Bullpen's own; never chowned to coord): where each check's fresh repository is made. */
+  private guardedCheckParentDir(): string {
+    const dir = join(this.deps.config.dataDir, GUARDED_CHECK_DIR_NAME);
+    this.fs.mkdir(dir, GUARDED_CHECK_DIR_MODE);
+    this.fs.chmod(dir, GUARDED_CHECK_DIR_MODE);
+    return dir;
   }
 
   /** Keeps a refused or unpushed commit as a local branch of Bullpen's shared clone; says where, for the block reason. */
@@ -1468,6 +1504,9 @@ export class Supervisor {
 
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
+    // BULLPEN-62: a denied_paths run is the only run (guardedRunConflict); no straggler from an earlier run may
+    // survive into it, whether to read this run's setup git (which carries the token) or to wait for a later run.
+    if (hasGuardedPush(run.project)) await this.killCoordProcessesOrThrow(run.runId);
     const claudeAuth = await this.claudeAuthFor(run);
     // BULLPEN-61: the project's own GitHub token when it has one; no other project's run ever reads it.
     const githubToken = await this.secret(githubTokenSecretOf(run.project));
@@ -2069,6 +2108,14 @@ export class Supervisor {
     const result = await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR);
     const failure = killFailure(result);
     if (failure !== undefined) this.event('error', { payload: { message: `coord kill-all failed: ${failure}` } });
+  }
+
+  /** BULLPEN-62: fail closed before a denied_paths run: another active run or a failed kill-all stops its setup. */
+  private async killCoordProcessesOrThrow(runId: string): Promise<void> {
+    if (!this.isOnlyActiveRun(runId)) throw new Error('a denied_paths run must be the only run, and another run is active');
+    if (this.deps.config.coordUser === undefined) return;
+    const failure = killFailure(await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+    if (failure !== undefined) throw new Error(`could not stop every coordinator process before a denied_paths run: ${failure}`);
   }
 
   /** Checked at call time: another run may have started during an await in cleanup. */

@@ -3232,3 +3232,51 @@ test('projects without denied_paths are unchanged: the coordinator pushes with i
   assert.deepEqual(patches(h).map((p) => p['status']), ['done']);
   assert.ok(String(patches(h).at(-1)?.['result']).includes('abc123'));
 });
+
+test('denied paths: no other run starts beside a denied_paths run (coordinators share one Unix user)', async () => {
+  const h = deniedHarness({ delayMs: 300 });
+  const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(first.ok, true);
+  const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(other, { ok: false, reason: 'guarded_run_exclusive' });
+  await h.sup.whenIdle(first.runId ?? '');
+  assert.equal(h.spawns.length, 1);
+  assert.ok(h.events().some((e) => e.kind === 'refused' && e.payload['reason'] === 'guarded_run_exclusive'));
+});
+
+test('denied paths: a denied_paths run does not start while another run is active', async () => {
+  const h = deniedHarness({ delayMs: 300 });
+  const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(other.ok, true);
+  const guarded = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guarded, { ok: false, reason: 'guarded_run_exclusive' });
+  await h.sup.whenIdle(other.runId ?? '');
+  assert.equal(h.guardedInputs.length, 0);
+});
+
+test('denied paths: every coordinator process is killed before the run prepares its worktree', async () => {
+  const seen: number[] = [];
+  const holder: { h?: Harness } = {};
+  const h = deniedHarness({ coordUser: { uid: 1001, gid: 1001 }, onGit: async () => { if (holder.h !== undefined) seen.push(kills(holder.h.execCalls)); } });
+  holder.h = h;
+  await dispatchAndWait(h);
+  assert.ok((seen[0] ?? 0) >= 1, 'a kill-all ran before the first git call');
+});
+
+test('projects without denied_paths: no kill-all before setup (unchanged)', async () => {
+  const seen: number[] = [];
+  const holder: { h?: Harness } = {};
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: { uid: 1001, gid: 1001 }, onGit: async () => { if (holder.h !== undefined) seen.push(kills(holder.h.execCalls)); } });
+  holder.h = h;
+  await dispatchAndWait(h);
+  assert.equal(seen[0], 0);
+});
+
+test('denied paths: a failed kill-all before setup blocks the run before any coordinator or git runs', async () => {
+  const h = deniedHarness({ coordUser: { uid: 1001, gid: 1001 }, killResult: { code: 2, stdout: '', stderr: 'pkill: boom' } });
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.guardedInputs.length, 0);
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  assert.match(String(lastBlocker(h)['reason']), /could not stop every coordinator process/);
+});

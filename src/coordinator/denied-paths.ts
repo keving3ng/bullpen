@@ -57,7 +57,7 @@ export function deniedPatternRegExp(pattern: string): RegExp {
 
 /** Whether `path` (repository-relative, `/`-separated) matches any of the patterns. */
 export function isDeniedPath(path: string, patterns: readonly string[]): boolean {
-  return patterns.some((pattern) => deniedPatternRegExp(pattern).test(path));
+  return deniedMatches([path], patterns).length > 0;
 }
 
 /** The distinct paths, in order, that match a denied pattern. */
