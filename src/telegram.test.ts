@@ -202,3 +202,11 @@ test('send disables link previews only when asked', async () => {
   assert.equal(bodies[0]?.link_preview_options, undefined);
   assert.deepEqual(bodies[1]?.link_preview_options, { is_disabled: true });
 });
+
+test('sendTyping posts sendChatAction typing to the owner chat; failures name the status only (BULLPEN-39)', async () => {
+  const t = setup((_c, i) => (i === 0 ? new Response(JSON.stringify({ ok: true, result: true })) : new Response('no', { status: 429 })));
+  await t.telegram.sendTyping(new AbortController().signal);
+  assert.match(t.calls[0]?.url ?? '', /\/sendChatAction$/);
+  assert.deepEqual(JSON.parse(String(t.calls[0]?.init?.body)), { chat_id: OWNER, action: 'typing' });
+  await assert.rejects(t.telegram.sendTyping(new AbortController().signal), (e: Error) => e.message === 'sendChatAction failed: HTTP 429' && !e.message.includes('SECRET'));
+});

@@ -47,6 +47,8 @@ export interface TelegramSendOptions {
 export interface Telegram {
   pollOnce(): Promise<void>;
   send(text: string, opts?: TelegramSendOptions): Promise<void>;
+  /** sendChatAction "typing" to Kevin's chat. Throws on failure (HTTP status or error name only, never the URL). */
+  sendTyping(signal: AbortSignal): Promise<void>;
   run(signal: AbortSignal): Promise<void>;
   lastPollOkAt(): number | undefined;
 }
@@ -57,6 +59,8 @@ const LONG_POLL_SECONDS = 50;
 const INITIAL_POLL_TIMEOUT_S = 0;
 const LONG_POLL_TIMEOUT_MS = 60_000;
 const SEND_TIMEOUT_MS = 15_000;
+/** A typing status is shown for ~5 s, so a slower sendChatAction is useless: give up and let the next refresh try. */
+const TYPING_TIMEOUT_MS = 5_000;
 const MAX_MESSAGE_LENGTH = 4096;
 const DEFAULT_BACKOFF_MS = 5_000;
 const ACTOR = 'telegram';
@@ -296,6 +300,14 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       for (const [index, chunk] of chunks.entries()) {
         await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true);
       }
+    },
+    async sendTyping(signal) {
+      await callApi('sendChatAction', '', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: opts.ownerId, action: 'typing' }),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(TYPING_TIMEOUT_MS)]),
+      });
     },
     async run(signal) {
       while (!signal.aborted) {

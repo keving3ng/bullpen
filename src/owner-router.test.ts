@@ -115,3 +115,26 @@ test('/web sends the link without a preview and never stores the token', async (
   assert.doesNotMatch(stored, /[0-9a-f]{64}/);
   assert.match(stored, /\[web login link sent\]/);
 });
+
+test('a Leon turn runs inside the typing indicator, which ends only after the reply is sent (BULLPEN-39)', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  seedDirectiveZero(db);
+  const steps: string[] = [];
+  const leon = { handle: async (): Promise<string> => { steps.push('leon'); return 'leon reply'; } };
+  const notifier = { notify: async (): Promise<'sent'> => { steps.push('reply sent'); return 'sent'; } };
+  const typing = async <T>(work: () => Promise<T>): Promise<T> => {
+    steps.push('typing on');
+    try {
+      return await work();
+    } finally {
+      steps.push('typing off');
+    }
+  };
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier, typing, holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' } });
+  await route({ text: 'hello', messageId: 1 });
+  assert.deepEqual(steps, ['typing on', 'leon', 'reply sent', 'typing off']);
+  steps.length = 0;
+  await route({ text: '/approve 99999999999999999999', messageId: 2 });
+  assert.deepEqual(steps, ['reply sent'], 'owner commands are answered at once, without the indicator');
+});

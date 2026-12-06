@@ -3,6 +3,7 @@ import type { Leon } from './leon/agent.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
+import type { TypingIndicator } from './messaging/typing-indicator.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
@@ -22,6 +23,8 @@ export interface OwnerMessageRouterDeps {
   holds: HoldCommandDeps;
   /** BULLPEN_PUBLIC_URL and the clock, for `/web`. */
   web?: WebCommandDeps;
+  /** BULLPEN-39: shows Telegram's "typing…" while Leon works on the message, until the reply is sent. Absent = none. */
+  typing?: TypingIndicator;
 }
 
 /** A login link goes out with link previews off (no preview card; GET /login never burns the token) and is stored as a placeholder. */
@@ -43,6 +46,10 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       return;
     }
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text };
-    await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(message.text, origin));
+    const leonTurn = async (): Promise<void> => {
+      await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(message.text, origin));
+    };
+    // The indicator never changes the outcome: it returns or throws exactly what the turn does.
+    await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));
   };
 }

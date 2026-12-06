@@ -26,6 +26,7 @@ import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
 import { createLeon } from './leon/agent.js';
+import { createTypingIndicator } from './messaging/typing-indicator.js';
 import type { QueryFn } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
@@ -584,7 +585,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     getSecret,
     now,
   }, id);
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now } });
+  // BULLPEN-39: "typing…" in Kevin's chat while Leon works on his message; failures are logged, never block the reply.
+  const typing = createTypingIndicator({
+    sendTyping: async (signal) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      await late.telegram.sendTyping(signal);
+    },
+    onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'telegram_typing', message } }),
+  });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, typing });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
