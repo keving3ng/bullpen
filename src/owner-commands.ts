@@ -20,7 +20,7 @@ import type { WebCommandDeps } from './web-command.js';
  * restores it. `/urgent` lets a directive's runs use the overflow API key while usage is paused.
  * `/publish <id>` approves blog draft #id (bound to its body hash) and, when publishing is configured,
  * publishes it through code; on an already approved post it only (re)publishes (Task B15).
- * `/triage on` and `/triage off` resume or pause Tess's backlog triage (triage-command.ts).
+ * `/triage on` and `/triage off` resume or pause Tess's triage (triage-command.ts).
  * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
  * `/web` replies with a one-time login link to the web UI (web-command.ts).
  */

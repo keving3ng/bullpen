@@ -52,7 +52,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
   assert.deepEqual(tickets[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [], dependsOn: [],
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'ready', version: 3, labels: ['a'], priority: 1, createdBy: '', createdByAuthenticated: false, createdAt: undefined, blockedBy: [], dependsOn: [], externalSource: false,
   });
 });
 
@@ -80,14 +80,14 @@ test('getTicket GETs the task by id', async () => {
 test('createTicket POSTs snake_case body with idempotency_key', async () => {
   const fake = makeFake(201, TASK_JSON);
   await clientWith(fake).createTicket({
-    projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', labels: ['a'], status: 'backlog', idempotencyKey: 'key-1',
+    projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', labels: ['a'], status: 'needs_spec', idempotencyKey: 'key-1',
   });
   const call = fake.calls[0];
   assert.equal(call?.method, 'POST');
   assert.equal(call?.url, 'http://wb.test/api/tasks');
   assert.equal(call?.headers['Content-Type'], 'application/json');
   assert.deepEqual(call?.body, {
-    project_id: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', labels: ['a'], status: 'backlog', idempotency_key: 'key-1',
+    project_id: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', labels: ['a'], status: 'needs_spec', idempotency_key: 'key-1',
   });
 });
 
@@ -138,6 +138,19 @@ test('heartbeat 409 surfaces as WorkbenchError with status 409 and code', async 
     assert.ok(error.message.includes('claim lost'));
     return true;
   });
+});
+
+test('release with a blocker parks the ticket as blocked', async () => {
+  const fake = makeFake(200, {});
+  const blocker = { cause: 'user_input', reason: 'stopped', resolution: { owner: 'user', action: 'resume' } };
+  await clientWith(fake).release('T-1', 'tok', 'stopped', blocker);
+  assert.deepEqual(fake.calls[0]?.body, { reason: 'stopped', to_status: 'blocked', blocker });
+});
+
+test('listReady reads whether a ticket came from outside', async () => {
+  const items = [{ ...TASK_JSON, source: { external: true } }, { ...TASK_JSON, source: { source: 'github', repository: 'someone/else' } }, { ...TASK_JSON, source: {} }];
+  const tickets = await clientWith(makeFake(200, { items })).listReady('pour');
+  assert.deepEqual(tickets.map((ticket) => ticket.externalSource), [true, true, false]);
 });
 
 test('release posts reason with claim token', async () => {
@@ -197,12 +210,12 @@ test('listProjects GETs every Workbench project and keeps id and name', async ()
 });
 
 test('listTasks maps created_at, claim_active, work_type and upper-cases depends_on', async () => {
-  const raw = { ...TASK_JSON, status: 'backlog', created_at: 1700000000.5, claim_active: true, work_type: 'research', depends_on: ['t-2', 'T-3'] };
+  const raw = { ...TASK_JSON, status: 'needs_spec', created_at: 1700000000.5, claim_active: true, work_type: 'research', depends_on: ['t-2', 'T-3'] };
   const fake = makeFake(200, { items: [raw] });
   const tasks = await clientWith(fake).listTasks('pour', 'active');
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks?project_id=pour&status=active&limit=500&offset=0');
   assert.deepEqual(tasks[0], {
-    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'backlog', version: 3, labels: ['a'], priority: 1,
+    id: 'T-1', projectId: 'pour', title: 'Title', description: 'Desc', acceptance: 'Accept', status: 'needs_spec', version: 3, labels: ['a'], priority: 1,
     createdAt: 1700000000.5, claimActive: true, workType: 'research', dependsOn: ['T-2', 'T-3'], createdBy: '', createdByAuthenticated: false, blockedBy: [], externalSource: false,
   });
 });
@@ -229,11 +242,11 @@ test('listTasks reads every page until a short one', async () => {
     const items = calls.length === 1 ? fullPage : [{ ...TASK_JSON, id: 'T-LAST' }];
     return new Response(JSON.stringify({ items }), { status: 200 });
   }) as typeof fetch;
-  const tasks = await clientWith({ fetch: fakeFetch }).listTasks('pour', 'backlog');
+  const tasks = await clientWith({ fetch: fakeFetch }).listTasks('pour', 'needs_spec');
   assert.equal(tasks.length, 501);
   assert.deepEqual(calls, [
-    'http://wb.test/api/tasks?project_id=pour&status=backlog&limit=500&offset=0',
-    'http://wb.test/api/tasks?project_id=pour&status=backlog&limit=500&offset=500',
+    'http://wb.test/api/tasks?project_id=pour&status=needs_spec&limit=500&offset=0',
+    'http://wb.test/api/tasks?project_id=pour&status=needs_spec&limit=500&offset=500',
   ]);
 });
 
@@ -289,11 +302,11 @@ const WB_TOKEN = 'wb-bearer-token-value';
 async function callEveryMethod(client: ReturnType<typeof createWorkbenchClient>): Promise<void> {
   await client.listReady('pour');
   await client.listProjects();
-  await client.listTasks('pour', 'backlog');
+  await client.listTasks('pour', 'needs_spec');
   await client.getTicketState('T-1');
   await client.listComments('T-1', 5);
   await client.getTicket('T-1');
-  await client.createTicket({ projectId: 'pour', title: 't', description: 'd', acceptance: 'a', labels: [], status: 'backlog', idempotencyKey: 'k' });
+  await client.createTicket({ projectId: 'pour', title: 't', description: 'd', acceptance: 'a', labels: [], status: 'needs_spec', idempotencyKey: 'k' });
   await client.updateTicket('T-1', 3, { status: 'review' }, 'tok');
   await client.claim('T-1', 60);
   await client.heartbeat('T-1', 'tok');

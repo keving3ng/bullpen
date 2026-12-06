@@ -23,12 +23,12 @@ function parseSwitch(text: string): TriageSwitch | undefined {
 }
 
 function alreadyReply(wanted: TriageSwitch): string {
-  return wanted === 'on' ? 'Backlog triage is already on.' : 'Backlog triage is already off.';
+  return wanted === 'on' ? 'Triage is already on.' : 'Triage is already off.';
 }
 
 function changedReply(wanted: TriageSwitch, schedule: string): string {
-  if (wanted === 'on') return `Backlog triage is on: Tess triages the backlog ${schedule}.`;
-  return 'Backlog triage is off. Reply /triage on to resume it.';
+  if (wanted === 'on') return `Triage is on: Tess triages needs_spec tickets ${schedule}.`;
+  return 'Triage is off. Reply /triage on to resume it.';
 }
 
 function switchTriage(db: DatabaseSync, redactor: Redactor, wanted: TriageSwitch): string {

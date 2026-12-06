@@ -22,9 +22,15 @@ export interface WorkbenchTicket {
   blockedBy?: string[];
   /** Upper-case ids this ticket depends on, done or not (Workbench `depends_on`). Undefined reads as none. */
   dependsOn?: string[];
+  /**
+   * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
+   * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
+   * Optional so hand-built tickets read as not external.
+   */
+  externalSource?: boolean;
 }
 
-/** A listed task with the fields backlog triage needs on top of WorkbenchTicket. */
+/** A listed task with the fields triage needs on top of WorkbenchTicket. */
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
   /** Epoch seconds (Workbench `created_at`); 0 when missing. */
   createdAt: number;
@@ -34,10 +40,6 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
   workType: string;
   /** Upper-case ids this task depends on (Workbench `depends_on`). */
   dependsOn: string[];
-  /**
-   * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
-   * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
-   */
   externalSource: boolean;
   /**
    * The listed task's blocker when the listing carries one (BULLPEN-66): null when the listing says none, undefined
@@ -74,7 +76,7 @@ export interface WorkbenchProject {
 }
 
 /** Status filter of GET /api/tasks: one status, or `active` (every status but done and cancelled). */
-export type TaskListStatus = 'backlog' | 'active';
+export type TaskListStatus = 'needs_spec' | 'active';
 
 export interface CreateTicketInput {
   projectId: string;
@@ -82,7 +84,7 @@ export interface CreateTicketInput {
   description: string;
   acceptance: string;
   labels: string[];
-  status: 'backlog' | 'ready';
+  status: 'needs_spec' | 'ready';
   idempotencyKey: string;
   /** Workbench priority 0 (highest) to 3; omitted: Workbench's default. */
   priority?: number;
@@ -128,7 +130,8 @@ export interface WorkbenchClient {
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
   claim(id: string, leaseSeconds: number): Promise<{ claimToken: string; ticket: WorkbenchTicket }>;
   heartbeat(id: string, claimToken: string): Promise<void>;
-  release(id: string, claimToken: string, reason: string): Promise<void>;
+  /** Releases the claim: back to Ready, or to blocked when a `blocker` is given. */
+  release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
   comment(id: string, body: string): Promise<void>;
   /** POST /api/documents. */
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
@@ -196,6 +199,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     createdAt: epochSecondsField(raw['created_at']),
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
     dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
+    externalSource: isExternalSource(raw['source']),
   };
 }
 
@@ -414,8 +418,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     async heartbeat(id, claimToken) {
       await request('POST', `${taskPath(id)}/heartbeat`, {}, claimToken);
     },
-    async release(id, claimToken, reason) {
-      await request('POST', `${taskPath(id)}/release`, { reason }, claimToken);
+    async release(id, claimToken, reason, blocker) {
+      const body = blocker === undefined ? { reason } : { reason, to_status: 'blocked', blocker };
+      await request('POST', `${taskPath(id)}/release`, body, claimToken);
     },
     async comment(id, body) {
       await request('POST', `${taskPath(id)}/comments`, { body });

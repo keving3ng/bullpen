@@ -18,7 +18,7 @@ import type { TriageRunDeps } from './runner.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
-    id, projectId: id.split('-')[0]?.toLowerCase() ?? '', title: `title of ${id}`, description: 'secret ticket text', acceptance: '', status: 'backlog',
+    id, projectId: id.split('-')[0]?.toLowerCase() ?? '', title: `title of ${id}`, description: 'secret ticket text', acceptance: '', status: 'needs_spec',
     version: 7, labels: [], priority: 2, createdAt, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
   };
 }
@@ -94,7 +94,7 @@ function events(db: DatabaseSync, kind: string): StoredEvent[] {
   return listEvents(db, 0, 500).filter((event) => event.kind === kind);
 }
 
-test('every Workbench project is triaged, oldest first, and claimed or non-backlog tickets are left alone', async () => {
+test('every Workbench project is triaged, oldest first, and claimed or non-needs_spec tickets are left alone', async () => {
   const h = harness({
     projects: {
       pour: [task('POUR-2', 30), task('POUR-1', 10), task('POUR-3', 5, { status: 'ready' }), task('POUR-4', 1, { claimActive: true })],

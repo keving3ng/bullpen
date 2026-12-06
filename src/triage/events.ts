@@ -24,7 +24,7 @@ const STUCK_REASONS: readonly TriageSkipReason[] = ['no_decision', 'invalid_deci
 const WORKBENCH_REFUSAL_MIN = 400;
 const WORKBENCH_REFUSAL_MAX = 499;
 
-/** Why a ticket was left in backlog this run. Category names only. */
+/** Why a ticket was left in needs_spec this run. Category names only. */
 export type TriageSkipReason = 'no_decision' | 'invalid_decision' | 'version_conflict' | 'workbench_error' | 'query_failed';
 
 export interface TriagedTicket {
@@ -196,7 +196,7 @@ export function skippedCountSince(db: DatabaseSync, since: Date, now: Date): num
   return Number(row?.['n'] ?? 0);
 }
 
-/** Backlog tickets the latest run at or before `now` left alone as stuck; 0 before any run. */
+/** needs_spec tickets the latest run at or before `now` left alone as stuck; 0 before any run. */
 export function latestStuckCount(db: DatabaseSync, now: Date): number {
   const row = db.prepare("SELECT payload FROM events WHERE kind = 'triage_run' AND ts <= ? ORDER BY id DESC LIMIT 1").get(now.toISOString());
   if (row === undefined) return 0;

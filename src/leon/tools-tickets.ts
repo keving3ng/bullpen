@@ -9,11 +9,11 @@ import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js'
 import type { LeonToolDeps } from './tool-kit.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
-const DEFAULT_NEW_STATUS = 'backlog';
+const DEFAULT_NEW_STATUS = 'ready';
 /** Directive #0 ("work the Ready queue") covers Ready tickets (moved there by Kevin or by triage), never ones Leon creates. */
 const READY_QUEUE_DIRECTIVE_ID = 0;
 const RESERVED_DIRECTIVE_ERROR = 'directive #0 is reserved for tickets moved to Ready by Kevin or triage';
-const BACKLOG_STATUS = 'backlog';
+const NEEDS_SPEC_STATUS = 'needs_spec';
 /** The dispatch gate trusts a Bullpen ticket's creator, so Leon must not be able to rewrite one and dispatch it. */
 const SELF_TICKET_EDIT_REFUSAL = "refused: Bullpen's own tickets can only be edited by Kevin or the self-audit";
 /** Tickets of the other protected projects (Workbench, kegclaude) are edited only by Kevin or the self-audit too. */
@@ -28,7 +28,8 @@ export const CREATE_TICKET_SHAPE = {
   description: z.string(),
   acceptance: z.string(),
   directive_id: z.number().int().min(0).describe('The directive this work traces to (required)'),
-  status: z.enum(['backlog', 'ready']).default(DEFAULT_NEW_STATUS),
+  status: z.enum(['needs_spec', 'ready']).default(DEFAULT_NEW_STATUS)
+    .describe('ready by default; needs_spec only when an agent would have to guess what to build or what done looks like'),
 };
 
 export const UPDATE_TICKET_SHAPE = {
@@ -37,7 +38,7 @@ export const UPDATE_TICKET_SHAPE = {
   title: z.string().min(1).optional(),
   description: z.string().optional(),
   acceptance: z.string().optional(),
-  status: z.enum(['backlog', 'cancelled']).optional(),
+  status: z.enum(['needs_spec', 'cancelled']).optional(),
 };
 
 export const GET_TICKET_SHAPE = {
@@ -77,12 +78,12 @@ function requireActiveDirective(deps: LeonToolDeps, directiveId: number): void {
 }
 
 /**
- * Moving a ticket to backlog hands it to Tess for triage, so Leon may only demote a Ready ticket: he can
+ * Moving a ticket to needs_spec hands it to Tess for triage, so Leon may only demote a Ready ticket: he can
  * never re-feed a blocked, cancelled or done ticket (or one from outside) to triage. Returns the refusal.
  */
-function backlogRefusal(ticket: WorkbenchTicket, input: UpdateTicketInput): string | undefined {
-  if (input.status !== BACKLOG_STATUS || ticket.status === READY_STATUS) return undefined;
-  return `refused: a ticket can only be moved back to backlog from ready (ticket is ${fenceUntrusted('workbench', ticket.status)}); backlog tickets are re-triaged`;
+function needsSpecRefusal(ticket: WorkbenchTicket, input: UpdateTicketInput): string | undefined {
+  if (input.status !== NEEDS_SPEC_STATUS || ticket.status === READY_STATUS) return undefined;
+  return `refused: a ticket can only be moved back to needs_spec from ready (ticket is ${fenceUntrusted('workbench', ticket.status)}); needs_spec tickets are re-triaged`;
 }
 
 function buildPatch(input: UpdateTicketInput): Record<string, unknown> {
@@ -166,14 +167,14 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed ticket in a managed project (title, description, acceptance, or status backlog/cancelled). Status backlog only demotes a ready ticket. Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, or status needs_spec/cancelled). Status needs_spec only demotes a ready ticket. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);
-      const refusal = backlogRefusal(current, input);
+      const refusal = needsSpecRefusal(current, input);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);

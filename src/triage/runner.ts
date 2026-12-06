@@ -18,13 +18,13 @@ import type { TriagedTicket } from './events.js';
 import { buildTriagePrompt, KEVIN_ANSWER_LIMIT, TRIAGE_COMMENT_LIMIT } from './prompt.js';
 import { enforceProvenance } from './provenance.js';
 import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
-import { backlogCandidates, gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE } from './select.js';
+import { needsSpecCandidates, gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE } from './select.js';
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
 
 /**
- * Tess's run (the `backlog-triage` job): the oldest unclaimed backlog tickets across every Workbench
+ * Tess's run (the `backlog-triage` job): the oldest unclaimed needs_spec tickets across every Workbench
  * project, one model query each, decisions validated and applied by code. A ticket that fails in any way
- * stays in backlog for a later run; one ticket's failure never stops the others. Only
+ * stays in needs_spec for a later run; one ticket's failure never stops the others. Only
  * MAX_CONSECUTIVE_QUERY_FAILURES failed model queries in a row end the run (the service is then most
  * likely down or rate limited). A ticket skipped STUCK_SKIP_COUNT times at one version is left alone
  * until it changes (events.ts), and the pacer is asked again every PACER_RECHECK_EVERY tickets.
@@ -51,7 +51,7 @@ export interface TriageRunDeps {
   authCutover: () => Promise<AuthCutover>;
   /** For Kevin's holds (a held ticket is never triaged). Absent: the system clock. */
   now?: () => Date;
-  /** Workbench ids of docs projects: their backlog is triaged after every other project's. Absent: none. */
+  /** Workbench ids of docs projects: their tickets are triaged after every other project's. Absent: none. */
   lowUrgencyProjects?: readonly string[];
   /**
    * Workbench ids of protected projects (src/dispatch-authority.ts), beyond the built-in PROTECTED_WORKBENCH_PROJECTS.
@@ -63,7 +63,7 @@ export interface TriageRunDeps {
 export interface TriageRunSummary {
   triaged: number;
   skipped: number;
-  /** Unclaimed backlog tickets left alone because they are stuck at their current version. */
+  /** Unclaimed needs_spec tickets left alone because they are stuck at their current version. */
   stuck: number;
   /** True when failed queries in a row or a pacer denial ended the run early. */
   stopped: boolean;
@@ -225,7 +225,7 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   logListingFailures(deps, gathered.failures);
   const now = deps.now?.() ?? new Date();
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
-  const candidates = backlogCandidates(gathered.projects).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
+  const candidates = needsSpecCandidates(gathered.projects).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };

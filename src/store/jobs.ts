@@ -29,7 +29,7 @@ interface SeedJob {
 const HEARTBEAT_JOB_NAME = 'heartbeat';
 /** The seed job that runs the secret rotation runner (daily 03:30, and once after a fresh deploy). */
 export const ROTATION_JOB_NAME = 'secret-rotation';
-/** Tess's backlog triage: every 30 minutes, paused and resumed by Kevin's /triage off and /triage on. */
+/** Tess's triage of needs_spec tickets (the job name is stored in live databases, so it keeps the old word): every 30 minutes, paused and resumed by Kevin's /triage off and /triage on. */
 export const TRIAGE_JOB_NAME = 'backlog-triage';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },

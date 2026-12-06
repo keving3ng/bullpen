@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchProject, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { backlogCandidates, gatherOpenTickets, oldestBatch, pickBatch, TRIAGE_BATCH_SIZE } from './select.js';
+import { needsSpecCandidates, gatherOpenTickets, oldestBatch, pickBatch, TRIAGE_BATCH_SIZE } from './select.js';
 import type { TriageListing } from './select.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
   return {
-    id, projectId: 'pour', title: id, description: '', acceptance: '', status: 'backlog', version: 1, labels: [], priority: 2,
+    id, projectId: 'pour', title: id, description: '', acceptance: '', status: 'needs_spec', version: 1, labels: [], priority: 2,
     createdAt, claimActive: false, workType: 'planned', dependsOn: [], createdBy: 'human', externalSource: false, ...overrides,
   };
 }
@@ -15,7 +15,7 @@ test('the batch size is 25', () => {
   assert.equal(TRIAGE_BATCH_SIZE, 25);
 });
 
-test('pickBatch takes unclaimed backlog tickets across projects, oldest first, ties by id', () => {
+test('pickBatch takes unclaimed needs_spec tickets across projects, oldest first, ties by id', () => {
   const batch = pickBatch([
     { projectId: 'pour', open: [task('POUR-3', 30), task('POUR-1', 10), task('POUR-2', 5, { status: 'ready' }), task('POUR-4', 1, { claimActive: true })] },
     { projectId: 'infra', open: [task('INFRA-9', 20), task('INFRA-2', 30)] },
@@ -52,7 +52,7 @@ test('gatherOpenTickets lists every Workbench project and reports one that fails
 });
 
 test('oldestBatch puts low-urgency (docs) projects after every other project, oldest first within each', () => {
-  const candidates = backlogCandidates([
+  const candidates = needsSpecCandidates([
     { projectId: 'tv', open: [task('TV-1', 1), task('TV-2', 2)] },
     { projectId: 'pour', open: [task('POUR-9', 50), task('POUR-1', 10)] },
   ]);

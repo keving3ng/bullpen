@@ -1,4 +1,4 @@
-import type { WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { WorkbenchTicket } from '../clients/workbench.js';
 import { creatorNameBelievable } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { flattenDirectiveText } from '../directive-notice.js';
@@ -7,7 +7,8 @@ import type { TriageDecision } from './decision.js';
 /**
  * Provenance rule for triage. A Ready ticket is dispatchable under directive #0, so a ticket whose content
  * came from outside Kevin never becomes Ready through triage, whatever the model decided: it is blocked
- * with a question for Kevin instead. A duplicate decision may still cancel it.
+ * with a question for Kevin instead. A duplicate decision may still cancel it. Dispatch applies the same test to
+ * tickets that were created in Ready (approval.ts).
  *
  * A ticket has external provenance when its Workbench `source` has `external: true`, or when its
  * `created_by` is not one of Kevin's own identities below, or (after Workbench's auth cutover, BENCH-85) is one but
@@ -44,12 +45,12 @@ export function isTrustedCreatorName(createdBy: string): boolean {
  * BENCH-85: the ticket's creator is trusted only when its name is on the trust list and, after Workbench's auth
  * cutover, Workbench authenticated it or the ticket predates the cutover (src/creator-auth.ts).
  */
-export function isTrustedCreator(ticket: Pick<WorkbenchTaskDetail, 'createdBy' | 'createdByAuthenticated' | 'createdAt'>, cutover: AuthCutover): boolean {
+export function isTrustedCreator(ticket: Pick<WorkbenchTicket, 'createdBy' | 'createdByAuthenticated' | 'createdAt'>, cutover: AuthCutover): boolean {
   return isTrustedCreatorName(ticket.createdBy) && creatorNameBelievable(ticket, cutover);
 }
 
-export function hasExternalProvenance(ticket: WorkbenchTaskDetail, cutover: AuthCutover): boolean {
-  return ticket.externalSource || !isTrustedCreator(ticket, cutover);
+export function hasExternalProvenance(ticket: WorkbenchTicket, cutover: AuthCutover): boolean {
+  return ticket.externalSource === true || !isTrustedCreator(ticket, cutover);
 }
 
 function creatorLabel(createdBy: string): string {
@@ -58,15 +59,15 @@ function creatorLabel(createdBy: string): string {
   return `${flat.slice(0, MAX_CREATOR_CHARS - ELLIPSIS.length)}${ELLIPSIS}`;
 }
 
-function originText(ticket: WorkbenchTaskDetail, cutover: AuthCutover): string {
+function originText(ticket: WorkbenchTicket, cutover: AuthCutover): string {
   const parts: string[] = [];
   if (!isTrustedCreatorName(ticket.createdBy)) parts.push(`creator ${creatorLabel(ticket.createdBy)}`);
   else if (!creatorNameBelievable(ticket, cutover)) parts.push(`creator ${creatorLabel(ticket.createdBy)} not authenticated by Workbench`);
-  if (ticket.externalSource) parts.push('external source');
+  if (ticket.externalSource === true) parts.push('external source');
   return parts.join(' / ');
 }
 
-export function provenanceQuestion(ticket: WorkbenchTaskDetail, cutover: AuthCutover): string {
+export function provenanceQuestion(ticket: WorkbenchTicket, cutover: AuthCutover): string {
   return `This ticket came from outside (${originText(ticket, cutover)}). Work it?`;
 }
 
@@ -74,7 +75,7 @@ export function provenanceQuestion(ticket: WorkbenchTaskDetail, cutover: AuthCut
  * The decision triage may apply: unchanged for a trusted ticket or a duplicate; otherwise blocked with
  * the provenance question, and none of the model's field changes (they were steered by outside text).
  */
-export function enforceProvenance(ticket: WorkbenchTaskDetail, decision: TriageDecision, cutover: AuthCutover): TriageDecision {
+export function enforceProvenance(ticket: WorkbenchTicket, decision: TriageDecision, cutover: AuthCutover): TriageDecision {
   if (decision.action === 'duplicate' || !hasExternalProvenance(ticket, cutover)) return decision;
   return {
     action: 'blocked',

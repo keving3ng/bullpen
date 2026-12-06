@@ -18,6 +18,7 @@ import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
+import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
 import {
   buildWakePrompt, createHeartbeatRunners, diffSnapshots, heartbeatAfterRunEnd, runHeartbeat,
 } from './heartbeat.js';
@@ -914,4 +915,15 @@ test('BULLPEN-66: tickets the dependency sweep moved to Ready wake Leon; a faili
   };
   assert.deepEqual(await runHeartbeat(h.deps), { changes: [], wokeLeon: false });
   assert.equal(errorEventCount(h.db), 1);
+});
+
+test('BULLPEN-69: a Ready ticket from outside without Kevin\'s approval wakes Leon and is listed to ask about, not to dispatch', () => {
+  const candidate = { project: 'overpour', ticket: 'POUR-9', title: 't', priority: 2, directiveId: undefined, verdict: 'refused' as const, reason: EXTERNAL_UNAPPROVED_REASON };
+  const empty = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
+  const next = { ...empty, ready: [candidate] };
+  assert.deepEqual(diffSnapshots(empty, next).map((change) => change.kind), ['ready_changed']);
+  assert.deepEqual(diffSnapshots(next, next), []);
+  const prompt = buildWakePrompt([], next);
+  assert.match(prompt, /Ready but from outside[^\n]*\n- [^\n]*POUR-9/);
+  assert.match(prompt, /Admissible Ready tickets[^\n]*\n- \(none\)/);
 });

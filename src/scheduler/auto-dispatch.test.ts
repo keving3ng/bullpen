@@ -12,6 +12,7 @@ import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
+import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -245,4 +246,44 @@ test('a docs project\'s tickets are offered and paced as P3: after code P0-P2 wo
   const candidates = await s.run({ projects, ready: { notes: [ticket('N-1', 'notes', 0)], lib: [ticket('L-1', 'lib', 3), ticket('L-2', 'lib', 2)] } });
   assert.deepEqual(candidates.map((candidate) => [candidate.ticket, candidate.priority]), [['L-2', 2], ['N-1', 3], ['L-1', 3]]);
   assert.deepEqual(s.admitted, [3, 2], 'the docs P0 is admitted as P3');
+});
+
+function recordTap(s: Setup, ticketId: string, payload: Record<string, unknown>, actor = 'kevin'): void {
+  appendEvent(s.db, s.redactor, { actor, kind: 'triage_answer', ticket: ticketId, payload });
+}
+
+async function verdictOf(s: Setup, candidate: WorkbenchTicket): Promise<[string | undefined, string | undefined]> {
+  const [first] = await s.run({ ready: { pour: [candidate] } });
+  return [first?.verdict, first?.reason];
+}
+
+const UNAPPROVED = ['refused', EXTERNAL_UNAPPROVED_REASON];
+
+test('BULLPEN-69: a Ready ticket from outside is refused until Kevin approved it; the next ticket is still offered', async () => {
+  const s = setup();
+  const external = { ...ticket('P-1', 'pour', 0), externalSource: true };
+  const untrusted = { ...ticket('P-2', 'pour', 1), createdBy: 'bullpen-coord-overpour-P-9' };
+  const candidates = await s.run({ ready: { pour: [external, untrusted, ticket('P-3', 'pour', 2)] } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict]), [['P-1', 'refused'], ['P-2', 'refused'], ['P-3', 'admissible']]);
+  recordTap(s, 'P-1', { result: 'ready', fingerprint: ticketFingerprint(external) });
+  assert.deepEqual(await verdictOf(s, external), ['admissible', undefined]);
+  assert.deepEqual(await verdictOf(s, { ...external, version: 9 }), ['admissible', undefined], 'claims and releases do not void it');
+  assert.deepEqual(await verdictOf(s, { ...external, description: 'edited later' }), UNAPPROVED, 'an edit voids it');
+});
+
+test('BULLPEN-69: only Kevin\'s own "ready" answer with a fingerprint approves', async () => {
+  const s = setup();
+  const external = { ...ticket('P-1', 'pour', 0), externalSource: true };
+  const fingerprint = ticketFingerprint(external);
+  recordTap(s, 'P-1', { result: 'ready' });
+  recordTap(s, 'P-1', { result: 'needs_spec', fingerprint });
+  recordTap(s, 'P-1', { result: 'ready', fingerprint }, 'leon');
+  recordTap(s, 'P-2', { result: 'ready', fingerprint });
+  assert.deepEqual(await verdictOf(s, external), UNAPPROVED);
+});
+
+test('BULLPEN-69: auto-dispatch never starts a needs_spec ticket, even if a listing returned one', async () => {
+  const s = setup();
+  const [verdict] = await verdictOf(s, { ...ticket('P-1', 'pour', 0), status: 'needs_spec' });
+  assert.equal(verdict, 'refused');
 });

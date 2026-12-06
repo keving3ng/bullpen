@@ -328,8 +328,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         record('heartbeat_done', id);
         if (options.heartbeatError !== undefined) throw new WorkbenchError('lease lost', options.heartbeatError);
       },
-      async release(id, claimToken, reason) {
-        record('release', id, claimToken, reason);
+      async release(id, claimToken, reason, blocker) {
+        record('release', id, claimToken, reason, ...(blocker === undefined ? [] : [blocker]));
       },
       async comment(id, body) {
         record('comment', id, body);
@@ -856,7 +856,9 @@ test('other heartbeat errors are logged and the run continues', async () => {
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 
-test('stop moves the ticket to backlog (not Ready) and marks the run stopped', async () => {
+const STOPPED_BLOCKER = { cause: 'user_input', reason: 'Run stopped: Kevin asked to stop', resolution: { owner: 'user', action: 'Move the ticket back to Ready to resume it' } };
+
+test('stop blocks the ticket with the reason (not Ready, not needs_spec) and marks the run stopped', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000 });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
@@ -864,7 +866,7 @@ test('stop moves the ticket to backlog (not Ready) and marks the run stopped', a
   await h.sup.stop(runId, 'Kevin asked to stop');
   const updates = h.wbCalls.filter((c) => c.method === 'updateTicket');
   assert.equal(updates.length, 1);
-  assert.deepEqual(updates[0]?.args.slice(1), [5, { status: 'backlog' }, CLAIM_TOKEN]);
+  assert.deepEqual(updates[0]?.args.slice(1), [5, { status: 'blocked', blocker: STOPPED_BLOCKER }, CLAIM_TOKEN]);
   assert.equal(
     h.wbCalls.some((c) => c.method === 'release'),
     false,
@@ -887,7 +889,7 @@ test('onRunEnd after a stop sees the run row already ended (BULLPEN-52 auto-star
   assert.notEqual(seen[0]?.['outcome'], 'done');
 });
 
-test('stop falls back to releasing the claim when the backlog move fails', async () => {
+test('stop releases the claim to blocked, never to Ready, when the PATCH fails', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, updateErrors: [400] });
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   const runId = guard.runId ?? '';
@@ -896,7 +898,7 @@ test('stop falls back to releasing the claim when the backlog move fails', async
   assert.equal(h.wbCalls.filter((c) => c.method === 'updateTicket').length, 1);
   assert.deepEqual(
     h.wbCalls.filter((c) => c.method === 'release').map((c) => c.args.slice(1)),
-    [[CLAIM_TOKEN, 'Kevin asked to stop']],
+    [[CLAIM_TOKEN, 'Kevin asked to stop', STOPPED_BLOCKER]],
   );
   assert.equal(h.runRow(runId)?.['status'], 'stopped');
 });
@@ -3098,7 +3100,7 @@ test('PR mode: GitHub not answering still moves the ticket to review and keeps w
 test('PR mode: a ticket moved out of review is not overwritten when the PR is decided', async () => {
   const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed' })] });
   await dispatchAndWait(h);
-  h.ticketStates.set(TICKET_ID, { status: 'backlog', blocker: undefined });
+  h.ticketStates.set(TICKET_ID, { status: 'needs_spec', blocker: undefined });
   await h.sup.recheckPullRequests();
   assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);

@@ -1,10 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { Notifier } from '../messaging/notifier.js';
 import type { TriageTap } from '../messaging/triage-buttons.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { ticketFingerprint } from './approval.js';
 import { storedBlockedQuestion } from './events.js';
 import type { BlockedQuestion } from './events.js';
 import { CANCEL_IT_OPTION, WORK_IT_OPTION } from './provenance.js';
@@ -14,7 +15,7 @@ import { CANCEL_IT_OPTION, WORK_IT_OPTION } from './provenance.js';
  * already checked it is Kevin). Handled in code, never by Leon, and resolved against the stored `triage`
  * event. These are Kevin-authority writes, made with the triage Workbench client:
  * - the provenance question: "Work it" moves the ticket to Ready, "Cancel it" cancels it;
- * - any other question: the ticket goes back to backlog, so Tess re-triages it with Kevin's recorded answer.
+ * - any other question: the ticket goes back to needs_spec, so Tess re-triages it with Kevin's recorded answer.
  * Each applied answer is one PATCH, then a comment with Kevin's choice.
  * Kevin's answer is bound to the ticket version triage blocked and to Tess's question still being the ticket's
  * blocker (cause user_input, reason the stored question). Otherwise the tap is refused: only a comment is
@@ -36,7 +37,7 @@ export interface TriageTapDeps {
   workbench: TapWorkbench;
 }
 
-type TapResult = 'ready' | 'cancelled' | 'backlog' | 'refused';
+type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'refused';
 
 interface Answer {
   question: BlockedQuestion;
@@ -68,10 +69,10 @@ function choiceComment(answer: Answer): string {
   return `Kevin chose: ${answer.option} ${VIA_TAP}. Question: ${answer.question.question}`;
 }
 
-/** What an applied tap did, and the ticket version its PATCH produced (undefined when nothing was written). */
+/** What an applied tap did, and the ticket as its PATCH left it (undefined when nothing was written). */
 interface TapOutcome {
   result: TapResult;
-  version: number | undefined;
+  updated: WorkbenchTicket | undefined;
 }
 
 /**
@@ -81,7 +82,7 @@ interface TapOutcome {
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
   const updated = await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, write.patch);
   await deps.workbench.comment(state.ticket.id, choiceComment(answer));
-  return { result: write.result, version: updated.version };
+  return { result: write.result, updated };
 }
 
 interface AnswerWrite {
@@ -98,8 +99,8 @@ function answerWrite(answer: Answer, boundVersion: number): AnswerWrite {
     const cancellation = { resolution: 'cancelled', reason: `Kevin chose: ${CANCEL_IT_OPTION} ${VIA_TAP}` };
     return { boundVersion, patch: { status: 'cancelled', cancellation }, result: 'cancelled' };
   }
-  // Back to backlog: Tess re-triages it with Kevin's recorded answer in front of her.
-  return { boundVersion, patch: { status: 'backlog', blocker: null }, result: 'backlog' };
+  // Back to needs_spec: Tess re-triages it with Kevin's recorded answer in front of her.
+  return { boundVersion, patch: { status: 'needs_spec', blocker: null }, result: 'needs_spec' };
 }
 
 /** The ticket changed, or is blocked for another reason: nothing is written to it but a comment. */
@@ -108,7 +109,7 @@ async function refuseStale(deps: TriageTapDeps, state: TicketState, answer: Answ
   const body = `Triage (Tess): Kevin's tap "${answer.option}" was not applied: the ticket changed after triage asked `
     + `(version ${asked}, now ${state.ticket.version}) or is blocked on something else now. The ticket was left as it is.`;
   await deps.workbench.comment(state.ticket.id, body);
-  return { result: 'refused', version: undefined };
+  return { result: 'refused', updated: undefined };
 }
 
 /** Still at the version triage blocked, and still blocked on exactly Tess's question. */
@@ -126,10 +127,11 @@ function applyAnswer(deps: TriageTapDeps, state: TicketState, answer: Answer): P
 const RESULT_TEXT: Record<TapResult, string> = {
   ready: 'Moved to Ready.',
   cancelled: 'Cancelled.',
-  backlog: 'Answer recorded; Tess will triage it again.',
+  needs_spec: 'Answer recorded; Tess will triage it again.',
   refused: 'Not applied: the ticket changed after Tess asked. It was left as it is.',
 };
 
+/** The fingerprint binds a "Work it" approval to the ticket's text (approval.ts). */
 function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, outcome: TapOutcome): void {
   appendEvent(deps.db, deps.redactor, {
     actor: KEVIN_ACTOR,
@@ -137,7 +139,8 @@ function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, out
     ticket: ticketId,
     payload: {
       triageEventId: answer.eventId, ticket: ticketId, question: answer.question.question, option: answer.option,
-      optionIndex: answer.optionIndex, result: outcome.result, version: outcome.version ?? null,
+      optionIndex: answer.optionIndex, result: outcome.result, version: outcome.updated?.version ?? null,
+      fingerprint: outcome.updated === undefined ? null : ticketFingerprint(outcome.updated),
     },
   });
 }

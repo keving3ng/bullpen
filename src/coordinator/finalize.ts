@@ -40,7 +40,9 @@ export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
-const STOPPED_STATUS = 'backlog';
+/** Never cause `dependency`: the dependency sweep (src/leon/dependency-unblock.ts) clears those by itself. */
+const STOPPED_CAUSE = 'user_input';
+const STOPPED_RESOLUTION = { owner: 'user', action: 'Move the ticket back to Ready to resume it' };
 const HTTP_CONFLICT = 409;
 const HTTP_SERVER_ERROR_MIN = 500;
 const STATUS_UNREACHABLE = 0;
@@ -124,13 +126,17 @@ async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unk
   }
 }
 
-/** A stopped run goes to backlog so it is not picked up again; if that fails, the claim is released instead. */
-async function moveStoppedToBacklog(target: FinalizeTarget, reason: string): Promise<void> {
+/**
+ * A stopped run's ticket is blocked, so nothing picks it up until someone moves it. If the PATCH fails, the claim is
+ * released to blocked instead, never to Ready. Without a claim the ticket is already blocked (parked self-deploy).
+ */
+async function blockStopped(target: FinalizeTarget, reason: string): Promise<void> {
+  const blocker = { cause: STOPPED_CAUSE, reason: target.redact(`Run stopped: ${reason}`), resolution: STOPPED_RESOLUTION };
   try {
-    await updateWithRetry(target, { status: STOPPED_STATUS });
+    await updateWithRetry(target, { status: 'blocked', blocker });
   } catch {
     if (target.claimToken === undefined) return;
-    await target.wb.release(target.ticketId, target.claimToken, target.redact(reason));
+    await target.wb.release(target.ticketId, target.claimToken, target.redact(reason), blocker);
   }
 }
 
@@ -144,7 +150,7 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);
-  if (decision.kind === 'stopped') await moveStoppedToBacklog(target, decision.reason);
+  if (decision.kind === 'stopped') await blockStopped(target, decision.reason);
 }
 
 /** The event that records the decision in the log, if any. */

@@ -9,6 +9,7 @@ import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
+import { refuseUnapprovedExternalTicket } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
@@ -94,7 +95,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
     'dispatch',
-    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise.',
+    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it.',
     DISPATCH_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
@@ -107,8 +108,13 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       const humanRefusal = refuseHumanOnlyTicket(ticket);
       if (humanRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, humanRefusal);
-      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await deps.authCutover());
+      const cutover = await deps.authCutover();
+      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, cutover);
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
+      // Autonomous means not started by Kevin: capped, and never on a ticket from outside that he has not approved.
+      const autonomous = deps.turn.current().kind !== 'kevin_telegram';
+      const externalRefusal = autonomous ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
+      if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       const dependencyRefusal = refuseUnmetDependencies(ticket);
       if (dependencyRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, dependencyRefusal);
       // In every turn, Kevin's included: lifting a hold is /release or release_hold, never a dispatch.
@@ -118,8 +124,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // With no directive at all the supervisor's guard gives the refusal (and logs it), as before.
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);
       const directiveId = resolution.ok ? resolution.directiveId : undefined;
-      // Autonomous means not started by Kevin; it is logged and capped but never changes the pacer's verdict.
-      const autonomous = deps.turn.current().kind !== 'kevin_telegram';
+      // It is logged and capped, but never changes the pacer's verdict.
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date())) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
       // Read before the supervisor logs this dispatch, which would make the hold look already reported.
       const holdNote = priorHoldNote(deps, ticket.id);
@@ -144,7 +149,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const stopCoordinator = defineTool(
     deps,
     'stop_coordinator',
-    'Stop a running coordinator; the ticket moves to backlog (released with the reason if that fails).',
+    'Stop a running coordinator; the ticket is blocked with the reason and stays stopped until someone moves it back to Ready.',
     STOP_COORDINATOR_SHAPE,
     async (input) => {
       await deps.supervisor.stop(input.run_id, input.reason);

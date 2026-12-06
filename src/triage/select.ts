@@ -1,8 +1,8 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 
-/** At most this many backlog tickets are triaged per run, so the first runs clear the backlog in a few passes. */
+/** At most this many needs_spec tickets are triaged per run. */
 export const TRIAGE_BATCH_SIZE = 25;
-const BACKLOG_STATUS = 'backlog';
+const NEEDS_SPEC_STATUS = 'needs_spec';
 
 export type TriageListing = Pick<WorkbenchClient, 'listProjects' | 'listTasks'>;
 
@@ -40,8 +40,8 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
   return gathered;
 }
 
-function isUnclaimedBacklog(ticket: WorkbenchTaskDetail): boolean {
-  return ticket.status === BACKLOG_STATUS && !ticket.claimActive;
+function isUnclaimedNeedsSpec(ticket: WorkbenchTaskDetail): boolean {
+  return ticket.status === NEEDS_SPEC_STATUS && !ticket.claimActive;
 }
 
 function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
@@ -49,16 +49,16 @@ function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
   return a.ticket.id.localeCompare(b.ticket.id);
 }
 
-/** Every unclaimed backlog ticket across all projects. */
-export function backlogCandidates(projects: readonly ProjectTickets[]): TriageCandidate[] {
+/** Every unclaimed needs_spec ticket across all projects. */
+export function needsSpecCandidates(projects: readonly ProjectTickets[]): TriageCandidate[] {
   return projects.flatMap((project) => project.open
-    .filter(isUnclaimedBacklog)
+    .filter(isUnclaimedNeedsSpec)
     .map((ticket) => ({ projectId: project.projectId, ticket })));
 }
 
 /**
  * The oldest candidates first (creation time, then id), at most `size`. Candidates of a low-urgency project
- * (a docs project's Workbench id) come after every other candidate, so code backlog is triaged first.
+ * (a docs project's Workbench id) come after every other candidate, so code tickets are triaged first.
  */
 export function oldestBatch(candidates: readonly TriageCandidate[], size: number, lowUrgencyProjects: ReadonlySet<string> = new Set()): TriageCandidate[] {
   const isLow = (candidate: TriageCandidate): boolean => lowUrgencyProjects.has(candidate.projectId);
@@ -69,7 +69,7 @@ export function oldestBatch(candidates: readonly TriageCandidate[], size: number
   return [...candidates].sort(urgentFirst).slice(0, size);
 }
 
-/** Unclaimed backlog tickets across all projects, oldest first (creation time, then id), at most `size`. */
+/** Unclaimed needs_spec tickets across all projects, oldest first (creation time, then id), at most `size`. */
 export function pickBatch(projects: readonly ProjectTickets[], size: number): TriageCandidate[] {
-  return oldestBatch(backlogCandidates(projects), size);
+  return oldestBatch(needsSpecCandidates(projects), size);
 }

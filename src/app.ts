@@ -91,7 +91,7 @@ const AUDIT_AGENT = 'bullpen-audit';
 const STARTED_AT = Date.now();
 /** The blog drafter's Workbench identity: it only creates and submits review documents. */
 const BLOG_AGENT = 'bullpen-blog';
-/** Tess's Workbench identity: she lists tickets and moves backlog tickets to ready, cancelled or blocked. */
+/** Tess's Workbench identity: she lists tickets and moves needs_spec tickets to ready, cancelled or blocked. */
 const TRIAGE_AGENT = 'bullpen-triage';
 const HEARTBEAT_MS = 600_000;
 const SHUTDOWN_REASON = 'shutdown';
@@ -368,7 +368,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         stopped: () => pushWatchAbort.signal.aborted,
         now: () => Date.now(),
         fileTicket: async (input) => {
-          const filed = await workbenchFor(LEON_AGENT).createTicket({ ...input, labels: [PUSH_HEALTH_LABEL], status: 'backlog' });
+          const filed = await workbenchFor(LEON_AGENT).createTicket({ ...input, labels: [PUSH_HEALTH_LABEL], status: 'ready' });
           return filed.id;
         },
         notify: async (notice) => {
@@ -544,7 +544,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }),
     }),
   };
-  // Tess's backlog triage: a separate text-only query per ticket on a cheap model; code validates and applies.
+  // Tess's triage: a separate text-only query per ticket on a cheap model; code validates and applies.
   const triageWorkbench = workbenchFor(TRIAGE_AGENT);
   const triage = createTriageRunner({
     db,

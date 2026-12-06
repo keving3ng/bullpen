@@ -7,6 +7,7 @@ import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import { ticketFingerprint } from './approval.js';
 import { createTriageTapHandler, handleTriageTap } from './tap.js';
 import type { TapWorkbench } from './tap.js';
 
@@ -70,7 +71,7 @@ test('provenance question, Work it: the ticket goes to Ready with no blocker, an
   assert.match(calls.comments[0]?.[1] ?? '', /^Kevin chose: Work it \(via Telegram, on Kevin's tap\)/);
   const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
   assert.equal(answer?.actor, 'kevin');
-  assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option: 'Work it', optionIndex: 0, result: 'ready', version: 10 });
+  assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option: 'Work it', optionIndex: 0, result: 'ready', version: 10, fingerprint: ticketFingerprint(ticketOf('POUR-4', 'ready', 10)) });
 });
 
 test('provenance question, Cancel it: the ticket is cancelled with resolution cancelled', async () => {
@@ -82,20 +83,20 @@ test('provenance question, Cancel it: the ticket is cancelled with resolution ca
   assert.equal(calls.comments.length, 1);
 });
 
-test('any other question: the ticket goes back to backlog for Tess, then the choice is commented', async () => {
+test('any other question: the ticket goes back to needs_spec for Tess, then the choice is commented', async () => {
   const { db, calls } = setup();
   const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);
   const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 1 });
   assert.equal(reply, 'POUR-5: SQLite. Answer recorded; Tess will triage it again.');
   assert.deepEqual(calls.comments, [['POUR-5', "Kevin chose: SQLite (via Telegram, on Kevin's tap). Question: Postgres or SQLite?"]]);
-  assert.deepEqual(calls.updates, [['POUR-5', 9, { status: 'backlog', blocker: null }]]);
+  assert.deepEqual(calls.updates, [['POUR-5', 9, { status: 'needs_spec', blocker: null }]]);
 });
 
 test('a "Work it" option on a model question is not the provenance action', async () => {
   const { db, calls } = setup();
   const id = blockedEvent(db, 'POUR-5', 'Do it now?', ['Work it', 'Later'], false);
   await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
-  assert.equal(calls.updates[0]?.[2]['status'], 'backlog');
+  assert.equal(calls.updates[0]?.[2]['status'], 'needs_spec');
 });
 
 test('unknown, out-of-range, already answered and superseded taps are ignored with no writes', async () => {

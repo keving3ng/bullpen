@@ -44,14 +44,14 @@ export function buildTriageTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const status = defineTool(
     deps,
     'triage_status',
-    'What Tess, the backlog triage worker, did: whether triage is on, counts by action over the last 24 h (ready, duplicate, blocked, skipped), how many backlog tickets are stuck (skipped 3 times without changing) and the last 10 decisions (ticket ids and actions only).',
+    'What Tess, the triage worker, did: whether triage is on, counts by action over the last 24 h (ready, duplicate, blocked, skipped), how many needs_spec tickets are stuck (skipped 3 times without changing) and the last 10 decisions (ticket ids and actions only).',
     TRIAGE_STATUS_SHAPE,
     async () => triageStatus(deps),
   );
   const pause = defineTool(
     deps,
     'pause_triage',
-    'Pause backlog triage (the backlog-triage job). Pause only: you cannot resume it; Kevin does with /triage on.',
+    'Pause triage (the backlog-triage job). Pause only: you cannot resume it; Kevin does with /triage on.',
     PAUSE_TRIAGE_SHAPE,
     async () => pauseTriage(deps),
   );

@@ -4,7 +4,7 @@ import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
 
 /**
- * Tess's decision for one backlog ticket. The model submits it through submit_decision; it is untrusted.
+ * Tess's decision for one needs_spec ticket. The model submits it through submit_decision; it is untrusted.
  * Code validates it here against Workbench's own state and only a valid decision is applied (apply.ts).
  *
  * Priority: Workbench stores a priority on every ticket (create defaults it to P2 and validation requires

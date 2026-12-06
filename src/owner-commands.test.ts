@@ -357,12 +357,12 @@ function triageActive(db: ReturnType<typeof openDatabase>): boolean | undefined 
 test('/triage off pauses and /triage on resumes the backlog-triage job, each logged as Kevin\'s answer', async () => {
   const { db, redactor } = setup();
   seedBuiltinJobs(db, 10);
-  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Backlog triage is off. Reply /triage on to resume it.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Triage is off. Reply /triage on to resume it.');
   assert.equal(triageActive(db), false);
-  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Backlog triage is already off.');
-  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Backlog triage is on: Tess triages the backlog every 30m.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Triage is already off.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Triage is on: Tess triages needs_spec tickets every 30m.');
   assert.equal(triageActive(db), true);
-  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Backlog triage is already on.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Triage is already on.');
   const answers = listEvents(db, 0, 20).filter((event) => event.kind === 'answer');
   assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'triage_off'], ['kevin', 'triage_on']]);
 });

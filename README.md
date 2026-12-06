@@ -15,8 +15,8 @@ Status: **design in progress** — no code yet. Design decisions will land in `d
   [Web access](docs/OPERATIONS.md#web-access).
 - **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
   [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).
-- **Backlog triage:** Tess does the first pass on backlog tickets. See
-  [Backlog triage (Tess)](docs/OPERATIONS.md#backlog-triage-tess).
+- **Triage:** Tess writes the missing spec for `needs_spec` tickets. See
+  [Triage (Tess)](docs/OPERATIONS.md#triage-tess).
 - **Ticket holds:** `/hold <TICKET>` and `/release <TICKET>` stop and resume dispatch of one ticket. See
   [Ticket holds](docs/OPERATIONS.md#ticket-holds-bullpen-37).
 

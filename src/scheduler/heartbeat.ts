@@ -16,6 +16,7 @@ import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
+import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
 import type { JobRunner } from './scheduler.js';
@@ -341,6 +342,15 @@ function appeared(before: string[], after: string[]): string[] {
   return [...new Set(after)].filter((item) => !seen.has(item));
 }
 
+function unapprovedCandidates(candidates: ReadyCandidate[]): ReadyCandidate[] {
+  return candidates.filter((candidate) => candidate.reason === EXTERNAL_UNAPPROVED_REASON);
+}
+
+/** Tickets from outside waiting for Kevin's approval: a new one wakes Leon, so it is never left in Ready unseen. */
+function unapprovedKeys(candidates: ReadyCandidate[]): string[] {
+  return unapprovedCandidates(candidates).map((candidate) => `${candidate.project}:${candidate.ticket}`);
+}
+
 function candidateKeys(candidates: ReadyCandidate[], verdict: CandidateVerdict): string[] {
   return candidates.filter((candidate) => candidate.verdict === verdict).map((candidate) => `${candidate.project}:${candidate.ticket}`);
 }
@@ -354,6 +364,7 @@ export function diffSnapshots(prev: HeartbeatSnapshot | undefined, next: Heartbe
   const before = prev ?? EMPTY_SNAPSHOT;
   return [
     ...changesOf('ready_changed', appeared(candidateKeys(before.ready, 'admissible'), candidateKeys(next.ready, 'admissible'))),
+    ...changesOf('ready_changed', appeared(unapprovedKeys(before.ready), unapprovedKeys(next.ready))),
     ...changesOf('capped', appeared(candidateKeys(before.ready, 'capped'), candidateKeys(next.ready, 'capped'))),
     ...changesOf('newly_stuck', appeared(before.stuck, next.stuck)),
     ...changesOf('newly_ended_bad', appeared(before.endedBad.map((run) => run.runId), next.endedBad.map((run) => run.runId))),
@@ -480,8 +491,8 @@ export interface WakeHolds {
 const NO_HOLDS: WakeHolds = { holds: [], tz: 'UTC' };
 
 /**
- * The prompt for Leon. Only admissible and capped candidates are listed: a refused ticket (revoked
- * directive, pacer refusal, Kevin's hold) is never offered. Active holds are listed so Leon sees them.
+ * The prompt for Leon. Only admissible and capped candidates are listed, plus tickets from outside that
+ * wait for Kevin's approval: any other refused ticket (revoked directive, pacer refusal, Kevin's hold) is never offered. Active holds are listed so Leon sees them.
  * Every Workbench, Keg and coordinator string is fenced.
  */
 export function buildWakePrompt(
@@ -489,6 +500,7 @@ export function buildWakePrompt(
 ): string {
   const admissible = snapshot.ready.filter((candidate) => candidate.verdict === 'admissible');
   const capped = snapshot.ready.filter((candidate) => candidate.verdict === 'capped');
+  const unapproved = unapprovedCandidates(snapshot.ready);
   return [
     WAKE_HEADERS[reason],
     WAKE_PREAMBLE,
@@ -496,6 +508,7 @@ export function buildWakePrompt(
     ...section('Started by Bullpen under directive #0 (top runnable ticket of an idle repo; stop_coordinator <run id> to stop one, Kevin can /hold the ticket or /revoke 0):', started.map(startedLine)),
     ...section('Admissible Ready tickets (you may dispatch these now):', admissible.map(candidateLine)),
     ...section('At the autonomous dispatch cap (3 in 24 h; do not dispatch, report as stuck):', capped.map(candidateLine)),
+    ...section('Ready but from outside, not approved by Kevin (do not dispatch; ask Kevin whether to work them):', unapproved.map(candidateLine)),
     ...section('On hold by Kevin (dispatch refuses these; only Kevin lifts a hold):', holds.holds.map((hold) => holdLine(hold, holds.tz))),
     ...section('Stuck runs (no event for 30 min):', snapshot.stuck.map((runId) => fenceUntrusted('coordinator', runId))),
     ...section('Runs that ended badly:', snapshot.endedBad.map((run) => fenceUntrusted('coordinator', `${run.runId} ${run.status}`))),

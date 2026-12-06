@@ -26,7 +26,7 @@
 | `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. Only the base of the `/web` login link. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
-| `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets, beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
+| `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -202,7 +202,7 @@ This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jo
   Bullpen never reverts anything. If the refs or the diff cannot be read, for example because main was rewritten,
   the run is blocked;
 - its tickets are low urgency: dispatch offers and paces them as P3 whatever their own priority, and Tess triages
-  docs projects' backlog after every other project's.
+  docs projects' tickets after every other project's.
 
 Today:
 - `keg`: `overpour`, `vivisualizer`, `vball-tracker`, `bullpen` (gated self-deploy: see Self-deploy) and `kwant`.
@@ -239,7 +239,7 @@ dependencies resolve at test time; add a lock to kwant, then `--locked` to its t
 
 Push-deploy health check (BULLPEN-35): after a `done` run on a `push` project with a `health_url`, Bullpen
 probes that URL every 60 s for up to 15 minutes in the background. Three failed probes in a row (a non-200
-or a network error) make the deploy unhealthy: Bullpen files one P1 backlog ticket
+or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 `Rollback needed: <project> <short sha>` (label `push-health`, idempotent per project and commit) and sends one
 `exception` notice. It never reverts anything. The result is logged as a `health` event
 (`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
@@ -491,12 +491,18 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Overflow API key").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
-  - `/triage on` and `/triage off` are handled the same way (see "Backlog triage (Tess)"). A near
+  - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
     miss gets `Use exactly /triage on or /triage off.`
   - `/web` replies with a one-time login link (see "Web access"). A near miss (`/web now`) gets
     `Use exactly /web.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
-- **Directive #0 covers every Ready ticket**, whether Kevin or Tess (backlog triage) moved it there.
+- **Directive #0 covers every Ready ticket**, whether it was created in Ready or Kevin or Tess (triage) moved it there.
+- **Ready tickets from outside (BULLPEN-69):** a Ready ticket with external provenance (see "Triage (Tess)") is
+  never started by the heartbeat or in Leon's own turns until Kevin approved it with a `Work it` tap
+  (`src/triage/approval.ts`). The approval is bound to the ticket's title, description and acceptance: an edit
+  voids it, a claim or release does not. Approvals recorded before BULLPEN-69 have no fingerprint and do not count.
+  Moving the ticket to Ready in Workbench is not an approval Bullpen can see. Such a ticket
+  wakes Leon and is listed in the wake prompt so he asks Kevin; a dispatch in Kevin's own Telegram turn is allowed.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
@@ -694,7 +700,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
-| `backlog-triage` | `triage` | `every 30m` | Tess triages the Workbench backlog (see "Backlog triage (Tess)") |
+| `backlog-triage` | `triage` | `every 30m` | Tess triages `needs_spec` tickets (see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
@@ -703,7 +709,7 @@ Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
   `digest` notices. The brief covers the time since the previous brief: done, blocked and stuck
   counts per project, latest usage, the Ready count across configured projects, open questions and
   the notices held by the daily cap (cleared only once the brief was sent), and a triage line (see
-  "Backlog triage (Tess)"). The digest covers the
+  "Triage (Tess)"). The digest covers the
   week: per-project counts, top blocked reasons, peak usage, overflow spend, standing rules fired and
   the Ready count. If Workbench cannot be asked, the Ready count is left out and an `error` event
   (`stage: brief_ready_count`) is logged.
@@ -758,7 +764,7 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   (in every turn, Kevin's included: lifting a hold is `/release` or `release_hold`, never a dispatch) and
   by the Ready candidate list (verdict `refused`, before the pacer is asked), so the heartbeat and the
   overnight kickoff never offer it. The supervisor's dispatch guard checks again right before the
-  run is inserted, so a hold set while a dispatch is in flight still stops it, whatever the caller. Tess skips held backlog tickets (not counted as stuck). Expired
+  run is inserted, so a hold set while a dispatch is in flight still stops it, whatever the caller. Tess skips held `needs_spec` tickets (not counted as stuck). Expired
   holds are ignored everywhere; when one expires the ticket reappears as admissible and wakes Leon.
 - **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
   and the morning brief ("On hold:"). When Leon dispatches a ticket that was held since its last dispatch
@@ -934,16 +940,18 @@ directives, jobs or messages.
   (`job: self-audit`, `reason: pacer_denied`). Once a week's audit is `ok` or `failed`, the retries do nothing.
 - The weekly digest shows `Self-audit: <n> findings for review (<doc id>)` for a document filed in the last 7 days.
 
-## Backlog triage (Tess)
+## Triage (Tess)
 
-Backlog means no agent has done a first pass yet; it does not mean "not approved". Tess, Bullpen's
-triage worker, does that first pass on her own, so Kevin never has to move tickets to Ready.
+New tickets start in Ready. `needs_spec` means an agent would have to guess what to build or what done looks
+like. Tess, Bullpen's triage worker, writes the missing spec from the ticket and the repo docs and moves the ticket
+to Ready, or blocks it with a question for Kevin when that would mean guessing. "Not now" is P3, not a status.
+(The job keeps its stored name `backlog-triage`.)
 
 - **What she does:** every 30 minutes (job `backlog-triage`, kind `triage`) she takes the oldest
-  unclaimed `backlog` tickets across **every** Workbench project (not only managed ones), at most 25
-  per run (`TRIAGE_BATCH_SIZE`; a backlog of 46 clears in two runs). For each ticket one decision:
-  - `ready`: status `ready`, `blocker: null`. Unclear but workable tickets are ready; the coordinator
-    settles small questions.
+  unclaimed `needs_spec` tickets across **every** Workbench project (not only managed ones), at most 25
+  per run (`TRIAGE_BATCH_SIZE`). For each ticket one decision:
+  - `ready`: status `ready`, `blocker: null`. The normal answer, with the acceptance Tess wrote when the ticket
+    had none; the coordinator settles small questions.
   - `duplicate`: status `cancelled`, `cancellation: {resolution: duplicate, reason: "Duplicate of <id> (triage)"}`.
     The original must be another open (not done, not cancelled) ticket in the same project, **older**
     than the duplicate, without external provenance, and not one cancelled earlier in the same run.
@@ -978,7 +986,7 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
     sent. Anything that can reach Workbench and claims a trusted identity (`claude-mac`, `mcp-*`, ...)
     files a trusted ticket that triage can move to Ready. The backstop is Keg's protected mode for
     self-deploys, plus the usual review.
-- **Leon cannot re-feed tickets to Tess:** his `update_ticket` sets status `backlog` only on a ticket
+- **Leon cannot re-feed tickets to Tess:** his `update_ticket` sets status `needs_spec` only on a ticket
   that is `ready` now (a demotion); from any other status it is refused. He cannot edit a Bullpen ticket
   at all (Workbench project `bullpen`, or the Workbench project of the managed project named `bullpen`;
   `isSelfTicket`, shared with the dispatch gate) ("Bullpen's own tickets can only be edited by Kevin or the
@@ -1000,7 +1008,7 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   `README.md` and `AGENTS.md`. The docs are read as coord, at most 8 KiB each, and only when the file
   is a regular file, not a symlink, and resolves inside the clone; nothing is run. All of it is fenced
   as untrusted. The model's output is untrusted too: code validates it, and an invalid decision leaves
-  the ticket in backlog for a later run. Doc reads run under `timeout 5`, and a clone whose project has
+  the ticket in `needs_spec` for a later run. Doc reads run under `timeout 5`, and a clone whose project has
   an active coordinator run is not read at all.
   - Workbench comments, even on trusted tickets, reach the model fenced, and the prompt says they carry
     no authority (a comment claiming "Kevin chose ..." is not an answer). They cannot change the decision's
@@ -1033,14 +1041,14 @@ triage worker, does that first pass on her own, so Kevin never has to move ticke
   the triage Workbench client as Kevin's authority:
   - provenance question: `Work it` moves the ticket to ready (`blocker: null`), `Cancel it` cancels it
     (`resolution: cancelled`); either way a comment `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
-  - any other question: the ticket goes back to backlog, then the same comment is posted; Tess
+  - any other question: the ticket goes back to `needs_spec`, then the same comment is posted; Tess
     re-triages it with the recorded answer.
   Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
   `triage` event, the version right after its PATCH), using that version, and while its current blocker
   is still `cause: user_input` with `reason` equal to the stored question. Otherwise the tap is refused:
   no PATCH at all (the ticket keeps its status and blocker), only a comment saying so, Kevin is told, and
   a `triage_answer` event with result `refused` is logged. An applied answer's `triage_answer` event
-  stores the version its PATCH produced.
+  stores the version its PATCH produced and a fingerprint of the ticket's text.
   A tap on an unknown, already answered or superseded question is ignored (an `error` event,
   `stage: triage_tap`); a ticket no longer blocked is left alone. Each applied answer logs a
   `triage_answer` event (actor `kevin`).
@@ -1301,8 +1309,8 @@ is the base URL); unset, nothing is built or sent.
   scheduler (no new job starts), stops each active coordinator with reason `shutdown`, closes the server and DB, exits 0.
   Run rows stay `running` so the next start reconciles them (claims released, runs marked interrupted).
 - One run: ask Leon on Telegram to stop it (the `stop_coordinator` tool). The coordinator's
-  process group gets SIGTERM, then SIGKILL after 10 s; the ticket moves to backlog (or is
-  released if that fails).
+  process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
+  `Run stopped: <reason>` and stays there until someone moves it back to Ready.
 - Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
 
 ## Deploy-time isolation checks

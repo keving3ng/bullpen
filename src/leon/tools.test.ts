@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -261,7 +262,7 @@ test('create_ticket labels the directive, maps the project, links the ticket', a
   assert.ok(input);
   assert.equal(input.projectId, 'pour');
   assert.deepEqual(input.labels, [`directive:${directive.id}`]);
-  assert.equal(input.status, 'backlog');
+  assert.equal(input.status, 'ready');
   assert.equal(input.idempotencyKey, ticketIdempotencyKey('overpour', 'CSV export', directive.id));
   assert.match(input.idempotencyKey, /^leon-[0-9a-f]{64}$/);
   assert.equal(getTicketDirective(h.db, 'POUR-100'), directive.id);
@@ -364,7 +365,7 @@ test('dispatch resolves the directive from the link, else #0 for Ready, else non
   linkTicket(h.db, 'VIVI-1', directive.id);
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-1' });
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-2' });
-  h.setTicketStatus('backlog');
+  h.setTicketStatus('needs_spec');
   await call(h, 'dispatch', { project: 'vivisualizer', ticket: 'VIVI-3' });
   assert.deepEqual(h.dispatched.map((input) => input.directiveId), [directive.id, 0, undefined]);
   assert.equal(h.dispatched[0]?.project, 'vivisualizer');
@@ -384,12 +385,26 @@ test('dispatch refuses explicit directive #0 for a ticket Leon created under ano
   assert.ok(events(h.db).some((e) => e.kind === 'refused'));
 });
 
+test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\'s own turn', async () => {
+  const h = harness();
+  h.setTicketCreator('github-sync');
+  h.turn.begin({ kind: 'heartbeat' });
+  const refused = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
+  h.turn.end();
+  assert.equal(refused.text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
+  assert.deepEqual(h.dispatched, []);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'work POUR-21' });
+  await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
+  h.turn.end();
+  assert.equal(h.dispatched.length, 1);
+});
+
 test('dispatch refuses directive #0 unless the ticket is Ready', async () => {
   const h = harness();
-  h.setTicketStatus('backlog');
+  h.setTicketStatus('needs_spec');
   const explicit = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21', directive_id: 0 });
   assert.match(explicit.text, /^refused: /);
-  assert.ok(explicit.text.includes('<untrusted source="workbench">backlog</untrusted>'), explicit.text);
+  assert.ok(explicit.text.includes('<untrusted source="workbench">needs_spec</untrusted>'), explicit.text);
   linkTicket(h.db, 'POUR-22', 0);
   const linked = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-22' });
   assert.match(linked.text, /^refused: /);
@@ -413,17 +428,17 @@ test('update_ticket cannot move a ticket to Ready', async () => {
 
 test('update_ticket edits a managed project ticket', async () => {
   const h = harness();
-  const result = await call(h, 'update_ticket', { id: 'POUR-1', version: 3, status: 'backlog', title: 'New' });
+  const result = await call(h, 'update_ticket', { id: 'POUR-1', version: 3, status: 'needs_spec', title: 'New' });
   assert.equal(result.isError, false, result.text);
-  assert.deepEqual(h.updated, [['POUR-1', 3, { title: 'New', status: 'backlog' }]]);
+  assert.deepEqual(h.updated, [['POUR-1', 3, { title: 'New', status: 'needs_spec' }]]);
 });
 
-test('update_ticket moves a ticket to backlog only from ready, so Leon cannot re-feed one to triage', async () => {
-  for (const status of ['blocked', 'cancelled', 'done', 'in_progress', 'backlog']) {
+test('update_ticket moves a ticket to needs_spec only from ready, so Leon cannot re-feed one to triage', async () => {
+  for (const status of ['blocked', 'cancelled', 'done', 'in_progress', 'needs_spec']) {
     const h = harness();
     h.setTicketStatus(status);
-    const result = await call(h, 'update_ticket', { id: 'POUR-1', version: 3, status: 'backlog' });
-    assert.match(result.text, /^refused: a ticket can only be moved back to backlog from ready/, status);
+    const result = await call(h, 'update_ticket', { id: 'POUR-1', version: 3, status: 'needs_spec' });
+    assert.match(result.text, /^refused: a ticket can only be moved back to needs_spec from ready/, status);
     assert.deepEqual(h.updated, [], status);
   }
   const h = harness();
