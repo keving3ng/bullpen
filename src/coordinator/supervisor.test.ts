@@ -17,7 +17,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
-import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
+import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -158,6 +158,8 @@ interface FakeOptions {
   maxRunMs?: number;
   killGraceMs?: number;
   coordUser?: CoordUser;
+  /** BULLPEN-62: the dedicated guarded uid/gid (deniedHarness sets it; unset = guarded runs are refused). */
+  guardedCoordUser?: CoordUser;
   runId?: string;
   /** The fake coordinator replaces its keg-token file with a directory. */
   plantDirAtToken?: boolean;
@@ -223,6 +225,12 @@ interface FsCall {
 
 interface Harness {
   guardedInputs: GuardedPushInput[];
+  /** Git run as the guarded user (its clone, worktree, bundle and held branch). */
+  guardedGitCalls: GitCall[];
+  /** Commands run as the guarded user (kill-all, removals, memory prune). */
+  guardedExecCalls: string[][];
+  /** Each fetch of main into a seed bundle Bullpen made (guarded-push.ts seedMainBundle). */
+  seedInputs: SeedInput[];
   openCalls: { head: string; title: string; body: string; token: string }[];
   pullReads: { url: string; token: string }[];
   /** How often each secret was read through getSecret. */
@@ -454,6 +462,7 @@ function makeHarness(options: FakeOptions): Harness {
     telegramOwnerId: 1,
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     coordUser: options.coordUser,
+    guardedCoordUser: options.guardedCoordUser,
     allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
@@ -566,6 +575,16 @@ function makeHarness(options: FakeOptions): Harness {
     guardedInputs.push(input);
     return options.guardedOutcome ?? { kind: 'pushed', commit: 'e'.repeat(40), base: MAIN_BEFORE, paths: ['src/a.ts'] };
   };
+  const seedInputs: SeedInput[] = [];
+  const guardedSeed = async (input: SeedInput): Promise<SeedBundle> => {
+    seedInputs.push(input);
+    const dir = mkdtempSync(join(input.checkParentDir, 'seed-'));
+    const bundlePath = join(dir, 'main.bundle');
+    writeFileSync(bundlePath, 'fake bundle of main');
+    return { dir, bundlePath, commit: MAIN_BEFORE };
+  };
+  const guardedGitCalls: GitCall[] = [];
+  const guardedExecCalls: string[][] = [];
   const openCalls: Harness['openCalls'] = [];
   const githubPullOpener: GitHubPullOpener = {
     open: async (_slug, head, title, body, token) => {
@@ -577,6 +596,9 @@ function makeHarness(options: FakeOptions): Harness {
   };
   const sup = new Supervisor({
     guardedPush,
+    guardedSeed,
+    guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
+    guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
     githubPullOpener,
     db,
     redactor: new Redactor(),
@@ -612,6 +634,9 @@ function makeHarness(options: FakeOptions): Harness {
   });
   return {
     guardedInputs,
+    guardedGitCalls,
+    guardedExecCalls,
+    seedInputs,
     openCalls,
     pullReads,
     secretReads,
@@ -1112,9 +1137,14 @@ test('supervisor git operations authenticate via the credential helper env, neve
   assert.equal(networked.length, 5);
   for (const call of networked) {
     assert.equal(call.env?.['GITHUB_TOKEN'], token);
-    assert.equal(call.env?.['GIT_CONFIG_COUNT'], '1');
-    assert.equal(call.env?.['GIT_CONFIG_KEY_0'], 'credential.https://github.com.helper');
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+    // Hardened (BULLPEN-62): repo-planted helpers reset, then only Bullpen's helper; no hooks or fsmonitor.
+    assert.equal(call.env?.['GIT_CONFIG_COUNT'], '5');
+    assert.equal(call.env?.['GIT_CONFIG_KEY_0'], 'credential.helper');
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], '');
+    assert.equal(call.env?.['GIT_CONFIG_KEY_1'], 'credential.https://github.com.helper');
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_2'], '/dev/null');
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_3'], 'false');
     assert.equal(call.env?.['GIT_AUTHOR_NAME'], 'Test Committer');
     assert.equal(call.env?.['GIT_COMMITTER_NAME'], 'Test Committer');
     assert.equal(call.env?.['GIT_AUTHOR_EMAIL'], 'committer@example.invalid');
@@ -1132,7 +1162,7 @@ test('jonas-config is cloned (token-free args) before the coordinator spawns, an
   const first = h.gitCalls[0];
   assert.deepEqual(first?.args, ['clone', KEG_CLI_REPO, toolDir]);
   assert.equal(first?.env?.['GITHUB_TOKEN'], SECRETS['github-token']);
-  assert.equal(first?.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+  assert.equal(first?.env?.['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
   assert.equal(h.spawns.length, 1);
   assert.ok(existsSync(join(toolDir, '.git')));
 });
@@ -1242,7 +1272,7 @@ test('BULLPEN-63: with github-keg-cli-token stored, the tool-repo clone uses onl
   assert.deepEqual(toolCalls.slice(0, 3).map((c) => c.args.slice(0, 2)), [['clone', KEG_CLI_REPO], ['worktree', 'prune'], ['worktree', 'add']]);
   for (const call of toolCalls) {
     assert.equal(call.env?.['GITHUB_TOKEN'], KEG_CLI_TOKEN, `tool repo ${call.args.join(' ')} uses the CLI token`);
-    assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
     assert.ok(!Object.values(call.env ?? {}).includes(githubToken), 'github-token in a tool-repo git env');
   }
   const projectCalls = h.gitCalls.filter((c) => !toolCalls.includes(c) && c.env?.['GITHUB_TOKEN'] !== undefined);
@@ -3172,6 +3202,7 @@ test('PR mode: a Workbench failure when the PR is decided keeps the watch and re
 // ---- BULLPEN-62: per-project denied paths, checked and pushed by Bullpen -----------------------------------
 
 const DENIED = ['services/openbao/**', '.github/**', 'CLAUDE.md'];
+const GUARDED_USER: CoordUser = { uid: 1002, gid: 1002 };
 const CHECKED = 'e'.repeat(40);
 const COMMITTED_RESULT = {
   status: 'done',
@@ -3185,6 +3216,8 @@ function deniedHarness(options: Partial<FakeOptions> = {}): Harness {
     result: COMMITTED_RESULT,
     overpourDeploy: { kind: 'push' },
     overpourDeniedPaths: DENIED,
+    coordUser: COORD_USER,
+    guardedCoordUser: GUARDED_USER,
     ...options,
   });
 }
@@ -3203,8 +3236,8 @@ test('denied paths: a diff touching a denied path is not pushed; the ticket is b
   assert.match(String(blocker['reason']), /\.github\/workflows\/ci\.yml, services\/openbao\/x\.hcl/);
   assert.match(String(blocker['reason']), /did not push it/);
   assert.match(String(blocker['reason']), /bullpen-held\/POUR-7/);
-  assert.ok(h.gitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`), 'the commit is kept as a local branch');
-  assert.ok(!h.gitCalls.some((c) => c.args[0] === 'push' || c.args.includes('push')), 'nothing pushed');
+  assert.ok(h.guardedGitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`), 'the commit is kept as a local branch');
+  assert.ok(![...h.gitCalls, ...h.guardedGitCalls].some((c) => c.args.includes('push')), 'no git push anywhere');
   assert.ok(!h.events().some((e) => e.kind === 'done'));
   assert.ok(h.events().some((e) => e.kind === 'warn' && e.payload['stage'] === 'denied_paths'));
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
@@ -3230,7 +3263,9 @@ test('denied paths: a diff without denied paths is pushed by Bullpen to main and
   assert.deepEqual(input?.deniedPatterns, DENIED);
   assert.equal(input?.repoUrl, 'https://github.com/keving3ng/overpour.git');
   assert.equal(input?.authEnv['GITHUB_TOKEN'], SECRETS['github-token'], 'Bullpen pushes with the project token');
-  assert.equal(input?.authEnv['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+  assert.equal(input?.authEnv['GIT_CONFIG_KEY_0'], 'credential.helper');
+  assert.equal(input?.authEnv['GIT_CONFIG_VALUE_0'], '', 'repo-planted credential helpers are reset first');
+  assert.equal(input?.authEnv['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
   assert.ok(input?.worktreeDir.endsWith(`${sep}overpour`));
   const last = patches(h).at(-1);
   assert.equal(last?.['status'], 'done');
@@ -3244,7 +3279,7 @@ test('denied paths: a push Bullpen could not make blocks the ticket and keeps th
   await dispatchAndWait(h);
   assert.equal(patches(h).at(-1)?.['status'], 'blocked');
   assert.match(String(lastBlocker(h)['reason']), /did not push the run's work \(git push to refs\/heads\/main failed/);
-  assert.ok(h.gitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`));
+  assert.ok(h.guardedGitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`));
 });
 
 test('denied paths: a blocked run is never pushed', async () => {
@@ -3337,4 +3372,113 @@ test('denied paths: a failed kill-all before setup blocks the run before any coo
   assert.equal(h.guardedInputs.length, 0);
   assert.equal(patches(h).at(-1)?.['status'], 'blocked');
   assert.match(String(lastBlocker(h)['reason']), /could not stop every coordinator process/);
+});
+
+// ---- BULLPEN-62: denied_paths runs as a dedicated Unix user ------------------------------------------------
+
+/** The last owner each path was chowned to, and the mode it was created or chmodded with. */
+function ownership(h: Harness, path: string): { owner: CoordUser | undefined; mode: number | undefined } {
+  const chown = h.fsCalls.filter((c) => c.op === 'chown' && c.path === path).at(-1);
+  const modeCall = h.fsCalls.filter((c) => (c.op === 'chmod' || c.op === 'mkdir' || c.op === 'mkdirNew') && c.path === path).at(-1);
+  return { owner: chown === undefined ? undefined : { uid: chown.uid ?? -1, gid: chown.gid ?? -1 }, mode: modeCall?.mode };
+}
+
+/** Private (0700) to `user` and not group/other writable: no other coordinator user can write it. */
+function assertPrivateTo(h: Harness, path: string, user: CoordUser, what: string): void {
+  const { owner, mode } = ownership(h, path);
+  assert.deepEqual(owner, user, `${what} owner`);
+  assert.equal(mode, 0o700, `${what} mode`);
+}
+
+test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory are its own, private to it', async () => {
+  const h = deniedHarness();
+  const runId = await dispatchAndWait(h);
+  const spawn = h.spawns[0];
+  assert.deepEqual(spawn?.user, GUARDED_USER, 'the coordinator runs as the guarded user');
+  const runDir = join(h.dataDir, 'run', runId);
+  assertPrivateTo(h, runDir, GUARDED_USER, 'run dir');
+  assertPrivateTo(h, join(runDir, 'home'), GUARDED_USER, 'run HOME');
+  const guardedRepos = join(h.dataDir, 'guarded-repos');
+  assertPrivateTo(h, guardedRepos, GUARDED_USER, 'guarded repos dir');
+  assert.equal(spawn?.cwd, join(guardedRepos, `overpour--${TICKET_ID}`, 'overpour'), 'its worktree is under guarded-repos');
+  assert.equal(spawn?.env['BULLPEN_MEMORY_PROJECT'], join(h.dataDir, 'memory', 'guarded-projects', 'overpour'));
+  assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'guarded-shared'));
+  // Its clone is set up by the guarded user only, from the seed bundle in its run dir, with no credential.
+  const clone = join(guardedRepos, 'overpour');
+  assert.deepEqual(h.guardedGitCalls.slice(0, 5).map((c) => c.args.slice(0, 2)), [
+    ['init', '--quiet'], ['config', 'remote.origin.url'], ['fetch', '--quiet'], ['worktree', 'prune'], ['worktree', 'add'],
+  ]);
+  assert.ok(h.guardedGitCalls.slice(1).every((c) => c.cwd === clone));
+  assert.ok(h.guardedGitCalls[2]?.args.includes(join(runDir, 'main.bundle')));
+  assert.ok(spawn !== undefined && join(runDir, 'main.bundle') in spawn.runDirFiles, 'the seed bundle is in the run dir');
+  assert.deepEqual(ownership(h, join(runDir, 'main.bundle')).owner, GUARDED_USER);
+  for (const call of h.guardedGitCalls) {
+    assert.equal(call.env?.['GITHUB_TOKEN'], undefined, `token in guarded git ${call.args.join(' ')}`);
+    assert.equal(call.env?.['GIT_CONFIG_COUNT'], undefined);
+  }
+  // Token-bearing git ran only as Bullpen (the seed fetch), never as coord or the guarded user, and never touched the tool cache.
+  assert.equal(h.seedInputs.length, 1);
+  assert.equal(h.seedInputs[0]?.checkParentDir, join(h.dataDir, 'guarded-push'));
+  assert.equal(h.seedInputs[0]?.authEnv['GITHUB_TOKEN'], SECRETS['github-token']);
+  assert.equal(h.seedInputs[0]?.authEnv['GIT_CONFIG_VALUE_0'], '');
+  assert.ok(!h.gitCalls.some((c) => c.cwd.includes('jonas-config') || c.args.some((arg) => arg.includes('jonas-config'))), 'no tool cache git');
+  assert.ok(!h.gitCalls.some((c) => c.cwd.startsWith(join(h.dataDir, 'repos'))), 'no coord git in the normal repos dir');
+  // Nothing of the guarded run is owned by coord.
+  assert.ok(!h.fsCalls.some((c) => c.op === 'chown' && c.uid === COORD_USER.uid), 'nothing chowned to coord');
+  // Its end runs as the guarded user: run dir and work dir removal, kill-all.
+  assert.ok(removedAsCoord(h.guardedExecCalls, runDir), 'run dir emptied as the guarded user');
+  assert.ok(removedAsCoord(h.guardedExecCalls, join(guardedRepos, `overpour--${TICKET_ID}`)), 'work dir removed as the guarded user');
+  assert.ok(!removedAsCoord(h.execCalls, runDir), 'coord never touches the guarded run dir');
+  assert.ok(kills(h.guardedExecCalls) >= 2, 'guarded kill-all before setup and at the end');
+});
+
+test('guarded run: the reverse holds; a normal run never uses the guarded user, its dirs or its memory', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, coordUser: COORD_USER, guardedCoordUser: GUARDED_USER });
+  const runId = await dispatchAndWait(h);
+  const spawn = h.spawns[0];
+  assert.deepEqual(spawn?.user, COORD_USER);
+  const runDir = join(h.dataDir, 'run', runId);
+  assertPrivateTo(h, runDir, COORD_USER, 'run dir');
+  assertPrivateTo(h, join(h.dataDir, 'repos'), COORD_USER, 'repos dir');
+  assert.equal(spawn?.cwd, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'overpour'));
+  assert.equal(spawn?.env['BULLPEN_MEMORY_PROJECT'], join(h.dataDir, 'memory', 'projects', 'overpour'));
+  assert.equal(spawn?.env['BULLPEN_MEMORY_SHARED'], join(h.dataDir, 'memory', 'shared'));
+  assert.equal(h.guardedGitCalls.length, 0, 'no guarded git');
+  assert.equal(h.seedInputs.length, 0);
+  assert.ok(!h.fsCalls.some((c) => c.op === 'chown' && c.uid === GUARDED_USER.uid), 'nothing chowned to the guarded user');
+  assert.ok(!h.guardedExecCalls.some((args) => asCommand(args) !== KILL_COMMAND), 'the guarded user only ever runs its own kill-all');
+});
+
+test('guarded run: refused (fail closed) when the guarded uid/gid is not configured; nothing is claimed or spawned', async () => {
+  const h = deniedHarness({ guardedCoordUser: undefined });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'guarded_user_missing' });
+  assert.equal(h.spawns.length, 0);
+  assert.ok(!h.wbCalls.some((c) => c.method === 'claim'));
+  assert.equal(h.seedInputs.length, 0);
+  const refused = h.events().find((e) => e.kind === 'refused' && e.payload['reason'] === 'guarded_user_missing');
+  assert.match(String(refused?.payload['detail']), /BULLPEN_GUARDED_COORD_UID\/GID/);
+});
+
+test('guarded run: refused without isolation too, and projects without denied_paths still run without a guarded user', async () => {
+  const h = deniedHarness({ coordUser: undefined, guardedCoordUser: undefined });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(guard, { ok: false, reason: 'guarded_user_missing' });
+  const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(other.ok, true);
+  await h.sup.whenIdle(other.runId ?? '');
+  assert.equal(h.spawns[0]?.user, undefined);
+});
+
+test('guarded run: a failed guarded kill-all before setup blocks the run before any git or coordinator runs', async () => {
+  const h = deniedHarness();
+  const guardedKill: CoordExec = async (args) => (asCommand(args) === KILL_COMMAND ? { code: 1, stdout: '', stderr: 'kill: boom' } : { code: 0, stdout: '', stderr: '' });
+  // Rebuild with a guarded exec whose kill-all fails while coord's succeeds.
+  const sup = new Supervisor({ ...(h.sup as unknown as { deps: SupervisorDeps }).deps, guardedExec: guardedKill });
+  const guard = await sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  await sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.seedInputs.length, 0);
+  assert.equal(h.guardedGitCalls.length, 0);
+  assert.match(String(lastBlocker(h)['reason']), /could not stop every guarded coordinator process/);
 });

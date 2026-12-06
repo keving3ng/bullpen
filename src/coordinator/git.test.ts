@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitRunner, gitExecOptions } from './git.js';
-import { buildGitAuthEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
+import { buildGitAuthEnv, buildHardenedGitAuthEnv, GITHUB_CREDENTIAL_HELPER } from './env.js';
 
 test('createGitRunner passes the extra env so git sees the credential helper config', async () => {
   const git = createGitRunner();
@@ -45,4 +46,92 @@ test('createGitRunner disables hooks with -c core.hooksPath=/dev/null', async ()
   const cwd = mkdtempSync(join(tmpdir(), 'bullpen-git-'));
   const result = await git(['config', '--get', 'core.hooksPath'], cwd);
   assert.equal(result.stdout.trim(), '/dev/null');
+});
+
+// ---- BULLPEN-62: token-bearing git ignores repo-planted credential helpers, hooks and fsmonitor -------------
+
+const PLANT_TOKEN = 'planted-test-token-value-42';
+const IDENTITY_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+
+/** A repository a coordinator could have written: every planted command appends its name to `marker`. */
+function plantedRepo(): { repo: string; remote: string; marker: string } {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-planted-'));
+  const marker = join(root, 'marker');
+  const remote = join(root, 'remote.git');
+  const repo = join(root, 'repo');
+  const sh = (args: string[], cwd: string): void => {
+    execFileSync('git', args, { cwd, env: { ...process.env, ...IDENTITY_ENV, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, stdio: 'ignore' });
+  };
+  sh(['init', '--quiet', '--bare', '--initial-branch=main', remote], root);
+  sh(['init', '--quiet', '--initial-branch=main', repo], root);
+  sh(['commit', '--quiet', '--allow-empty', '-m', 'one'], repo);
+  sh(['push', '--quiet', remote, 'HEAD:refs/heads/main'], repo);
+  const script = (name: string): string => {
+    const path = join(root, `${name}.sh`);
+    writeFileSync(path, `#!/bin/sh\necho ${name} >> "${marker}"\ncat > "${root}/${name}.stdin" 2>/dev/null\nexit 0\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  sh(['config', 'credential.helper', `!${script('helper-unscoped')}`], repo);
+  sh(['config', 'credential.https://github.com.helper', `!${script('helper-scoped')}`], repo);
+  sh(['config', 'core.fsmonitor', script('fsmonitor')], repo);
+  const hooksDir = join(root, 'planted-hooks');
+  mkdirSync(hooksDir);
+  for (const hook of ['reference-transaction', 'post-checkout', 'pre-push']) {
+    writeFileSync(join(hooksDir, hook), `#!/bin/sh\necho hook-${hook} >> "${marker}"\n`);
+    chmodSync(join(hooksDir, hook), 0o755);
+    writeFileSync(join(repo, '.git', 'hooks', hook), `#!/bin/sh\necho githook-${hook} >> "${marker}"\n`);
+    chmodSync(join(repo, '.git', 'hooks', hook), 0o755);
+  }
+  sh(['config', 'core.hooksPath', hooksDir], repo);
+  rmSync(marker, { force: true });
+  return { repo, remote, marker };
+}
+
+const CREDENTIAL_QUERY = 'protocol=https\nhost=github.com\n\n';
+const CREDENTIAL_APPROVAL = `protocol=https\nhost=github.com\nusername=x-access-token\npassword=${PLANT_TOKEN}\n\n`;
+
+function planted(marker: string): string {
+  return existsSync(marker) ? readFileSync(marker, 'utf8') : '';
+}
+
+test('control: without hardening, repo-planted helpers, hooks and fsmonitor all run (and a helper sees the token)', () => {
+  const { repo, remote, marker } = plantedRepo();
+  const env = { ...process.env, ...buildGitAuthEnv(PLANT_TOKEN), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  execFileSync('git', ['credential', 'approve'], { cwd: repo, env, input: CREDENTIAL_APPROVAL });
+  execFileSync('git', ['status'], { cwd: repo, env, stdio: 'ignore' });
+  execFileSync('git', ['fetch', '--quiet', remote, '+refs/heads/main:refs/remotes/origin/main'], { cwd: repo, env, stdio: 'ignore' });
+  const seen = planted(marker);
+  for (const name of ['helper-unscoped', 'helper-scoped', 'fsmonitor', 'hook-reference-transaction']) assert.match(seen, new RegExp(name), name);
+});
+
+test('hardened token-bearing git: repo-planted credential.helper never runs or sees the token; only Bullpen\'s helper answers', async () => {
+  const { repo, marker } = plantedRepo();
+  const env = buildHardenedGitAuthEnv(PLANT_TOKEN, repo);
+  const fill = await new Promise<string>((resolve, reject) => {
+    const child = execFile('git', ['credential', 'fill'], { cwd: repo, env: { PATH: process.env['PATH'] ?? '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env } }, (error, stdout) => (error === null ? resolve(stdout) : reject(error)));
+    child.stdin?.end(CREDENTIAL_QUERY);
+  });
+  assert.match(fill, new RegExp(`password=${PLANT_TOKEN}`));
+  assert.match(fill, /username=x-access-token/);
+  const approve = execFileSync('git', ['credential', 'approve'], { cwd: repo, env: { PATH: process.env['PATH'] ?? '', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', ...env }, input: CREDENTIAL_APPROVAL });
+  assert.equal(String(approve), '');
+  assert.equal(planted(marker), '', 'no planted helper ran');
+});
+
+test('hardened token-bearing git: repo-planted hooks (hooks dir and core.hooksPath) and core.fsmonitor never run', async () => {
+  const { repo, remote, marker } = plantedRepo();
+  const git = createGitRunner();
+  const env = { ...buildHardenedGitAuthEnv(PLANT_TOKEN, repo), ...IDENTITY_ENV };
+  const steps = [
+    ['fetch', '--quiet', remote, '+refs/heads/main:refs/remotes/origin/main'],
+    ['status'],
+    ['worktree', 'add', '-B', 'bullpen/T-1', join(repo, '..', 'wt'), 'origin/main'],
+    ['push', '--quiet', remote, 'HEAD:refs/heads/other'],
+  ];
+  for (const args of steps) {
+    const result = await git(args, repo, env);
+    assert.equal(result.code, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  }
+  assert.equal(planted(marker), '', 'no planted hook or fsmonitor ran');
 });

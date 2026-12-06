@@ -35,6 +35,8 @@ const MEMORY_DIR_NAME = 'memory';
 const LEON_AREA_NAME = 'leon';
 const PROJECTS_DIR_NAME = 'projects';
 const SHARED_AREA_NAME = 'shared';
+const GUARDED_PROJECTS_DIR_NAME = 'guarded-projects';
+const GUARDED_SHARED_AREA_NAME = 'guarded-shared';
 /** Paths per removal command, so a flooded area cannot exceed the argument-list limit. */
 const REMOVE_BATCH_SIZE = 100;
 /** Commands run as coord from here, never from a coord-writable cwd. */
@@ -45,6 +47,8 @@ export interface MemoryAccess {
   dataDir: string;
   fs: FsOps;
   exec: CoordExec;
+  /** BULLPEN-62: commands as the guarded user, for denied_paths projects' areas. Absent: those areas are unreadable. */
+  guardedExec?: CoordExec;
 }
 
 export type AreaEntryKind = 'directory' | 'file' | 'symlink' | 'other';
@@ -85,6 +89,32 @@ export function projectAreaFor(dataDir: string, project: string): string {
 
 export function sharedAreaFor(dataDir: string): string {
   return join(memoryDirFor(dataDir), SHARED_AREA_NAME);
+}
+
+/** `memory/guarded-projects` (BULLPEN-62): root-owned, traversable, not listable; holds the guarded projects' areas. */
+export function guardedProjectsMemoryDirFor(dataDir: string): string {
+  return join(memoryDirFor(dataDir), GUARDED_PROJECTS_DIR_NAME);
+}
+
+/** `memory/guarded-projects/<p>`: a denied_paths project's own area, owned by the guarded user. Throws on an unsafe name. */
+export function guardedProjectAreaFor(dataDir: string, project: string): string {
+  if (!isMemoryProjectName(project)) throw new Error(`project name ${JSON.stringify(project)} cannot name a memory area`);
+  return join(guardedProjectsMemoryDirFor(dataDir), project);
+}
+
+/** `memory/guarded-shared`: the shared area of guarded coordinators, owned by the guarded user (never the normal shared area). */
+export function guardedSharedAreaFor(dataDir: string): string {
+  return join(memoryDirFor(dataDir), GUARDED_SHARED_AREA_NAME);
+}
+
+/** A project's memory area: the guarded one for a denied_paths project (BULLPEN-62), else `memory/projects/<p>`. */
+export function projectAreaOf(dataDir: string, project: string, guarded: boolean): string {
+  return guarded ? guardedProjectAreaFor(dataDir, project) : projectAreaFor(dataDir, project);
+}
+
+/** The shared area a coordinator gets: `memory/guarded-shared` for a guarded run, else `memory/shared`. */
+export function sharedAreaOf(dataDir: string, guarded: boolean): string {
+  return guarded ? guardedSharedAreaFor(dataDir) : sharedAreaFor(dataDir);
 }
 
 /**

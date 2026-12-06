@@ -12,7 +12,7 @@ import type { GitRunner } from './worktree.js';
  *    changes to the worktree or the shared clone do not change what is checked).
  * 2. As Bullpen, in a fresh bare repository Bullpen owns, main is fetched straight from the repo URL and the
  *    bundle is copied in (no symlinks, regular files only) and fetched as the candidate.
- * 3. Every path changed by any commit between main and the candidate (`git log --name-only --no-renames -m`,
+ * 3. Every path changed by any commit between main and the candidate (`git log --raw -z --no-renames -m`,
  *    so a rename names both its old and new path and a deletion its old one) plus the net diff is listed, and
  *    matched against the project's denied globs.
  * 4. Only when nothing matches is the candidate pushed, from that same fresh repository, so what is pushed is
@@ -94,6 +94,51 @@ export function copyCoordFile(source: string, target: string, maxBytes: number =
  */
 export function parseChangedPaths(stdout: string): string[] {
   return [...new Set(parseRawDiff(stdout).map((change) => change.path))];
+}
+
+const SEED_DIR_PREFIX = 'bullpen-guarded-seed-';
+const SEED_BUNDLE_NAME = 'main.bundle';
+
+export interface SeedInput {
+  /** Git as Bullpen itself (never a coordinator user). */
+  trustedGit: GitRunner;
+  /** Bullpen-owned dir (`${data}/guarded-push`) the fresh repository is created in, and trusted git's cwd. */
+  checkParentDir: string;
+  repoUrl: string;
+  /** Hardened GitHub credential env (buildHardenedGitAuthEnv). */
+  authEnv: Record<string, string>;
+}
+
+export interface SeedBundle {
+  /** The fresh Bullpen-owned dir holding the bundle; the caller removes it once the bundle is copied. */
+  dir: string;
+  bundlePath: string;
+  commit: string;
+}
+
+/**
+ * BULLPEN-62: main of a guarded project, fetched by Bullpen into a fresh bare repository it owns and written to a
+ * bundle. The guarded clone is then set up from this bundle with no credential (worktree.ts prepareGuardedWorktree),
+ * so token-bearing git never runs in a directory the guarded coordinator can write. Throws on any failure (after
+ * removing its dir).
+ */
+export async function seedMainBundle(input: SeedInput): Promise<SeedBundle> {
+  const dir = mkdtempSync(join(input.checkParentDir, SEED_DIR_PREFIX));
+  try {
+    const repo = join(dir, 'repo.git');
+    const bundlePath = join(dir, SEED_BUNDLE_NAME);
+    const git = (args: string[], what: string, env: Record<string, string> = {}): Promise<string> =>
+      step(input.trustedGit, ['-C', repo, '--no-replace-objects', ...args], input.checkParentDir, { ...NO_REPLACE_ENV, ...env }, what);
+    await step(input.trustedGit, ['init', '--quiet', '--bare', repo], input.checkParentDir, NO_REPLACE_ENV, 'git init');
+    await git(['fetch', '--quiet', '--no-tags', input.repoUrl, `+${MAIN_REF}:${MAIN_REF}`], 'git fetch of main', input.authEnv);
+    const commit = (await git(['rev-parse', '--verify', `${MAIN_REF}^{commit}`], 'git rev-parse of main')).trim();
+    if (!SHA_PATTERN.test(commit)) throw new StepError('main is not a commit id');
+    await git(['bundle', 'create', '--quiet', bundlePath, MAIN_REF], 'git bundle of main');
+    return { dir, bundlePath, commit };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /** Checks the run's HEAD against the denied globs and pushes it only when nothing matches. Never throws. */

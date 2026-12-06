@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, hasGuardedPush, prBranchFor } from '../config.js';
-import type { AppConfig, ProjectConfig } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor } from '../config.js';
+import type { AppConfig, CoordUser, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
@@ -12,8 +12,9 @@ import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
-import { guardedPush } from './guarded-push.js';
-import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
+import { copyCoordFile, guardedPush, seedMainBundle } from './guarded-push.js';
+import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
+import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -28,7 +29,7 @@ import type { SecretName } from '../secrets.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { isMemoryProjectName, projectAreaFor, pruneArea, sharedAreaFor } from '../memory/areas.js';
+import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
 import {
   isUnderOverflowCap, OVERFLOW_CAP_STAGE, OVERFLOW_MONTHLY_CAP_USD, OVERFLOW_RUN_BUDGET_USD, overflowCapLoggedThisMonth,
@@ -40,7 +41,7 @@ import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
-import { buildGitAuthEnv, buildGitIdentityEnv, buildRunEnv, buildTicketEnv } from './env.js';
+import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -49,8 +50,8 @@ import { isProtectedProject } from '../dispatch-authority.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
-  COORD_DIR_MODE, coordinatorAgent, KEG_TOKEN_FILE_MODE, kegTokenFileFor, repoDirFor, reposDirFor, REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor,
-  projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
+  COORD_DIR_MODE, coordinatorAgent, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, guardedSeedBundleFor, KEG_TOKEN_FILE_MODE, kegTokenFileFor, reposDirFor,
+  REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor, projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
@@ -65,7 +66,7 @@ import { readResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
-import { addToolWorktree, ensureToolRepo, prepareWorktree, pruneAndDeleteBranch, removeToolWorktree, removeWorktree } from './worktree.js';
+import { addToolWorktree, ensureToolRepo, prepareGuardedWorktree, prepareWorktree, pruneAndDeleteBranch, removeToolWorktree, removeWorktree } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
 export type { ChildProcessLike } from './attempt.js';
@@ -159,9 +160,25 @@ export interface SupervisorDeps {
   githubPullOpener?: GitHubPullOpener;
   /** Bullpen's checked push for denied_paths projects (src/coordinator/guarded-push.ts); replaced in tests. */
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
+  /** Bullpen's fetch of a guarded project's main into a bundle (guarded-push.ts seedMainBundle); replaced in tests. */
+  guardedSeed?: (input: SeedInput) => Promise<SeedBundle>;
+  /**
+   * BULLPEN-62: git as the dedicated guarded user (config.guardedCoordUser), for the guarded clone, worktree and bundle.
+   * Used only when guardedCoordUser is configured; default createGitRunner({ user: guardedCoordUser }).
+   */
+  guardedGit?: GitRunner;
+  /** Commands as the guarded user (its kill-all, removals, memory prune); used only when guardedCoordUser is configured. */
+  guardedExec?: CoordExec;
 }
 
-/** The local branch (in Bullpen's shared clone) that keeps a run's commit Bullpen refused or failed to push. */
+/** The guarded user's runners: present only when BULLPEN_GUARDED_COORD_UID/GID is configured. */
+interface GuardedRunners {
+  user: CoordUser;
+  git: GitRunner;
+  exec: CoordExec;
+}
+
+/** The local branch (in the project's clone; a guarded clone for denied_paths) that keeps a run's commit Bullpen refused or failed to push. */
 export function heldBranchFor(ticketId: string): string {
   return `bullpen-held/${ticketId}`;
 }
@@ -400,6 +417,8 @@ export class Supervisor {
   /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
   private readonly kegTokens: KegTokenResolver;
   private readonly repoLocks = new KeyedLock();
+  /** BULLPEN-62: undefined unless the guarded uid/gid is configured; every guarded run is refused without it. */
+  private readonly guarded: GuardedRunners | undefined;
 
   constructor(private readonly deps: SupervisorDeps) {
     this.nextRunId = deps.runId ?? randomUUID;
@@ -413,6 +432,12 @@ export class Supervisor {
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
+    const guardedUser = deps.config.guardedCoordUser;
+    this.guarded = guardedUser === undefined ? undefined : {
+      user: guardedUser,
+      git: deps.guardedGit ?? createGitRunner({ user: guardedUser }),
+      exec: deps.guardedExec ?? createCoordExec(guardedUser),
+    };
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
@@ -447,6 +472,13 @@ export class Supervisor {
     if (!preview.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
       return preview;
+    }
+    // BULLPEN-62, fail closed: a denied_paths project never runs without its dedicated Unix user.
+    const guardedProject = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    const missingGuardedUser = guardedProject === undefined ? undefined : guardedRunRefusal(this.deps.config, guardedProject);
+    if (missingGuardedUser !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'guarded_user_missing', detail: missingGuardedUser, ...request } });
+      return { ok: false, reason: 'guarded_user_missing' };
     }
     if (this.guardedRunConflict(input.project)) return this.refuseGuardedConflict(input, request);
     // Every dispatch path ends here, so the human-only label guard holds for Leon, the heartbeat and Kevin alike.
@@ -484,10 +516,10 @@ export class Supervisor {
   }
 
   /**
-   * BULLPEN-62: coordinators share one Unix user, so a coordinator can read the environment (and run-dir files) of
-   * any other coordinator process. A denied_paths run holds no GitHub credential only if no credentialed
-   * coordinator runs beside it: it starts only when no other run is active, and no other run starts while it is
-   * active. (Its own setup kills every coordinator process before preparing, and its end kills them again.)
+   * BULLPEN-62: a denied_paths run is exclusive. It runs as its own Unix user (guardedCoordUser), so it cannot read
+   * other coordinators' environment or files; on top of that (defence in depth) it starts only when no other run is
+   * active, and no other run starts while it is active. Its setup kills every process of both coordinator users
+   * before preparing, and its end kills them again.
    */
   private guardedRunConflict(projectName: string): boolean {
     if (this.active.size === 0) return false;
@@ -795,7 +827,7 @@ export class Supervisor {
     credential: RunKegCredential,
   ): ActiveRun {
     const { project, ticketId, directive } = target;
-    const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId);
+    const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId, hasGuardedPush(project));
     const startedAt = this.deps.now().toISOString();
     // The minted credential's id is durable with the row, so a restart can still revoke it.
     this.deps.db
@@ -998,13 +1030,14 @@ export class Supervisor {
     }
     const branch = prBranchFor(run.ticketId);
     const outcome = await (this.deps.guardedPush ?? guardedPush)({
-      coordGit: this.deps.git,
+      // The worktree and the bundle belong to the guarded user; everything after the bundle is git as Bullpen.
+      coordGit: this.gitFor(run),
       trustedGit: this.trustedGit,
       worktreeDir: run.paths.worktreeDir,
       bundlePath: join(run.paths.runDir, GUARDED_BUNDLE_NAME),
       checkParentDir,
       repoUrl: run.project.repo,
-      authEnv: buildGitAuthEnv(token),
+      authEnv: buildHardenedGitAuthEnv(token, checkParentDir),
       targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
       deniedPatterns: deniedPathsOf(run.project),
     });
@@ -1048,10 +1081,11 @@ export class Supervisor {
     return dir;
   }
 
-  /** Keeps a refused or unpushed commit as a local branch of Bullpen's shared clone; says where, for the block reason. */
+  /** Keeps a refused or unpushed commit as a local branch of the project's clone (no token); says where, for the block reason. */
   private async holdCommit(run: ActiveRun, commit: string): Promise<string> {
     const branch = heldBranchFor(run.ticketId);
-    const result = await this.withRepoLock(run.paths.repoDir, () => this.deps.git(['branch', '--force', branch, commit], run.paths.repoDir));
+    const git = this.gitFor(run);
+    const result = await this.withRepoLock(run.paths.repoDir, () => git(['branch', '--force', branch, commit], run.paths.repoDir));
     if (result.code === 0) return `the commit is kept only in Bullpen's local clone of ${run.project.name} as branch ${branch}`;
     this.runEvent(run, 'error', { runId: run.runId, stage: 'guarded_push', message: `could not keep ${commit} as ${branch} (exit ${result.code})` });
     return `Bullpen could not keep it as a local branch (git exit ${result.code})`;
@@ -1446,7 +1480,7 @@ export class Supervisor {
    * coordinator-writable git config (a redirected origin, an insteadOf) can change the answer.
    */
   private async listRemoteRefs(project: ProjectConfig): Promise<Map<string, string>> {
-    const gitEnv = buildGitAuthEnv(await this.secret(githubTokenSecretOf(project)));
+    const gitEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), this.deps.config.dataDir);
     const listing = await this.trustedGit(['ls-remote', project.repo], this.deps.config.dataDir, gitEnv);
     if (listing.code !== 0) throw new Error(`git ls-remote failed (exit ${listing.code})`);
     return parseLsRemote(listing.stdout);
@@ -1471,7 +1505,7 @@ export class Supervisor {
 
   private async walkMainInFreshRepo(project: ProjectConfig, checkDir: string, base: string, head: string): Promise<RawChange[]> {
     const git = this.trustedGit;
-    const gitEnv = { ...buildGitAuthEnv(await this.secret(githubTokenSecretOf(project))), GIT_NO_REPLACE_OBJECTS: '1' };
+    const gitEnv = { ...buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkDir), GIT_NO_REPLACE_OBJECTS: '1' };
     const steps: string[][] = [
       ['init', '--quiet', '--bare', checkDir],
       ['-C', checkDir, 'fetch', '--quiet', '--no-tags', project.repo, DOCS_MAIN_REF],
@@ -1504,25 +1538,25 @@ export class Supervisor {
 
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
-    // BULLPEN-62: a denied_paths run is the only run (guardedRunConflict); no straggler from an earlier run may
-    // survive into it, whether to read this run's setup git (which carries the token) or to wait for a later run.
-    if (hasGuardedPush(run.project)) await this.killCoordProcessesOrThrow(run.runId);
+    if (hasGuardedPush(run.project)) return this.prepareGuardedRun(run);
     const claudeAuth = await this.claudeAuthFor(run);
     // BULLPEN-61: the project's own GitHub token when it has one; no other project's run ever reads it.
     const githubToken = await this.secret(githubTokenSecretOf(run.project));
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
-    this.prepareRunDir(run.paths, run.kegToken, reviewerAuth);
+    this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, this.deps.config.coordUser);
     this.ensureReposDir();
     const { repoDir, worktreeDir, toolWorktreeDir } = run.paths;
-    const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
+    // Token-bearing git in a coord-writable clone: hardened against repo-planted helpers, hooks and fsmonitor.
+    const gitEnv = { ...buildHardenedGitAuthEnv(githubToken, repoDir), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
     // BULLPEN-63: the Keg CLI clone authenticates with its own read-only token when Kevin has stored it.
     const kegCliToken = (await this.kegCliToken()) ?? githubToken;
-    await this.prepareToolWorktree(toolWorktreeDir, { ...buildGitAuthEnv(kegCliToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) });
+    const cacheDir = toolRepoDirFor(this.deps.config.dataDir);
+    await this.prepareToolWorktree(toolWorktreeDir, { ...buildHardenedGitAuthEnv(kegCliToken, cacheDir), ...buildGitIdentityEnv(this.deps.config.gitIdentity) });
     await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
     return buildRunEnv({
       claudeAuth,
       // BULLPEN-62: a denied_paths project's coordinator gets no GitHub credential; Bullpen pushes after its check.
-      githubToken: hasGuardedPush(run.project) ? undefined : githubToken,
+      githubToken,
       kegUrl: this.deps.config.kegUrl,
       kegTokenFile: run.paths.kegTokenFile,
       selfDeployFile: run.paths.selfDeployFile,
@@ -1532,10 +1566,84 @@ export class Supervisor {
       resultFile: run.paths.resultFile,
       gitIdentity: this.deps.config.gitIdentity,
       coordHome: run.paths.homeDir,
-      memoryProjectDir: projectAreaFor(this.deps.config.dataDir, run.project.name),
-      memorySharedDir: sharedAreaFor(this.deps.config.dataDir),
+      memoryProjectDir: projectAreaOf(this.deps.config.dataDir, run.project.name, false),
+      memorySharedDir: sharedAreaOf(this.deps.config.dataDir, false),
       processEnv: process.env,
     });
+  }
+
+  /**
+   * BULLPEN-62: setup of a denied_paths run, which runs as the dedicated guarded user (fail closed without it):
+   * 1. every process of both coordinator users is killed (the run is exclusive; no straggler survives into it);
+   * 2. Bullpen fetches main with the project token into a fresh repository it owns (`${data}/guarded-push`) and
+   *    bundles it: no token-bearing git runs in a directory the guarded coordinator can write;
+   * 3. the run dir (guarded-owned) gets a copy of that bundle, and the guarded user, with no credential at all, sets
+   *    up its own clone under `${data}/guarded-repos` from it. No jonas-config worktree: a guarded project has no
+   *    Keg deploy, and it never touches the shared tool cache.
+   * The coordinator gets no GitHub credential and the guarded memory areas.
+   */
+  private async prepareGuardedRun(run: ActiveRun): Promise<Record<string, string>> {
+    const refusal = guardedRunRefusal(this.deps.config, run.project);
+    const guarded = this.guarded;
+    if (refusal !== undefined || guarded === undefined) throw new Error(refusal ?? 'the guarded coordinator user is not configured');
+    await this.killCoordProcessesOrThrow(run.runId);
+    const claudeAuth = await this.claudeAuthFor(run);
+    const githubToken = await this.secret(githubTokenSecretOf(run.project));
+    const checkParentDir = this.guardedCheckParentDir();
+    const seed = await (this.deps.guardedSeed ?? seedMainBundle)({
+      trustedGit: this.trustedGit,
+      checkParentDir,
+      repoUrl: run.project.repo,
+      authEnv: buildHardenedGitAuthEnv(githubToken, checkParentDir),
+    });
+    const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
+    try {
+      this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, guarded.user, seed.bundlePath);
+    } finally {
+      rmSync(seed.dir, { recursive: true, force: true });
+    }
+    this.ensureGuardedReposDir(guarded.user);
+    const { repoDir, worktreeDir, runDir } = run.paths;
+    const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
+    await this.withRepoLock(repoDir, () => prepareGuardedWorktree(guarded.git, repoDir, worktreeDir, run.ticketId, guardedSeedBundleFor(runDir), run.project.repo, identity));
+    const dataDir = this.deps.config.dataDir;
+    return buildRunEnv({
+      claudeAuth,
+      githubToken: undefined,
+      kegUrl: this.deps.config.kegUrl,
+      kegTokenFile: run.paths.kegTokenFile,
+      selfDeployFile: run.paths.selfDeployFile,
+      reviewerAuthFile: reviewerAuth === undefined ? undefined : run.paths.reviewerAuthFile,
+      agent: run.agent,
+      ticketId: run.ticketId,
+      resultFile: run.paths.resultFile,
+      gitIdentity: this.deps.config.gitIdentity,
+      coordHome: run.paths.homeDir,
+      memoryProjectDir: projectAreaOf(dataDir, run.project.name, true),
+      memorySharedDir: sharedAreaOf(dataDir, true),
+      processEnv: process.env,
+    });
+  }
+
+  /** The guarded runners; throws when they are not configured (a guarded run never falls back to the coord user). */
+  private guardedRunners(): GuardedRunners {
+    if (this.guarded === undefined) throw new Error('the guarded coordinator user (BULLPEN_GUARDED_COORD_UID/GID) is not configured');
+    return this.guarded;
+  }
+
+  /** Git as the user that owns the run's clone: the guarded user for a denied_paths project, else coord. */
+  private gitFor(run: ActiveRun): GitRunner {
+    return hasGuardedPush(run.project) ? this.guardedRunners().git : this.deps.git;
+  }
+
+  /** Commands as the user that owns the run's dirs. */
+  private execFor(run: ActiveRun): CoordExec {
+    return hasGuardedPush(run.project) ? this.guardedRunners().exec : this.exec;
+  }
+
+  /** The uid/gid the run's coordinator is spawned as. */
+  private userFor(run: ActiveRun): CoordUser | undefined {
+    return hasGuardedPush(run.project) ? this.guardedRunners().user : this.deps.config.coordUser;
   }
 
   /**
@@ -1600,8 +1708,7 @@ export class Supervisor {
    * root; everything inside is created and chowned before the dir is handed to coord, so coord never
    * controls a path root writes to. The credential is the run's auth as it starts; it does not change between attempts.
    */
-  private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined): void {
-    const user = this.deps.config.coordUser;
+  private prepareRunDir(paths: RunPaths, kegToken: string, reviewerAuth: ClaudeAuth | undefined, user: CoordUser | undefined, seedBundle?: string): void {
     this.fs.mkdir(dirname(paths.runDir), RUNS_DIR_MODE);
     // Exclusive create in the root-owned `${data}/run`: a pre-planted symlink or dir makes setup fail.
     this.fs.mkdirNew(paths.runDir, RUN_DIR_MODE);
@@ -1609,9 +1716,13 @@ export class Supervisor {
     this.fs.writeNewFile(paths.kegTokenFile, kegToken, KEG_TOKEN_FILE_MODE);
     this.fs.chmod(paths.kegTokenFile, KEG_TOKEN_FILE_MODE);
     if (reviewerAuth !== undefined) this.writeReviewerAuthFile(paths.reviewerAuthFile, reviewerAuth);
+    // BULLPEN-62: the guarded clone's source, copied by root (exclusive create) before the dir is handed over.
+    const seedCopy = seedBundle === undefined ? undefined : guardedSeedBundleFor(paths.runDir);
+    if (seedBundle !== undefined && seedCopy !== undefined) copyCoordFile(seedBundle, seedCopy);
     this.fs.mkdirNew(paths.homeDir, COORD_DIR_MODE);
     this.fs.chmod(paths.homeDir, COORD_DIR_MODE);
     if (user === undefined) return;
+    if (seedCopy !== undefined) this.fs.chown(seedCopy, user.uid, user.gid);
     this.fs.chown(paths.kegTokenFile, user.uid, user.gid);
     if (reviewerAuth !== undefined) this.fs.chown(paths.reviewerAuthFile, user.uid, user.gid);
     this.fs.chown(paths.homeDir, user.uid, user.gid);
@@ -1633,6 +1744,14 @@ export class Supervisor {
     if (user !== undefined) this.fs.chown(reposDir, user.uid, user.gid);
   }
 
+  /** BULLPEN-62: `${data}/guarded-repos` (0700) belongs to the guarded user only: normal coordinators cannot enter it. */
+  private ensureGuardedReposDir(user: CoordUser): void {
+    const dir = guardedReposDirFor(this.deps.config.dataDir);
+    this.fs.mkdir(dir, GUARDED_REPOS_DIR_MODE);
+    this.fs.chmod(dir, GUARDED_REPOS_DIR_MODE);
+    this.fs.chown(dir, user.uid, user.gid);
+  }
+
   private async runAttempt(run: ActiveRun, env: Record<string, string>): Promise<RunOutcome> {
     const ticket = run.ticket ?? (await run.wb.getTicket(run.ticketId));
     const grantedUsd = this.attemptBudgetUsd(run);
@@ -1643,7 +1762,7 @@ export class Supervisor {
     const child = this.deps.spawnClaude(args, {
       cwd: run.paths.worktreeDir,
       env: { ...env, ...buildTicketEnv(ticket) },
-      user: this.deps.config.coordUser,
+      user: this.userFor(run),
     });
     run.child = child;
     // A child with a pid was started: it may have spent, whatever happens after.
@@ -1813,7 +1932,7 @@ export class Supervisor {
     // Killed first so stragglers cannot write while their files are removed...
     await this.killCoordProcessesIfOnlyRun(run.runId);
     if (decision.kind === 'shutdown') this.captureSelfDeployRecord(run);
-    await this.removeRunDir(run.paths.runDir, context);
+    await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     // Shutdown leaves the row 'running' and the worktree in place for reconcileOnStartup.
     if (decision.kind === 'shutdown') return;
     const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
@@ -1830,8 +1949,10 @@ export class Supervisor {
   /** Enforces the memory quotas of the run's project area and the shared area, as coord. */
   private async pruneMemory(run: ActiveRun): Promise<void> {
     const dataDir = this.deps.config.dataDir;
-    if (isMemoryProjectName(run.project.name)) await this.pruneMemoryArea(run, projectAreaFor(dataDir, run.project.name));
-    await this.pruneMemoryArea(run, sharedAreaFor(dataDir));
+    const guarded = hasGuardedPush(run.project);
+    const exec = this.execFor(run);
+    if (isMemoryProjectName(run.project.name)) await this.pruneMemoryArea(run, projectAreaOf(dataDir, run.project.name, guarded), exec);
+    await this.pruneMemoryArea(run, sharedAreaOf(dataDir, guarded), exec);
   }
 
   /**
@@ -1839,10 +1960,10 @@ export class Supervisor {
    * top-level entry of a root-owned dir, so root may lstat it; a missing one (a refused layout) is skipped.
    * A failure is logged, never thrown: the run is already over.
    */
-  private async pruneMemoryArea(run: ActiveRun, dir: string): Promise<void> {
+  private async pruneMemoryArea(run: ActiveRun, dir: string, exec: CoordExec): Promise<void> {
     try {
       if (this.fs.kind(dir) !== 'directory') return;
-      const { removed } = await pruneArea(this.exec, dir);
+      const { removed } = await pruneArea(exec, dir);
       if (removed > 0) this.runEvent(run, 'memory_pruned', { runId: run.runId, area: dir, removed });
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `memory prune failed: ${errorMessage(error)}` });
@@ -1926,7 +2047,7 @@ export class Supervisor {
     this.runEvent(run, 'deploy', { runId: run.runId, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' });
     this.unlinkIfPresent(run.paths.kegTokenFile, context);
     await this.killCoordProcessesIfOnlyRun(run.runId);
-    await this.removeRunDir(run.paths.runDir, context);
+    await this.removeRunDir(run.paths.runDir, context, [this.execFor(run)]);
     await this.pruneMemory(run);
     this.recordUsageDelta(run);
     const row = this.awaiting.row(run.runId);
@@ -1960,7 +2081,7 @@ export class Supervisor {
     this.awaiting.adopt(row.id, record);
     this.event('deploy', { project: row.project, ticket: row.ticket, payload: { runId: row.id, selfDeployId: record.selfDeployId, stage: 'awaiting_self_deploy' } });
     this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), context);
-    await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), context);
+    await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), context, this.allExecs());
     return true;
   }
 
@@ -2046,7 +2167,7 @@ export class Supervisor {
     const status = finishStatus(decision, written);
     const outcome = written === undefined ? decision.kind : status;
     this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, row.id), runContext);
-    await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext);
+    await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id);
     this.endRow(row.id, status, outcome);
     this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
@@ -2069,16 +2190,22 @@ export class Supervisor {
     }
     const runContext = { ...context, runId };
     this.unlinkIfPresent(kegTokenFileFor(this.deps.config.dataDir, runId), runContext);
-    await this.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext);
+    // The run dir belongs to coord or the guarded user: each tries (rm as the other user only fails).
+    await this.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
   }
 
   // ---- helpers ---------------------------------------------------------------------------------
 
-  /** A run's work dir is `${data}/repos/<project>--<ticket>`: anything else (empty, outside repos) is never deleted. */
+  /**
+   * A run's work dir is `${data}/repos/<project>--<ticket>` or (BULLPEN-62) `${data}/guarded-repos/<project>--<ticket>`:
+   * anything else (empty, outside both) is never deleted.
+   */
   private isRunWorkDir(project: string, workDir: string): boolean {
-    return dirname(workDir) === reposDirFor(this.deps.config.dataDir) && basename(workDir).startsWith(`${project}--`);
+    const parent = dirname(workDir);
+    const dataDir = this.deps.config.dataDir;
+    return (parent === reposDirFor(dataDir) || parent === guardedReposDirFor(dataDir)) && basename(workDir).startsWith(`${project}--`);
   }
 
   /**
@@ -2092,11 +2219,18 @@ export class Supervisor {
       return;
     }
     const dataDir = this.deps.config.dataDir;
-    const git = this.deps.git;
-    const repoDir = repoDirFor(dataDir, project);
+    // BULLPEN-62: a guarded work dir is removed by the guarded user, whose clone it belongs to.
+    const guarded = dirname(workDir) === guardedReposDirFor(dataDir);
+    if (guarded && this.guarded === undefined) {
+      this.event('error', { ...context, payload: { runId, message: `cannot clean up guarded work dir ${JSON.stringify(workDir)}: the guarded user is not configured` } });
+      return;
+    }
+    const git = guarded ? this.guardedRunners().git : this.deps.git;
+    const exec = guarded ? this.guardedRunners().exec : this.exec;
+    const repoDir = join(dirname(workDir), project);
     const cacheDir = toolRepoDirFor(dataDir);
     const removeTree = async (path: string): Promise<void> => {
-      await this.removeTreeAsCoord(path);
+      await exec(removeTreeCommand(path), ROOT_DIR);
     };
     const step = async (name: string, action: () => Promise<void>): Promise<void> => {
       try {
@@ -2106,7 +2240,7 @@ export class Supervisor {
       }
     };
     await step('worktree removal', () => this.withRepoLock(repoDir, () => removeWorktree(git, repoDir, projectWorktreeDirIn(workDir, project), ticketId, removeTree)));
-    await step('jonas-config worktree removal', async () => {
+    if (!guarded) await step('jonas-config worktree removal', async () => {
       const failures = await this.withRepoLock(cacheDir, () => removeToolWorktree(git, cacheDir, toolWorktreeDirIn(workDir)));
       for (const failure of failures) this.event('error', { ...context, payload: { runId, message: `jonas-config worktree removal: ${failure}` } });
     });
@@ -2120,18 +2254,39 @@ export class Supervisor {
    * normal case. A spawn failure or any other stderr is logged.
    */
   private async killCoordProcesses(): Promise<void> {
-    if (this.deps.config.coordUser === undefined) return;
-    const result = await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR);
-    const failure = killFailure(result);
-    if (failure !== undefined) this.event('error', { payload: { message: `coord kill-all failed: ${failure}` } });
+    for (const target of this.killTargets()) {
+      const failure = killFailure(await target.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+      if (failure !== undefined) this.event('error', { payload: { message: `${target.label} kill-all failed: ${failure}` } });
+    }
   }
 
-  /** BULLPEN-62: fail closed before a denied_paths run: another active run or a failed kill-all stops its setup. */
+  /**
+   * Each kill-all runs as that user only (never as Bullpen): coord when isolation is on, and (BULLPEN-62) the
+   * guarded user when it is configured.
+   */
+  private killTargets(): Array<{ label: string; exec: CoordExec }> {
+    const targets: Array<{ label: string; exec: CoordExec }> = [];
+    if (this.deps.config.coordUser !== undefined) targets.push({ label: 'coord', exec: this.exec });
+    if (this.guarded !== undefined) targets.push({ label: 'guarded coord', exec: this.guarded.exec });
+    return targets;
+  }
+
+  /** Every exec that may own a run's dirs: coord, plus the guarded user when configured. */
+  private allExecs(): CoordExec[] {
+    return this.guarded === undefined ? [this.exec] : [this.exec, this.guarded.exec];
+  }
+
+  /**
+   * BULLPEN-62: fail closed before a denied_paths run: another active run, a missing guarded user or a failed
+   * kill-all (of either coordinator user) stops its setup.
+   */
   private async killCoordProcessesOrThrow(runId: string): Promise<void> {
     if (!this.isOnlyActiveRun(runId)) throw new Error('a denied_paths run must be the only run, and another run is active');
-    if (this.deps.config.coordUser === undefined) return;
-    const failure = killFailure(await this.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
-    if (failure !== undefined) throw new Error(`could not stop every coordinator process before a denied_paths run: ${failure}`);
+    this.guardedRunners();
+    for (const target of this.killTargets()) {
+      const failure = killFailure(await target.exec([...KILL_ALL_COORD_PROCESSES], ROOT_DIR));
+      if (failure !== undefined) throw new Error(`could not stop every ${target.label === 'coord' ? 'coordinator' : 'guarded coordinator'} process before a denied_paths run: ${failure}`);
+    }
   }
 
   /** Checked at call time: another run may have started during an await in cleanup. */
@@ -2143,17 +2298,13 @@ export class Supervisor {
     return [...this.active.keys()].every((id) => id === runId);
   }
 
-  /** I2: recursive deletes run as coord, so they can only remove what coord itself could. Returns the exit code. */
-  private async removeTreeAsCoord(path: string): Promise<number> {
-    return (await this.exec(removeTreeCommand(path), ROOT_DIR)).code;
-  }
-
   /**
-   * Coord empties its run dir (it cannot unlink the dir itself from the root-owned `${data}/run`),
-   * then root removes the now-empty directory with a non-recursive rmdir.
+   * The run dir's owner (coord, or the guarded user) empties it (it cannot unlink the dir itself from the root-owned
+   * `${data}/run`), then root removes the now-empty directory with a non-recursive rmdir. I2: recursive deletes run
+   * as that user, so they can only remove what it could.
    */
-  private async removeRunDir(runDir: string, context: RunContext): Promise<void> {
-    await this.removeTreeAsCoord(runDir);
+  private async removeRunDir(runDir: string, context: RunContext, execs: readonly CoordExec[]): Promise<void> {
+    for (const exec of execs) await exec(removeTreeCommand(runDir), ROOT_DIR);
     try {
       this.fs.rmdir(runDir);
     } catch (error) {

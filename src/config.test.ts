@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, deliveryModeOf, deniedPathsOf, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'coordUser',
-  'dataDir', 'gitIdentity', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
+  'dataDir', 'gitIdentity', 'guardedCoordUser', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
   'workbenchUrl',
 ];
 
@@ -457,4 +457,37 @@ test('denied_paths: bad patterns, Keg deploys and docs projects are refused (BUL
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, denied_paths: ['x'] }])), /Keg project deploys its push during the run/);
   assert.doesNotThrow(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, denied_paths: [] }])));
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'none' }, denied_paths: ['x'] }])), /docs project is already limited/);
+});
+
+// ---- BULLPEN-62: the dedicated guarded coordinator user ------------------------------------------------------
+
+const COORD_ENV = { ...FULL_ENV, BULLPEN_COORD_UID: '1001', BULLPEN_COORD_GID: '1001' };
+
+test('BULLPEN_GUARDED_COORD_UID/GID parse to the guarded uid/gid; unset (or empty) leaves it undefined', () => {
+  assert.deepEqual(loadConfig({ ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '1002', BULLPEN_GUARDED_COORD_GID: '1002' }, PROJECTS_JSON).guardedCoordUser, { uid: 1002, gid: 1002 });
+  assert.equal(loadConfig(COORD_ENV, PROJECTS_JSON).guardedCoordUser, undefined);
+  assert.equal(loadConfig({ ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '', BULLPEN_GUARDED_COORD_GID: '' }, PROJECTS_JSON).guardedCoordUser, undefined);
+});
+
+test('BULLPEN_GUARDED_COORD_UID/GID: set together, never root, never sharing the coord uid or gid, and only with isolation on', () => {
+  const cases: Array<[Record<string, string>, RegExp]> = [
+    [{ ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '1002' }, /BULLPEN_GUARDED_COORD_UID and BULLPEN_GUARDED_COORD_GID must be set together/],
+    [{ ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '0', BULLPEN_GUARDED_COORD_GID: '1002' }, /BULLPEN_GUARDED_COORD_UID/],
+    [{ ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '1001', BULLPEN_GUARDED_COORD_GID: '1002' }, /must differ from BULLPEN_COORD_UID\/GID/],
+    [{ ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '1002', BULLPEN_GUARDED_COORD_GID: '1001' }, /must differ from BULLPEN_COORD_UID\/GID/],
+    [{ ...FULL_ENV, BULLPEN_GUARDED_COORD_UID: '1002', BULLPEN_GUARDED_COORD_GID: '1002' }, /need BULLPEN_COORD_UID\/GID/],
+  ];
+  for (const [env, message] of cases) {
+    assert.throws(() => loadConfig(env, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(env));
+  }
+});
+
+test('guardedRunRefusal: a denied_paths project is refused without both users; other projects never are', () => {
+  const guarded = { deniedPaths: ['.github/**'] };
+  const plain = {};
+  const both = { coordUser: { uid: 1001, gid: 1001 }, guardedCoordUser: { uid: 1002, gid: 1002 } };
+  assert.equal(guardedRunRefusal(both, guarded), undefined);
+  assert.match(guardedRunRefusal({ ...both, guardedCoordUser: undefined }, guarded) ?? '', /BULLPEN_GUARDED_COORD_UID\/GID/);
+  assert.match(guardedRunRefusal({ coordUser: undefined, guardedCoordUser: undefined }, guarded) ?? '', /not configured/);
+  assert.equal(guardedRunRefusal({ coordUser: undefined, guardedCoordUser: undefined }, plain), undefined);
 });

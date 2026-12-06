@@ -4,8 +4,10 @@ import { z } from 'zod';
 import type { DirEntry } from '../fs-ops.js';
 import {
   isKeepableEntry, LEON_FILE_MODE, leonAreaFor, listArea, MAX_AREA_BYTES, MAX_FILES, MAX_WRITE_BYTES, MEMORY_NAME_PATTERN,
-  projectAreaFor, READ_LIMIT_BYTES, readCoordMemory, sharedAreaFor,
+  projectAreaOf, READ_LIMIT_BYTES, readCoordMemory, sharedAreaFor,
 } from '../memory/areas.js';
+import { hasGuardedPush } from '../config.js';
+import type { CoordExec } from '../coordinator/coord-exec.js';
 import type { AreaEntry, MemoryAccess } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, resolveProject } from './tool-kit.js';
@@ -51,14 +53,26 @@ export interface MemoryReader {
 
 type MemoryReaderDeps = Pick<LeonToolDeps, 'memory' | 'projects'>;
 
+/** An area's directory and the user its files are read as (coord, or the guarded user for a guarded project). */
+interface AreaLocation {
+  dir: string;
+  exec: CoordExec;
+}
+
 /** The area's directory. Throws on a project that is missing, unknown or given for another area. */
-function areaDirFor(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined): string {
+function areaDirFor(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined): AreaLocation {
   const dataDir = deps.memory.dataDir;
+  const coord = deps.memory.exec;
   if (area !== 'project' && project !== undefined) throw new Error(`project is only used with area project, not ${area}`);
-  if (area === 'leon') return leonAreaFor(dataDir);
-  if (area === 'shared') return sharedAreaFor(dataDir);
+  if (area === 'leon') return { dir: leonAreaFor(dataDir), exec: coord };
+  if (area === 'shared') return { dir: sharedAreaFor(dataDir), exec: coord };
   if (project === undefined) throw new Error('area project needs a project name');
-  return projectAreaFor(dataDir, resolveProject(deps.projects, project).name);
+  const resolved = resolveProject(deps.projects, project);
+  if (!hasGuardedPush(resolved)) return { dir: projectAreaOf(dataDir, resolved.name, false), exec: coord };
+  // BULLPEN-62: a denied_paths project's notes live in its guarded area, readable only as the guarded user.
+  const guardedExec = deps.memory.guardedExec;
+  if (guardedExec === undefined) throw new Error(`project ${resolved.name} is guarded and the guarded user is not configured, so its notes cannot be read`);
+  return { dir: projectAreaOf(dataDir, resolved.name, true), exec: guardedExec };
 }
 
 /** Leon's area is root-owned: listed by root with lstat (symlinks reported, never followed). */
@@ -67,9 +81,9 @@ function leonEntries(memory: MemoryAccess): DirEntry[] {
 }
 
 /** Coord areas are listed as coord, so root never reads inside a coord tree. */
-async function areaEntries(memory: MemoryAccess, area: MemoryArea, dir: string): Promise<Array<DirEntry | AreaEntry>> {
+async function areaEntries(memory: MemoryAccess, area: MemoryArea, location: AreaLocation): Promise<Array<DirEntry | AreaEntry>> {
   if (area === 'leon') return leonEntries(memory);
-  return listArea(memory.exec, dir);
+  return listArea(location.exec, location.dir);
 }
 
 /** Only valid memory files are shown: names that failed the pattern or symlinks never reach Leon or a path. */
@@ -81,18 +95,18 @@ function listedFiles(entries: ReadonlyArray<DirEntry | AreaEntry>): ListedFile[]
 }
 
 async function listAreaFiles(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined): Promise<ListedFile[]> {
-  const dir = areaDirFor(deps, area, project);
-  return listedFiles(await areaEntries(deps.memory, area, dir));
+  const location = areaDirFor(deps, area, project);
+  return listedFiles(await areaEntries(deps.memory, area, location));
 }
 
 /** Reads one file: Leon's area through an O_NOFOLLOW read, a coord area as coord after a listing shows a regular file. */
 async function readAreaFile(deps: MemoryReaderDeps, area: MemoryArea, project: string | undefined, name: string): Promise<string> {
-  const dir = areaDirFor(deps, area, project);
-  const files = listedFiles(await areaEntries(deps.memory, area, dir));
+  const location = areaDirFor(deps, area, project);
+  const files = listedFiles(await areaEntries(deps.memory, area, location));
   if (!files.some((file) => file.name === name)) throw new Error(`no memory file ${name} in area ${area}`);
-  const path = join(dir, name);
+  const path = join(location.dir, name);
   if (area === 'leon') return deps.memory.fs.readFile(path, READ_LIMIT_BYTES);
-  return readCoordMemory(deps.memory.exec, path);
+  return readCoordMemory(location.exec, path);
 }
 
 export function createMemoryReader(deps: MemoryReaderDeps): MemoryReader {

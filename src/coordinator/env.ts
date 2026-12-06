@@ -55,6 +55,30 @@ export function buildGitAuthEnv(githubToken: string): Record<string, string> {
   };
 }
 
+/**
+ * BULLPEN-62: the auth env for token-bearing git Bullpen itself runs (setup clone/fetch, tool-cache fetch, guarded
+ * seed and push), hardened against config a coordinator could have planted in the repository it runs in. Command-scope
+ * config (GIT_CONFIG_COUNT) is read after the repository's own, so: an empty `credential.helper` first empties the
+ * helper list (repo-planted `credential.helper` and `credential.<url>.helper` included, so none ever sees the token
+ * on fill or approve), then only Bullpen's GitHub helper is added; `core.hooksPath=/dev/null` and
+ * `core.fsmonitor=false` stop repo hooks and fsmonitor commands; `safe.directory` names the repository explicitly.
+ */
+export function buildHardenedGitAuthEnv(githubToken: string, safeDirectory: string): Record<string, string> {
+  const pairs: Array<[string, string]> = [
+    ['credential.helper', ''],
+    [GITHUB_HELPER_KEY, GITHUB_CREDENTIAL_HELPER],
+    ['core.hooksPath', '/dev/null'],
+    ['core.fsmonitor', 'false'],
+    ['safe.directory', safeDirectory],
+  ];
+  const env: Record<string, string> = { GITHUB_TOKEN: githubToken, GIT_CONFIG_COUNT: String(pairs.length) };
+  pairs.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return env;
+}
+
 /** Exactly one Claude credential: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. */
 export function buildClaudeAuthEnv(auth: ClaudeAuth): Record<string, string> {
   if (auth.kind === 'oauth') return { CLAUDE_CODE_OAUTH_TOKEN: auth.token };

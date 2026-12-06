@@ -39,6 +39,31 @@ export async function prepareWorktree(
 }
 
 /**
+ * BULLPEN-62: the guarded clone's setup, run as the guarded user with no credential at all. Main comes only from
+ * `bundlePath` (written by Bullpen from its own fetch, see guarded-push.ts seedMainBundle), so no token-bearing git
+ * ever runs in this guarded-writable repository. `origin` names the real repo URL (unauthenticated: a coordinator's
+ * own fetch or push fails), and the worktree starts at the bundle's main on branch bullpen/<ticket>.
+ */
+export async function prepareGuardedWorktree(
+  git: GitRunner,
+  repoDir: string,
+  worktreeDir: string,
+  ticketId: string,
+  bundlePath: string,
+  repoUrl: string,
+  env?: Record<string, string>,
+): Promise<void> {
+  if (!existsSync(join(repoDir, '.git'))) {
+    mkdirSync(dirname(repoDir), { recursive: true });
+    await runGit(git, ['init', '--quiet', repoDir], dirname(repoDir), env);
+  }
+  await runGit(git, ['config', 'remote.origin.url', repoUrl], repoDir, env);
+  await runGit(git, ['fetch', '--quiet', '--no-tags', bundlePath, `+refs/heads/main:refs/remotes/${BASE_REF}`], repoDir, env);
+  await runGit(git, ['worktree', 'prune'], repoDir, env);
+  await runGit(git, ['worktree', 'add', '-B', branchName(ticketId), worktreeDir, BASE_REF], repoDir, env);
+}
+
+/**
  * Keeps the shared jonas-config clone current as a fetch cache: clones it if missing, otherwise only
  * fetches. It is never reset or checked out, because runs read their own per-run worktrees of it.
  */

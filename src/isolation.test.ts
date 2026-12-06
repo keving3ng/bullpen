@@ -197,3 +197,36 @@ test('hardenProcess sets a 077 umask', () => {
   hardenProcess({ umask: (mask: number) => masks.push(mask) });
   assert.deepEqual(masks, [0o077]);
 });
+
+test('BULLPEN-62: the guarded user owns guarded-repos and its memory areas (0700); coord owns its own; neither owns the other\'s', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const chowns: Chown[] = [];
+  const coord = { uid: 1001, gid: 1001 };
+  const guarded = { uid: 1002, gid: 1002 };
+  const problems = prepareDataDirs(dataDir, coord, fsRecordingChowns(chowns), ['overpour', 'infra'], { user: guarded, projectNames: ['infra'] });
+  assert.deepEqual(problems, []);
+  const owner = (path: string): Chown | undefined => chowns.filter((c) => c.path === path).at(-1);
+  const guardedPaths = [join(dataDir, 'guarded-repos'), join(dataDir, 'memory', 'guarded-projects', 'infra'), join(dataDir, 'memory', 'guarded-shared')];
+  const coordPaths = [join(dataDir, 'repos'), join(dataDir, 'memory', 'projects', 'overpour'), join(dataDir, 'memory', 'shared')];
+  for (const path of guardedPaths) {
+    assert.deepEqual(owner(path), { path, ...guarded }, path);
+    assert.equal(mode(path), 0o700, path);
+  }
+  for (const path of coordPaths) {
+    assert.deepEqual(owner(path), { path, ...coord }, path);
+    assert.equal(mode(path), 0o700, path);
+  }
+  // The guarded project has no area coord can write, and the guarded parents are root's.
+  assert.equal(existsSync(join(dataDir, 'memory', 'projects', 'infra')), false);
+  assert.deepEqual(owner(join(dataDir, 'memory', 'guarded-projects')), { path: join(dataDir, 'memory', 'guarded-projects'), uid: 0, gid: 0 });
+  assert.equal(mode(join(dataDir, 'memory', 'guarded-projects')), 0o711);
+});
+
+test('BULLPEN-62: without a guarded user nothing guarded is created (guarded runs are refused)', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
+  const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1001 }, fsRecordingChowns([]), ['infra'], { user: undefined, projectNames: ['infra'] });
+  assert.deepEqual(problems, []);
+  assert.equal(existsSync(join(dataDir, 'guarded-repos')), false);
+  assert.equal(existsSync(join(dataDir, 'memory', 'guarded-shared')), false);
+  assert.equal(existsSync(join(dataDir, 'memory', 'projects', 'infra')), false, 'a guarded project never gets a coord-owned area');
+});

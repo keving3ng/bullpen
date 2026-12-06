@@ -1,9 +1,10 @@
 import { join, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoordUser } from './config.js';
-import { COORD_DIR_MODE, reposDirFor, RUNS_DIR_MODE, runsDirFor } from './coordinator/paths.js';
+import { COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, reposDirFor, RUNS_DIR_MODE, runsDirFor } from './coordinator/paths.js';
 import type { FsOps, PathKind } from './fs-ops.js';
 import {
+  guardedProjectAreaFor, guardedProjectsMemoryDirFor, guardedSharedAreaFor,
   COORD_AREA_MODE, isMemoryProjectName, LEON_AREA_MODE, leonAreaFor, MEMORY_ROOT_MODE, memoryDirFor, PROJECTS_DIR_MODE,
   projectAreaFor, projectsMemoryDirFor, sharedAreaFor,
 } from './memory/areas.js';
@@ -67,10 +68,32 @@ function memoryRules(dataDir: string, coordUser: CoordUser | undefined, projectN
 }
 
 /**
+ * BULLPEN-62: what the dedicated guarded user owns. `${data}/guarded-repos` (its clones and work dirs) and its memory
+ * areas (`memory/guarded-projects/<p>`, `memory/guarded-shared`) are top-level entries of root-owned dirs, owned by the
+ * guarded user (0700), so normal coordinators cannot enter them and the guarded user cannot enter coord's. Nothing is
+ * created without both users configured (guarded runs are refused then).
+ */
+export interface GuardedLayout {
+  user: CoordUser | undefined;
+  /** The denied_paths projects: their memory areas are the guarded ones, never `memory/projects/<p>`. */
+  projectNames: readonly string[];
+}
+
+function guardedRules(dataDir: string, coordUser: CoordUser | undefined, guarded: GuardedLayout | undefined): PathRule[] {
+  const user = guarded?.user;
+  if (coordUser === undefined || user === undefined || guarded === undefined) return [];
+  const rule = (path: string, mode: number, owner: CoordUser): PathRule => ({ path, kind: 'directory', mode, owner, create: true, critical: false });
+  const rules = [rule(guardedReposDirFor(dataDir), GUARDED_REPOS_DIR_MODE, user), rule(guardedProjectsMemoryDirFor(dataDir), PROJECTS_DIR_MODE, ROOT)];
+  for (const project of guarded.projectNames.filter(isMemoryProjectName)) rules.push(rule(guardedProjectAreaFor(dataDir, project), COORD_AREA_MODE, user));
+  rules.push(rule(guardedSharedAreaFor(dataDir), COORD_AREA_MODE, user));
+  return rules;
+}
+
+/**
  * The paths root manages at boot. Only top-level entries of root-owned dirs: root never creates, chmods
  * or chowns anything nested inside a coord-owned tree.
  */
-function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[]): PathRule[] {
+function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[], guarded: GuardedLayout | undefined): PathRule[] {
   const isolated = coordUser !== undefined;
   const rootOwner = isolated ? ROOT : undefined;
   const rules: PathRule[] = [
@@ -84,7 +107,9 @@ function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectN
   for (const name of DB_FILE_NAMES) {
     rules.push({ path: join(dataDir, name), kind: 'file', mode: DB_FILE_MODE, owner: rootOwner, create: false, critical: true });
   }
-  rules.push(...memoryRules(dataDir, coordUser, projectNames));
+  const guardedNames = new Set(guarded?.projectNames ?? []);
+  rules.push(...memoryRules(dataDir, coordUser, projectNames.filter((name) => !guardedNames.has(name))));
+  rules.push(...guardedRules(dataDir, coordUser, guarded));
   return rules;
 }
 
@@ -145,10 +170,11 @@ export function prepareDataDirs(
   coordUser: CoordUser | undefined,
   fs: FsOps,
   projectNames: readonly string[],
+  guarded?: GuardedLayout,
 ): LayoutProblem[] {
   const problems: LayoutProblem[] = unsafeProjectProblems(dataDir, projectNames);
   const refused: string[] = [];
-  for (const rule of layoutRules(dataDir, coordUser, projectNames)) {
+  for (const rule of layoutRules(dataDir, coordUser, projectNames, guarded)) {
     const parent = refusedParentOf(rule.path, refused);
     const problem = parent === undefined ? applyRule(rule, fs) : problemFor(rule, `its parent ${parent} was refused`);
     if (problem === undefined) continue;

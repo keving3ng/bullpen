@@ -49,6 +49,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.2 /uv /uvx /usr/local/bin/
 # so it can keep the DB, Leon's sessions and the secret-id file root-only. No Docker socket.
 RUN groupadd -g 1001 coord \
  && useradd -u 1001 -g 1001 -M -d /nonexistent -s /usr/sbin/nologin coord
+# BULLPEN-62: denied_paths (guarded) coordinators run as their own user and group, sharing neither with coord:
+# own clone (${data}/guarded-repos), run dir, memory areas and kill-all. Without it guarded runs are refused.
+RUN groupadd -g 1002 coordg \
+ && useradd -u 1002 -g 1002 -M -d /nonexistent -s /usr/sbin/nologin coordg
 
 WORKDIR /app
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
@@ -60,6 +64,7 @@ COPY config ./config
 RUN mkdir -p /data && chmod 0711 /data
 ENV NODE_ENV=production
 ENV BULLPEN_COORD_UID=1001 BULLPEN_COORD_GID=1001
+ENV BULLPEN_GUARDED_COORD_UID=1002 BULLPEN_GUARDED_COORD_GID=1002
 VOLUME /data
 EXPOSE 8410
 # tini as PID 1 reaps orphaned coordinator subprocesses and forwards signals to node.

@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { ProjectConfig } from '../config.js';
 import { createCoordExec } from '../coordinator/coord-exec.js';
+import type { CoordExec } from '../coordinator/coord-exec.js';
 import { realFsOps } from '../fs-ops.js';
 import { prepareDataDirs } from '../isolation.js';
 import { openDatabase } from '../store/db.js';
@@ -36,7 +37,7 @@ function unused(): never {
   throw new Error('not used in this test');
 }
 
-function harness(): Harness {
+function harness(options: { guardedExec?: CoordExec; projects?: ProjectConfig[] } = {}): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-memtools-'));
   assert.deepEqual(prepareDataDirs(dataDir, undefined, realFsOps, ['overpour']), []);
   const redactor = new Redactor();
@@ -44,7 +45,7 @@ function harness(): Harness {
   const deps: LeonToolDeps = {
     db: openDatabase(':memory:'),
     redactor,
-    projects: PROJECTS,
+    projects: options.projects ?? PROJECTS,
     workbench: { listReady: unused, getTicket: unused, createTicket: unused, updateTicket: unused, claim: unused, heartbeat: unused, release: unused, comment: unused, createDocument: unused, submitDocument: unused, listProjects: unused, listTasks: unused, listComments: unused, getTicketState: unused },
     keg: { serviceStatus: unused },
     selfDeploys: unused,
@@ -55,7 +56,7 @@ function harness(): Harness {
     tz: 'America/Toronto',
     selfTrustedCreators: [],
     authCutover: async () => ({}),
-    memory: { dataDir, fs: realFsOps, exec: createCoordExec(undefined) },
+    memory: { dataDir, fs: realFsOps, exec: createCoordExec(undefined), ...(options.guardedExec === undefined ? {} : { guardedExec: options.guardedExec }) },
   };
   return { dataDir, tools: buildLeonTools(deps) };
 }
@@ -175,4 +176,27 @@ test('memory_read refuses symlinks, unknown files and unknown projects', async (
   assert.equal((await call(h, 'memory_list', { area: 'project', project: 'nope' })).isError, true);
   assert.equal((await call(h, 'memory_list', { area: 'project' })).isError, true);
   assert.equal((await call(h, 'memory_list', { area: 'shared', project: 'overpour' })).isError, true);
+});
+
+test('BULLPEN-62: a guarded project\'s notes are read from its guarded area as the guarded user, and refused without one', async () => {
+  const guardedProjects: ProjectConfig[] = [{ ...PROJECTS[0] as ProjectConfig, deploy: { kind: 'push' }, deniedPaths: ['.github/**'] }];
+  const real = createCoordExec(undefined);
+  const guardedCalls: string[][] = [];
+  const guardedExec: CoordExec = async (args, cwd) => {
+    guardedCalls.push(args);
+    return real(args, cwd);
+  };
+  const h = harness({ guardedExec, projects: guardedProjects });
+  const area = join(h.dataDir, 'memory', 'guarded-projects', 'overpour');
+  mkdirSync(area, { recursive: true });
+  writeFileSync(join(area, 'infra.md'), 'guarded note');
+  writeFileSync(join(projectDir(h), 'infra.md'), 'stale coord note');
+  const read = await call(h, 'memory_read', { area: 'project', project: 'overpour', name: 'infra.md' });
+  assert.equal(read.isError, false, read.text);
+  assert.ok(read.text.includes('guarded note'));
+  assert.ok(guardedCalls.length >= 2, 'listed and read as the guarded user');
+  const without = harness({ projects: guardedProjects });
+  const refused = await call(without, 'memory_list', { area: 'project', project: 'overpour' });
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /guarded user is not configured/);
 });

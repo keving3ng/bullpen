@@ -30,6 +30,11 @@ export const KEG_TOKEN_FILE_MODE = 0o600;
 /** `${data}/run/<runId>/reviewer-auth`: owned by coord, deleted with the run dir. */
 export const REVIEWER_AUTH_FILE_MODE = 0o600;
 
+/** `${data}/guarded-repos` (BULLPEN-62): owned by the guarded user, private to it; never written by normal coordinators. */
+export const GUARDED_REPOS_DIR_MODE = 0o700;
+
+const GUARDED_REPOS_DIR_NAME = 'guarded-repos';
+const GUARDED_SEED_BUNDLE_NAME = 'main.bundle';
 const RESULT_FILE_NAME = 'result.json';
 const REPOS_DIR_NAME = 'repos';
 const RUN_DIR_NAME = 'run';
@@ -40,6 +45,25 @@ const SELF_DEPLOY_FILE_NAME = 'self-deploy.json';
 
 export function reposDirFor(dataDir: string): string {
   return join(dataDir, REPOS_DIR_NAME);
+}
+
+/**
+ * `${data}/guarded-repos` (BULLPEN-62): the clones and work dirs of denied_paths projects, owned by the guarded user.
+ * Separate from `${data}/repos` (normal coordinators and the jonas-config tool cache), so neither side can write the
+ * other's git state.
+ */
+export function guardedReposDirFor(dataDir: string): string {
+  return join(dataDir, GUARDED_REPOS_DIR_NAME);
+}
+
+/** The repos dir a project's clone and work dirs live in: `${data}/guarded-repos` for a guarded project, else `${data}/repos`. */
+export function reposDirOf(dataDir: string, guarded: boolean): string {
+  return guarded ? guardedReposDirFor(dataDir) : reposDirFor(dataDir);
+}
+
+/** `${data}/run/<runId>/main.bundle`: main as Bullpen fetched it, the guarded clone's only source (no token in its dir). */
+export function guardedSeedBundleFor(runDir: string): string {
+  return join(runDir, GUARDED_SEED_BUNDLE_NAME);
 }
 
 const TOOL_REPO_NAME = 'jonas-config';
@@ -83,9 +107,11 @@ export function selfDeployFileFor(dataDir: string, runId: string): string {
   return join(runDirFor(dataDir, runId), SELF_DEPLOY_FILE_NAME);
 }
 
-export function runPaths(dataDir: string, project: string, ticketId: string, runId: string): RunPaths {
+/** `guarded` (BULLPEN-62): the clone and work dir live under `${data}/guarded-repos` instead of `${data}/repos`. */
+export function runPaths(dataDir: string, project: string, ticketId: string, runId: string, guarded = false): RunPaths {
   const runDir = runDirFor(dataDir, runId);
-  const workDir = join(reposDirFor(dataDir), `${project}--${ticketId}`);
+  const reposDir = reposDirOf(dataDir, guarded);
+  const workDir = join(reposDir, `${project}--${ticketId}`);
   return {
     runDir,
     homeDir: join(runDir, RUN_HOME_DIR_NAME),
@@ -93,7 +119,7 @@ export function runPaths(dataDir: string, project: string, ticketId: string, run
     kegTokenFile: kegTokenFileFor(dataDir, runId),
     reviewerAuthFile: reviewerAuthFileFor(dataDir, runId),
     selfDeployFile: selfDeployFileFor(dataDir, runId),
-    repoDir: repoDirFor(dataDir, project),
+    repoDir: join(reposDir, project),
     workDir,
     worktreeDir: projectWorktreeDirIn(workDir, project),
     toolWorktreeDir: toolWorktreeDirIn(workDir),

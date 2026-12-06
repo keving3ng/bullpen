@@ -15,6 +15,7 @@
 | `BULLPEN_GIT_EMAIL` | yes | Email coordinator commits are authored and committed under |
 | `BULLPEN_DATA_DIR` | no | Data directory, default `/data` |
 | `BULLPEN_COORD_UID` / `BULLPEN_COORD_GID` | no (image sets both to `1001`) | Unprivileged uid/gid coordinators and supervisor git run as. Both or neither; integers > 0. Unset = no isolation (local dev): warned on stderr and logged once as `isolation_disabled` |
+| `BULLPEN_GUARDED_COORD_UID` / `BULLPEN_GUARDED_COORD_GID` | no (image sets both to `1002`, user `coordg`) | BULLPEN-62: the dedicated uid/gid `denied_paths` coordinators run as. Both or neither; integers > 0; needs `BULLPEN_COORD_UID/GID` and must share neither its uid nor its gid (startup config error otherwise). Unset: every `denied_paths` dispatch is refused (`guarded_user_missing`, fail closed) |
 | `BULLPEN_ALLOW_UNISOLATED` | no | `1` lets Bullpen start as root without a coord user. Without it, root + no `BULLPEN_COORD_UID/GID` refuses to start (exit 1). Never set in production |
 | `BULLPEN_TZ` | no | IANA time zone for schedules and pacer bands (never the container TZ), default `America/Toronto`; invalid zone refuses to start |
 | `BULLPEN_HEARTBEAT_MINUTES` | no | Minutes between heartbeat turns, one of `5,10,15,20,30,60`, default `30` (distinct from the Workbench lease `HEARTBEAT_MS`) |
@@ -122,21 +123,33 @@ directories (a trailing `**` matches any name below, newlines included), `*` and
 `docs` project (already limited to documentation) is refused at startup. Unset or empty, nothing changes. When set:
 - the coordinator gets no GitHub credential (no `GITHUB_TOKEN`, no credential helper) and a lifecycle that only commits;
   its prompt lists the patterns;
-- because coordinators share one Unix user (and so could read each other's environment), a denied_paths run is exclusive:
-  it is refused (`guarded_run_exclusive`) while any other run is active, every other dispatch is refused while it is
-  active, and every coordinator process is killed before it prepares (a failed kill-all blocks the run) and again at its end;
-- after a done run, Bullpen (not the coordinator) writes the worktree's HEAD to a git bundle as the coordinator user, then,
+- it runs as the dedicated guarded user (`BULLPEN_GUARDED_COORD_UID/GID`); without it, or without `BULLPEN_COORD_UID/GID`,
+  the dispatch is refused (`guarded_user_missing`) before anything is claimed. The guarded user has its own clone and work
+  dirs (`${data}/guarded-repos`, 0700), run dir (`run/<run-id>`, owned by it), memory areas (`memory/guarded-projects/<project>`
+  and `memory/guarded-shared`, never `memory/shared`) and kill-all; it shares no writable git state with normal coordinators
+  or the jonas-config tool cache (a guarded run gets no jonas-config worktree: it has no Keg deploy);
+- its clone never sees a token: Bullpen fetches main with the project's token into a fresh bare repository it owns
+  (`${data}/guarded-push`), bundles it, copies the bundle into the run dir, and the guarded user sets up its clone and
+  worktree from that bundle alone (`origin` names the repo URL, unauthenticated);
+- on top of that (defence in depth) a denied_paths run is exclusive: it is refused (`guarded_run_exclusive`) while any
+  other run is active, every other dispatch is refused while it is active, and every process of both coordinator users
+  is killed before it prepares (a failed kill-all blocks the run) and again at its end;
+- after a done run, Bullpen (not the coordinator) writes the worktree's HEAD to a git bundle as the guarded user, then,
   as itself in a fresh bare repository under `${data}/guarded-push` (0700, Bullpen's own), fetches main by URL and the bundle, and lists every path changed by
   any commit between main and that HEAD (`git log --raw --no-renames -m`, so a rename names its old and new path and
   a deletion its old one) plus the net diff;
-- any match is not pushed: the commit is kept as branch `bullpen-held/<ticket id>` in Bullpen's local clone
-  (`${data}/repos/<project>`), a `warn` event (`stage: denied_paths`) is logged and the ticket is blocked for Kevin
+- any match is not pushed: the commit is kept as branch `bullpen-held/<ticket id>` in the project's guarded clone
+  (`${data}/guarded-repos/<project>`), a `warn` event (`stage: denied_paths`) is logged and the ticket is blocked for Kevin
   (`user_input`) naming the matching paths (at most 10, then a count);
 - otherwise Bullpen pushes that same checked commit from the fresh repository: to main (push mode; a main that moved
   during the run rejects it and the ticket is blocked, commit kept), or force-pushed to `bullpen/<ticket id>` (PR mode),
   after which Bullpen opens the pull request to main and asks for squash auto-merge with the project's token; the PR
   is then watched as above;
 - blocked or failed runs are never pushed.
+Token-bearing git Bullpen runs (setup clone/fetch of normal projects, the tool-cache fetch, the guarded seed and push,
+`ls-remote`) uses a hardened env: an empty `credential.helper` first (so no repository-planted helper, scoped or not,
+runs or sees the token), then only Bullpen's GitHub helper, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and an
+explicit `safe.directory`.
 This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's approved list (INFRA-82):
 `["services/openbao/**", "scripts/openbao-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
 "services/keg-config/upgrade-control-plane.sh", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md"]`.
@@ -398,14 +411,19 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 | `repos/` | coord 0700 | one clone per project plus run work dirs `repos/<project>--<ticket-id>/<project>` |
 | `repos/jonas-config` | coord | maintained automatically by Bullpen (tool-only, never edited): shared fetch cache only, never reset; runs use their own per-run worktrees of it (below) |
 | `repos/<project>--<ticket-id>/` | coord | the run's work dir, removed at run end and by startup orphan cleanup: `<project>/` is the coordinator's cwd and `jonas-config/` is its own detached worktree of `origin/main`, so `../jonas-config/scripts/keg` resolves to a copy no other run can rewrite |
+| `guarded-repos/` | coordg 0700 | BULLPEN-62: clones and run work dirs of `denied_paths` projects (`guarded-repos/<project>--<ticket-id>/<project>`), held branches `bullpen-held/<ticket id>`; only with `BULLPEN_GUARDED_COORD_UID/GID` |
+| `guarded-push/` | root 0700 | fresh bare repositories of Bullpen's guarded seed fetch and denied-paths check, removed after each |
 | `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
-| `run/<run-id>/` | coord 0700 | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
+| `run/<run-id>/` | coord 0700 (coordg for a `denied_paths` run, which also holds `main.bundle`) | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
 | `memory/` | root 0711 | memory areas (see Memory areas); traversable by coord, not listable |
 | `memory/leon/` | root 0700 | Leon's own notes (`memory_write`) |
 | `memory/projects/` | root 0711 | traversable by coord, not listable |
 | `memory/projects/<project>/` | coord 0700 | one per configured project: that project's coordinator notes (`$BULLPEN_MEMORY_PROJECT`) |
 | `memory/shared/` | coord 0700 | notes shared by all coordinators (`$BULLPEN_MEMORY_SHARED`) |
+| `memory/guarded-projects/` | root 0711 | BULLPEN-62: traversable, not listable |
+| `memory/guarded-projects/<project>/` | coordg 0700 | a `denied_paths` project's coordinator notes (never `memory/projects/<project>`); Leon reads it as coordg |
+| `memory/guarded-shared/` | coordg 0700 | notes shared by guarded coordinators only |
 | `transcripts/` | root 0700 | `<run-id>.jsonl` (root 0600): each coordinator run's redacted stream lines, for the self-audit (see Self-audit) |
 
 Bullpen creates and fixes this layout at every start. Root only touches these entries, each a top-level entry of a root-owned dir:

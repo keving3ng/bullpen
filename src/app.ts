@@ -13,7 +13,7 @@ import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } 
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { DEFAULT_GITHUB_TOKEN_SECRET, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isProtectedProject } from './dispatch-authority.js';
 import type { AppConfig, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -232,7 +232,11 @@ interface LateBindings {
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
 export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // R16: data layout and ownership first, so the DB is opened in a root-only data dir.
-  const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name));
+  const guardedProjects = config.projects.filter(hasGuardedPush).map((project) => project.name);
+  const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name), {
+    user: config.guardedCoordUser,
+    projectNames: guardedProjects,
+  });
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
   seedDirectiveZero(db);
@@ -418,7 +422,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const turn = new TurnContext();
   const leonWorkbench = workbenchFor(LEON_AGENT);
   // Leon's memory tools read coord areas only as coord.
-  const leonMemory = { dataDir: config.dataDir, fs: realFsOps, exec: createCoordExec(config.coordUser) };
+  // BULLPEN-62: a guarded project's area is read as the guarded user (never as coord, which cannot enter it).
+  const leonMemory = {
+    dataDir: config.dataDir,
+    fs: realFsOps,
+    exec: createCoordExec(config.coordUser),
+    ...(config.guardedCoordUser === undefined ? {} : { guardedExec: createCoordExec(config.guardedCoordUser) }),
+  };
   const leon = createLeon({
     query,
     turn,

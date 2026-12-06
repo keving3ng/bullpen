@@ -158,6 +158,11 @@ export interface AppConfig {
   telegramOwnerId: number;
   gitIdentity: GitIdentity;
   coordUser: CoordUser | undefined;
+  /**
+   * BULLPEN-62: the dedicated uid/gid denied_paths (guarded) coordinators run as (BULLPEN_GUARDED_COORD_UID/GID),
+   * never the same uid or gid as coordUser. Undefined: every guarded run is refused (guardedRunRefusal).
+   */
+  guardedCoordUser: CoordUser | undefined;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
@@ -263,6 +268,8 @@ const envSchema = z.object({
   BULLPEN_GIT_EMAIL: requiredString,
   BULLPEN_COORD_UID: optionalIdSchema,
   BULLPEN_COORD_GID: optionalIdSchema,
+  BULLPEN_GUARDED_COORD_UID: optionalIdSchema,
+  BULLPEN_GUARDED_COORD_GID: optionalIdSchema,
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -430,13 +437,48 @@ function parseProjectsJson(projectsJson: string, problems: string[]): ProjectCon
   return parsed.data.map((project) => toProjectConfig(project));
 }
 
-function parseCoordUser(uid: string | undefined, gid: string | undefined, problems: string[]): CoordUser | undefined {
+function parseCoordUser(uid: string | undefined, gid: string | undefined, problems: string[], prefix = 'BULLPEN_COORD'): CoordUser | undefined {
   if (uid === undefined && gid === undefined) return undefined;
   if (uid === undefined || gid === undefined) {
-    problems.push('BULLPEN_COORD_UID and BULLPEN_COORD_GID must be set together');
+    problems.push(`${prefix}_UID and ${prefix}_GID must be set together`);
     return undefined;
   }
   return { uid: Number(uid), gid: Number(gid) };
+}
+
+/** BULLPEN-62: the guarded user needs the normal coord user, and shares neither its uid nor its gid. */
+function parseGuardedCoordUser(
+  uid: string | undefined,
+  gid: string | undefined,
+  coordUser: CoordUser | undefined,
+  problems: string[],
+): CoordUser | undefined {
+  const guarded = parseCoordUser(uid, gid, problems, 'BULLPEN_GUARDED_COORD');
+  if (guarded === undefined) return undefined;
+  if (coordUser === undefined) {
+    problems.push('BULLPEN_GUARDED_COORD_UID/GID need BULLPEN_COORD_UID/GID: guarded coordinators are isolated from normal ones');
+    return undefined;
+  }
+  if (guarded.uid === coordUser.uid || guarded.gid === coordUser.gid) {
+    problems.push('BULLPEN_GUARDED_COORD_UID/GID must differ from BULLPEN_COORD_UID/GID (both the uid and the gid)');
+    return undefined;
+  }
+  return guarded;
+}
+
+/**
+ * BULLPEN-62, fail closed: why a run of this project must be refused, or undefined. A denied_paths project runs only
+ * as the dedicated guarded user, so without BULLPEN_GUARDED_COORD_UID/GID (or without isolation) it never runs.
+ */
+export function guardedRunRefusal(
+  config: Pick<AppConfig, 'coordUser' | 'guardedCoordUser'>,
+  project: Pick<ProjectConfig, 'deniedPaths'>,
+): string | undefined {
+  if (!hasGuardedPush(project)) return undefined;
+  if (config.coordUser === undefined || config.guardedCoordUser === undefined) {
+    return 'a denied_paths project runs only as the dedicated guarded user, and BULLPEN_GUARDED_COORD_UID/GID (with BULLPEN_COORD_UID/GID) is not configured';
+  }
+  return undefined;
 }
 
 /** A comma-separated env list: each entry trimmed, empty entries ignored. */
@@ -462,6 +504,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
   const coordUser = envResult.success
     ? parseCoordUser(envResult.data.BULLPEN_COORD_UID, envResult.data.BULLPEN_COORD_GID, problems)
     : undefined;
+  const guardedCoordUser = envResult.success
+    ? parseGuardedCoordUser(envResult.data.BULLPEN_GUARDED_COORD_UID, envResult.data.BULLPEN_GUARDED_COORD_GID, coordUser, problems)
+    : undefined;
 
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
@@ -478,6 +523,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     telegramOwnerId: Number(values.TELEGRAM_OWNER_ID),
     gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
     coordUser,
+    guardedCoordUser,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
