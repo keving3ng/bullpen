@@ -15,6 +15,7 @@ const BASE = {
   resultFile: '/data/run/r1/result.json',
   gitIdentity: IDENTITY,
   coordHome: '/data/coord-home',
+  worktreeDir: '/data/repos/overpour--T-1/overpour',
   memoryProjectDir: '/data/memory/projects/overpour',
   memorySharedDir: '/data/memory/shared',
   processEnv: {
@@ -30,15 +31,23 @@ test('buildRunEnv contains exactly the allowlisted keys', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
     'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
-    'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
-    'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
+    'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_KEY_2',
+    'GIT_CONFIG_KEY_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2', 'GIT_CONFIG_VALUE_3',
+    'GIT_CONFIG_VALUE_4', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
   for (const key of ['BULLPEN_TZ', 'BULLPEN_HEARTBEAT_MINUTES', 'BULLPEN_ROTATION_WRITES']) {
     assert.equal(key in env, false, `${key} must not reach the coordinator env`);
   }
-  assert.equal(env['GIT_CONFIG_COUNT'], '1');
-  assert.equal(env['GIT_CONFIG_KEY_0'], 'credential.https://github.com.helper');
-  assert.equal(env['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+  // BULLPEN-62: hardened like Bullpen's own git: planted helpers reset first, then only the GitHub helper.
+  assert.equal(env['GIT_CONFIG_COUNT'], '5');
+  assert.equal(env['GIT_CONFIG_KEY_0'], 'credential.helper');
+  assert.equal(env['GIT_CONFIG_VALUE_0'], '');
+  assert.equal(env['GIT_CONFIG_KEY_1'], 'credential.https://github.com.helper');
+  assert.equal(env['GIT_CONFIG_VALUE_1'], GITHUB_CREDENTIAL_HELPER);
+  assert.equal(env['GIT_CONFIG_VALUE_2'], '/dev/null');
+  assert.equal(env['GIT_CONFIG_VALUE_3'], 'false');
+  assert.equal(env['GIT_CONFIG_KEY_4'], 'safe.directory');
+  assert.equal(env['GIT_CONFIG_VALUE_4'], '/data/repos/overpour--T-1/overpour');
   assert.ok(!GITHUB_CREDENTIAL_HELPER.includes('github-token-value'));
   assert.equal(env['WORKBENCH_TASK_ID'], 'POUR-7');
 });
@@ -91,8 +100,9 @@ test('env holds exactly one claude credential', () => {
   assert.equal(apiKey['ANTHROPIC_API_KEY'], 'overflow-key-value');
   assert.deepEqual(Object.keys(apiKey).sort(), [
     'ANTHROPIC_API_KEY', 'BULLPEN_MEMORY_PROJECT', 'BULLPEN_MEMORY_SHARED', 'BULLPEN_RESULT_FILE', 'BULLPEN_SELF_DEPLOY_FILE', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_NAME',
-    'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0',
-    'GIT_CONFIG_VALUE_0', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
+    'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_KEY_1', 'GIT_CONFIG_KEY_2',
+    'GIT_CONFIG_KEY_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2', 'GIT_CONFIG_VALUE_3',
+    'GIT_CONFIG_VALUE_4', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
   for (const env of [oauth, apiKey]) {
     assert.ok(!Object.values(env).includes('parent-api-key'));

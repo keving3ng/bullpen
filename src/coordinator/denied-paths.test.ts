@@ -18,7 +18,10 @@ const JONAS_CONFIG = [
 test('** as a whole segment matches zero or more segments', () => {
   assert.ok(isDeniedPath('services/openbao/config.hcl', ['services/openbao/**']));
   assert.ok(isDeniedPath('services/openbao/a/b/c.yaml', ['services/openbao/**']));
-  assert.equal(isDeniedPath('services/openbao', ['services/openbao/**']), false, 'the directory name itself is not a file under it');
+  assert.ok(isDeniedPath('services/openbao', ['services/openbao/**']), 'a file or symlink at the bare directory path is denied too');
+  assert.ok(isDeniedPath('.github', ['.github/**']));
+  assert.equal(isDeniedPath('services/openbaox', ['services/openbao/**']), false);
+  assert.ok(isDeniedPath('x/y/z', ['**']), '`**` alone matches any path');
   assert.equal(isDeniedPath('services/openbao-ui/x', ['services/openbao/**']), false);
   assert.ok(isDeniedPath('setup.sh', ['**/*setup*.sh']), 'leading ** matches zero segments');
   assert.ok(isDeniedPath('a/b/pre-setup-node.sh', ['**/*setup*.sh']));

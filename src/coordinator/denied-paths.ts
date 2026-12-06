@@ -5,7 +5,8 @@
  *
  * Patterns match the whole repository-relative path (no leading `/`), case-sensitively, and are anchored at the
  * root: `CLAUDE.md` is only the root file, `** /CLAUDE.md` (no space) is any. In a pattern:
- * - `**` as a whole segment matches zero or more segments (`.github/**`, `** /*setup*.sh`);
+ * - `**` as a whole segment matches zero or more segments (`.github/**`, `** /*setup*.sh`); a trailing `dir/**`
+ *   also matches the bare path `dir` (a file or symlink put where the directory was);
  * - `*` matches any run of characters within one segment (never `/`), dot files included;
  * - `?` matches one character other than `/`;
  * - every other character matches itself.
@@ -47,8 +48,14 @@ export function deniedPatternRegExp(pattern: string): RegExp {
   let source = '';
   segments.forEach((segment, index) => {
     const last = index === segments.length - 1;
+    if (segment === '**' && last && index > 0) {
+      // A trailing `**` after a directory matches anything below it and the bare path itself: `.github/**` also denies
+      // a file or symlink added at exactly `.github`.
+      source = `${source.slice(0, -1)}(?:/${ANY_CHARS})?`;
+      return;
+    }
     if (segment === '**') {
-      // Zero or more whole segments: `a/**/b` matches a/b; a trailing `**` matches anything below (not the dir itself).
+      // Zero or more whole segments: `a/**/b` matches a/b; `**` alone matches any path.
       source += last ? ANY_CHARS : '(?:[^/]+/)*';
       return;
     }

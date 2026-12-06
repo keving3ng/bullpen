@@ -26,6 +26,8 @@ export interface RunEnvInput {
   ticketId: string;
   resultFile: string;
   gitIdentity: GitIdentity;
+  /** The run's worktree (the coordinator's cwd): its git's explicit safe.directory. */
+  worktreeDir: string;
   /** The coordinator's per-run HOME (`${data}/run/<id>/home`, owned by coord); its Claude config lives in `.claude` under it. */
   coordHome: string;
   /** The run's project memory area (`${data}/memory/projects/<p>`, coord-owned). */
@@ -125,7 +127,9 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     HOME: input.coordHome,
     CLAUDE_CONFIG_DIR: join(input.coordHome, CLAUDE_CONFIG_DIR_NAME),
     ...buildClaudeAuthEnv(input.claudeAuth),
-    ...(input.githubToken === undefined ? {} : buildGitAuthEnv(input.githubToken)),
+    // BULLPEN-62: the coordinator's own fetch/push is hardened too: helpers, hooks or fsmonitor another coordinator
+    // planted in this clone never run with (or see) the token.
+    ...(input.githubToken === undefined ? {} : buildHardenedGitAuthEnv(input.githubToken, input.worktreeDir)),
     ...buildGitIdentityEnv(input.gitIdentity),
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,

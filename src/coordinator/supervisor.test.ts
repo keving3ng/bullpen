@@ -67,6 +67,14 @@ const ALLOWED_ENV = new Set([
   'GIT_CONFIG_COUNT',
   'GIT_CONFIG_KEY_0',
   'GIT_CONFIG_VALUE_0',
+  'GIT_CONFIG_KEY_1',
+  'GIT_CONFIG_VALUE_1',
+  'GIT_CONFIG_KEY_2',
+  'GIT_CONFIG_VALUE_2',
+  'GIT_CONFIG_KEY_3',
+  'GIT_CONFIG_VALUE_3',
+  'GIT_CONFIG_KEY_4',
+  'GIT_CONFIG_VALUE_4',
   'GIT_AUTHOR_NAME',
   'GIT_AUTHOR_EMAIL',
   'GIT_COMMITTER_NAME',
@@ -3248,7 +3256,7 @@ test('denied paths: the coordinator gets no GitHub credential and a prompt that 
   const h = deniedHarness();
   await dispatchAndWait(h);
   const env = h.spawns[0]?.env ?? {};
-  for (const key of ['GITHUB_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) assert.equal(env[key], undefined, key);
+  for (const key of ['GITHUB_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1']) assert.equal(env[key], undefined, key);
   assert.ok(!Object.values(env).some((value) => value.includes(SECRETS['github-token'] ?? '-')), 'no GitHub token in the coordinator env');
   const prompt = h.spawns[0]?.args[1] ?? '';
   assert.ok(!prompt.includes('git push'), 'the prompt never tells the coordinator to push');

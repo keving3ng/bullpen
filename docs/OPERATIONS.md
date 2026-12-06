@@ -118,7 +118,7 @@ git and GitHub calls for the project use it too; other projects keep `github-tok
 
 `denied_paths` (BULLPEN-62, optional) is a list of glob patterns naming paths no agent may change. Patterns match the
 whole repository-relative path, case-sensitively, anchored at the root: `**` as a whole segment matches zero or more
-directories (a trailing `**` matches any name below, newlines included), `*` and `?` stay within one segment (dot files included), and `CLAUDE.md` alone is only the root file
+directories (a trailing `dir/**` matches any name below, newlines included, and the bare path `dir` itself), `*` and `?` stay within one segment (dot files included), and `CLAUDE.md` alone is only the root file
 (`**/CLAUDE.md` is any). A bad pattern, `denied_paths` on a `keg` deploy (it deploys its push during the run) or on a
 `docs` project (already limited to documentation) is refused at startup. Unset or empty, nothing changes. When set:
 - the coordinator gets no GitHub credential (no `GITHUB_TOKEN`, no credential helper) and a lifecycle that only commits;
@@ -155,8 +155,10 @@ nothing planted in a clone's config (credential helpers, hooks, fsmonitor, proxi
 includes) ever runs with, sees or redirects a token Bullpen holds. Bullpen's own token-bearing git (those fetches, the
 guarded push, `ls-remote`, the docs check) also uses a hardened env as defence in depth: an empty `credential.helper`
 first, then only Bullpen's GitHub helper, `core.hooksPath=/dev/null`, `core.fsmonitor=false` and an explicit
-`safe.directory`. A normal coordinator's own git (its `fetch`/`push` with its project token) still runs in its clone,
-as before.
+`safe.directory`. A normal coordinator's own git (its `fetch`/`push` with its project token, in its clone) gets the same hardened
+env through `GIT_CONFIG_*`, with `safe.directory` set to its worktree, so helpers, hooks or fsmonitor another
+coordinator planted in the clone never run with or see that token (side effect: repository git hooks never run for
+coordinators).
 This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's approved list (INFRA-82):
 `["services/openbao/**", "scripts/openbao-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
 "services/keg-config/upgrade-control-plane.sh", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md"]`.
