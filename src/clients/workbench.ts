@@ -45,6 +45,10 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
 export interface TicketBlocker {
   cause: string;
   reason: string;
+  /** Workbench `blocker.resolution.owner` (who resolves it: agent, user, ...); undefined when missing. */
+  resolutionOwner?: string;
+  /** Workbench `blocker.resolution.task_id` (the ticket this one waits on), upper-case; undefined when missing. */
+  resolutionTaskId?: string;
 }
 
 /** A ticket with its current blocker (undefined when it has none). */
@@ -246,7 +250,15 @@ const COMMENT_EVENT_KIND = 'comment';
 
 function blockerFromJson(raw: unknown): TicketBlocker | undefined {
   if (!isRecord(raw)) return undefined;
-  return { cause: stringField(raw, 'cause'), reason: stringField(raw, 'reason') };
+  const blocker: TicketBlocker = { cause: stringField(raw, 'cause'), reason: stringField(raw, 'reason') };
+  const resolution = raw['resolution'];
+  if (isRecord(resolution)) {
+    const owner = stringField(resolution, 'owner');
+    const taskId = stringField(resolution, 'task_id').trim();
+    if (owner !== '') blocker.resolutionOwner = owner;
+    if (taskId !== '') blocker.resolutionTaskId = taskId.toUpperCase();
+  }
+  return blocker;
 }
 
 function ticketStateFromJson(raw: unknown): TicketState {

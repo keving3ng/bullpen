@@ -901,3 +901,17 @@ test('buildWakePrompt shows no holds as none', () => {
   const snapshot: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
   assert.match(buildWakePrompt([], snapshot), /On hold by Kevin[^\n]*\n- \(none\)/);
 });
+
+test('BULLPEN-66: tickets the dependency sweep moved to Ready wake Leon; a failing sweep is logged and the beat goes on', async () => {
+  const h = harness();
+  h.deps.unblockDependencies = async () => ['BULLPEN-63 (BULLPEN-62 done)'];
+  const result = await runHeartbeat(h.deps);
+  assert.deepEqual(result.changes, [{ kind: 'dependency_ready', ref: 'BULLPEN-63 (BULLPEN-62 done)' }]);
+  assert.equal(result.wokeLeon, true);
+  assert.match(h.prompts[0] ?? '', /dependency_ready: /);
+  h.deps.unblockDependencies = async () => {
+    throw new Error('workbench down');
+  };
+  assert.deepEqual(await runHeartbeat(h.deps), { changes: [], wokeLeon: false });
+  assert.equal(errorEventCount(h.db), 1);
+});

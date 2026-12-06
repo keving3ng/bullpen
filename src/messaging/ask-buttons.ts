@@ -29,6 +29,12 @@ export function buttonTapText(db: DatabaseSync, data: string): string | undefine
   return askTapText(db, data);
 }
 
+/** The ask event and option index an `ask:` button names, or undefined for any other data. */
+export function parseAskTap(data: string): { eventId: number; optionIndex: number } | undefined {
+  const match = TAP_PATTERN.exec(data);
+  return match === null ? undefined : { eventId: Number(match[1]), optionIndex: Number(match[2]) };
+}
+
 export function askButtons(askEventId: number, options: readonly string[]): NoticeButton[] {
   return options.map((label, index) => ({ label, data: `${ASK_PREFIX}:${askEventId}:${index}` }));
 }

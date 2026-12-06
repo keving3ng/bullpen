@@ -63,7 +63,9 @@ import { appendEvent } from './store/events.js';
 import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
-import { buttonTapText } from './messaging/ask-buttons.js';
+import { buttonTapText, parseAskTap } from './messaging/ask-buttons.js';
+import { unblockDoneDependencies } from './leon/dependency-unblock.js';
+import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
@@ -466,6 +468,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     dispatcher: supervisor,
     // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).
     docsGaps: () => supervisor.checkDocsGaps(),
+    // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done.
+    unblockDependencies: () => unblockDoneDependencies({ db, redactor, projects: config.projects, workbench: leonWorkbench }),
   });
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.
@@ -603,7 +607,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'telegram_typing', message } }),
   });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, typing });
+  // BULLPEN-66: Kevin's answer to a ticket question is recorded and, if it resolves the blocker, moves the ticket to Ready, in code.
+  const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: config.projects, workbench: leonWorkbench, now });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, typing, ticketAnswers });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
@@ -640,7 +646,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_button', message: 'unknown button' } });
         return;
       }
-      enqueueMessage({ text, messageId: tap.messageId });
+      const askTap = parseAskTap(tap.data);
+      enqueueMessage(askTap === undefined ? { text, messageId: tap.messageId } : { text, messageId: tap.messageId, askTap });
     },
     log: (event) => appendEvent(db, redactor, event),
   });

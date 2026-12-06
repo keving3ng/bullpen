@@ -1,0 +1,349 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { WorkbenchError } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { isHumanOnlyTicket } from '../dispatch-authority.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { fenceUntrusted } from '../untrusted.js';
+import type { TurnOrigin } from './turn-context.js';
+
+/**
+ * BULLPEN-66: Kevin's Telegram answer to a Leon question about a blocked ticket unblocks it, in code.
+ *
+ * - ask_kevin may name a ticket. The `ask` event then carries the ticket id, the blocker reason it was asked
+ *   about and which options resolve it, so an answer maps to a ticket from Bullpen's own record, never by a
+ *   model's guess.
+ * - Kevin's tap on such a question's button, or a typed reply that is exactly one of its options or a plain
+ *   approval ("i approve this", "yes"), is recorded on the ticket. If it resolves the blocker, the ticket goes
+ *   to Ready with no blocker and the decision folded into its acceptance, so the coordinator builds the right thing.
+ * - Only Kevin's own Telegram turns count. Unblocking is refused for unmanaged projects, human-step/human-only
+ *   tickets (BULLPEN-60), blockers whose resolution owner is neither agent nor user, and a blocker that changed
+ *   since the question was asked.
+ */
+
+const KEVIN_ACTOR = 'kevin';
+const BULLPEN_ACTOR = 'bullpen';
+const BLOCKED_STATUS = 'blocked';
+const READY_STATUS = 'ready';
+/** Blocker resolution owners whose blocker Bullpen may clear (Workbench `blocker.resolution.owner`). */
+export const UNBLOCKABLE_OWNERS: readonly string[] = ['agent', 'user'];
+/** A ticket question older than this is no longer open (not matched to a typed reply, not in the brief). */
+export const TICKET_ASK_OPEN_MS = 7 * 24 * 60 * 60 * 1000;
+/** Priorities at or above this number (P2, P3) asked outside Kevin's conversation wait for the morning brief. */
+export const DEFERRED_FROM_PRIORITY = 2;
+/** Open ticket decisions repeated in one morning brief. */
+export const MAX_BRIEF_DECISIONS = 8;
+/** Options that never resolve a blocker, whatever Leon says: they hold, decline or defer. */
+const HOLD_OPTION_PATTERN = /^\s*(?:no\b|nope\b|not\b|wait\b|later\b|hold\b|cancel\b|skip\b|don'?t\b|stop\b|neither\b|pause\b)/i;
+/** A typed reply that is a plain approval, after normalisation (lower case, no trailing punctuation, no ticket id). */
+const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
+const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
+
+export type DecisionWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment'>;
+
+export interface TicketDecisionDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  projects: readonly ProjectConfig[];
+  workbench: DecisionWorkbench;
+  now: () => Date;
+}
+
+/** A stored ask_kevin question tied to a ticket. */
+export interface TicketAsk {
+  eventId: number;
+  ticket: string;
+  question: string;
+  options: string[];
+  /** Indexes of options that resolve the blocker. */
+  resolving: number[];
+  /** The blocker reason when the question was asked; undefined when the ticket was not blocked then. */
+  blockerReason: string | undefined;
+  deferred: boolean;
+  askedAt: string;
+}
+
+/** Kevin's answer: a tapped or typed option, or a typed approval of a question. */
+export interface TicketAnswer {
+  ask: TicketAsk;
+  source: 'tap' | 'typed';
+  /** What Kevin chose: the option label, or his own approval text. */
+  answer: string;
+  resolves: boolean;
+}
+
+// ---- asks --------------------------------------------------------------------------------------------
+
+/** The option indexes that resolve the blocker: every option but hold-like ones and those Leon marked keep_blocked. */
+export function resolvingOptions(options: readonly string[], keepBlocked: readonly string[] = []): number[] {
+  const kept = new Set(keepBlocked.map((label) => label.trim().toLowerCase()));
+  return options.flatMap((label, index) => (HOLD_OPTION_PATTERN.test(label) || kept.has(label.trim().toLowerCase()) ? [] : [index]));
+}
+
+function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
+  const payload: unknown = JSON.parse(String(row['payload']));
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const record = payload as Record<string, unknown>;
+  const { ticket, question, options, resolving } = record;
+  if (typeof ticket !== 'string' || ticket === '' || typeof question !== 'string' || !Array.isArray(options)) return undefined;
+  return {
+    eventId: Number(row['id']),
+    ticket,
+    question,
+    options: options.map(String),
+    resolving: Array.isArray(resolving) ? resolving.filter((index): index is number => typeof index === 'number') : [],
+    blockerReason: typeof record['blockerReason'] === 'string' ? record['blockerReason'] : undefined,
+    deferred: record['deferred'] === true,
+    askedAt: String(row['ts']),
+  };
+}
+
+/** The ticket ask stored as event `eventId`, or undefined when that event is no ask or names no ticket. */
+export function storedTicketAsk(db: DatabaseSync, eventId: number): TicketAsk | undefined {
+  const row = db.prepare("SELECT id, ts, payload FROM events WHERE id = ? AND kind = 'ask'").get(eventId);
+  return row === undefined ? undefined : askFromRow(row);
+}
+
+function isAnswered(db: DatabaseSync, eventId: number): boolean {
+  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ?").get(eventId);
+  return row !== undefined;
+}
+
+/** A later question about the same ticket supersedes this one. */
+function isSuperseded(db: DatabaseSync, ask: TicketAsk): boolean {
+  const row = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'ask' AND ticket = ?").get(ask.ticket);
+  return Number(row?.['id'] ?? 0) !== ask.eventId;
+}
+
+function isOpen(db: DatabaseSync, ask: TicketAsk, now: Date): boolean {
+  if (now.getTime() - Date.parse(ask.askedAt) > TICKET_ASK_OPEN_MS) return false;
+  return !isAnswered(db, ask.eventId) && !isSuperseded(db, ask);
+}
+
+/** Unanswered ticket questions of the last TICKET_ASK_OPEN_MS, the latest one per ticket, oldest first. */
+export function openTicketAsks(db: DatabaseSync, now: Date): TicketAsk[] {
+  const since = new Date(now.getTime() - TICKET_ASK_OPEN_MS).toISOString();
+  const rows = db.prepare("SELECT id, ts, payload FROM events WHERE kind = 'ask' AND ticket IS NOT NULL AND ts >= ? ORDER BY id ASC").all(since);
+  return rows.flatMap((row) => {
+    const ask = askFromRow(row);
+    return ask !== undefined && isOpen(db, ask, now) ? [ask] : [];
+  });
+}
+
+// ---- the unblock guard -------------------------------------------------------------------------------
+
+/** Why Bullpen may not clear this ticket's blocker, or undefined when it may. */
+export function unblockRefusal(state: TicketState, projects: readonly ProjectConfig[]): string | undefined {
+  const { ticket, blocker } = state;
+  if (!projects.some((project) => project.workbenchProject === ticket.projectId)) return 'the ticket is not in a managed project';
+  if (isHumanOnlyTicket(ticket)) return 'the ticket is labelled human-step or human-only';
+  if (ticket.status !== BLOCKED_STATUS) return 'the ticket is not blocked';
+  const owner = blocker?.resolutionOwner?.trim().toLowerCase();
+  if (owner === undefined || !UNBLOCKABLE_OWNERS.includes(owner)) return 'its blocker is not for the agent or Kevin to resolve';
+  return undefined;
+}
+
+function decisionLine(ask: TicketAsk, answer: string, now: Date): string {
+  return `Kevin's decision (Telegram, ${now.toISOString().slice(0, 10)}): asked "${ask.question}"; answer "${answer}".`;
+}
+
+function foldedAcceptance(acceptance: string, line: string): string {
+  return acceptance.trim() === '' ? line : `${acceptance.trimEnd()}\n\n${line}`;
+}
+
+// ---- applying an answer ------------------------------------------------------------------------------
+
+type DecisionResult = 'ready' | 'recorded' | 'refused';
+
+interface Applied {
+  result: DecisionResult;
+  reason?: string;
+}
+
+function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
+  appendEvent(deps.db, deps.redactor, {
+    actor: KEVIN_ACTOR,
+    kind: 'ticket_decision',
+    ticket: answer.ask.ticket,
+    payload: {
+      askEventId: answer.ask.eventId, ticket: answer.ask.ticket, source: answer.source, question: answer.ask.question,
+      answer: answer.answer, result: applied.result, reason: applied.reason ?? null,
+    },
+  });
+}
+
+/** Why this answer must not unblock the ticket (beyond the general guard), or undefined. */
+function answerRefusal(state: TicketState, answer: TicketAnswer, projects: readonly ProjectConfig[]): string | undefined {
+  const general = unblockRefusal(state, projects);
+  if (general !== undefined) return general;
+  if (answer.ask.blockerReason === undefined || state.blocker?.reason !== answer.ask.blockerReason) {
+    return 'its blocker changed since the question was asked';
+  }
+  return undefined;
+}
+
+async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Promise<Applied> {
+  const state = await deps.workbench.getTicketState(answer.ask.ticket);
+  // Never write to a ticket outside the managed projects, not even a comment.
+  if (!deps.projects.some((project) => project.workbenchProject === state.ticket.projectId)) {
+    return { result: 'refused', reason: 'the ticket is not in a managed project' };
+  }
+  const line = decisionLine(answer.ask, answer.answer, deps.now());
+  if (!answer.resolves) {
+    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`);
+    return { result: 'recorded' };
+  }
+  const refusal = answerRefusal(state, answer, deps.projects);
+  if (refusal !== undefined) {
+    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; not moved to Ready: ${refusal}.`);
+    return { result: 'refused', reason: refusal };
+  }
+  const patch = { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, line) };
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
+  await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.`);
+  return { result: 'ready' };
+}
+
+function noteFor(answer: TicketAnswer, applied: Applied): string {
+  const ticket = answer.ask.ticket;
+  if (applied.result === 'ready') return `${ticket} moved to Ready with the decision folded into its acceptance.`;
+  if (applied.result === 'recorded') return `${ticket}: the answer was recorded on the ticket; it does not resolve the blocker, so the ticket stays blocked.`;
+  return `${ticket}: the answer was recorded but the ticket was not moved to Ready (${applied.reason ?? 'refused'}).`;
+}
+
+/**
+ * Applies Kevin's answer: records it on the ticket and, when it resolves the blocker and every guard passes,
+ * moves the ticket to Ready. Returns a code-written note for Leon, or undefined when nothing was done
+ * (the turn is not Kevin's own, or the question was already answered).
+ */
+export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
+  if (origin.kind !== 'kevin_telegram') return undefined;
+  if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
+  let applied: Applied;
+  try {
+    applied = await writeAnswer(deps, answer);
+  } catch (error) {
+    if (!(error instanceof WorkbenchError)) throw error;
+    return `${answer.ask.ticket}: Bullpen could not apply Kevin's answer (Workbench ${error.status}); nothing more was changed.`;
+  }
+  recordDecision(deps, answer, applied);
+  return noteFor(answer, applied);
+}
+
+// ---- mapping a reply to a question -------------------------------------------------------------------
+
+/** Kevin's tap on option `index` of ask event `eventId`, when that ask names a ticket. */
+export function answerFromTap(db: DatabaseSync, eventId: number, index: number): TicketAnswer | undefined {
+  const ask = storedTicketAsk(db, eventId);
+  const option = ask?.options[index];
+  if (ask === undefined || option === undefined) return undefined;
+  return { ask, source: 'tap', answer: option, resolves: ask.resolving.includes(index) };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalize(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').replace(/^[\s:,\-–—]+|[\s.!?,:\-–—]+$/g, '').trim();
+}
+
+/** The open ask a typed reply is about: the one whose ticket it names, else the only open one. */
+function askForTyped(asks: TicketAsk[], text: string): TicketAsk | undefined {
+  const named = new Set((text.match(TICKET_ID_PATTERN) ?? []).map((id) => id.toUpperCase()));
+  const matching = asks.filter((ask) => named.has(ask.ticket.toUpperCase()));
+  if (named.size > 0) return matching.length === 1 && named.size === 1 ? matching[0] : undefined;
+  return asks.length === 1 ? asks[0] : undefined;
+}
+
+/**
+ * Kevin's typed reply as an answer to an open ticket question, or undefined when it is not plainly one: it must
+ * be exactly one of the options, or a plain approval of a question with no options or a single resolving option.
+ */
+export function answerFromTyped(db: DatabaseSync, text: string, now: Date): TicketAnswer | undefined {
+  const ask = askForTyped(openTicketAsks(db, now), text);
+  if (ask === undefined) return undefined;
+  const reply = normalize(text.replace(new RegExp(`\\b${escapeRegExp(ask.ticket)}\\b`, 'gi'), ' '));
+  if (reply === '') return undefined;
+  const index = ask.options.findIndex((option) => normalize(option) === reply);
+  if (index >= 0) return { ask, source: 'typed', answer: ask.options[index] ?? reply, resolves: ask.resolving.includes(index) };
+  if (!APPROVAL_PATTERN.test(reply)) return undefined;
+  if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
+  const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
+  const option = only === undefined ? undefined : ask.options[only];
+  return option === undefined ? undefined : { ask, source: 'typed', answer: option, resolves: true };
+}
+
+/** One of Kevin's messages as the router sees it: his text, and the ask button he tapped, if any. */
+export interface KevinReply {
+  text: string;
+  askTap?: { eventId: number; optionIndex: number };
+}
+
+/**
+ * The router's hook: maps Kevin's reply to an open ticket question and applies it. Returns a code-written
+ * note for Leon's turn, or undefined. Never throws: a failure is logged and the turn goes on.
+ */
+export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined> {
+  return async (reply, origin) => {
+    if (origin.kind !== 'kevin_telegram') return undefined;
+    try {
+      const answer = reply.askTap === undefined
+        ? answerFromTyped(deps.db, reply.text, deps.now())
+        : answerFromTap(deps.db, reply.askTap.eventId, reply.askTap.optionIndex);
+      if (answer === undefined) return undefined;
+      const note = await applyTicketAnswer(deps, origin, answer);
+      return note === undefined ? undefined : `Bullpen (code, on Kevin's answer): ${fenceUntrusted('workbench', note)}`;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', payload: { stage: 'ticket_answer', message } });
+      return undefined;
+    }
+  };
+}
+
+// ---- asking --------------------------------------------------------------------------------------------
+
+export interface TicketAskPlan {
+  /** The question as sent: it always names the ticket. */
+  question: string;
+  ticket: string;
+  project: string;
+  /** Extra fields for the `ask` event payload. */
+  payload: Record<string, unknown>;
+  /** True when the question waits for the morning brief instead of being sent now. */
+  deferred: boolean;
+}
+
+export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; reason: string };
+
+/**
+ * Plans an ask_kevin question about `ticketId`. Refused for a ticket outside the managed projects, and outside
+ * Kevin's conversation while an open question about that ticket is still waiting. Outside Kevin's conversation a
+ * P2/P3 question is deferred to the morning brief; P0/P1 (the urgent path) and questions in his conversation go now.
+ */
+export async function planTicketAsk(
+  deps: Pick<TicketDecisionDeps, 'db' | 'projects' | 'now'> & { workbench: Pick<WorkbenchClient, 'getTicketState'> },
+  ticketId: string, question: string, options: readonly string[], keepBlocked: readonly string[] | undefined, origin: TurnOrigin,
+): Promise<TicketAskOutcome> {
+  const state = await deps.workbench.getTicketState(ticketId);
+  const ticket = (state.ticket.id || ticketId).toUpperCase();
+  const project = deps.projects.find((candidate) => candidate.workbenchProject === state.ticket.projectId);
+  if (project === undefined) return { ok: false, reason: `not sent: ticket ${ticket} is not in a managed project` };
+  const inConversation = origin.kind === 'kevin_telegram';
+  const waiting = openTicketAsks(deps.db, deps.now()).find((ask) => ask.ticket === ticket);
+  if (!inConversation && waiting !== undefined) {
+    return { ok: false, reason: `not sent: Kevin already has an open question about ${ticket} (ask ${waiting.eventId}); his answer unblocks it in code, and the morning brief repeats it` };
+  }
+  const deferred = !inConversation && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
+  const named = new RegExp(`\\b${escapeRegExp(ticket)}\\b`, 'i').test(question) ? question : `${ticket}: ${question}`;
+  const payload: Record<string, unknown> = {
+    ticket,
+    blockerReason: state.ticket.status === BLOCKED_STATUS ? state.blocker?.reason ?? null : null,
+    resolving: resolvingOptions(options, keepBlocked),
+    priority: state.ticket.priority,
+  };
+  if (deferred) payload['deferred'] = true;
+  return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred } };
+}

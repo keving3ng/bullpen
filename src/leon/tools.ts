@@ -4,6 +4,7 @@ import { healthServiceKey } from '../config.js';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { resolveAskOptions } from './ask-options.js';
+import { planTicketAsk } from './ticket-decisions.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
@@ -49,6 +50,10 @@ export const ASK_KEVIN_SHAPE = {
   question: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
   options: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).min(2).max(ASK_MAX_OPTIONS).optional()
     .describe('2-4 short answers Kevin can tap as buttons (e.g. "Ship it", "Hold"). Required whenever the answer is a choice: put the choices here, never as a list in the question text.'),
+  ticket: z.string().min(1).max(64).optional()
+    .describe('The Workbench ticket this decision is about (e.g. BULLPEN-62), in a managed project. Set it for every question about a blocked ticket: Kevin\'s answer is then recorded on it and, if it resolves the blocker, Bullpen moves the ticket to Ready in code.'),
+  keep_blocked: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).max(ASK_MAX_OPTIONS).optional()
+    .describe('Options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Options starting No, Not, Wait, Later, Hold, Cancel or Skip never resolve it anyway.'),
 };
 
 export const USAGE_STATUS_SHAPE = {};
@@ -127,11 +132,23 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const resolved = resolveAskOptions(input.question, input.options);
       if (!resolved.ok) return resolved.reason;
       const options = resolved.options;
+      let question = input.question;
+      let extra: Record<string, unknown> = {};
+      let ticket: string | undefined;
+      let deferred = false;
+      if (input.ticket !== undefined) {
+        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current());
+        if (!planned.ok) return planned.reason;
+        ({ question, ticket, deferred } = planned.plan);
+        extra = planned.plan.payload;
+      }
       // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
-      const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question: input.question, options } });
-      const notice: Notice = options.length === 0 ? { kind: 'question', text: input.question } : { kind: 'question', text: input.question, buttons: askButtons(askId, options) };
+      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra } };
+      const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
+      if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
+      const notice: Notice = options.length === 0 ? { kind: 'question', text: question } : { kind: 'question', text: question, buttons: askButtons(askId, options) };
       await deps.notify(notice);
-      return 'asked';
+      return ticket === undefined ? 'asked' : `asked; Kevin's answer is recorded on ${ticket} and, if it resolves the blocker, moves it to Ready`;
     },
   );
 }

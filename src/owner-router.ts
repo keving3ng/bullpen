@@ -7,6 +7,7 @@ import type { TypingIndicator } from './messaging/typing-indicator.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
+import type { KevinReply } from './leon/ticket-decisions.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
 import { carriesLoginLink, WEB_LOGIN_STORED_TEXT } from './web-command.js';
@@ -25,6 +26,11 @@ export interface OwnerMessageRouterDeps {
   web?: WebCommandDeps;
   /** BULLPEN-39: shows Telegram's "typing…" while Leon works on the message, until the reply is sent. Absent = none. */
   typing?: TypingIndicator;
+  /**
+   * BULLPEN-66: maps Kevin's reply to an open ticket question and applies it in code (createTicketAnswerHandler).
+   * Its note, if any, is appended to the text of Leon's turn. Absent = none.
+   */
+  ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
 }
 
 /** A login link goes out with link previews off (no preview card; GET /login never burns the token) and is stored as a placeholder. */
@@ -47,7 +53,10 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     }
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text };
     const leonTurn = async (): Promise<void> => {
-      await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(message.text, origin));
+      const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
+      const note = deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
+      const text = note === undefined ? message.text : `${message.text}\n\n${note}`;
+      await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(text, origin));
     };
     // The indicator never changes the outcome: it returns or throws exactly what the turn does.
     await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));

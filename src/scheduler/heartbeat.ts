@@ -47,7 +47,7 @@ export interface HeartbeatSnapshot {
 }
 
 export type HeartbeatChange = {
-  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap';
+  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready';
   ref: string;
 };
 
@@ -68,6 +68,12 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    * for example by a coordinator process that outlived its run. Each change is returned once. Absent: none.
    */
   docsGaps?: () => Promise<string[]>;
+  /**
+   * BULLPEN-66: moves blocked tickets whose dependency is done to Ready (unblockDoneDependencies) and returns
+   * `<id> (<dependency> done)` for each. Runs before the Ready queue is read, so a freed ticket can start this beat.
+   * Absent: none.
+   */
+  unblockDependencies?: () => Promise<string[]>;
 }
 
 /** A run the heartbeat started under directive #0 (BULLPEN-52). */
@@ -149,6 +155,8 @@ const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefine
   secret_due: undefined,
   // Paths and ref names come from the repo, which a coordinator could have written.
   docs_gap: 'repo',
+  // Ticket ids come from Workbench.
+  dependency_ready: 'workbench',
 };
 const WAKE_HEADERS: Record<WakeReason, string> = {
   heartbeat: '[Heartbeat] Bullpen checked its state in code and found something new since your last wake.',
@@ -655,7 +663,18 @@ function withoutStartedRepos(state: StoredHeartbeat, started: AutoStart[]): Stor
   return { ...state, snapshot: { ...state.snapshot, ready: state.snapshot.ready.filter((candidate) => !busy.has(candidate.project)) } };
 }
 
+async function runUnblockDependencies(deps: HeartbeatDeps): Promise<string[]> {
+  if (deps.unblockDependencies === undefined) return [];
+  try {
+    return await deps.unblockDependencies();
+  } catch (error) {
+    logError(deps, 'dependency_unblock', error);
+    return [];
+  }
+}
+
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
+  const unblocked = await runUnblockDependencies(deps);
   const now = deps.now();
   const previous = readStoredState(deps);
   const collected = await collectState(deps, now, previous, options.only);
@@ -666,6 +685,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const changes = [
     ...diffSnapshots(previous?.snapshot, next.snapshot),
     ...changesOf('auto_started', toReport.map((run) => `${run.project}:${run.ticket}`)),
+    ...changesOf('dependency_ready', unblocked),
   ];
   const shouldWake = changes.length > 0 || options.alwaysWake === true || hasAdmissibleIn(next.snapshot, options);
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };

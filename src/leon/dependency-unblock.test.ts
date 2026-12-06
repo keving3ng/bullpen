@@ -1,0 +1,99 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { TicketBlocker, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+import { unblockDoneDependencies } from './dependency-unblock.js';
+import type { DependencyWorkbench } from './dependency-unblock.js';
+
+const PROJECTS: ProjectConfig[] = [
+  {
+    name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
+  },
+];
+
+interface Spec {
+  status: string;
+  projectId?: string;
+  labels?: string[];
+  blocker?: TicketBlocker;
+  blockedBy?: string[];
+}
+
+function detail(id: string, spec: Spec): WorkbenchTaskDetail {
+  return {
+    id, projectId: spec.projectId ?? 'bullpen', title: id, description: '', acceptance: '', status: spec.status, version: 3, labels: spec.labels ?? [],
+    priority: 2, createdBy: 'human', createdAt: 1, claimActive: false, workType: '', dependsOn: [], externalSource: false, blockedBy: spec.blockedBy ?? [],
+  };
+}
+
+function harness(tickets: Record<string, Spec>) {
+  const updates: Array<[string, Record<string, unknown>]> = [];
+  const comments: string[] = [];
+  const workbench: DependencyWorkbench = {
+    async listTasks(projectId) {
+      return Object.entries(tickets).filter(([, spec]) => (spec.projectId ?? 'bullpen') === projectId && spec.status !== 'done').map(([id, spec]) => detail(id, spec));
+    },
+    async getTicketState(id) {
+      const spec = tickets[id];
+      if (spec === undefined) throw new Error('missing');
+      return { ticket: detail(id, spec), blocker: spec.blocker };
+    },
+    async getTicket(id): Promise<WorkbenchTicket> {
+      const spec = tickets[id];
+      if (spec === undefined) throw new Error('missing');
+      return detail(id, spec);
+    },
+    async updateTicket(id, _version, patch) {
+      updates.push([id, patch]);
+      return detail(id, { status: String(patch['status']) });
+    },
+    async comment(id, body) {
+      comments.push(`${id}: ${body}`);
+    },
+  };
+  const db = openDatabase(':memory:');
+  return { db, updates, comments, run: () => unblockDoneDependencies({ db, redactor: new Redactor(), projects: PROJECTS, workbench }) };
+}
+
+const waitsOn = (task: string, owner = 'agent'): TicketBlocker => ({ cause: 'dependency', reason: `waits on ${task}`, resolutionOwner: owner, resolutionTaskId: task });
+
+test('a dependency-blocked ticket goes Ready once its dependency is done', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
+    'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
+  });
+  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)', 'BULLPEN-39 (BULLPEN-62 done)']);
+  assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [
+    ['BULLPEN-63', { status: 'ready', blocker: null }],
+    ['BULLPEN-39', { status: 'ready', blocker: null }],
+  ]);
+  assert.match(h.comments[0] ?? '', /dependency BULLPEN-62 is done/);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
+});
+
+test('nothing moves while the dependency is open, another dependency is open, or a guard refuses', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'in_progress' },
+    'BULLPEN-61': { status: 'done' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
+    'BULLPEN-64': { status: 'blocked', blocker: waitsOn('BULLPEN-61'), blockedBy: ['BULLPEN-62'] },
+    'BULLPEN-65': { status: 'blocked', blocker: waitsOn('BULLPEN-61'), labels: ['human-only'] },
+    'BULLPEN-66': { status: 'blocked', blocker: waitsOn('BULLPEN-61', 'human') },
+    'BULLPEN-67': { status: 'blocked', blocker: { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, []);
+});
+
+test('tickets of unmanaged projects are never swept', async () => {
+  const h = harness({
+    'X-1': { status: 'done', projectId: 'elsewhere' },
+    'X-2': { status: 'blocked', projectId: 'elsewhere', blocker: waitsOn('X-1') },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, []);
+});

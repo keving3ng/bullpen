@@ -1,0 +1,81 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { isHumanOnlyTicket } from '../dispatch-authority.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { unblockRefusal } from './ticket-decisions.js';
+
+/**
+ * BULLPEN-66: a ticket blocked on a dependency (Workbench `blocker.resolution.task_id`) goes to Ready once that
+ * ticket is done and no other dependency is open. Run on every heartbeat and after every run end, so a
+ * dependent ticket (BULLPEN-63 waiting on BULLPEN-62) moves as soon as its dependency finishes. The same guard
+ * as Kevin's answers applies: managed projects only, never human-step/human-only, owner agent or user only.
+ */
+
+const ACTOR = 'bullpen';
+const DONE_STATUS = 'done';
+const BLOCKED_STATUS = 'blocked';
+const READY_STATUS = 'ready';
+
+export type DependencyWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicketState' | 'getTicket' | 'updateTicket' | 'comment'>;
+
+export interface DependencyUnblockDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  projects: readonly ProjectConfig[];
+  workbench: DependencyWorkbench;
+}
+
+function logError(deps: DependencyUnblockDeps, ticket: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', ticket, payload: { stage: 'dependency_unblock', ticket, message } });
+}
+
+/** Moves one blocked ticket to Ready if its dependency is done; returns `<id> (<dependency> done)` when it did. */
+async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicket, statusOf: (id: string) => Promise<string>): Promise<string | undefined> {
+  const state = await deps.workbench.getTicketState(candidate.id);
+  const dependency = state.blocker?.resolutionTaskId;
+  if (dependency === undefined || unblockRefusal(state, deps.projects) !== undefined) return undefined;
+  if ((state.ticket.blockedBy ?? []).length > 0) return undefined;
+  if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
+  await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.`);
+  appendEvent(deps.db, deps.redactor, {
+    actor: ACTOR, kind: 'ticket_decision', ticket: state.ticket.id,
+    payload: { ticket: state.ticket.id, source: 'dependency', dependency, result: 'ready' },
+  });
+  return `${state.ticket.id} (${dependency} done)`;
+}
+
+/** One sweep over every managed project's blocked tickets. A failure on one ticket is logged and the sweep goes on. */
+export async function unblockDoneDependencies(deps: DependencyUnblockDeps): Promise<string[]> {
+  const statuses = new Map<string, Promise<string>>();
+  const statusOf = (id: string): Promise<string> => {
+    let status = statuses.get(id);
+    if (status === undefined) {
+      status = deps.workbench.getTicket(id).then((ticket) => ticket.status);
+      statuses.set(id, status);
+    }
+    return status;
+  };
+  const unblocked: string[] = [];
+  for (const project of deps.projects) {
+    let tasks: WorkbenchTicket[];
+    try {
+      tasks = await deps.workbench.listTasks(project.workbenchProject, 'active');
+    } catch (error) {
+      logError(deps, project.workbenchProject, error);
+      continue;
+    }
+    for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate))) {
+      try {
+        const done = await unblockOne(deps, task, statusOf);
+        if (done !== undefined) unblocked.push(done);
+      } catch (error) {
+        logError(deps, task.id, error);
+      }
+    }
+  }
+  return unblocked;
+}

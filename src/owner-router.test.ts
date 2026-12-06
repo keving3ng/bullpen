@@ -138,3 +138,23 @@ test('a Leon turn runs inside the typing indicator, which ends only after the re
   await route({ text: '/approve 99999999999999999999', messageId: 2 });
   assert.deepEqual(steps, ['reply sent'], 'owner commands are answered at once, without the indicator');
 });
+
+test('BULLPEN-66: the ticket-answer hook sees Kevin\'s text and tap, and its note is appended to Leon\'s turn', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const calls: string[] = [];
+  const seen: unknown[] = [];
+  const leon = { handle: async (text: string): Promise<string> => { calls.push(text); return 'ok'; } };
+  const notifier = { notify: async (): Promise<'sent'> => 'sent' };
+  const route = createOwnerMessageRouter({
+    db, redactor, leon, notifier, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' },
+    ticketAnswers: async (reply, origin) => {
+      seen.push([reply, origin.kind]);
+      return reply.askTap === undefined ? undefined : 'Bullpen (code, on Kevin\'s answer): moved';
+    },
+  });
+  await route({ text: 'hello', messageId: 1 });
+  await route({ text: 'Kevin tapped option 1', messageId: 2, askTap: { eventId: 9, optionIndex: 0 } });
+  assert.deepEqual(calls, ['hello', 'Kevin tapped option 1\n\nBullpen (code, on Kevin\'s answer): moved']);
+  assert.deepEqual(seen, [[{ text: 'hello' }, 'kevin_telegram'], [{ text: 'Kevin tapped option 1', askTap: { eventId: 9, optionIndex: 0 } }, 'kevin_telegram']]);
+});

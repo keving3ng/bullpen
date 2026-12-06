@@ -338,3 +338,21 @@ test('self-deploys outside the three counts are counted as other', () => {
     db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
   assert.ok(text.includes('Self-deploys (24 h): 1 routine, 0 approved, 0 rolled back, 1 other\n- BULLPEN-35 3f/120l 01234567 passed\n- BULLPEN-39 3f/120l - rejected'));
 });
+
+test('BULLPEN-66: after the brief, each open ticket decision goes out once with its ask buttons', async () => {
+  const h = runnerHarness();
+  const buttons: unknown[] = [];
+  h.deps.notifier = createNotifier({
+    db: h.db, redactor: new Redactor(), tz: TZ, now: () => BRIEF_NOW,
+    send: async (text, opts) => { h.sent.push(text); buttons.push(opts.buttons); },
+  });
+  const insert = h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', ?, ?)");
+  const ts = new Date(BRIEF_NOW.getTime() - 60_000).toISOString();
+  const payload = (question: string) => JSON.stringify({ question, options: ['Yes', 'No'], ticket: 'BULLPEN-62', resolving: [0], deferred: true });
+  insert.run(ts, 'BULLPEN-62', payload('BULLPEN-62: old?'));
+  const latest = Number(insert.run(ts, 'BULLPEN-62', payload('BULLPEN-62: ship it?')).lastInsertRowid);
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(h.sent.length, 2);
+  assert.match(h.sent[1] ?? '', /Decision waiting: BULLPEN-62: ship it\?/);
+  assert.deepEqual(buttons[1], [{ label: 'Yes', data: `ask:${latest}:0` }, { label: 'No', data: `ask:${latest}:1` }]);
+});

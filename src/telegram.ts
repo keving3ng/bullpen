@@ -6,6 +6,8 @@ export interface OwnerMessage {
   text: string;
   /** Telegram's message_id, kept for the audit trail of directives created from this message. */
   messageId: number;
+  /** Set when the message stands for Kevin's tap on an ask_kevin button: the ask event and option index (BULLPEN-66). */
+  askTap?: { eventId: number; optionIndex: number };
 }
 
 /** Kevin tapped an inline button (already past the owner gate). `data` is the button's callback_data. */

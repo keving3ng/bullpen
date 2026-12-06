@@ -6,6 +6,8 @@ import { flattenDirectiveText } from '../directive-notice.js';
 import { holdUntilText } from '../holds.js';
 import { KEG_MINTER_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
 import { pendingAskQuestions } from '../leon/agent.js';
+import { MAX_BRIEF_DECISIONS, openTicketAsks } from '../leon/ticket-decisions.js';
+import { askButtons } from './ask-buttons.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
@@ -428,6 +430,23 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date
   }
 }
 
+/**
+ * BULLPEN-66: the morning digest of open decisions. After the brief, one message per open ticket question
+ * (unanswered, the latest per ticket, at most MAX_BRIEF_DECISIONS), with its original ask buttons, so a tap
+ * unblocks the ticket in code. Questions Leon deferred to the brief go out here for the first time.
+ */
+async function sendTicketDecisions(deps: BriefRunnerDeps, now: Date): Promise<void> {
+  for (const ask of openTicketAsks(deps.db, now).slice(0, MAX_BRIEF_DECISIONS)) {
+    const text = `Decision waiting: ${ask.question}`;
+    const notice: Notice = ask.options.length === 0 ? { kind: 'question', text } : { kind: 'question', text, buttons: askButtons(ask.eventId, ask.options) };
+    try {
+      await deps.notifier.notify(notice);
+    } catch (error) {
+      logSendFailure(deps, 'brief_decision_send', error);
+    }
+  }
+}
+
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
@@ -456,6 +475,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     }
     held.clear();
     await sendTriageQuestions(deps, since, now);
+    await sendTicketDecisions(deps, now);
     return 'ok';
   };
 }
