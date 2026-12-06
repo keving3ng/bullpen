@@ -12,6 +12,8 @@
  */
 
 const SEGMENT_STAR = '[^/]*';
+/** Any characters at all, newlines and line separators included (a path may contain them; `.` would not match). */
+const ANY_CHARS = '[\\s\\S]+';
 const SEGMENT_CHAR = '[^/]';
 const REGEXP_SPECIAL = /[.+^${}()|[\]\\]/g;
 
@@ -47,7 +49,7 @@ export function deniedPatternRegExp(pattern: string): RegExp {
     const last = index === segments.length - 1;
     if (segment === '**') {
       // Zero or more whole segments: `a/**/b` matches a/b; a trailing `**` matches anything below (not the dir itself).
-      source += last ? '.+' : '(?:[^/]+/)*';
+      source += last ? ANY_CHARS : '(?:[^/]+/)*';
       return;
     }
     source += segmentSource(segment) + (last ? '' : '/');

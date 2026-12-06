@@ -42,6 +42,15 @@ test('single-segment * and ? never cross "/"', () => {
   assert.equal(isDeniedPath('claude.md', ['CLAUDE.md']), false, 'case-sensitive');
 });
 
+test('a trailing ** matches names with newlines and line separators (no bypass through odd file names)', () => {
+  for (const path of ['services/openbao/evil\n.hcl', 'services/openbao/\n', '.github/workflows/x\u2028.yml', '.github/x\u2029', '.github/a\rb']) {
+    assert.ok(isDeniedPath(path, ['services/openbao/**', '.github/**']), JSON.stringify(path));
+  }
+  assert.ok(isDeniedPath('scripts/openbao-\n', ['scripts/openbao-*']));
+  assert.ok(isDeniedPath('a/\n/setup.sh', ['**/*setup*.sh']));
+  assert.ok(isDeniedPath('\nsetup.sh', ['**/*setup*.sh']));
+});
+
 test('regular expression characters in a pattern match literally', () => {
   assert.ok(isDeniedPath('a.b+c(d)', ['a.b+c(d)']));
   assert.equal(isDeniedPath('aXb+c(d)', ['a.b+c(d)']), false);

@@ -111,7 +111,7 @@ git and GitHub calls for the project use it too; other projects keep `github-tok
 
 `denied_paths` (BULLPEN-62, optional) is a list of glob patterns naming paths no agent may change. Patterns match the
 whole repository-relative path, case-sensitively, anchored at the root: `**` as a whole segment matches zero or more
-directories, `*` and `?` stay within one segment (dot files included), and `CLAUDE.md` alone is only the root file
+directories (a trailing `**` matches any name below, newlines included), `*` and `?` stay within one segment (dot files included), and `CLAUDE.md` alone is only the root file
 (`**/CLAUDE.md` is any). A bad pattern, `denied_paths` on a `keg` deploy (it deploys its push during the run) or on a
 `docs` project (already limited to documentation) is refused at startup. Unset or empty, nothing changes. When set:
 - the coordinator gets no GitHub credential (no `GITHUB_TOKEN`, no credential helper) and a lifecycle that only commits;
@@ -121,7 +121,7 @@ directories, `*` and `?` stay within one segment (dot files included), and `CLAU
   active, and every coordinator process is killed before it prepares (a failed kill-all blocks the run) and again at its end;
 - after a done run, Bullpen (not the coordinator) writes the worktree's HEAD to a git bundle as the coordinator user, then,
   as itself in a fresh bare repository under `${data}/guarded-push` (0700, Bullpen's own), fetches main by URL and the bundle, and lists every path changed by
-  any commit between main and that HEAD (`git log --name-only --no-renames -m`, so a rename names its old and new path and
+  any commit between main and that HEAD (`git log --raw --no-renames -m`, so a rename names its old and new path and
   a deletion its old one) plus the net diff;
 - any match is not pushed: the commit is kept as branch `bullpen-held/<ticket id>` in Bullpen's local clone
   (`${data}/repos/<project>`), a `warn` event (`stage: denied_paths`) is logged and the ticket is blocked for Kevin

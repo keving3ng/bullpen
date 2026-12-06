@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
-import { copyCoordFile, guardedPush, parseNameOnly } from './guarded-push.js';
+import { copyCoordFile, guardedPush, parseChangedPaths } from './guarded-push.js';
 import type { GuardedPushInput } from './guarded-push.js';
 
 const git = createGitRunner();
@@ -206,7 +206,22 @@ test('copyCoordFile refuses a symlink and a non-regular file', () => {
   assert.throws(() => copyCoordFile(join(root, 'big'), join(root, 'out3'), 5), /larger than 5 bytes/);
 });
 
-test('parseNameOnly reads -z output across commits', () => {
-  assert.deepEqual(parseNameOnly('a\0b c\0\0\na\0d/e\0'), ['a', 'b c', 'd/e']);
-  assert.deepEqual(parseNameOnly(''), []);
+test('parseChangedPaths reads --raw -z output across commits, keeping paths verbatim', () => {
+  const header = (status: string): string => `:100644 100644 ${'1'.repeat(40)} ${'2'.repeat(40)} ${status}`;
+  const out = `${header('M')}\0a\0${header('A')}\0b c\0\n${header('M')}\0\nstarts-with-newline\0${header('D')}\0a\0`;
+  assert.deepEqual(parseChangedPaths(out), ['a', 'b c', '\nstarts-with-newline']);
+  assert.deepEqual(parseChangedPaths(''), []);
 });
+
+for (const name of ['services/openbao/evil\n.hcl', 'services/openbao/\nx', '.github/workflows/x\u2028.yml', '.github/a\rb', 'scripts/\nsetup.sh']) {
+  test(`a denied path whose name holds a line break is still denied: ${JSON.stringify(name)}`, async () => {
+    const f = await fixture();
+    const before = await f.remoteHead();
+    write(f.work, name, 'x\n');
+    await f.commitAll('odd name');
+    const outcome = await guardedPush(f.input());
+    assert.equal(outcome.kind, 'denied', name);
+    assert.ok(outcome.kind === 'denied' && outcome.matches.includes(name), JSON.stringify(outcome));
+    assert.equal(await f.remoteHead(), before);
+  });
+}

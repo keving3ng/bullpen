@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { deniedMatches } from './denied-paths.js';
+import { parseRawDiff } from './docs-guard.js';
 import type { GitRunner } from './worktree.js';
 
 /**
@@ -87,14 +88,12 @@ export function copyCoordFile(source: string, target: string, maxBytes: number =
   }
 }
 
-/** Paths from `-z --name-only` output (commits separated by blank entries); distinct, in order. */
-export function parseNameOnly(stdout: string): string[] {
-  const paths = new Set<string>();
-  for (const entry of stdout.split('\0')) {
-    const path = entry.replace(/^\n+/, '');
-    if (path !== '') paths.add(path);
-  }
-  return [...paths];
+/**
+ * Paths from `--raw -z` output, distinct and in order. Each record is a `:modes shas status` header then the path
+ * verbatim (parseRawDiff), so a path that starts with a newline is never confused with a commit separator.
+ */
+export function parseChangedPaths(stdout: string): string[] {
+  return [...new Set(parseRawDiff(stdout).map((change) => change.path))];
 }
 
 /** Checks the run's HEAD against the denied globs and pushes it only when nothing matches. Never throws. */
@@ -116,9 +115,9 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     if (!SHA_PATTERN.test(commit)) throw new StepError('the run\'s commit is not a commit id');
     const base = (await git(['merge-base', FRESH_MAIN_REF, CANDIDATE_REF], 'git merge-base (the run\'s commit shares no history with main)')).trim();
     if (!SHA_PATTERN.test(base)) throw new StepError('the merge base is not a commit id');
-    const walked = await git(['log', '-z', '--format=', '--name-only', '--no-renames', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
-    const net = await git(['diff', '-z', '--name-only', '--no-renames', base, commit], 'git diff of the run\'s commits');
-    const paths = [...new Set([...parseNameOnly(walked), ...parseNameOnly(net)])];
+    const walked = await git(['log', '--raw', '-z', '--format=', '--no-renames', '--no-abbrev', '-m', `${base}..${commit}`], 'git log of the run\'s commits');
+    const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, commit], 'git diff of the run\'s commits');
+    const paths = [...new Set([...parseChangedPaths(walked), ...parseChangedPaths(net)])];
     const matches = deniedMatches(paths, input.deniedPatterns);
     if (matches.length > 0) return { kind: 'denied', commit, base, paths, matches };
     const force = input.targetRef !== MAIN_REF ? '+' : '';
