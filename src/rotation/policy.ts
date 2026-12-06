@@ -12,6 +12,8 @@ export interface SecretPolicy {
   provider: 'random' | 'manual';
   maxAgeDays: number;
   actAtDays: number;
+  /** Not stored yet is expected (a fallback covers it): a missing secret is skipped quietly instead of logged as an error. */
+  mayBeAbsent?: boolean;
 }
 
 /** The canary's default max and act-at age (BULLPEN_CANARY_MAX_AGE_DAYS overrides it). */
@@ -24,6 +26,8 @@ const FIXED_POLICIES: readonly SecretPolicy[] = [
   { name: 'github-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
   // BULLPEN-61: the machine account's classic PAT for jonas-config (projects.json github_token_secret); same as github-token.
   { name: 'github-token-infra', provider: 'manual', maxAgeDays: 90, actAtDays: 76 },
+  // BULLPEN-63: Kevin's fine-grained, read-only token for the Keg CLI repo (jonas-config); may be absent until stored.
+  { name: 'github-keg-cli-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true },
   { name: 'claude-oauth-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'telegram-bot-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'anthropic-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },

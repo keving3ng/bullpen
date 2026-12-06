@@ -171,11 +171,12 @@ async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectCo
 }
 
 /**
- * github-token and every project's own GitHub token (github_token_secret, BULLPEN-61). A missing or unreadable one is
+ * github-token, the Keg CLI clone's github-keg-cli-token (BULLPEN-63) and every project's own GitHub token
+ * (github_token_secret, BULLPEN-61). A missing or unreadable one is
  * not reported here: coordinators fail on it when they start.
  */
 async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor, projects: readonly ProjectConfig[]): Promise<void> {
-  const names = new Set<SecretName>([DEFAULT_GITHUB_TOKEN_SECRET]);
+  const names = new Set<SecretName>([DEFAULT_GITHUB_TOKEN_SECRET, 'github-keg-cli-token']);
   for (const project of projects) if (project.githubTokenSecret !== undefined) names.add(project.githubTokenSecret);
   for (const name of names) {
     try {

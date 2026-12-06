@@ -486,3 +486,17 @@ test('github-token-infra has the same manual 90-day policy as github-token (BULL
   assert.deepEqual({ ...infra, name: 'github-token' }, github);
   assert.equal(infra.maxAgeDays, 90);
 });
+
+test('BULLPEN-63: github-keg-cli-token is manual at 90 days; absent it is skipped quietly, stored it is reported due', async () => {
+  assert.deepEqual(policyFor('github-keg-cli-token'), { name: 'github-keg-cli-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true });
+  const t = setup();
+  recordPriorCanaryRotation(t.db);
+  t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
+  assert.ok(!(await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));
+  assert.ok(!metadataErrors(t.db).some((payload) => (payload as Record<string, unknown>)['secret'] === 'github-keg-cli-token'), 'absent CLI token logged an error');
+  assert.ok(metadataErrors(t.db).some((payload) => (payload as Record<string, unknown>)['secret'] === 'github-token'), 'other absent secrets still log');
+  t.vault.seed('github-keg-cli-token', 'github_pat_readonly-0001', 1, daysAgo(80));
+  assert.ok((await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));
+  assert.equal(await rotateSecret(t.deps, policyFor('github-keg-cli-token')), 'manual_due');
+  assert.deepEqual(t.vault.writes(), []);
+});

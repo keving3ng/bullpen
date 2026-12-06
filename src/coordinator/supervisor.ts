@@ -1515,7 +1515,9 @@ export class Supervisor {
     this.ensureReposDir();
     const { repoDir, worktreeDir, toolWorktreeDir } = run.paths;
     const gitEnv = { ...buildGitAuthEnv(githubToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) };
-    await this.prepareToolWorktree(toolWorktreeDir, gitEnv);
+    // BULLPEN-63: the Keg CLI clone authenticates with its own read-only token when Kevin has stored it.
+    const kegCliToken = (await this.kegCliToken()) ?? githubToken;
+    await this.prepareToolWorktree(toolWorktreeDir, { ...buildGitAuthEnv(kegCliToken), ...buildGitIdentityEnv(this.deps.config.gitIdentity) });
     await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
     return buildRunEnv({
       claudeAuth,
@@ -1534,6 +1536,20 @@ export class Supervisor {
       memorySharedDir: sharedAreaFor(this.deps.config.dataDir),
       processEnv: process.env,
     });
+  }
+
+  /**
+   * BULLPEN-63: `github-keg-cli-token` (jonas-config only, Contents read-only), or undefined while it is not stored
+   * (the caller then falls back to github-token, as before). Any other vault failure fails the setup rather than
+   * silently using github-token. Supervisor only: the value goes into the tool-cache git env, never a coordinator env.
+   */
+  private async kegCliToken(): Promise<string | undefined> {
+    try {
+      return await this.secret('github-keg-cli-token');
+    } catch (error) {
+      if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
+      throw error;
+    }
   }
 
   /**

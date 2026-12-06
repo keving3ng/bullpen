@@ -141,6 +141,7 @@ async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueC
   try {
     metadata = await deps.secrets.getSecretMetadata(policy.name);
   } catch (error) {
+    if (policy.mayBeAbsent === true && error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
     logMetadataFailure(deps, policy.name, errorCode(error));
     return undefined;
   }

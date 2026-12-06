@@ -26,6 +26,12 @@ export type SecretName =
    * that project's coordinators and used only for that project's git and GitHub calls, never another project's.
    */
   | `github-token-${string}`
+  /**
+   * Kevin's fine-grained token for the Keg CLI repo (BULLPEN_KEG_CLI_REPO, jonas-config) only, Contents read-only
+   * (BULLPEN-63). The supervisor uses it, and only it, to clone and fetch the shared tool cache; NEVER given to a
+   * coordinator. May be absent: the supervisor then falls back to github-token.
+   */
+  | 'github-keg-cli-token'
   | `keg-token-${string}`;
 
 export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';

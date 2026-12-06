@@ -43,6 +43,12 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
   it; no other project ever receives it. `github-token-infra` is the machine account's classic PAT (repo scope only,
   no workflow scope) for jonas-config, so GitHub can tell Bullpen from Kevin (whose account bypasses the main ruleset).
   Until it is seeded its age check logs an error.
+- `github-keg-cli-token` (optional): Kevin's fine-grained token for the Keg CLI repo (`BULLPEN_KEG_CLI_REPO`,
+  jonas-config) only, Contents read-only (BULLPEN-63). When present, the supervisor uses it, and only it, to clone and
+  fetch the shared tool cache (`${data}/repos/jonas-config`); it is never put in a coordinator's environment. While it
+  is absent the supervisor falls back to `github-token` (and its age check is skipped quietly); any other vault failure
+  reading it fails the run's setup instead. Once it is stored, jonas-config can be removed from `github-token`'s repo
+  list (INFRA-83 step 1).
 - `keg-minter-token`: mint-only Keg credential (minter `bullpen`). The supervisor mints a short-lived
   credential per coordinator run for each service whose Keg catalog lists `deployers: ["bullpen"]`,
   and revokes it when the run ends. Never given to a coordinator. Rotated by hand (reminder only).
@@ -795,6 +801,7 @@ with a fixed table (`src/rotation/policy.ts`):
 | `rotation-canary` | random | `BULLPEN_CANARY_MAX_AGE_DAYS` (7) | same |
 | `github-token` | manual | 90 | 76 |
 | `github-token-infra` | manual | 90 | 76 |
+| `github-keg-cli-token` | manual | 90 | 76 |
 | `claude-oauth-token` | manual | 365 | 351 |
 | `telegram-bot-token` | manual | 365 | 351 |
 | `anthropic-overflow-key` | manual | 365 | 351 |

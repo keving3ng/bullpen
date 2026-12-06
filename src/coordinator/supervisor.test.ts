@@ -55,6 +55,8 @@ const SECRETS: Record<string, string> = {
   'github-token-infra': 'github-infra-machine-token-value-only-for-overpour',
 };
 const MINTER_VALUE = SECRETS['keg-minter-token'] ?? '';
+/** BULLPEN-63: the Keg CLI clone's own read-only token; stored only when a test sets FakeOptions.kegCliToken. */
+const KEG_CLI_TOKEN = 'github-keg-cli-readonly-token-value-supervisor-only';
 const MINTED_TOKEN = 'minted-keg-token-value-for-one-run';
 const MINTED_ID = 'c'.repeat(64);
 const MINTED_EXPIRES = 1_800_000_000;
@@ -140,6 +142,8 @@ interface FakeOptions {
   failSecretAfterReads?: number;
   /** These secrets throw SecretError vault_secret_missing. */
   missingSecrets?: SecretName[];
+  /** github-keg-cli-token is stored (KEG_CLI_TOKEN); otherwise it is missing, as before Kevin stores it. */
+  kegCliToken?: boolean;
   ignoreSigterm?: boolean;
   claimProjectId?: string;
   /** Labels on the ticket getTicket returns (the pre-dispatch human-only read). */
@@ -582,6 +586,8 @@ function makeHarness(options: FakeOptions): Harness {
       const reads = (secretReads.get(name) ?? 0) + 1;
       secretReads.set(name, reads);
       if (options.missingSecrets?.includes(name) === true) throw new SecretError('vault_secret_missing', name);
+      if (name === 'github-keg-cli-token' && options.kegCliToken !== true && options.failSecret !== name) throw new SecretError('vault_secret_missing', name);
+      if (name === 'github-keg-cli-token' && options.failSecret !== name) return KEG_CLI_TOKEN;
       if (name === options.failSecret && reads > (options.failSecretAfterReads ?? 0)) throw new Error(`secret ${name}: vault_unavailable`);
       return SECRETS[name] ?? 'unknown-secret-value';
     },
@@ -1225,6 +1231,58 @@ test('startup orphan cleanup removes the interrupted run\'s jonas-config worktre
   assert.ok(h.gitCalls.some((c) => c.args[1] === 'remove' && c.args[3] === toolWorktree && c.cwd === cacheDir));
   assert.equal(existsSync(toolWorktree), false);
   assert.equal(existsSync(workDir), false);
+});
+
+test('BULLPEN-63: with github-keg-cli-token stored, the tool-repo clone uses only it and the coordinator env never holds it', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken: true, echo: `echo ${KEG_CLI_TOKEN}` });
+  await dispatchAndWait(h);
+  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
+  const githubToken = SECRETS['github-token'] ?? '';
+  const toolCalls = h.gitCalls.filter((c) => (c.cwd === toolDir || c.args[2] === toolDir) && c.env !== undefined);
+  assert.deepEqual(toolCalls.slice(0, 3).map((c) => c.args.slice(0, 2)), [['clone', KEG_CLI_REPO], ['worktree', 'prune'], ['worktree', 'add']]);
+  for (const call of toolCalls) {
+    assert.equal(call.env?.['GITHUB_TOKEN'], KEG_CLI_TOKEN, `tool repo ${call.args.join(' ')} uses the CLI token`);
+    assert.equal(call.env?.['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+    assert.ok(!Object.values(call.env ?? {}).includes(githubToken), 'github-token in a tool-repo git env');
+  }
+  const projectCalls = h.gitCalls.filter((c) => !toolCalls.includes(c) && c.env?.['GITHUB_TOKEN'] !== undefined);
+  assert.ok(projectCalls.length > 0);
+  for (const call of projectCalls) assert.equal(call.env?.['GITHUB_TOKEN'], githubToken, 'the project repo still uses github-token');
+  for (const call of h.gitCalls) for (const arg of [...call.args, call.cwd]) assert.ok(!arg.includes(KEG_CLI_TOKEN), 'CLI token in a git argument');
+  const env = h.spawns[0]?.env ?? {};
+  assert.equal(env['GITHUB_TOKEN'], githubToken);
+  assert.ok(!Object.values(env).some((value) => value.includes(KEG_CLI_TOKEN)), 'CLI token in the coordinator env');
+  assert.ok(!Object.keys(env).some((key) => /KEG_CLI/i.test(key)), 'no CLI-token variable in the coordinator env');
+  assert.ok(!JSON.stringify(h.events()).includes(KEG_CLI_TOKEN), 'CLI token reached the event log');
+});
+
+test('BULLPEN-63: an existing tool cache is fetched with github-keg-cli-token when it is stored', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken: true });
+  const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
+  mkdirSync(join(cacheDir, '.git'), { recursive: true });
+  await dispatchAndWait(h);
+  assert.deepEqual(h.gitCalls[0]?.args, ['fetch', 'origin']);
+  assert.equal(h.gitCalls[0]?.env?.['GITHUB_TOKEN'], KEG_CLI_TOKEN);
+  assert.equal(h.spawns[0]?.env['GITHUB_TOKEN'], SECRETS['github-token']);
+});
+
+test('BULLPEN-63: without github-keg-cli-token the tool repo falls back to github-token, unchanged', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  assert.equal(h.secretReads.get('github-keg-cli-token'), 1, 'the CLI token was looked up');
+  const toolDir = join(h.dataDir, 'repos', 'jonas-config');
+  const toolCalls = h.gitCalls.filter((c) => (c.cwd === toolDir || c.args[2] === toolDir) && c.env !== undefined);
+  assert.deepEqual(toolCalls.slice(0, 3).map((c) => c.args.slice(0, 2)), [['clone', KEG_CLI_REPO], ['worktree', 'prune'], ['worktree', 'add']]);
+  for (const call of toolCalls) assert.equal(call.env?.['GITHUB_TOKEN'], SECRETS['github-token']);
+  assert.equal(h.spawns.length, 1);
+});
+
+test('BULLPEN-63: a vault failure reading github-keg-cli-token fails the setup instead of using github-token', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failSecret: 'github-keg-cli-token' });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.gitCalls.some((c) => c.args[0] === 'clone' && c.args[1] === KEG_CLI_REPO), false);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
 test('a jonas-config setup failure blocks the ticket as setup_failed without spawning', async () => {
