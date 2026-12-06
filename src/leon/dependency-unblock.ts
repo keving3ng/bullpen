@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
-import { isHumanOnlyTicket } from '../dispatch-authority.js';
+import { isHumanOnlyTicket, isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
@@ -10,13 +10,16 @@ import { unblockRefusal } from './ticket-decisions.js';
  * BULLPEN-66 (in the ticket's scope, which lives in its description; the Acceptance field is empty):
  *   Scope: "When a ticket's blocker is a dependency (resolution.task_id) and that ticket becomes done, Leon sets the
  *   dependent ticket to Ready automatically. Example: BULLPEN-63 and BULLPEN-39 wait on BULLPEN-62."
- *   Acceptance: "A dependency-blocked ticket goes Ready when its dependency is done."
+ *   Acceptance: "A dependency-blocked ticket goes Ready when its dependency is done." Kevin's decision (2026-12-06):
+ *   "Yes, auto-clear", for dependency blockers owned by a user (Kevin) as well as by an agent (directive #12).
  *
  * A ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`, a task the
  * ticket declares in `depends_on`) goes to Ready once every declared dependency is done. Run on every heartbeat,
  * including the project heartbeat after each run end (heartbeatAfterRunEnd), so a dependent ticket moves as soon as
- * its dependency finishes. Guards: managed projects only, never human-step/human-only, and since Kevin did not answer,
- * only an agent-owned blocker is cleared (a user-owned one waits for his answer).
+ * its dependency finishes. Guards: the blocker's cause is `dependency`; managed projects only; never human-step/human-only;
+ * the blocker is owned by the agent or the user (unblockRefusal); and never a ticket of a protected project whose tickets
+ * Leon cannot edit (Workbench, kegclaude: PROTECTED_PROJECTS). Bullpen's own tickets are the exception the ticket names
+ * (BULLPEN-63 and BULLPEN-39 wait on BULLPEN-62): only status and blocker change, never the spec the dispatch gate trusts.
  *
  * Who can write the fields it trusts: Kevin and Bullpen's main process. Coordinators never hold a Workbench token
  * (BENCH-85: the token is main-process only and reaches no coordinator env); their blockers are written by finalize
@@ -30,7 +33,13 @@ const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
 /** Only a blocker of this cause is cleared by the sweep: a user_input or other blocker that merely names a task waits for Kevin. */
 const DEPENDENCY_CAUSE = 'dependency';
-const AGENT_OWNER = 'agent';
+
+/** Refusal for a ticket of a protected project other than Bullpen itself, or undefined when the sweep may move it. */
+export function protectedSweepRefusal(ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): string | undefined {
+  const name = protectedProjectOfTicket(ticket, projects);
+  if (name === undefined || isSelfTicket(ticket, projects)) return undefined;
+  return `tickets in protected project ${name} can only be edited by Kevin or the self-audit`;
+}
 
 export type DependencyWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicketState' | 'getTicket' | 'updateTicket' | 'comment'>;
 
@@ -51,9 +60,9 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   const state = await deps.workbench.getTicketState(candidate.id);
   const dependency = state.blocker?.resolutionTaskId;
   if (dependency === undefined || state.blocker?.cause !== DEPENDENCY_CAUSE) return undefined;
+  // Managed project, not human-step/human-only, still blocked, blocker owned by the agent or the user (Kevin's "Yes, auto-clear").
   if (unblockRefusal(state, deps.projects) !== undefined) return undefined;
-  // With no answer from Kevin, only a blocker the agent owns is cleared; a user-owned one waits for his answer.
-  if (state.blocker?.resolutionOwner?.trim().toLowerCase() !== AGENT_OWNER) return undefined;
+  if (protectedSweepRefusal(state.ticket, deps.projects) !== undefined) return undefined;
   // The blocker's task must be a declared dependency (Workbench depends_on), not just a task named in blocker text.
   if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
   // Every dependency must be done: the blocker's task, every declared depends_on and anything still in blocked_by.

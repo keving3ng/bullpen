@@ -5,7 +5,7 @@ import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { unblockDoneDependencies } from './dependency-unblock.js';
+import { protectedSweepRefusal, unblockDoneDependencies } from './dependency-unblock.js';
 import type { DependencyWorkbench } from './dependency-unblock.js';
 
 const PROJECTS: ProjectConfig[] = [
@@ -69,11 +69,14 @@ test('a dependency-blocked ticket goes Ready once its dependency is done', async
     'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
     'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
   });
-  // BULLPEN-39's blocker is Kevin's (owner user): with no answer from him it stays blocked.
-  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
-  assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [['BULLPEN-63', { status: 'ready', blocker: null }]]);
+  // BULLPEN-39's blocker is Kevin's (owner user): Kevin's decision "Yes, auto-clear" covers it too.
+  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)', 'BULLPEN-39 (BULLPEN-62 done)']);
+  assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [
+    ['BULLPEN-63', { status: 'ready', blocker: null }],
+    ['BULLPEN-39', { status: 'ready', blocker: null }],
+  ]);
   assert.match(h.comments[0] ?? '', /dependency BULLPEN-62 is done/);
-  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 1);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
 });
 
 test('nothing moves while the dependency is open, another dependency is open, or a guard refuses', async () => {
@@ -143,4 +146,44 @@ test('an open declared dependency holds the ticket even when the blocker task is
     'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62'), dependsOn: ['BULLPEN-62', 'BULLPEN-61'] },
   });
   assert.deepEqual(await h.run(), []);
+});
+
+test('a user-owned dependency blocker clears when its dependency is done', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
+  });
+  assert.deepEqual(await h.run(), ['BULLPEN-39 (BULLPEN-62 done)']);
+  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null }]]);
+});
+
+test('each auto-clear guard refuses: cause, managed project, human-step/human-only, owner, protected project', async () => {
+  const projects: ProjectConfig[] = [
+    ...PROJECTS,
+    { ...PROJECTS[0]!, name: 'workbench', workbenchProject: 'bench' },
+    { ...PROJECTS[0]!, name: 'kegclaude', workbenchProject: 'agentconfig' },
+  ];
+  const tickets: Record<string, Spec> = {
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-80': { status: 'blocked', blocker: { cause: 'user_input', reason: 'decide', resolutionOwner: 'user', resolutionTaskId: 'BULLPEN-62' }, dependsOn: ['BULLPEN-62'] },
+    'BULLPEN-81': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user'), labels: ['human-step'] },
+    'BULLPEN-82': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user'), labels: ['human-only'] },
+    'BULLPEN-83': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'human') },
+    'BENCH-1': { status: 'blocked', projectId: 'bench', blocker: waitsOn('BULLPEN-62', 'user') },
+    'AGENTCONFIG-1': { status: 'blocked', projectId: 'agentconfig', blocker: waitsOn('BULLPEN-62') },
+    'X-2': { status: 'blocked', projectId: 'elsewhere', blocker: waitsOn('BULLPEN-62', 'user') },
+  };
+  const h = harness(tickets);
+  const workbench: DependencyWorkbench = {
+    listTasks: async (projectId) => Object.entries(tickets).filter(([, spec]) => (spec.projectId ?? 'bullpen') === projectId && spec.status !== 'done').map(([id, spec]) => detail(id, spec)),
+    getTicketState: async (id) => ({ ticket: detail(id, tickets[id]!), blocker: tickets[id]!.blocker }),
+    getTicket: async (id) => detail(id, tickets[id]!),
+    updateTicket: async (id) => { h.updates.push([id, {}]); return detail(id, { status: 'ready' }); },
+    comment: async () => undefined,
+  };
+  const unblocked = await unblockDoneDependencies({ db: h.db, redactor: new Redactor(), projects, workbench });
+  assert.deepEqual(unblocked, []);
+  assert.deepEqual(h.updates, []);
+  assert.equal(protectedSweepRefusal(detail('BENCH-1', tickets['BENCH-1']!), projects), 'tickets in protected project workbench can only be edited by Kevin or the self-audit');
+  assert.equal(protectedSweepRefusal(detail('BULLPEN-39', { status: 'blocked' }), projects), undefined, "Bullpen's own tickets are the ticket's example");
 });
