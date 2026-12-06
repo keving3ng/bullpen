@@ -1046,6 +1046,8 @@ export class Supervisor {
       authEnv: buildHardenedGitAuthEnv(token, checkParentDir),
       targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
       deniedPatterns: deniedPathsOf(run.project),
+      // Kept where no coordinator can write: the guarded clone's held branch alone could be moved by a later run.
+      heldBundlePath: join(checkParentDir, `held-${run.ticketId}-${run.runId}.bundle`),
     });
     if (outcome.kind === 'denied') {
       const held = await this.holdCommit(run, outcome.commit);
@@ -1092,7 +1094,10 @@ export class Supervisor {
     const branch = heldBranchFor(run.ticketId);
     const git = this.gitFor(run);
     const result = await this.withRepoLock(run.paths.repoDir, () => git(['branch', '--force', branch, commit], run.paths.repoDir));
-    if (result.code === 0) return `the commit is kept only in Bullpen's local clone of ${run.project.name} as branch ${branch}`;
+    if (result.code === 0) {
+      const where = hasGuardedPush(run.project) ? ` and as Bullpen's own bundle ${join(this.guardedCheckParentDir(), `held-${run.ticketId}-${run.runId}.bundle`)}` : '';
+      return `the commit is kept only in Bullpen's local clone of ${run.project.name} as branch ${branch}${where}`;
+    }
     this.runEvent(run, 'error', { runId: run.runId, stage: 'guarded_push', message: `could not keep ${commit} as ${branch} (exit ${result.code})` });
     return `Bullpen could not keep it as a local branch (git exit ${result.code})`;
   }

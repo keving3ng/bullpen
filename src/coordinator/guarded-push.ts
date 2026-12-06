@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { deniedMatches } from './denied-paths.js';
 import { parseRawDiff } from './docs-guard.js';
@@ -49,6 +49,11 @@ export interface GuardedPushInput {
   /** `refs/heads/main` (push mode) or the PR branch (PR mode, force-pushed: the branch is the ticket's own). */
   targetRef: string;
   deniedPatterns: readonly string[];
+  /**
+   * Where the checked bundle is kept when the commit is refused or not pushed (a Bullpen-owned path no coordinator
+   * can write), so the evidence Kevin reviews cannot be moved or deleted. Absent: not kept.
+   */
+  heldBundlePath?: string;
 }
 
 export type GuardedPushOutcome =
@@ -145,12 +150,22 @@ export async function seedMainBundle(input: SeedInput): Promise<SeedBundle> {
 export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushOutcome> {
   let checkDir: string | undefined;
   let commit: string | undefined;
+  let bundleCopy: string | undefined;
+  const keep = (): void => {
+    if (input.heldBundlePath === undefined || bundleCopy === undefined) return;
+    try {
+      renameSync(bundleCopy, input.heldBundlePath);
+    } catch {
+      // Best effort: the commit id is still named in the block reason.
+    }
+  };
   try {
     await step(input.coordGit, ['bundle', 'create', input.bundlePath, 'HEAD'], input.worktreeDir, NO_REPLACE_ENV, 'git bundle of the run\'s commit');
     checkDir = mkdtempSync(join(input.checkParentDir, CHECK_DIR_PREFIX));
     const bundle = join(checkDir, BUNDLE_COPY_NAME);
     const repo = join(checkDir, 'repo.git');
     copyCoordFile(input.bundlePath, bundle);
+    bundleCopy = bundle;
     const git = (args: string[], what: string, env: Record<string, string> = {}): Promise<string> =>
       step(input.trustedGit, ['-C', repo, '--no-replace-objects', ...args], input.checkParentDir, { ...NO_REPLACE_ENV, ...env }, what);
     await step(input.trustedGit, ['init', '--quiet', '--bare', repo], input.checkParentDir, NO_REPLACE_ENV, 'git init');
@@ -164,12 +179,16 @@ export async function guardedPush(input: GuardedPushInput): Promise<GuardedPushO
     const net = await git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, commit], 'git diff of the run\'s commits');
     const paths = [...new Set([...parseChangedPaths(walked), ...parseChangedPaths(net)])];
     const matches = deniedMatches(paths, input.deniedPatterns);
-    if (matches.length > 0) return { kind: 'denied', commit, base, paths, matches };
+    if (matches.length > 0) {
+      keep();
+      return { kind: 'denied', commit, base, paths, matches };
+    }
     const force = input.targetRef !== MAIN_REF ? '+' : '';
     await git(['push', '--quiet', '--no-verify', input.repoUrl, `${force}${commit}:${input.targetRef}`], `git push to ${input.targetRef}`, input.authEnv);
     return { kind: 'pushed', commit, base, paths };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (commit !== undefined) keep();
     return commit === undefined ? { kind: 'failed', message } : { kind: 'failed', message, commit };
   } finally {
     if (checkDir !== undefined) rmSync(checkDir, { recursive: true, force: true });

@@ -81,3 +81,14 @@ test('unusable patterns are refused', () => {
   }
   for (const pattern of JONAS_CONFIG) assert.equal(deniedPatternProblem(pattern), undefined, pattern);
 });
+
+test('consecutive ** segments are refused (they could not widen a match, and must never narrow one)', () => {
+  for (const pattern of ['a/**/**', '**/**', '**/**/x']) {
+    assert.match(deniedPatternProblem(pattern) ?? '', /consecutive/, pattern);
+    assert.throws(() => deniedPatternRegExp(pattern), /consecutive/);
+  }
+  assert.ok(isDeniedPath('a/b/c', ['a/**']));
+  assert.ok(isDeniedPath('a', ['a/**']));
+  assert.ok(isDeniedPath('x/a/b/c', ['**/a/**']));
+  assert.ok(isDeniedPath('a', ['**/a/**']));
+});

@@ -3335,7 +3335,7 @@ test('projects without denied_paths are unchanged: the coordinator pushes with i
   assert.ok(String(patches(h).at(-1)?.['result']).includes('abc123'));
 });
 
-test('denied paths: no other run starts beside a denied_paths run (coordinators share one Unix user)', async () => {
+test('denied paths: no other run starts beside a denied_paths run (exclusive, defence in depth beside its own Unix user)', async () => {
   const h = deniedHarness({ delayMs: 300 });
   const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.equal(first.ok, true);

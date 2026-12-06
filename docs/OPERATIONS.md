@@ -421,10 +421,10 @@ without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-
 | `repos/jonas-config` | coord | maintained automatically by Bullpen (tool-only, never edited): shared fetch cache only, never reset; runs use their own per-run worktrees of it (below) |
 | `repos/<project>--<ticket-id>/` | coord | the run's work dir, removed at run end and by startup orphan cleanup: `<project>/` is the coordinator's cwd and `jonas-config/` is its own detached worktree of `origin/main`, so `../jonas-config/scripts/keg` resolves to a copy no other run can rewrite |
 | `guarded-repos/` | coordg 0700 | BULLPEN-62: clones and run work dirs of `denied_paths` projects (`guarded-repos/<project>--<ticket-id>/<project>`), held branches `bullpen-held/<ticket id>`; only with `BULLPEN_GUARDED_COORD_UID/GID` |
-| `guarded-push/` | root 0700 | fresh bare repositories of Bullpen's guarded seed fetch and denied-paths check, removed after each |
+| `guarded-push/` | root 0700 | fresh bare repositories of Bullpen's main fetches (seed bundles) and denied-paths checks, removed after each; `held-<ticket>-<run-id>.bundle` keeps each refused or unpushed denied_paths commit where no coordinator can touch it |
 | `claude-leon/tmp/` | root 0700 | Leon's TMPDIR |
 | `run/` | root 0711 | traversable, not listable |
-| `run/<run-id>/` | coord 0700 (coordg for a `denied_paths` run, which also holds `main.bundle`) | result file, `keg-token` (coord 0600), `home/` (coord 0700, the coordinator's HOME); the whole dir is removed at run end |
+| `run/<run-id>/` | coord 0700; coordg 0700 for a `denied_paths` run (its `keg-token` and `home/` are coordg's too) | result file, `keg-token` (0600), `home/` (0700, the coordinator's HOME), all owned by the run's user, plus the seed bundles (`main.bundle`, `jonas-config-main.bundle`); the whole dir is removed at run end |
 | `memory/` | root 0711 | memory areas (see Memory areas); traversable by coord, not listable |
 | `memory/leon/` | root 0700 | Leon's own notes (`memory_write`) |
 | `memory/projects/` | root 0711 | traversable by coord, not listable |

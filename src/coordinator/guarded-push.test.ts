@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
@@ -268,4 +268,24 @@ test('seedMainBundle fails (and leaves nothing behind) when main cannot be fetch
   const f = await fixture();
   await assert.rejects(seedMainBundle({ trustedGit: git, checkParentDir: join(f.root, 'check'), repoUrl: join(f.root, 'missing.git'), authEnv: {} }), /git fetch of main failed/);
   assert.deepEqual(readdirSync(join(f.root, 'check')), []);
+});
+
+test('a refused commit\'s checked bundle is kept at a Bullpen-owned path (no coordinator can move the evidence)', async () => {
+  const f = await fixture();
+  write(f.work, '.github/workflows/ci.yml', 'on: push\n');
+  const commit = await f.commitAll('denied');
+  const held = join(f.root, 'held.bundle');
+  const outcome = await guardedPush(f.input({ heldBundlePath: held }));
+  assert.equal(outcome.kind, 'denied');
+  assert.match(await run(['bundle', 'list-heads', held], f.root), new RegExp(`^${commit} HEAD`));
+  assert.equal(readdirSync(join(f.root, 'check')).length, 0);
+});
+
+test('a pushed commit leaves no held bundle', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/config.yaml', 'a: 9\n');
+  await f.commitAll('ok');
+  const held = join(f.root, 'held.bundle');
+  assert.equal((await guardedPush(f.input({ heldBundlePath: held }))).kind, 'pushed');
+  assert.equal(existsSync(held), false);
 });

@@ -27,6 +27,7 @@ export function deniedPatternProblem(pattern: string): string | undefined {
   const segments = pattern.split('/');
   if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) return 'must not contain empty, "." or ".." segments';
   if (segments.some((segment) => segment.includes('**') && segment !== '**')) return '"**" must be a whole path segment';
+  if (segments.some((segment, index) => segment === '**' && segments[index + 1] === '**')) return 'must not repeat "**" in consecutive segments (one "**" already spans any depth)';
   return undefined;
 }
 
@@ -48,7 +49,7 @@ export function deniedPatternRegExp(pattern: string): RegExp {
   let source = '';
   segments.forEach((segment, index) => {
     const last = index === segments.length - 1;
-    if (segment === '**' && last && index > 0) {
+    if (segment === '**' && last && index > 0 && source.endsWith('/')) {
       // A trailing `**` after a directory matches anything below it and the bare path itself: `.github/**` also denies
       // a file or symlink added at exactly `.github`.
       source = `${source.slice(0, -1)}(?:/${ANY_CHARS})?`;
