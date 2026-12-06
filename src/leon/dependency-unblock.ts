@@ -7,12 +7,21 @@ import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 
 /**
- * BULLPEN-66: a ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`, a
- * task the ticket declares in `depends_on`) goes to Ready once that
- * ticket is done and no other dependency is open. Run on every heartbeat, including the project heartbeat after each run end (heartbeatAfterRunEnd), so a
- * dependent ticket (BULLPEN-63 waiting on BULLPEN-62) moves as soon as its dependency finishes. The same guard
- * as Kevin's answers applies (managed projects only, never human-step/human-only), and since Kevin did not answer,
- * only an agent-owned blocker is cleared.
+ * BULLPEN-66 (in the ticket's scope, which lives in its description; the Acceptance field is empty):
+ *   Scope: "When a ticket's blocker is a dependency (resolution.task_id) and that ticket becomes done, Leon sets the
+ *   dependent ticket to Ready automatically. Example: BULLPEN-63 and BULLPEN-39 wait on BULLPEN-62."
+ *   Acceptance: "A dependency-blocked ticket goes Ready when its dependency is done."
+ *
+ * A ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`, a task the
+ * ticket declares in `depends_on`) goes to Ready once every declared dependency is done. Run on every heartbeat,
+ * including the project heartbeat after each run end (heartbeatAfterRunEnd), so a dependent ticket moves as soon as
+ * its dependency finishes. Guards: managed projects only, never human-step/human-only, and since Kevin did not answer,
+ * only an agent-owned blocker is cleared (a user-owned one waits for his answer).
+ *
+ * Who can write the fields it trusts: Kevin and Bullpen's main process. Coordinators never hold a Workbench token
+ * (BENCH-85: the token is main-process only and reaches no coordinator env); their blockers are written by finalize
+ * with cause user_input or verification and no task_id, so a coordinator cannot craft a dependency blocker. A ticket
+ * freed here goes through every dispatch brake as any Ready ticket does, and Bullpen's own tickets are never auto-started.
  */
 
 const ACTOR = 'bullpen';

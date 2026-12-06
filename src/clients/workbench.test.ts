@@ -256,6 +256,12 @@ test('listComments reads the task detail and keeps the latest comments, oldest f
   await assert.rejects(clientWith(makeFake(200, TASK_JSON)).listComments('T-1', 2), WorkbenchError);
 });
 
+test('getTicketState fills depends_on and blocked_by (upper-case), which the dependency sweep relies on', async () => {
+  const state = await clientWith(makeFake(200, { ...TASK_JSON, depends_on: ['bullpen-62', 'BULLPEN-61'], blocked_by: ['bullpen-61'] })).getTicketState('T-1');
+  assert.deepEqual(state.ticket.dependsOn, ['BULLPEN-62', 'BULLPEN-61']);
+  assert.deepEqual(state.ticket.blockedBy, ['BULLPEN-61']);
+});
+
 test('getTicketState reads the blocker resolution owner and task id (upper-case)', async () => {
   const blocker = { cause: 'dependency', reason: 'waits', resolution: { owner: 'agent', task_id: 'bullpen-62' } };
   const state = await clientWith(makeFake(200, { ...TASK_JSON, blocker })).getTicketState('T-1');
