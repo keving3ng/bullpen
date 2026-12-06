@@ -434,11 +434,6 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date
   }
 }
 
-/**
- * BULLPEN-66: the morning digest of open decisions. After the brief, one message per open ticket question
- * (unanswered, the latest per ticket, at most MAX_BRIEF_DECISIONS), with its original ask buttons, so a tap
- * unblocks the ticket in code. Questions Leon deferred to the brief go out here for the first time.
- */
 /** False when the ticket is no longer blocked on what the question asked about; true when it is, or cannot be read. */
 async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<boolean> {
   if (deps.ticketState === undefined) return true;
@@ -451,6 +446,11 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
   }
 }
 
+/**
+ * BULLPEN-66: the morning digest of open decisions. After the brief, one message per open ticket question
+ * (unanswered, the latest per ticket, at most MAX_BRIEF_DECISIONS), with its original ask buttons, so a tap
+ * unblocks the ticket in code. Questions Leon deferred to the brief go out here for the first time.
+ */
 async function sendTicketDecisions(deps: BriefRunnerDeps, now: Date): Promise<void> {
   let sent = 0;
   for (const ask of openTicketAsks(deps.db, now)) {

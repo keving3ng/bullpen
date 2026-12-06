@@ -174,9 +174,7 @@ function foldedDecision(answer: string, now: Date): string {
 }
 
 function decisionLine(ask: TicketAsk, answer: string, now: Date): string {
-  const question = ask.question.length > MAX_FOLDED_QUESTION ? `${ask.question.slice(0, MAX_FOLDED_QUESTION - 1)}…` : ask.question;
-  const said = answer.length > MAX_FOLDED_QUESTION ? `${answer.slice(0, MAX_FOLDED_QUESTION - 1)}…` : answer;
-  return `Kevin's decision (Telegram, ${now.toISOString().slice(0, 10)}): asked "${question}"; answer "${said}".`;
+  return `Kevin's decision (Telegram, ${now.toISOString().slice(0, 10)}): asked "${clip(ask.question)}"; answer "${clip(answer)}".`;
 }
 
 function foldedAcceptance(acceptance: string, line: string): string {
@@ -204,13 +202,13 @@ function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied:
   });
 }
 
-/** Why this answer must not unblock the ticket (beyond the general guard), or undefined. */
 /** The live blocker still is the one the question was about. The stored reason went through the redactor, so compare redacted. */
 export function sameBlocker(state: TicketState, storedReason: string | undefined, redactor: Redactor): boolean {
   const live = state.blocker?.reason;
   return storedReason !== undefined && live !== undefined && redactor.redact(live) === storedReason;
 }
 
+/** Why this answer must not unblock the ticket (beyond the general guard), or undefined. */
 function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
   const general = unblockRefusal(state, deps.projects);
   if (general !== undefined) return general;

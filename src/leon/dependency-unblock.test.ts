@@ -69,13 +69,11 @@ test('a dependency-blocked ticket goes Ready once its dependency is done', async
     'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
     'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
   });
-  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)', 'BULLPEN-39 (BULLPEN-62 done)']);
-  assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [
-    ['BULLPEN-63', { status: 'ready', blocker: null }],
-    ['BULLPEN-39', { status: 'ready', blocker: null }],
-  ]);
+  // BULLPEN-39's blocker is Kevin's (owner user): with no answer from him it stays blocked.
+  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
+  assert.deepEqual(h.updates.map(([id, patch]) => [id, patch]), [['BULLPEN-63', { status: 'ready', blocker: null }]]);
   assert.match(h.comments[0] ?? '', /dependency BULLPEN-62 is done/);
-  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 1);
 });
 
 test('nothing moves while the dependency is open, another dependency is open, or a guard refuses', async () => {
@@ -136,4 +134,13 @@ test('a blocker task that is not a declared dependency (depends_on) is not trust
   });
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(h.updates, []);
+});
+
+test('an open declared dependency holds the ticket even when the blocker task is done', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-61': { status: 'in_progress' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62'), dependsOn: ['BULLPEN-62', 'BULLPEN-61'] },
+  });
+  assert.deepEqual(await h.run(), []);
 });
