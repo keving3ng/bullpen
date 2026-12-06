@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
-import { isHumanOnlyTicket } from '../dispatch-authority.js';
+import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -15,10 +15,11 @@ import type { TurnOrigin } from './turn-context.js';
  *   model's guess.
  * - Kevin's tap on such a question's button, or a typed reply that is exactly one of its options or a plain
  *   approval ("i approve this", "yes"), is recorded on the ticket. If it resolves the blocker, the ticket goes
- *   to Ready with no blocker and the decision folded into its acceptance, so the coordinator builds the right thing.
+ *   to Ready with no blocker and the decision folded into its acceptance, so the coordinator builds the right thing
+ *   (a protected project's acceptance, Bullpen's own included, is never rewritten: the decision stays in the comment).
  * - Only Kevin's own Telegram turns count. Unblocking is refused for unmanaged projects, human-step/human-only
- *   tickets (BULLPEN-60), blockers whose resolution owner is neither agent nor user, and a blocker that changed
- *   since the question was asked.
+ *   tickets (BULLPEN-60), blockers whose resolution owner is neither agent nor user, Workbench and kegclaude tickets
+ *   (protectedUnblockRefusal), and a blocker that changed since the question was asked.
  */
 
 const KEVIN_ACTOR = 'kevin';
@@ -188,6 +189,8 @@ type DecisionResult = 'ready' | 'recorded' | 'refused';
 interface Applied {
   result: DecisionResult;
   reason?: string;
+  /** For 'ready': whether the decision was folded into the acceptance (false for protected projects). */
+  folded?: boolean;
 }
 
 function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
@@ -212,6 +215,8 @@ export function sameBlocker(state: TicketState, storedReason: string | undefined
 function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
   const general = unblockRefusal(state, deps.projects);
   if (general !== undefined) return general;
+  const guarded = protectedUnblockRefusal(state.ticket, deps.projects);
+  if (guarded !== undefined) return guarded;
   if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) {
     return 'its blocker changed since the question was asked';
   }
@@ -234,21 +239,36 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; not moved to Ready: ${refusal}.`);
     return { result: 'refused', reason: refusal };
   }
-  const patch = { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) };
+  // The answer text may be an option label Leon wrote: never fold it into a protected ticket's spec (Bullpen's own tickets
+  // included), whose creator the dispatch gate trusts. There the decision is recorded in the comment only.
+  const fold = mayFoldIntoSpec(state, deps.projects);
+  const patch = fold
+    ? { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) }
+    : { status: READY_STATUS, blocker: null };
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
-  // The ticket is Ready now: a failed comment must not report the answer as unapplied (the decision is in the acceptance).
+  // The ticket is Ready now: a failed comment must not report the answer as unapplied.
   try {
-    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.`);
+    const where = fold ? '' : ' The ticket is in a protected project, so its acceptance was left as written.';
+    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.${where}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
   }
-  return { result: 'ready' };
+  return { result: 'ready', folded: fold };
+}
+
+/** False for a protected project's ticket (Bullpen, Workbench, kegclaude): code never writes model-chosen text into its spec. */
+export function mayFoldIntoSpec(state: TicketState, projects: readonly ProjectConfig[]): boolean {
+  return protectedProjectOfTicket(state.ticket, projects) === undefined;
 }
 
 function noteFor(answer: TicketAnswer, applied: Applied): string {
   const ticket = answer.ask.ticket;
-  if (applied.result === 'ready') return `${ticket} moved to Ready with the decision folded into its acceptance.`;
+  if (applied.result === 'ready') {
+    return applied.folded === false
+      ? `${ticket} moved to Ready; the decision is recorded in a comment (a protected project's acceptance is never rewritten).`
+      : `${ticket} moved to Ready with the decision folded into its acceptance.`;
+  }
   if (applied.result === 'recorded') return `${ticket}: the answer was recorded on the ticket; it does not resolve the blocker, so the ticket stays blocked.`;
   return `${ticket}: the answer was recorded but the ticket was not moved to Ready (${applied.reason ?? 'refused'}).`;
 }

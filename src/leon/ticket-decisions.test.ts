@@ -17,6 +17,12 @@ const PROJECTS: ProjectConfig[] = [
   {
     name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
   },
+  {
+    name: 'overpour', kind: 'code', workbenchProject: 'overpour', repo: 'https://example.invalid/overpour.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
+  },
+  {
+    name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'https://example.invalid/workbench.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' }, healthUrl: 'https://example.invalid/',
+  } as ProjectConfig,
 ];
 const KEVIN: TurnOrigin = { kind: 'kevin_telegram', messageId: 5, text: 'x' };
 const NOW = new Date('2026-12-06T09:00:00Z');
@@ -95,8 +101,10 @@ test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds
   assert.equal(version, 7);
   assert.equal(patch?.['status'], 'ready');
   assert.equal(patch?.['blocker'], null);
-  // Only Kevin's chosen answer reaches the acceptance; Leon's question stays in the comment.
-  assert.equal(String(patch?.['acceptance']), 'Tests pass.\n\nKevin\'s decision (Telegram, 2026-12-06): "Dedicated Unix user".');
+  // Bullpen's own ticket is protected: its acceptance is never rewritten; the decision is recorded in the comment.
+  assert.equal(patch?.['acceptance'], undefined);
+  assert.match(note ?? '', /recorded in a comment/);
+  assert.match(calls.comments[0]?.[1] ?? '', /answer "Dedicated Unix user"/);
   assert.match(calls.comments[0]?.[1] ?? '', /asked "BULLPEN-62: How should guarded runs be isolated\?"/);
   assert.match(calls.comments[0]?.[1] ?? '', /moved the ticket to Ready on Kevin's answer/);
   assert.equal(decisions(db)[0]?.payload['result'], 'ready');
@@ -190,7 +198,7 @@ test('a typed reply that is exactly an option answers the only open question', a
   storeAsk(db);
   const note = await createTicketAnswerHandler(deps)({ text: 'dedicated unix user.' }, KEVIN);
   assert.match(note ?? '', /BULLPEN-62 moved to Ready/);
-  assert.match(String(calls.updates[0]?.[2]['acceptance']), /"Dedicated Unix user"/);
+  assert.match(calls.comments[0]?.[1] ?? '', /answer "Dedicated Unix user"/);
 });
 
 test('a plain approval maps to the single resolving option; ambiguous or chatty text maps to nothing', () => {
@@ -346,4 +354,23 @@ test('planTicketAsk refuses a ticket that is not blocked', async () => {
   const { deps } = setup({ status: 'ready' });
   const planned = await planTicketAsk(deps, 'BULLPEN-62', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
   assert.equal(planned.ok, false);
+});
+
+test('outside protected projects, only Kevin\'s chosen answer is folded into the acceptance', async () => {
+  const { db, calls, deps } = setup({ projectId: 'overpour' });
+  const askId = storeAsk(db, { question: 'OVERPOUR-3: Which store?' }, 'OVERPOUR-3');
+  const answer = answerFromTap(db, askId, 0, NOW);
+  assert.ok(answer !== undefined);
+  assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /folded into its acceptance/);
+  assert.equal(String(calls.updates[0]?.[2]['acceptance']), 'Tests pass.\n\nKevin\'s decision (Telegram, 2026-12-06): "Dedicated Unix user".');
+});
+
+test('Kevin\'s answer never unblocks a ticket of a protected project Leon cannot edit (Workbench)', async () => {
+  const { db, calls, deps } = setup({ projectId: 'bench' });
+  const askId = storeAsk(db, { question: 'BENCH-9: Which?' }, 'BENCH-9');
+  const answer = answerFromTap(db, askId, 0, NOW);
+  assert.ok(answer !== undefined);
+  assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /not moved to Ready \(tickets in protected project workbench/);
+  assert.deepEqual(calls.updates, []);
+  assert.equal(decisions(db)[0]?.payload['result'], 'refused');
 });

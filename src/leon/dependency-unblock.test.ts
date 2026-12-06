@@ -5,7 +5,8 @@ import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { protectedSweepRefusal, unblockDoneDependencies } from './dependency-unblock.js';
+import { createDependencySweeper, FULL_SWEEP_INTERVAL_MS, unblockDoneDependencies } from './dependency-unblock.js';
+import { protectedUnblockRefusal } from '../dispatch-authority.js';
 import type { DependencyWorkbench } from './dependency-unblock.js';
 
 const PROJECTS: ProjectConfig[] = [
@@ -184,6 +185,27 @@ test('each auto-clear guard refuses: cause, managed project, human-step/human-on
   const unblocked = await unblockDoneDependencies({ db: h.db, redactor: new Redactor(), projects, workbench });
   assert.deepEqual(unblocked, []);
   assert.deepEqual(h.updates, []);
-  assert.equal(protectedSweepRefusal(detail('BENCH-1', tickets['BENCH-1']!), projects), 'tickets in protected project workbench can only be edited by Kevin or the self-audit');
-  assert.equal(protectedSweepRefusal(detail('BULLPEN-39', { status: 'blocked' }), projects), undefined, "Bullpen's own tickets are the ticket's example");
+  assert.equal(protectedUnblockRefusal(detail('BENCH-1', tickets['BENCH-1']!), projects), 'tickets in protected project workbench can only be edited by Kevin or the self-audit');
+  assert.equal(protectedUnblockRefusal(detail('BULLPEN-39', { status: 'blocked' }), projects), undefined, "Bullpen's own tickets are the ticket's example");
+});
+
+test('full sweeps are rate-bounded; project-scoped sweeps after a run end always run', async () => {
+  let lists = 0;
+  const workbench: DependencyWorkbench = {
+    listTasks: async () => { lists += 1; return []; },
+    getTicketState: async () => { throw new Error('not expected'); },
+    getTicket: async () => { throw new Error('not expected'); },
+    updateTicket: async () => { throw new Error('not expected'); },
+    comment: async () => undefined,
+  };
+  let clock = 0;
+  const sweep = createDependencySweeper({ db: openDatabase(':memory:'), redactor: new Redactor(), projects: PROJECTS, workbench }, () => new Date(clock));
+  await sweep();
+  await sweep();
+  assert.equal(lists, 1, 'a second full sweep inside the interval is skipped');
+  await sweep(['bullpen']);
+  assert.equal(lists, 2, 'a scoped sweep always runs');
+  clock += FULL_SWEEP_INTERVAL_MS;
+  await sweep();
+  assert.equal(lists, 3);
 });

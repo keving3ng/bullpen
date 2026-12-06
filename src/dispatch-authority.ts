@@ -58,6 +58,18 @@ export function protectedProjectOfTicket(ticket: Pick<WorkbenchTicket, 'projectI
   return PROTECTED_WORKBENCH_PROJECTS.includes(ticket.projectId) ? ticket.projectId : undefined;
 }
 
+/**
+ * BULLPEN-66: refusal for clearing a blocker in code (Kevin's answer, the dependency sweep) on a ticket of a protected
+ * project whose tickets Leon cannot edit (Workbench, kegclaude), or undefined. Bullpen's own tickets are the exception
+ * the ticket names (BULLPEN-62, and BULLPEN-63 and BULLPEN-39 waiting on it); their spec is never rewritten (see
+ * mayFoldIntoSpec), only status and blocker change, and the heartbeat never auto-starts them.
+ */
+export function protectedUnblockRefusal(ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): string | undefined {
+  const name = protectedProjectOfTicket(ticket, projects);
+  if (name === undefined || isSelfTicket(ticket, projects)) return undefined;
+  return `tickets in protected project ${name} can only be edited by Kevin or the self-audit`;
+}
+
 /** True for a ticket of a protected project (see PROTECTED_PROJECTS). */
 export function isProtectedTicket(ticket: Pick<WorkbenchTicket, 'projectId'>, projects: readonly ProjectConfig[]): boolean {
   return protectedProjectOfTicket(ticket, projects) !== undefined;

@@ -64,7 +64,7 @@ import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText, parseAskTap } from './messaging/ask-buttons.js';
-import { unblockDoneDependencies } from './leon/dependency-unblock.js';
+import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
@@ -468,8 +468,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     dispatcher: supervisor,
     // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).
     docsGaps: () => supervisor.checkDocsGaps(),
-    // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done.
-    unblockDependencies: (only) => unblockDoneDependencies({ db, redactor, projects: config.projects, workbench: leonWorkbench }, only),
+    // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done (full sweeps rate-bounded).
+    unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
   });
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.
