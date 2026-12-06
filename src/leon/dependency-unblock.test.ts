@@ -84,6 +84,7 @@ test('nothing moves while the dependency is open, another dependency is open, or
     'BULLPEN-65': { status: 'blocked', blocker: waitsOn('BULLPEN-61'), labels: ['human-only'] },
     'BULLPEN-66': { status: 'blocked', blocker: waitsOn('BULLPEN-61', 'human') },
     'BULLPEN-67': { status: 'blocked', blocker: { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } },
+    'BULLPEN-68': { status: 'blocked', blocker: { cause: 'user_input', reason: 'decide', resolutionOwner: 'user', resolutionTaskId: 'BULLPEN-61' } },
   });
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(h.updates, []);

@@ -201,7 +201,12 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   }
   const patch = { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, line) };
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
-  await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.`);
+  // The ticket is Ready now: a failed comment must not report the answer as unapplied (the decision is in the acceptance).
+  try {
+    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.`);
+  } catch (error) {
+    if (!(error instanceof WorkbenchError)) throw error;
+  }
   return { result: 'ready' };
 }
 
@@ -234,10 +239,11 @@ export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOr
 // ---- mapping a reply to a question -------------------------------------------------------------------
 
 /** Kevin's tap on option `index` of ask event `eventId`, when that ask names a ticket. */
-export function answerFromTap(db: DatabaseSync, eventId: number, index: number): TicketAnswer | undefined {
+export function answerFromTap(db: DatabaseSync, eventId: number, index: number, now: Date): TicketAnswer | undefined {
   const ask = storedTicketAsk(db, eventId);
   const option = ask?.options[index];
-  if (ask === undefined || option === undefined) return undefined;
+  // A tap on an old button (answered, superseded by a later question, or expired) is never applied.
+  if (ask === undefined || option === undefined || !isOpen(db, ask, now)) return undefined;
   return { ask, source: 'tap', answer: option, resolves: ask.resolving.includes(index) };
 }
 
@@ -249,27 +255,46 @@ function normalize(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').replace(/^[\s:,\-–—]+|[\s.!?,:\-–—]+$/g, '').trim();
 }
 
-/** The open ask a typed reply is about: the one whose ticket it names, else the only open one. */
-function askForTyped(asks: TicketAsk[], text: string): TicketAsk | undefined {
+/**
+ * True while the question is still the last thing Leon said to Kevin: no later Leon turn (each turn logs its incoming
+ * Kevin or system message first) and no later question. Leon's reply in the same turn as the question is allowed.
+ */
+function isLastLeonWord(db: DatabaseSync, ask: TicketAsk): boolean {
+  const row = db.prepare(
+    "SELECT 1 AS hit FROM events WHERE id > ? AND ((kind = 'message' AND actor IN ('kevin', 'system')) OR (kind = 'ask' AND actor = 'leon')) LIMIT 1",
+  ).get(ask.eventId);
+  return row === undefined;
+}
+
+/**
+ * The open ask a typed reply is about, and whether the reply named its ticket: the one whose ticket it names;
+ * else the only open one, and only while it is still the last thing Leon said (so "ok" to a later reply never counts).
+ */
+function askForTyped(db: DatabaseSync, asks: TicketAsk[], text: string): { ask: TicketAsk; named: boolean } | undefined {
   const named = new Set((text.match(TICKET_ID_PATTERN) ?? []).map((id) => id.toUpperCase()));
   const matching = asks.filter((ask) => named.has(ask.ticket.toUpperCase()));
-  if (named.size > 0) return matching.length === 1 && named.size === 1 ? matching[0] : undefined;
-  return asks.length === 1 ? asks[0] : undefined;
+  if (named.size > 0) return matching.length === 1 && named.size === 1 && matching[0] !== undefined ? { ask: matching[0], named: true } : undefined;
+  const only = asks.length === 1 ? asks[0] : undefined;
+  return only !== undefined && isLastLeonWord(db, only) ? { ask: only, named: false } : undefined;
 }
 
 /**
  * Kevin's typed reply as an answer to an open ticket question, or undefined when it is not plainly one: it must
- * be exactly one of the options, or a plain approval of a question with no options or a single resolving option.
+ * be exactly one of the options, or a plain approval of a question with a single resolving option (or, naming the
+ * ticket, of a question with no options). Without a ticket id it counts only while the question is the last thing
+ * Leon said to Kevin.
  */
 export function answerFromTyped(db: DatabaseSync, text: string, now: Date): TicketAnswer | undefined {
-  const ask = askForTyped(openTicketAsks(db, now), text);
-  if (ask === undefined) return undefined;
+  const found = askForTyped(db, openTicketAsks(db, now), text);
+  if (found === undefined) return undefined;
+  const { ask } = found;
   const reply = normalize(text.replace(new RegExp(`\\b${escapeRegExp(ask.ticket)}\\b`, 'gi'), ' '));
   if (reply === '') return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === reply);
   if (index >= 0) return { ask, source: 'typed', answer: ask.options[index] ?? reply, resolves: ask.resolving.includes(index) };
   if (!APPROVAL_PATTERN.test(reply)) return undefined;
-  if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
+  // An open question (no options) is approved only by a reply that names its ticket ("approve BULLPEN-62").
+  if (ask.options.length === 0) return found.named ? { ask, source: 'typed', answer: text.trim(), resolves: true } : undefined;
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
   return option === undefined ? undefined : { ask, source: 'typed', answer: option, resolves: true };
@@ -291,7 +316,7 @@ export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: Kev
     try {
       const answer = reply.askTap === undefined
         ? answerFromTyped(deps.db, reply.text, deps.now())
-        : answerFromTap(deps.db, reply.askTap.eventId, reply.askTap.optionIndex);
+        : answerFromTap(deps.db, reply.askTap.eventId, reply.askTap.optionIndex, deps.now());
       if (answer === undefined) return undefined;
       const note = await applyTicketAnswer(deps, origin, answer);
       return note === undefined ? undefined : `Bullpen (code, on Kevin's answer): ${fenceUntrusted('workbench', note)}`;

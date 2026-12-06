@@ -7,7 +7,7 @@ import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 
 /**
- * BULLPEN-66: a ticket blocked on a dependency (Workbench `blocker.resolution.task_id`) goes to Ready once that
+ * BULLPEN-66: a ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`) goes to Ready once that
  * ticket is done and no other dependency is open. Run on every heartbeat and after every run end, so a
  * dependent ticket (BULLPEN-63 waiting on BULLPEN-62) moves as soon as its dependency finishes. The same guard
  * as Kevin's answers applies: managed projects only, never human-step/human-only, owner agent or user only.
@@ -17,6 +17,8 @@ const ACTOR = 'bullpen';
 const DONE_STATUS = 'done';
 const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
+/** Only a blocker of this cause is cleared by the sweep: a user_input or other blocker that merely names a task waits for Kevin. */
+const DEPENDENCY_CAUSE = 'dependency';
 
 export type DependencyWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicketState' | 'getTicket' | 'updateTicket' | 'comment'>;
 
@@ -36,7 +38,8 @@ function logError(deps: DependencyUnblockDeps, ticket: string, error: unknown): 
 async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicket, statusOf: (id: string) => Promise<string>): Promise<string | undefined> {
   const state = await deps.workbench.getTicketState(candidate.id);
   const dependency = state.blocker?.resolutionTaskId;
-  if (dependency === undefined || unblockRefusal(state, deps.projects) !== undefined) return undefined;
+  if (dependency === undefined || state.blocker?.cause !== DEPENDENCY_CAUSE) return undefined;
+  if (unblockRefusal(state, deps.projects) !== undefined) return undefined;
   if ((state.ticket.blockedBy ?? []).length > 0) return undefined;
   if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });

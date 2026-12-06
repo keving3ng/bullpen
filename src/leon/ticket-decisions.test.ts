@@ -85,7 +85,7 @@ test('resolvingOptions leaves out hold-like options and those marked keep_blocke
 test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds the decision in and records it', async () => {
   const { db, calls, deps } = setup();
   const askId = storeAsk(db);
-  const answer = answerFromTap(db, askId, 0);
+  const answer = answerFromTap(db, askId, 0, NOW);
   assert.ok(answer !== undefined);
   const note = await applyTicketAnswer(deps, KEVIN, answer);
   assert.match(note ?? '', /BULLPEN-62 moved to Ready/);
@@ -105,7 +105,7 @@ test('a non-Kevin answer changes nothing: no Workbench call, no record', async (
   for (const origin of [{ kind: 'heartbeat' }, { kind: 'system' }, { kind: 'job', jobId: 1, directiveId: undefined }] as TurnOrigin[]) {
     const { db, calls, deps } = setup();
     const askId = storeAsk(db);
-    const answer = answerFromTap(db, askId, 0);
+    const answer = answerFromTap(db, askId, 0, NOW);
     assert.ok(answer !== undefined);
     assert.equal(await applyTicketAnswer(deps, origin, answer), undefined);
     assert.equal(await createTicketAnswerHandler(deps)({ text: 'Dedicated Unix user' }, origin), undefined);
@@ -117,7 +117,7 @@ test('a non-Kevin answer changes nothing: no Workbench call, no record', async (
 test('a human-only or human-step ticket is never unblocked; the answer is only recorded', async () => {
   for (const label of ['human-only', 'Human-Step']) {
     const { db, calls, deps } = setup({ labels: [label] });
-    const answer = answerFromTap(db, storeAsk(db), 0);
+    const answer = answerFromTap(db, storeAsk(db), 0, NOW);
     assert.ok(answer !== undefined);
     const note = await applyTicketAnswer(deps, KEVIN, answer);
     assert.match(note ?? '', /not moved to Ready \(the ticket is labelled human-step or human-only\)/);
@@ -128,7 +128,7 @@ test('a human-only or human-step ticket is never unblocked; the answer is only r
 
 test('a ticket in an unmanaged project is refused: nothing is written to it', async () => {
   const { db, calls, deps } = setup({ projectId: 'elsewhere' });
-  const answer = answerFromTap(db, storeAsk(db), 0);
+  const answer = answerFromTap(db, storeAsk(db), 0, NOW);
   assert.ok(answer !== undefined);
   const note = await applyTicketAnswer(deps, KEVIN, answer);
   assert.match(note ?? '', /not in a managed project/);
@@ -144,7 +144,7 @@ test('an unmanaged ticket cannot even be asked about with a ticket', async () =>
 
 test('the blocker owner must be agent or user', async () => {
   const { db, calls, deps } = setup({ blocker: { cause: 'access_environment', reason: BLOCKER_REASON, resolutionOwner: 'human' } });
-  const answer = answerFromTap(db, storeAsk(db), 0);
+  const answer = answerFromTap(db, storeAsk(db), 0, NOW);
   assert.ok(answer !== undefined);
   assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /not for the agent or Kevin to resolve/);
   assert.equal(calls.updates.length, 0);
@@ -152,12 +152,12 @@ test('the blocker owner must be agent or user', async () => {
 
 test('a changed blocker or a ticket no longer blocked is not moved', async () => {
   const changed = setup({ blocker: { cause: 'user_input', reason: 'Something else?', resolutionOwner: 'user' } });
-  const first = answerFromTap(changed.db, storeAsk(changed.db), 0);
+  const first = answerFromTap(changed.db, storeAsk(changed.db), 0, NOW);
   assert.ok(first !== undefined);
   assert.match(await applyTicketAnswer(changed.deps, KEVIN, first) ?? '', /blocker changed/);
   assert.equal(changed.calls.updates.length, 0);
   const ready = setup({ status: 'ready' });
-  const second = answerFromTap(ready.db, storeAsk(ready.db), 0);
+  const second = answerFromTap(ready.db, storeAsk(ready.db), 0, NOW);
   assert.ok(second !== undefined);
   assert.match(await applyTicketAnswer(ready.deps, KEVIN, second) ?? '', /not blocked/);
   assert.equal(ready.calls.updates.length, 0);
@@ -165,7 +165,7 @@ test('a changed blocker or a ticket no longer blocked is not moved', async () =>
 
 test('a hold option is recorded but keeps the ticket blocked', async () => {
   const { db, calls, deps } = setup();
-  const answer = answerFromTap(db, storeAsk(db), 2);
+  const answer = answerFromTap(db, storeAsk(db), 2, NOW);
   assert.equal(answer?.resolves, false);
   assert.ok(answer !== undefined);
   assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /does not resolve the blocker/);
@@ -249,4 +249,42 @@ test('planTicketAsk names the ticket, defers P2/P3 outside Kevin\'s conversation
 test('unblockRefusal accepts a managed, blocked, agent-owned ticket', () => {
   const state: TicketState = { ticket: ticketOf('BULLPEN-63', {}), blocker: { cause: 'verification', reason: 'r', resolutionOwner: 'Agent' } };
   assert.equal(unblockRefusal(state, PROJECTS), undefined);
+});
+
+test('a typed approval without a ticket id does not count after a later turn', () => {
+  const db = openDatabase(':memory:');
+  storeAsk(db, { question: 'BULLPEN-62: Ship it?', options: ['Yes', 'No'], resolving: [0] });
+  // Leon's reply in the question's own turn does not stop a plain approval.
+  appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Asked you about BULLPEN-62.' } });
+  assert.equal(answerFromTyped(db, 'yes', NOW)?.answer, 'Yes');
+  // A later turn does.
+  appendEvent(db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'how is overpour?' } });
+  appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Deploy of overpour finished. Want the details?' } });
+  assert.equal(answerFromTyped(db, 'ok', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'yes', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 yes', NOW)?.answer, 'Yes');
+});
+
+test('an open question (no options) is approved only by a reply naming its ticket', () => {
+  const db = openDatabase(':memory:');
+  storeAsk(db, { question: 'BULLPEN-62: Is the plan fine?', options: [], resolving: [] });
+  assert.equal(answerFromTyped(db, 'sounds good', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'approve BULLPEN-62', NOW)?.resolves, true);
+});
+
+test('a tap on a superseded question\'s old button is ignored', () => {
+  const db = openDatabase(':memory:');
+  const old = storeAsk(db);
+  storeAsk(db, { question: 'BULLPEN-62: Newer question?' });
+  assert.equal(answerFromTap(db, old, 0, NOW), undefined);
+});
+
+test('the ticket stays Ready and the decision recorded when only the closing comment fails', async () => {
+  const { db, calls, deps } = setup();
+  const failing = { ...deps, workbench: { ...deps.workbench, comment: async () => { throw new WorkbenchError('down', 503); } } };
+  const answer = answerFromTap(db, storeAsk(db), 0, NOW);
+  assert.ok(answer !== undefined);
+  assert.match(await applyTicketAnswer(failing, KEVIN, answer) ?? '', /moved to Ready/);
+  assert.equal(calls.updates.length, 1);
+  assert.equal(decisions(db)[0]?.payload['result'], 'ready');
 });
