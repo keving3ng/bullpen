@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, hasGuardedPush, prBranchFor } from '../config.js';
 import type { AppConfig, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -11,7 +11,9 @@ import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceC
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
-import type { GitHubPullReader } from '../clients/github-pulls.js';
+import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
+import { guardedPush } from './guarded-push.js';
+import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -150,7 +152,22 @@ export interface SupervisorDeps {
    * run's PR is never judged, so its ticket stays in review (the row is kept for when a reader is configured).
    */
   githubPulls?: GitHubPullReader;
+  /**
+   * Opens the pull request of a PR-mode project with denied_paths (BULLPEN-62), whose coordinator holds no GitHub
+   * credential. None: such a run is blocked before anything is pushed.
+   */
+  githubPullOpener?: GitHubPullOpener;
+  /** Bullpen's checked push for denied_paths projects (src/coordinator/guarded-push.ts); replaced in tests. */
+  guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
 }
+
+/** The local branch (in Bullpen's shared clone) that keeps a run's commit Bullpen refused or failed to push. */
+export function heldBranchFor(ticketId: string): string {
+  return `bullpen-held/${ticketId}`;
+}
+
+const GUARDED_BUNDLE_NAME = 'guarded-push.bundle';
+const MAIN_HEAD_REF = 'refs/heads/main';
 
 /** A push project's finished run, for the push-deploy health check. */
 export interface PushDeployDone {
@@ -920,12 +937,88 @@ export class Supervisor {
       await this.handToAwaiting(run, end.record, end.step);
       return;
     }
-    if (deliveryModeOf(run.project) === 'pr' && end.decision.kind === 'done') {
-      await this.deliverPullRequest(run, end.decision);
+    // BULLPEN-62: a denied_paths project's coordinator cannot push; Bullpen checks and pushes its done work here.
+    const delivered = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
+    if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') {
+      await this.deliverPullRequest(run, delivered);
       return;
     }
-    await this.finish(run, end.decision);
-    this.afterPushDeploy(run, end.decision);
+    await this.finish(run, delivered);
+    this.afterPushDeploy(run, delivered);
+  }
+
+  /**
+   * BULLPEN-62: the push of a denied_paths project, made by Bullpen after the run, never by the coordinator (which
+   * holds no GitHub credential). Every path the run's commits change against main (renames and deletions on both
+   * sides) is matched against the project's denied globs; any match is not pushed, the commit is kept as a local
+   * branch, and the ticket is blocked for Kevin naming the paths. Otherwise the checked commit is pushed to main,
+   * or, in PR mode, to the ticket branch, and Bullpen opens the pull request with auto-merge.
+   */
+  private async pushGuarded(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+    // No coordinator process may still change the worktree while its commit is read.
+    await this.killCoordProcessesIfOnlyRun(run.runId);
+    const pr = deliveryModeOf(run.project) === 'pr';
+    const slug = repoSlugOf(run.project.repo);
+    if (pr && (this.deps.githubPullOpener === undefined || slug === undefined)) {
+      return { kind: 'blocked', reason: `denied paths: Bullpen cannot open a pull request for ${run.project.repo}, so it pushed nothing; the run's work is in its worktree only` };
+    }
+    let authEnv: Record<string, string>;
+    try {
+      authEnv = buildGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)));
+    } catch (error) {
+      return { kind: 'blocked', reason: `denied paths: Bullpen could not read the project's GitHub token, so it pushed nothing (${errorMessage(error)})` };
+    }
+    const branch = prBranchFor(run.ticketId);
+    const outcome = await (this.deps.guardedPush ?? guardedPush)({
+      coordGit: this.deps.git,
+      trustedGit: this.trustedGit,
+      worktreeDir: run.paths.worktreeDir,
+      bundlePath: join(run.paths.runDir, GUARDED_BUNDLE_NAME),
+      checkParentDir: tmpdir(),
+      repoUrl: run.project.repo,
+      authEnv,
+      targetRef: pr ? `refs/heads/${branch}` : MAIN_HEAD_REF,
+      deniedPatterns: deniedPathsOf(run.project),
+    });
+    if (outcome.kind === 'denied') {
+      const held = await this.holdCommit(run, outcome.commit);
+      const named = outcome.matches.slice(0, MAX_NAMED_PATHS).join(', ');
+      const more = outcome.matches.length > MAX_NAMED_PATHS ? ` and ${outcome.matches.length - MAX_NAMED_PATHS} more` : '';
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'denied_paths', commit: outcome.commit, paths: outcome.matches.slice(0, MAX_NAMED_PATHS), count: outcome.matches.length });
+      return {
+        kind: 'blocked',
+        cause: 'user_input',
+        reason: `denied paths: commit ${outcome.commit} changes ${outcome.matches.length} path(s) no agent may change: ${named}${more}. Bullpen did not push it; ${held}. Kevin must review`,
+      };
+    }
+    if (outcome.kind === 'failed') {
+      const held = outcome.commit === undefined ? 'the run\'s work is in its worktree only' : await this.holdCommit(run, outcome.commit);
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'guarded_push', message: outcome.message });
+      return { kind: 'blocked', reason: `denied paths check: Bullpen did not push the run's work (${outcome.message}); ${held}` };
+    }
+    this.runEvent(run, 'deploy', { runId: run.runId, stage: 'guarded_push', commit: outcome.commit, target: pr ? branch : 'main', count: outcome.paths.length });
+    const evidence = { ...decision.result.evidence, commit: outcome.commit, release_id: outcome.commit };
+    if (!pr || slug === undefined || this.deps.githubPullOpener === undefined) {
+      return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, health: 'pushed to main by Bullpen after the denied-paths check' } } };
+    }
+    try {
+      const title = `${run.ticketId}: ${run.ticket?.title ?? 'Bullpen change'}`;
+      const body = this.deps.redactor.redact(`${decision.result.summary}\n\nPushed by Bullpen after its denied-paths check (${outcome.paths.length} changed path(s), none denied).`);
+      const opened = await this.deps.githubPullOpener.open(slug, branch, this.deps.redactor.redact(title), body, await this.secret(githubTokenSecretOf(run.project)));
+      if (opened.autoMergeError !== undefined) this.runEvent(run, 'warn', { runId: run.runId, stage: 'pr_auto_merge', message: opened.autoMergeError });
+      return { kind: 'done', result: { ...decision.result, evidence: { ...evidence, url: opened.url, health: 'pr opened by Bullpen after the denied-paths check' } } };
+    } catch (error) {
+      return { kind: 'blocked', reason: `denied paths check passed and Bullpen pushed ${branch} (${outcome.commit}), but could not open its pull request: ${errorMessage(error)}; Kevin can open it` };
+    }
+  }
+
+  /** Keeps a refused or unpushed commit as a local branch of Bullpen's shared clone; says where, for the block reason. */
+  private async holdCommit(run: ActiveRun, commit: string): Promise<string> {
+    const branch = heldBranchFor(run.ticketId);
+    const result = await this.withRepoLock(run.paths.repoDir, () => this.deps.git(['branch', '--force', branch, commit], run.paths.repoDir));
+    if (result.code === 0) return `the commit is kept only in Bullpen's local clone of ${run.project.name} as branch ${branch}`;
+    this.runEvent(run, 'error', { runId: run.runId, stage: 'guarded_push', message: `could not keep ${commit} as ${branch} (exit ${result.code})` });
+    return `Bullpen could not keep it as a local branch (git exit ${result.code})`;
   }
 
   /**
@@ -1387,7 +1480,8 @@ export class Supervisor {
     await this.withRepoLock(repoDir, () => prepareWorktree(this.deps.git, repoDir, worktreeDir, run.ticketId, run.project.repo, gitEnv));
     return buildRunEnv({
       claudeAuth,
-      githubToken,
+      // BULLPEN-62: a denied_paths project's coordinator gets no GitHub credential; Bullpen pushes after its check.
+      githubToken: hasGuardedPush(run.project) ? undefined : githubToken,
       kegUrl: this.deps.config.kegUrl,
       kegTokenFile: run.paths.kegTokenFile,
       selfDeployFile: run.paths.selfDeployFile,

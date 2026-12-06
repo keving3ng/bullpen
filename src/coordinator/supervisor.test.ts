@@ -16,7 +16,8 @@ import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
-import type { ChecksView, GitHubPullReader, PullView } from '../clients/github-pulls.js';
+import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
+import type { GuardedPushInput, GuardedPushOutcome } from './guarded-push.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -96,6 +97,12 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  /** The `overpour` project's denied_paths (BULLPEN-62; default: none). */
+  overpourDeniedPaths?: string[];
+  /** What the fake guarded push answers (default: pushed). */
+  guardedOutcome?: GuardedPushOutcome;
+  /** What the fake PR opener answers (default: PR_URL with auto-merge on); an Error rejects. */
+  openedPull?: { url: string; autoMergeError?: string } | Error;
   /** The `overpour` project's delivery mode (default: unset, a push to main). */
   overpourDelivery?: DeliveryMode;
   /** The `overpour` project's own GitHub token secret (default: none, github-token). */
@@ -211,6 +218,8 @@ interface FsCall {
 }
 
 interface Harness {
+  guardedInputs: GuardedPushInput[];
+  openCalls: { head: string; title: string; body: string; token: string }[];
   pullReads: { url: string; token: string }[];
   /** How often each secret was read through getSecret. */
   secretReads: Map<string, number>;
@@ -462,6 +471,7 @@ function makeHarness(options: FakeOptions): Harness {
         healthUrl: 'https://overpour.keglab.dev/',
         ...(options.overpourDelivery === undefined ? {} : { deliveryMode: options.overpourDelivery }),
         ...(options.overpourGithubTokenSecret === undefined ? {} : { githubTokenSecret: options.overpourGithubTokenSecret }),
+        ...(options.overpourDeniedPaths === undefined ? {} : { deniedPaths: options.overpourDeniedPaths }),
       },
       {
         name: 'second',
@@ -547,7 +557,23 @@ function makeHarness(options: FakeOptions): Harness {
       return answer;
     },
   };
+  const guardedInputs: GuardedPushInput[] = [];
+  const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
+    guardedInputs.push(input);
+    return options.guardedOutcome ?? { kind: 'pushed', commit: 'e'.repeat(40), base: MAIN_BEFORE, paths: ['src/a.ts'] };
+  };
+  const openCalls: Harness['openCalls'] = [];
+  const githubPullOpener: GitHubPullOpener = {
+    open: async (_slug, head, title, body, token) => {
+      openCalls.push({ head, title, body, token });
+      const answer = options.openedPull ?? { url: 'https://github.com/keving3ng/overpour/pull/12' };
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  };
   const sup = new Supervisor({
+    guardedPush,
+    githubPullOpener,
     db,
     redactor: new Redactor(),
     config,
@@ -579,6 +605,8 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.pullViews === undefined ? {} : { githubPulls }),
   });
   return {
+    guardedInputs,
+    openCalls,
     pullReads,
     secretReads,
     sup,
@@ -3081,4 +3109,126 @@ test('PR mode: a Workbench failure when the PR is decided keeps the watch and re
   assert.equal(patches(h).at(-1)?.['status'], 'blocked');
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+// ---- BULLPEN-62: per-project denied paths, checked and pushed by Bullpen -----------------------------------
+
+const DENIED = ['services/openbao/**', '.github/**', 'CLAUDE.md'];
+const CHECKED = 'e'.repeat(40);
+const COMMITTED_RESULT = {
+  status: 'done',
+  summary: 'Changed the pour config',
+  evidence: { commit: CHECKED, release_id: CHECKED, health: 'committed, Bullpen pushes' },
+};
+
+function deniedHarness(options: Partial<FakeOptions> = {}): Harness {
+  return makeHarness({
+    fixture: 'stream-ok.jsonl',
+    result: COMMITTED_RESULT,
+    overpourDeploy: { kind: 'push' },
+    overpourDeniedPaths: DENIED,
+    ...options,
+  });
+}
+
+const lastBlocker = (h: Harness): Record<string, unknown> => (patches(h).at(-1)?.['blocker'] ?? {}) as Record<string, unknown>;
+
+test('denied paths: a diff touching a denied path is not pushed; the ticket is blocked for Kevin naming the paths and the commit is kept locally', async () => {
+  const h = deniedHarness({
+    guardedOutcome: { kind: 'denied', commit: CHECKED, base: MAIN_BEFORE, paths: ['README.md', '.github/workflows/ci.yml', 'services/openbao/x.hcl'], matches: ['.github/workflows/ci.yml', 'services/openbao/x.hcl'] },
+  });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.guardedInputs.length, 1);
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  const blocker = lastBlocker(h);
+  assert.equal(blocker['cause'], 'user_input');
+  assert.match(String(blocker['reason']), /\.github\/workflows\/ci\.yml, services\/openbao\/x\.hcl/);
+  assert.match(String(blocker['reason']), /did not push it/);
+  assert.match(String(blocker['reason']), /bullpen-held\/POUR-7/);
+  assert.ok(h.gitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`), 'the commit is kept as a local branch');
+  assert.ok(!h.gitCalls.some((c) => c.args[0] === 'push' || c.args.includes('push')), 'nothing pushed');
+  assert.ok(!h.events().some((e) => e.kind === 'done'));
+  assert.ok(h.events().some((e) => e.kind === 'warn' && e.payload['stage'] === 'denied_paths'));
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('denied paths: the coordinator gets no GitHub credential and a prompt that never pushes', async () => {
+  const h = deniedHarness();
+  await dispatchAndWait(h);
+  const env = h.spawns[0]?.env ?? {};
+  for (const key of ['GITHUB_TOKEN', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) assert.equal(env[key], undefined, key);
+  assert.ok(!Object.values(env).some((value) => value.includes(SECRETS['github-token'] ?? '-')), 'no GitHub token in the coordinator env');
+  const prompt = h.spawns[0]?.args[1] ?? '';
+  assert.ok(!prompt.includes('git push'), 'the prompt never tells the coordinator to push');
+  assert.match(prompt, /`services\/openbao\/\*\*`, `\.github\/\*\*`, `CLAUDE\.md`/);
+  assert.match(prompt, /Bullpen, not you, pushes/);
+});
+
+test('denied paths: a diff without denied paths is pushed by Bullpen to main and the ticket is done with the checked commit', async () => {
+  const h = deniedHarness();
+  const runId = await dispatchAndWait(h);
+  const input = h.guardedInputs[0];
+  assert.equal(input?.targetRef, 'refs/heads/main');
+  assert.deepEqual(input?.deniedPatterns, DENIED);
+  assert.equal(input?.repoUrl, 'https://github.com/keving3ng/overpour.git');
+  assert.equal(input?.authEnv['GITHUB_TOKEN'], SECRETS['github-token'], 'Bullpen pushes with the project token');
+  assert.equal(input?.authEnv['GIT_CONFIG_VALUE_0'], GITHUB_CREDENTIAL_HELPER);
+  assert.ok(input?.worktreeDir.endsWith(`${sep}overpour`));
+  const last = patches(h).at(-1);
+  assert.equal(last?.['status'], 'done');
+  assert.ok(String(last?.['result']).includes(CHECKED));
+  assert.ok(String(last?.['result']).includes('pushed to main by Bullpen'));
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
+test('denied paths: a push Bullpen could not make blocks the ticket and keeps the commit', async () => {
+  const h = deniedHarness({ guardedOutcome: { kind: 'failed', message: 'git push to refs/heads/main failed (exit 1): rejected', commit: CHECKED } });
+  await dispatchAndWait(h);
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  assert.match(String(lastBlocker(h)['reason']), /did not push the run's work \(git push to refs\/heads\/main failed/);
+  assert.ok(h.gitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`));
+});
+
+test('denied paths: a blocked run is never pushed', async () => {
+  const h = deniedHarness({ result: { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail' } });
+  await dispatchAndWait(h);
+  assert.equal(h.guardedInputs.length, 0);
+  assert.match(String(lastBlocker(h)['reason']), /tests fail/);
+});
+
+test('denied paths in PR mode: Bullpen pushes the ticket branch, opens the PR, and the run goes to review', async () => {
+  const h = deniedHarness({
+    overpourDelivery: 'pr', overpourDeploy: { kind: 'none' }, overpourGithubTokenSecret: 'github-token-infra',
+    gitResult: mainListing([MAIN_BEFORE]), pullViews: [pullView({ headSha: CHECKED })],
+  });
+  await dispatchAndWait(h);
+  assert.equal(h.guardedInputs[0]?.targetRef, `refs/heads/bullpen/${TICKET_ID}`);
+  assert.equal(h.guardedInputs[0]?.authEnv['GITHUB_TOKEN'], SECRETS['github-token-infra']);
+  assert.equal(h.openCalls[0]?.head, `bullpen/${TICKET_ID}`);
+  assert.equal(h.openCalls[0]?.token, SECRETS['github-token-infra']);
+  assert.match(h.openCalls[0]?.title ?? '', /^POUR-7: /);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.ok(String(h.wbCalls.find((c) => c.method === 'comment')?.args[1]).includes(PR_URL));
+});
+
+test('denied paths in PR mode: a PR Bullpen cannot open blocks the ticket naming the pushed branch', async () => {
+  const h = deniedHarness({
+    overpourDelivery: 'pr', overpourDeploy: { kind: 'none' }, overpourGithubTokenSecret: 'github-token-infra',
+    gitResult: mainListing([MAIN_BEFORE]), openedPull: new Error('GitHub HTTP 403 opening a pull request'),
+  });
+  await dispatchAndWait(h);
+  assert.equal(patches(h).at(-1)?.['status'], 'blocked');
+  assert.match(String(lastBlocker(h)['reason']), /pushed bullpen\/POUR-7 .*could not open its pull request: GitHub HTTP 403/);
+});
+
+test('projects without denied_paths are unchanged: the coordinator pushes with its token and Bullpen never runs the check', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  assert.equal(h.guardedInputs.length, 0);
+  assert.equal(h.openCalls.length, 0);
+  assert.equal(h.spawns[0]?.env['GITHUB_TOKEN'], SECRETS['github-token']);
+  assert.match(h.spawns[0]?.args[1] ?? '', /git push origin HEAD:main/);
+  assert.ok(!h.gitCalls.some((c) => c.args.includes('bullpen-held/POUR-7')));
+  assert.deepEqual(patches(h).map((p) => p['status']), ['done']);
+  assert.ok(String(patches(h).at(-1)?.['result']).includes('abc123'));
 });

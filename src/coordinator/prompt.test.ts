@@ -175,3 +175,18 @@ test('protected projects get their own rules: Workbench code changes only, kegcl
     assert.doesNotMatch(buildCoordinatorPrompt(TICKET, project, DIRECTIVE), /## Protected project/, project.name);
   }
 });
+
+test('a denied_paths project: no push or PR commands, the denied globs listed, Bullpen pushes (BULLPEN-62)', () => {
+  const guarded: ProjectConfig = { ...PROJECT, deploy: { kind: 'push' }, deniedPaths: ['services/openbao/**', 'CLAUDE.md'] };
+  for (const project of [guarded, { ...guarded, deliveryMode: 'pr' as const, githubTokenSecret: 'github-token-infra' as const }]) {
+    const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);
+    assert.ok(!prompt.includes('git push'), 'never told to push');
+    assert.ok(!prompt.includes('gh pr'), 'never told to open a PR');
+    assert.ok(!prompt.includes('Do not open pull requests; push to main'));
+    assert.match(prompt, /`services\/openbao\/\*\*`, `CLAUDE\.md`/);
+    assert.match(prompt, /including renames and deletions/);
+    assert.match(prompt, /Never push and never open pull requests: Bullpen does both/);
+    assert.match(prompt, /npm run build/);
+    assert.match(prompt, project.deliveryMode === 'pr' ? /pushes your commit to `bullpen\/POUR-7`, opens the pull request/ : /it pushes your commit to main/);
+  }
+});

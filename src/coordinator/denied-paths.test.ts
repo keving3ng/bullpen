@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { deniedMatches, deniedPatternProblem, deniedPatternRegExp, isDeniedPath } from './denied-paths.js';
+
+/** jonas-config's list from the approved INFRA-82 proposal. */
+const JONAS_CONFIG = [
+  'services/openbao/**',
+  'scripts/openbao-*',
+  'services/keg-config/compose.yaml',
+  '**/*setup*.sh',
+  'services/keg-config/upgrade-control-plane.sh',
+  '.github/**',
+  'CLAUDE.md',
+  'AGENTS.md',
+  '**/CLAUDE.md',
+];
+
+test('** as a whole segment matches zero or more segments', () => {
+  assert.ok(isDeniedPath('services/openbao/config.hcl', ['services/openbao/**']));
+  assert.ok(isDeniedPath('services/openbao/a/b/c.yaml', ['services/openbao/**']));
+  assert.equal(isDeniedPath('services/openbao', ['services/openbao/**']), false, 'the directory name itself is not a file under it');
+  assert.equal(isDeniedPath('services/openbao-ui/x', ['services/openbao/**']), false);
+  assert.ok(isDeniedPath('setup.sh', ['**/*setup*.sh']), 'leading ** matches zero segments');
+  assert.ok(isDeniedPath('a/b/pre-setup-node.sh', ['**/*setup*.sh']));
+  assert.ok(isDeniedPath('a/x/y/b', ['a/**/b']));
+  assert.ok(isDeniedPath('a/b', ['a/**/b']));
+  assert.ok(isDeniedPath('.github/workflows/ci.yml', ['.github/**']));
+  assert.ok(isDeniedPath('CLAUDE.md', ['**/CLAUDE.md']));
+  assert.ok(isDeniedPath('docs/deep/CLAUDE.md', ['**/CLAUDE.md']));
+});
+
+test('single-segment * and ? never cross "/"', () => {
+  assert.ok(isDeniedPath('scripts/openbao-unseal', ['scripts/openbao-*']));
+  assert.ok(isDeniedPath('scripts/openbao-', ['scripts/openbao-*']));
+  assert.equal(isDeniedPath('scripts/openbao-x/y', ['scripts/openbao-*']), false);
+  assert.equal(isDeniedPath('scripts/sub/openbao-x', ['scripts/openbao-*']), false);
+  assert.equal(isDeniedPath('a/setup.sh', ['*setup*.sh']), false, 'a pattern without / is anchored at the root');
+  assert.ok(isDeniedPath('.setup.sh', ['*setup*.sh']), '* matches dot files');
+  assert.ok(isDeniedPath('ab', ['a?']));
+  assert.equal(isDeniedPath('a/', ['a?']), false);
+  assert.equal(isDeniedPath('docs/CLAUDE.md', ['CLAUDE.md']), false, 'CLAUDE.md alone is only the root file');
+  assert.equal(isDeniedPath('claude.md', ['CLAUDE.md']), false, 'case-sensitive');
+});
+
+test('regular expression characters in a pattern match literally', () => {
+  assert.ok(isDeniedPath('a.b+c(d)', ['a.b+c(d)']));
+  assert.equal(isDeniedPath('aXb+c(d)', ['a.b+c(d)']), false);
+  assert.ok(isDeniedPath('x[1].txt', ['x[1].txt']));
+});
+
+test('jonas-config: denied and allowed paths', () => {
+  const denied = [
+    'services/openbao/policy.hcl', 'scripts/openbao-init', 'services/keg-config/compose.yaml', 'scripts/node-setup.sh',
+    'setup.sh', 'services/keg-config/upgrade-control-plane.sh', '.github/CODEOWNERS', 'CLAUDE.md', 'AGENTS.md', 'services/x/CLAUDE.md',
+  ];
+  const allowed = ['services/keg-config/other.yaml', 'scripts/keg', 'README.md', 'services/vault/AGENTS.md', 'scripts/setup.py', 'github/x'];
+  assert.deepEqual(deniedMatches([...denied, ...allowed], JONAS_CONFIG), denied);
+});
+
+test('deniedMatches: distinct paths in order; no patterns matches nothing', () => {
+  assert.deepEqual(deniedMatches(['b/x', 'a', 'b/x'], ['b/**', 'a']), ['b/x', 'a']);
+  assert.deepEqual(deniedMatches(['CLAUDE.md'], []), []);
+});
+
+test('unusable patterns are refused', () => {
+  for (const pattern of ['', ' a', '/abs', 'dir/', 'a//b', './a', 'a/../b', 'a**/b', 'a/b**', 'a\\b']) {
+    assert.notEqual(deniedPatternProblem(pattern), undefined, pattern);
+    assert.throws(() => deniedPatternRegExp(pattern));
+  }
+  for (const pattern of JONAS_CONFIG) assert.equal(deniedPatternProblem(pattern), undefined, pattern);
+});

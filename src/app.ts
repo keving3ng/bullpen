@@ -8,7 +8,7 @@ import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './aud
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
-import { createGitHubPullReader } from './clients/github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader } from './clients/github-pulls.js';
 import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
@@ -327,6 +327,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     heartbeatMs: HEARTBEAT_MS,
     // BULLPEN-61: PR-mode projects' pull requests, read with each project's own GitHub token.
     githubPulls: createGitHubPullReader({ fetch: deps.fetch }),
+    githubPullOpener: createGitHubPullOpener({ fetch: deps.fetch }),
     transcriptsDir,
     kegMinter,
     // A bullpen run whose container was replaced by its own self-deploy is finished from Keg's record.

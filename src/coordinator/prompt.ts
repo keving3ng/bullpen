@@ -1,4 +1,4 @@
-import { deliveryModeOf, prBranchFor } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, hasGuardedPush, prBranchFor } from '../config.js';
 import { repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
@@ -97,6 +97,32 @@ This project works through pull requests: GitHub decides what merges (required c
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
+/**
+ * BULLPEN-62: the lifecycle of a project with denied_paths. The coordinator holds no GitHub credential and never
+ * pushes; after a done run Bullpen lists every path its commits change, refuses any that matches a denied glob
+ * (blocking the ticket for Kevin), and otherwise pushes main, or in PR mode the ticket branch plus the pull request.
+ */
+function guardedLifecycle(project: ProjectConfig, ticketId: string): string {
+  const testCommand = project.testCommand.join(' ');
+  const pr = deliveryModeOf(project) === 'pr';
+  const delivery = pr
+    ? `pushes your commit to \`${prBranchFor(ticketId)}\`, opens the pull request to main and turns on auto-merge; GitHub then decides the merge`
+    : 'pushes your commit to main';
+  const ship = project.deploy.kind === 'push' ? 'Merging to main is the deploy; do not run a deploy command.' : 'This project has no deploy; do not run a deploy command.';
+  const denied = deniedPathsOf(project).map((pattern) => `\`${pattern}\``).join(', ');
+  return `## Lifecycle (follow in order)
+Bullpen, not you, pushes this project's work. You have no GitHub credential: never push, fetch or call GitHub.
+These paths must never be changed (globs: \`**\` spans directories, \`*\` stays within one): ${denied}.
+Do not add, edit, delete or rename anything matching them, even if the ticket asks; name that work in your summary instead.
+1. Work only in this worktree (your current directory). Do not touch other directories or repositories. The branch already starts at the latest origin/main.
+2. Implement the ticket and commit your changes on the current branch (never amend or rewrite commits that are already on origin/main).
+3. Run the test command and make it pass: \`${testCommand}\`
+4. Leave everything committed. After you stop, Bullpen lists every path your commits change, including renames and deletions. If any matches a denied path it pushes nothing and blocks the ticket for Kevin; otherwise it ${delivery}.
+5. ${ship}
+6. In the result, set evidence.commit and evidence.release_id to your HEAD commit SHA and evidence.health to "committed, Bullpen pushes"${pr ? '; leave evidence.url empty (Bullpen sets the pull request URL)' : ''}. Report "done" once the work is committed and the tests pass.
+7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
+}
+
 /** The lifecycle of a code project: implement, test, push, then deploy and verify by deploy kind. */
 function codeLifecycle(project: ProjectConfig): string {
   const testCommand = project.testCommand.join(' ');
@@ -150,10 +176,13 @@ ${rule}
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
   const lifecycle = project.kind === 'docs'
     ? docsLifecycle(project)
-    : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project);
-  const deliveryRule = deliveryModeOf(project) === 'pr'
-    ? `- Never push main: push only \`${prBranchFor(ticket.id)}\` and open one pull request for it, as described above.`
-    : '- Do not open pull requests; push to main as described above.';
+    : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)
+      : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project);
+  const deliveryRule = hasGuardedPush(project)
+    ? '- Never push and never open pull requests: Bullpen does both after checking your changed paths, as described above.'
+    : deliveryModeOf(project) === 'pr'
+      ? `- Never push main: push only \`${prBranchFor(ticket.id)}\` and open one pull request for it, as described above.`
+      : '- Do not open pull requests; push to main as described above.';
   return `You are a Bullpen coordinator working one ticket for the project "${project.name}".
 
 ## Directive (#${directive.id})

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
 import { parseSchedule } from './scheduler/schedule.js';
+import { deniedPatternProblem } from './coordinator/denied-paths.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
@@ -60,6 +61,22 @@ export interface ProjectConfig {
    * ever receives it. Unset: `github-token`.
    */
   githubTokenSecret?: GithubTokenSecretName;
+  /**
+   * `denied_paths` (BULLPEN-62): globs of paths no agent may change (src/coordinator/denied-paths.ts). When set,
+   * the coordinator gets no GitHub credential and Bullpen itself pushes after checking every changed path
+   * (src/coordinator/guarded-push.ts). Unset or empty: the coordinator pushes as before.
+   */
+  deniedPaths?: string[];
+}
+
+/** The project's denied-path globs; empty when it has none (its coordinators push as before). */
+export function deniedPathsOf(project: Pick<ProjectConfig, 'deniedPaths'>): readonly string[] {
+  return project.deniedPaths ?? [];
+}
+
+/** Whether Bullpen, not the coordinator, pushes this project's work after the denied-paths check. */
+export function hasGuardedPush(project: Pick<ProjectConfig, 'deniedPaths'>): boolean {
+  return deniedPathsOf(project).length > 0;
 }
 
 /** How this project's coordinators deliver: `pr` only when projects.json says so, else `push` to main. */
@@ -293,8 +310,22 @@ const projectSchema = z
     ticket_prefix: z.string().regex(/^[A-Za-z][A-Za-z0-9_]*$/, 'letters, digits and _ only, starting with a letter').optional(),
     delivery: deliverySchema.optional(),
     github_token_secret: z.string().regex(PROJECT_GITHUB_TOKEN_SECRET_PATTERN, 'must name a vault secret like "github-token-infra"').optional(),
+    denied_paths: z.array(z.string().superRefine((pattern, ctx) => {
+      const problem = deniedPatternProblem(pattern);
+      if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+    })).optional(),
   })
   .superRefine((project, ctx) => {
+    if ((project.denied_paths?.length ?? 0) > 0 && project.deploy.kind === 'keg') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['denied_paths'],
+        message: 'Bullpen pushes a denied_paths project after the run, but a Keg project deploys its push during the run: use deploy "push" or "none"',
+      });
+    }
+    if ((project.denied_paths?.length ?? 0) > 0 && project.kind === DOCS_KIND) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['denied_paths'], message: 'a docs project is already limited to documentation paths: denied_paths is for code projects' });
+    }
     if (project.delivery?.mode === 'pr' && project.kind === DOCS_KIND) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['delivery', 'mode'], message: 'a docs project pushes main only: PR mode is for code projects' });
     }
@@ -364,6 +395,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
   if (project.github_token_secret !== undefined) config.githubTokenSecret = project.github_token_secret as GithubTokenSecretName;
   if (project.health_url !== undefined) config.healthUrl = project.health_url;
   if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
+  if (project.denied_paths !== undefined && project.denied_paths.length > 0) config.deniedPaths = [...project.denied_paths];
   return config;
 }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createGitHubPullReader, isPullMergeCommit, failedCheckRuns, failedStatuses, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader, openedPullFromJson, isPullMergeCommit, failedCheckRuns, failedStatuses, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
 
 const REPO = 'https://github.com/keving3ng/jonas-config.git';
 
@@ -90,4 +90,48 @@ test('isPullMergeCommit needs a merged PR into main whose merge commit is the sh
   assert.equal(isPullMergeCommit([{ merged_at: null, merge_commit_sha: sha, base: { ref: 'main' } }], sha), false);
   assert.equal(isPullMergeCommit([{ merged_at: 'x', merge_commit_sha: 'f'.repeat(40), base: { ref: 'main' } }], sha), false);
   assert.equal(isPullMergeCommit([{ merged_at: 'x', merge_commit_sha: sha, base: { ref: 'dev' } }], sha), false);
+});
+
+interface SentRequest { method: string; url: string; body: unknown; auth: string | null }
+
+function openerWith(responses: Array<{ status: number; json?: unknown }>): { opener: ReturnType<typeof createGitHubPullOpener>; sent: SentRequest[] } {
+  const sent: SentRequest[] = [];
+  const fakeFetch = (async (url: string, init: RequestInit) => {
+    sent.push({ method: String(init.method), url, body: init.body === undefined ? undefined : JSON.parse(String(init.body)), auth: new Headers(init.headers).get('Authorization') });
+    const next = responses.shift() ?? { status: 500 };
+    return new Response(next.json === undefined ? null : JSON.stringify(next.json), { status: next.status });
+  }) as typeof fetch;
+  return { opener: createGitHubPullOpener({ fetch: fakeFetch, apiUrl: 'https://api.test' }), sent };
+}
+
+const SLUG = { owner: 'keving3ng', repo: 'jonas-config' };
+
+test('BULLPEN-62 opener: opens the PR to main, then asks for squash auto-merge with the node id', async () => {
+  const { opener, sent } = openerWith([{ status: 201, json: { number: 7, node_id: 'PR_n7' } }, { status: 200, json: { data: {} } }]);
+  const opened = await opener.open(SLUG, 'bullpen/INFRA-9', 'INFRA-9: t', 'body', 'tok');
+  assert.deepEqual(opened, { url: 'https://github.com/keving3ng/jonas-config/pull/7' });
+  assert.equal(sent[0]?.url, 'https://api.test/repos/keving3ng/jonas-config/pulls');
+  assert.deepEqual(sent[0]?.body, { title: 'INFRA-9: t', head: 'bullpen/INFRA-9', base: 'main', body: 'body' });
+  assert.equal(sent[1]?.url, 'https://api.test/graphql');
+  assert.deepEqual((sent[1]?.body as { variables: unknown }).variables, { id: 'PR_n7' });
+  assert.match(String((sent[1]?.body as { query: string }).query), /enablePullRequestAutoMerge.*SQUASH/);
+  assert.ok(sent.every((request) => request.auth === 'Bearer tok'));
+});
+
+test('BULLPEN-62 opener: an existing open PR (422) is reused; a refused auto-merge is reported, not thrown', async () => {
+  const { opener, sent } = openerWith([
+    { status: 422 },
+    { status: 200, json: [{ number: 3, node_id: 'PR_n3' }] },
+    { status: 200, json: { errors: [{ message: 'Pull request is in clean status' }] } },
+  ]);
+  const opened = await opener.open(SLUG, 'bullpen/INFRA-9', 't', 'b', 'tok');
+  assert.equal(opened.url, 'https://github.com/keving3ng/jonas-config/pull/3');
+  assert.match(opened.autoMergeError ?? '', /clean status/);
+  assert.equal(sent[1]?.url, 'https://api.test/repos/keving3ng/jonas-config/pulls?state=open&base=main&head=keving3ng%3Abullpen%2FINFRA-9');
+});
+
+test('BULLPEN-62 opener: no PR opened and none open rejects; other statuses reject', async () => {
+  await assert.rejects(openerWith([{ status: 422 }, { status: 200, json: [] }]).opener.open(SLUG, 'b', 't', 'b', 'tok'), /lists no open one/);
+  await assert.rejects(openerWith([{ status: 403 }]).opener.open(SLUG, 'b', 't', 'b', 'tok'), /HTTP 403/);
+  assert.throws(() => openedPullFromJson({ number: 1 }));
 });

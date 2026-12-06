@@ -14,7 +14,8 @@ export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; k
 
 export interface RunEnvInput {
   claudeAuth: ClaudeAuth;
-  githubToken: string;
+  /** Undefined for a denied_paths project (BULLPEN-62): the coordinator gets no GitHub credential, Bullpen pushes. */
+  githubToken: string | undefined;
   kegUrl: string;
   kegTokenFile: string;
   /** Where the self-deploy script records Keg's self_deploy_id, in the run's own dir (a volume). */
@@ -100,7 +101,7 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     HOME: input.coordHome,
     CLAUDE_CONFIG_DIR: join(input.coordHome, CLAUDE_CONFIG_DIR_NAME),
     ...buildClaudeAuthEnv(input.claudeAuth),
-    ...buildGitAuthEnv(input.githubToken),
+    ...(input.githubToken === undefined ? {} : buildGitAuthEnv(input.githubToken)),
     ...buildGitIdentityEnv(input.gitIdentity),
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,

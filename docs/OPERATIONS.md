@@ -69,7 +69,7 @@ Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/
 
 `config/projects.json` lists the projects coordinators work on. Each entry has `name`, an optional `kind`,
 `workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, an optional
-`delivery`, an optional `github_token_secret`, and `deploy`.
+`delivery`, an optional `github_token_secret`, an optional `denied_paths`, and `deploy`.
 `ticket_prefix` is the prefix of the project's Workbench ticket ids (`BULLPEN` in `BULLPEN-51`). It defaults to the upper-cased
 `workbench_project`. Leon's `dispatch` refuses a ticket id whose prefix is not the target project's (BULLPEN-51). `deploy` is one of:
 - `{"kind": "keg", "keg_service": "...", "command": [...]}`: the coordinator runs `command` with a
@@ -108,6 +108,29 @@ No two projects may name the same `github_token_secret`.
 `github_token_secret` (BULLPEN-61, optional) names a vault secret `github-token-<name>` holding the project's own GitHub
 token. When set, the project's coordinators get only that token (`GITHUB_TOKEN`, also used by `gh`), and Bullpen's
 git and GitHub calls for the project use it too; other projects keep `github-token` and never receive it.
+
+`denied_paths` (BULLPEN-62, optional) is a list of glob patterns naming paths no agent may change. Patterns match the
+whole repository-relative path, case-sensitively, anchored at the root: `**` as a whole segment matches zero or more
+directories, `*` and `?` stay within one segment (dot files included), and `CLAUDE.md` alone is only the root file
+(`**/CLAUDE.md` is any). A bad pattern, `denied_paths` on a `keg` deploy (it deploys its push during the run) or on a
+`docs` project (already limited to documentation) is refused at startup. Unset or empty, nothing changes. When set:
+- the coordinator gets no GitHub credential (no `GITHUB_TOKEN`, no credential helper) and a lifecycle that only commits;
+  its prompt lists the patterns;
+- after a done run, Bullpen (not the coordinator) writes the worktree's HEAD to a git bundle as the coordinator user, then,
+  as itself in a fresh temporary bare repository, fetches main by URL and the bundle, and lists every path changed by
+  any commit between main and that HEAD (`git log --name-only --no-renames -m`, so a rename names its old and new path and
+  a deletion its old one) plus the net diff;
+- any match is not pushed: the commit is kept as branch `bullpen-held/<ticket id>` in Bullpen's local clone
+  (`${data}/repos/<project>`), a `warn` event (`stage: denied_paths`) is logged and the ticket is blocked for Kevin
+  (`user_input`) naming the matching paths (at most 10, then a count);
+- otherwise Bullpen pushes that same checked commit from the fresh repository: to main (push mode; a main that moved
+  during the run rejects it and the ticket is blocked, commit kept), or force-pushed to `bullpen/<ticket id>` (PR mode),
+  after which Bullpen opens the pull request to main and asks for squash auto-merge with the project's token; the PR
+  is then watched as above;
+- blocked or failed runs are never pushed.
+This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's approved list (INFRA-82):
+`["services/openbao/**", "scripts/openbao-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
+"services/keg-config/upgrade-control-plane.sh", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md"]`.
 
 `kind` is `code` (the default) or `docs` (BULLPEN-58). A `docs` project is a documentation-only repo:
 - its `deploy` must be `{"kind": "none"}`, and `test_command` may be left out (no gate unless the repo has one);

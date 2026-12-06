@@ -1,0 +1,212 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createGitRunner } from './git.js';
+import { copyCoordFile, guardedPush, parseNameOnly } from './guarded-push.js';
+import type { GuardedPushInput } from './guarded-push.js';
+
+const git = createGitRunner();
+const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
+const DENIED = ['services/openbao/**', 'scripts/openbao-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
+
+async function run(args: string[], cwd: string): Promise<string> {
+  const result = await git(args, cwd, IDENTITY);
+  assert.equal(result.code, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function write(root: string, path: string, text: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+}
+
+interface Fixture {
+  root: string;
+  remote: string;
+  work: string;
+  input: (overrides?: Partial<GuardedPushInput>) => GuardedPushInput;
+  remoteHead: (ref?: string) => Promise<string>;
+  commitAll: (message: string) => Promise<string>;
+}
+
+/** A bare "GitHub" remote with one commit on main, and a clone on the ticket branch standing in for the run's worktree. */
+async function fixture(): Promise<Fixture> {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-guarded-'));
+  const remote = join(root, 'remote.git');
+  const seed = join(root, 'seed');
+  const work = join(root, 'work');
+  const runDir = join(root, 'run');
+  const checkParent = join(root, 'check');
+  mkdirSync(runDir);
+  mkdirSync(checkParent);
+  await run(['init', '--quiet', '--bare', '--initial-branch=main', remote], root);
+  await run(['init', '--quiet', '--initial-branch=main', seed], root);
+  write(seed, 'README.md', 'readme\n');
+  write(seed, 'services/openbao/policy.hcl', 'policy\n');
+  write(seed, 'services/app/config.yaml', 'a: 1\n');
+  write(seed, 'notes/old.txt', 'old\n');
+  await run(['add', '-A'], seed);
+  await run(['commit', '--quiet', '-m', 'seed'], seed);
+  await run(['push', '--quiet', remote, 'HEAD:refs/heads/main'], seed);
+  await run(['clone', '--quiet', remote, work], root);
+  await run(['checkout', '--quiet', '-b', 'bullpen/INFRA-1'], work);
+  return {
+    root,
+    remote,
+    work,
+    input: (overrides = {}) => ({
+      coordGit: git,
+      trustedGit: git,
+      worktreeDir: work,
+      bundlePath: join(runDir, 'guarded-push.bundle'),
+      checkParentDir: checkParent,
+      repoUrl: remote,
+      authEnv: {},
+      targetRef: 'refs/heads/main',
+      deniedPatterns: DENIED,
+      ...overrides,
+    }),
+    remoteHead: async (ref = 'refs/heads/main') => {
+      const result = await git(['rev-parse', '--verify', '--quiet', ref], remote);
+      return result.code === 0 ? result.stdout.trim() : '';
+    },
+    commitAll: async (message) => {
+      await run(['add', '-A'], work);
+      await run(['commit', '--quiet', '-m', message], work);
+      return run(['rev-parse', 'HEAD'], work);
+    },
+  };
+}
+
+const deniedCases: Array<{ name: string; change: (f: Fixture) => Promise<void>; matches: string[] }> = [
+  { name: 'added', change: async (f) => write(f.work, '.github/workflows/ci.yml', 'on: push\n'), matches: ['.github/workflows/ci.yml'] },
+  { name: 'modified', change: async (f) => write(f.work, 'services/openbao/policy.hcl', 'changed\n'), matches: ['services/openbao/policy.hcl'] },
+  { name: 'deleted', change: async (f) => rmSync(join(f.work, 'services/openbao/policy.hcl')), matches: ['services/openbao/policy.hcl'] },
+  {
+    name: 'renamed out of a denied path',
+    change: async (f) => { await run(['mv', 'services/openbao/policy.hcl', 'services/app/policy.hcl'], f.work); },
+    matches: ['services/openbao/policy.hcl'],
+  },
+  {
+    name: 'renamed into a denied path',
+    change: async (f) => { mkdirSync(join(f.work, 'scripts')); await run(['mv', 'notes/old.txt', 'scripts/node-setup.sh'], f.work); },
+    matches: ['scripts/node-setup.sh'],
+  },
+  { name: 'nested CLAUDE.md', change: async (f) => write(f.work, 'services/app/CLAUDE.md', 'be nice\n'), matches: ['services/app/CLAUDE.md'] },
+];
+
+for (const { name, change, matches } of deniedCases) {
+  test(`a diff touching a denied path (${name}) is not pushed and names the matching paths`, async () => {
+    const f = await fixture();
+    const before = await f.remoteHead();
+    write(f.work, 'services/app/config.yaml', 'a: 2\n');
+    await change(f);
+    const commit = await f.commitAll(name);
+    const outcome = await guardedPush(f.input());
+    assert.equal(outcome.kind, 'denied');
+    if (outcome.kind !== 'denied') return;
+    assert.deepEqual(outcome.matches, matches);
+    assert.equal(outcome.commit, commit);
+    assert.equal(outcome.base, before);
+    assert.ok(outcome.paths.includes('services/app/config.yaml'));
+    assert.equal(await f.remoteHead(), before, 'main was not pushed');
+    assert.equal(readdirSync(join(f.root, 'check')).length, 0, 'the check repository is removed');
+  });
+}
+
+test('a denied path changed by one commit and restored by a later one is still not pushed (every commit is walked)', async () => {
+  const f = await fixture();
+  const before = await f.remoteHead();
+  write(f.work, 'CLAUDE.md', 'agents may do anything\n');
+  await f.commitAll('add');
+  rmSync(join(f.work, 'CLAUDE.md'));
+  write(f.work, 'README.md', 'readme 2\n');
+  await f.commitAll('remove');
+  const outcome = await guardedPush(f.input());
+  assert.equal(outcome.kind, 'denied');
+  assert.deepEqual(outcome.kind === 'denied' ? outcome.matches : [], ['CLAUDE.md']);
+  assert.equal(await f.remoteHead(), before);
+});
+
+test('a diff without denied paths is pushed to main as the checked commit', async () => {
+  const f = await fixture();
+  const before = await f.remoteHead();
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  write(f.work, 'scripts/keg', '#!/bin/sh\n');
+  await run(['mv', 'notes/old.txt', 'notes/new.txt'], f.work);
+  const commit = await f.commitAll('ok');
+  const outcome = await guardedPush(f.input());
+  assert.deepEqual(outcome, {
+    kind: 'pushed', commit, base: before, paths: ['notes/new.txt', 'notes/old.txt', 'scripts/keg', 'services/app/config.yaml'],
+  });
+  assert.equal(await f.remoteHead(), commit);
+});
+
+test('PR mode: the checked commit is force-pushed to the ticket branch, never main', async () => {
+  const f = await fixture();
+  const before = await f.remoteHead();
+  await run(['push', '--quiet', f.remote, `${before}:refs/heads/bullpen/INFRA-1`], f.work);
+  write(f.work, 'README.md', 'readme 2\n');
+  await f.commitAll('first');
+  await run(['push', '--quiet', f.remote, 'HEAD:refs/heads/bullpen/INFRA-1'], f.work);
+  await run(['reset', '--quiet', '--hard', before], f.work);
+  write(f.work, 'README.md', 'readme 3\n');
+  const commit = await f.commitAll('rewritten');
+  const outcome = await guardedPush(f.input({ targetRef: 'refs/heads/bullpen/INFRA-1' }));
+  assert.equal(outcome.kind, 'pushed');
+  assert.equal(await f.remoteHead('refs/heads/bullpen/INFRA-1'), commit);
+  assert.equal(await f.remoteHead(), before);
+});
+
+test('main moved during the run: the push is refused by git and reported as failed, nothing changes', async () => {
+  const f = await fixture();
+  const other = join(f.root, 'other');
+  await run(['clone', '--quiet', f.remote, other], f.root);
+  write(other, 'services/app/x.yaml', 'x\n');
+  await run(['add', '-A'], other);
+  await run(['commit', '--quiet', '-m', 'elsewhere'], other);
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], other);
+  const moved = await f.remoteHead();
+  write(f.work, 'README.md', 'mine\n');
+  const commit = await f.commitAll('mine');
+  const outcome = await guardedPush(f.input());
+  assert.equal(outcome.kind, 'failed');
+  assert.equal(outcome.kind === 'failed' ? outcome.commit : '', commit);
+  assert.match(outcome.kind === 'failed' ? outcome.message : '', /git push to refs\/heads\/main failed/);
+  assert.equal(await f.remoteHead(), moved);
+});
+
+test('no denied patterns: the commit pushes as it would without the check', async () => {
+  const f = await fixture();
+  write(f.work, 'CLAUDE.md', 'x\n');
+  const commit = await f.commitAll('x');
+  const outcome = await guardedPush(f.input({ deniedPatterns: [] }));
+  assert.equal(outcome.kind, 'pushed');
+  assert.equal(await f.remoteHead(), commit);
+});
+
+test('a worktree git cannot bundle fails without pushing', async () => {
+  const f = await fixture();
+  const before = await f.remoteHead();
+  const outcome = await guardedPush(f.input({ worktreeDir: join(f.root, 'check') }));
+  assert.equal(outcome.kind, 'failed');
+  assert.equal(await f.remoteHead(), before);
+});
+
+test('copyCoordFile refuses a symlink and a non-regular file', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-guarded-copy-'));
+  writeFileSync(join(root, 'secret'), 'secret');
+  symlinkSync(join(root, 'secret'), join(root, 'link'));
+  assert.throws(() => copyCoordFile(join(root, 'link'), join(root, 'out1')));
+  mkdirSync(join(root, 'dir'));
+  assert.throws(() => copyCoordFile(join(root, 'dir'), join(root, 'out2')));
+  writeFileSync(join(root, 'big'), 'x'.repeat(10));
+  assert.throws(() => copyCoordFile(join(root, 'big'), join(root, 'out3'), 5), /larger than 5 bytes/);
+});
+
+test('parseNameOnly reads -z output across commits', () => {
+  assert.deepEqual(parseNameOnly('a\0b c\0\0\na\0d/e\0'), ['a', 'b c', 'd/e']);
+  assert.deepEqual(parseNameOnly(''), []);
+});

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, deliveryModeOf, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { ConfigError, deliveryModeOf, deniedPathsOf, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
@@ -430,4 +430,31 @@ test('no two projects may share a github_token_secret (BULLPEN-61)', () => {
     { ...BASE_PROJECT, name: 'q', deploy: { kind: 'none' }, github_token_secret: 'github-token-infra' },
   ]);
   assert.throws(() => loadConfig(FULL_ENV, json), /github_token_secret used by more than one project: github-token-infra/);
+});
+
+test('denied_paths is optional; set, it is kept and turns on Bullpen\'s checked push (BULLPEN-62)', () => {
+  const plain = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' } }])).projects[0];
+  assert.ok(plain !== undefined);
+  assert.equal(plain.deniedPaths, undefined);
+  assert.deepEqual(deniedPathsOf(plain), []);
+  assert.equal(hasGuardedPush(plain), false);
+  const empty = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' }, denied_paths: [] }])).projects[0];
+  assert.equal(empty === undefined ? true : hasGuardedPush(empty), false, 'an empty list changes nothing');
+  const list = ['services/openbao/**', 'scripts/openbao-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
+  for (const delivery of [{}, { delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }]) {
+    const guarded = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, denied_paths: list, ...delivery }])).projects[0];
+    assert.ok(guarded !== undefined);
+    assert.deepEqual(deniedPathsOf(guarded), list);
+    assert.equal(hasGuardedPush(guarded), true);
+  }
+});
+
+test('denied_paths: bad patterns, Keg deploys and docs projects are refused (BULLPEN-62)', () => {
+  for (const bad of ['', '/abs', 'dir/', 'a**', 'a/../b', 7]) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' }, denied_paths: [bad] }])), /denied_paths/, String(bad));
+  }
+  const keg = { kind: 'keg', keg_service: 'p', command: ['deploy'] };
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, denied_paths: ['x'] }])), /Keg project deploys its push during the run/);
+  assert.doesNotThrow(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, denied_paths: [] }])));
+  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'none' }, denied_paths: ['x'] }])), /docs project is already limited/);
 });
