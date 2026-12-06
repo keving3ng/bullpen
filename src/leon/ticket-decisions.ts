@@ -5,7 +5,6 @@ import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { fenceUntrusted } from '../untrusted.js';
 import type { TurnOrigin } from './turn-context.js';
 
 /**
@@ -39,6 +38,8 @@ const HOLD_OPTION_PATTERN = /^\s*(?:no\b|nope\b|not\b|wait\b|later\b|hold\b|canc
 /** A typed reply that is a plain approval, after normalisation (lower case, no trailing punctuation, no ticket id). */
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
+/** A whole ticket id: the only ticket a question may be tied to, so code-written notes can name it as is. */
+const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
 export type DecisionWorkbench = Pick<WorkbenchClient, 'getTicketState' | 'updateTicket' | 'comment'>;
 
@@ -274,8 +275,9 @@ function askForTyped(db: DatabaseSync, asks: TicketAsk[], text: string): { ask: 
   const named = new Set((text.match(TICKET_ID_PATTERN) ?? []).map((id) => id.toUpperCase()));
   const matching = asks.filter((ask) => named.has(ask.ticket.toUpperCase()));
   if (named.size > 0) return matching.length === 1 && named.size === 1 && matching[0] !== undefined ? { ask: matching[0], named: true } : undefined;
+  // A question deferred to the brief may not have reached Kevin yet: only a reply naming its ticket answers it.
   const only = asks.length === 1 ? asks[0] : undefined;
-  return only !== undefined && isLastLeonWord(db, only) ? { ask: only, named: false } : undefined;
+  return only !== undefined && !only.deferred && isLastLeonWord(db, only) ? { ask: only, named: false } : undefined;
 }
 
 /**
@@ -319,7 +321,8 @@ export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: Kev
         : answerFromTap(deps.db, reply.askTap.eventId, reply.askTap.optionIndex, deps.now());
       if (answer === undefined) return undefined;
       const note = await applyTicketAnswer(deps, origin, answer);
-      return note === undefined ? undefined : `Bullpen (code, on Kevin's answer): ${fenceUntrusted('workbench', note)}`;
+      // Code-written; the only stored datum in it is the ticket id, checked to be a whole id when the question was asked.
+      return note === undefined ? undefined : `Bullpen (code, on Kevin's answer): ${note}`;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', payload: { stage: 'ticket_answer', message } });
@@ -352,8 +355,15 @@ export async function planTicketAsk(
   deps: Pick<TicketDecisionDeps, 'db' | 'projects' | 'now'> & { workbench: Pick<WorkbenchClient, 'getTicketState'> },
   ticketId: string, question: string, options: readonly string[], keepBlocked: readonly string[] | undefined, origin: TurnOrigin,
 ): Promise<TicketAskOutcome> {
-  const state = await deps.workbench.getTicketState(ticketId);
+  let state: TicketState;
+  try {
+    state = await deps.workbench.getTicketState(ticketId);
+  } catch (error) {
+    if (!(error instanceof WorkbenchError)) throw error;
+    return { ok: false, reason: `not sent: could not read ticket ${ticketId.slice(0, 64)} from Workbench (${error.status})` };
+  }
   const ticket = (state.ticket.id || ticketId).toUpperCase();
+  if (!WHOLE_TICKET_ID.test(ticket)) return { ok: false, reason: 'not sent: the ticket must be a Workbench ticket id such as BULLPEN-62' };
   const project = deps.projects.find((candidate) => candidate.workbenchProject === state.ticket.projectId);
   if (project === undefined) return { ok: false, reason: `not sent: ticket ${ticket} is not in a managed project` };
   const inConversation = origin.kind === 'kevin_telegram';

@@ -288,3 +288,17 @@ test('the ticket stays Ready and the decision recorded when only the closing com
   assert.equal(calls.updates.length, 1);
   assert.equal(decisions(db)[0]?.payload['result'], 'ready');
 });
+
+test('a deferred question not yet delivered is answered by typing only with its ticket id', () => {
+  const db = openDatabase(':memory:');
+  storeAsk(db, { question: 'BULLPEN-62: Ship it?', options: ['Yes', 'No'], resolving: [0], deferred: true });
+  assert.equal(answerFromTyped(db, 'ok', NOW), undefined);
+  assert.equal(answerFromTyped(db, 'BULLPEN-62 ok', NOW)?.answer, 'Yes');
+});
+
+test('planTicketAsk refuses an unreadable ticket with a reason instead of throwing', async () => {
+  const { deps } = setup();
+  const failing = { ...deps, workbench: { getTicketState: async (): Promise<TicketState> => { throw new WorkbenchError('not found', 404); } } };
+  const planned = await planTicketAsk(failing, 'NOPE-1', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
+  assert.equal(planned.ok, false);
+});

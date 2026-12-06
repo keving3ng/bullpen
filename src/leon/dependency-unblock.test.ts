@@ -29,7 +29,7 @@ function detail(id: string, spec: Spec): WorkbenchTaskDetail {
   };
 }
 
-function harness(tickets: Record<string, Spec>) {
+function harness(tickets: Record<string, Spec>, failComment = false) {
   const updates: Array<[string, Record<string, unknown>]> = [];
   const comments: string[] = [];
   const workbench: DependencyWorkbench = {
@@ -51,6 +51,7 @@ function harness(tickets: Record<string, Spec>) {
       return detail(id, { status: String(patch['status']) });
     },
     async comment(id, body) {
+      if (failComment) throw new Error('comment failed');
       comments.push(`${id}: ${body}`);
     },
   };
@@ -80,7 +81,7 @@ test('nothing moves while the dependency is open, another dependency is open, or
     'BULLPEN-62': { status: 'in_progress' },
     'BULLPEN-61': { status: 'done' },
     'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
-    'BULLPEN-64': { status: 'blocked', blocker: waitsOn('BULLPEN-61'), blockedBy: ['BULLPEN-62'] },
+    'BULLPEN-64': { status: 'blocked', blocker: waitsOn('BULLPEN-61'), blockedBy: ['BULLPEN-62', 'BULLPEN-61'] },
     'BULLPEN-65': { status: 'blocked', blocker: waitsOn('BULLPEN-61'), labels: ['human-only'] },
     'BULLPEN-66': { status: 'blocked', blocker: waitsOn('BULLPEN-61', 'human') },
     'BULLPEN-67': { status: 'blocked', blocker: { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } },
@@ -97,4 +98,14 @@ test('tickets of unmanaged projects are never swept', async () => {
   });
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(h.updates, []);
+});
+
+test('done dependencies still listed in blocked_by do not hold a ticket back; a failed comment still records the move', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-61': { status: 'done' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62'), blockedBy: ['BULLPEN-62', 'BULLPEN-61'] },
+  }, true);
+  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 1);
 });

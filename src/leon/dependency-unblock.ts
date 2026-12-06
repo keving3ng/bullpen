@@ -8,7 +8,7 @@ import { unblockRefusal } from './ticket-decisions.js';
 
 /**
  * BULLPEN-66: a ticket blocked on a dependency (Workbench blocker cause `dependency` with `blocker.resolution.task_id`) goes to Ready once that
- * ticket is done and no other dependency is open. Run on every heartbeat and after every run end, so a
+ * ticket is done and no other dependency is open. Run on every heartbeat, including the project heartbeat after each run end (heartbeatAfterRunEnd), so a
  * dependent ticket (BULLPEN-63 waiting on BULLPEN-62) moves as soon as its dependency finishes. The same guard
  * as Kevin's answers applies: managed projects only, never human-step/human-only, owner agent or user only.
  */
@@ -40,10 +40,17 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   const dependency = state.blocker?.resolutionTaskId;
   if (dependency === undefined || state.blocker?.cause !== DEPENDENCY_CAUSE) return undefined;
   if (unblockRefusal(state, deps.projects) !== undefined) return undefined;
-  if ((state.ticket.blockedBy ?? []).length > 0) return undefined;
-  if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
+  // Every dependency must be done: the blocker's task and anything Workbench still lists in blocked_by.
+  for (const id of new Set([dependency, ...(state.ticket.blockedBy ?? [])])) {
+    if ((await statusOf(id)) !== DONE_STATUS) return undefined;
+  }
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
-  await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.`);
+  // The ticket is Ready now: a failed comment must not leave the move unrecorded.
+  try {
+    await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.`);
+  } catch (error) {
+    logError(deps, state.ticket.id, error);
+  }
   appendEvent(deps.db, deps.redactor, {
     actor: ACTOR, kind: 'ticket_decision', ticket: state.ticket.id,
     payload: { ticket: state.ticket.id, source: 'dependency', dependency, result: 'ready' },
