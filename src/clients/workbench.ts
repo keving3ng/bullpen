@@ -39,6 +39,11 @@ export interface WorkbenchTaskDetail extends WorkbenchTicket {
    * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
    */
   externalSource: boolean;
+  /**
+   * The listed task's blocker when the listing carries one (BULLPEN-66): null when the listing says none, undefined
+   * when the listing has no `blocker` field (then only GET /api/tasks/{id} tells).
+   */
+  listedBlocker?: TicketBlocker | null;
 }
 
 /** A task's structured blocker, as far as triage needs it (Workbench `blocker.cause` and `blocker.reason`). */
@@ -228,6 +233,7 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
     externalSource: isExternalSource(record['source']),
+    ...(Object.hasOwn(record, 'blocker') ? { listedBlocker: blockerFromJson(record['blocker']) ?? null } : {}),
   };
 }
 

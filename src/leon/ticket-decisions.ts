@@ -33,8 +33,26 @@ export const TICKET_ASK_OPEN_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFERRED_FROM_PRIORITY = 2;
 /** Open ticket decisions repeated in one morning brief. */
 export const MAX_BRIEF_DECISIONS = 8;
-/** Options that never resolve a blocker, whatever Leon says: they hold, decline or defer. */
-const HOLD_OPTION_PATTERN = /^\s*(?:no\b|nope\b|not\b|wait\b|later\b|hold\b|cancel\b|skip\b|don'?t\b|stop\b|neither\b|pause\b)/i;
+/**
+ * Options that never resolve a blocker, decided in code whatever Leon passes: they decline, defer, ask for changes or
+ * for more talk. Leon's keep_blocked can only add to this set, never take from it. Matched on the option's first word,
+ * or anywhere for the multi-word forms.
+ */
+const HOLD_FIRST_WORDS: readonly string[] = [
+  'no', 'nope', 'not', 'never', 'none', 'neither', 'nothing', 'wait', 'later', 'hold', 'pause', 'stop', 'cancel', 'skip',
+  "don't", 'dont', "won't", 'wont', 'reject', 'decline', 'deny', 'veto', 'refuse', 'revise', 'rework', 'redo', 'rethink',
+  'change', 'adjust', 'amend', 'edit', 'abort', 'drop', 'kill', 'close', 'defer', 'postpone', 'delay', 'park', 'shelve',
+  'discuss', 'talk', 'ask', 'explain', 'clarify', 'more', 'other', 'else', 'unsure', 'undecided', 'maybe', 'leave', 'keep',
+  'block', 'blocked', 'remind', 'tomorrow', 'next',
+];
+const HOLD_PHRASE_PATTERN = /\b(?:not now|not yet|hold off|let'?s talk|talk first|more info|need more|something else|keep blocked|leave it|leave blocked|let me think|i'?ll do it|myself)\b/i;
+
+function isHoldOption(label: string): boolean {
+  const first = label.trim().toLowerCase().replace(/^[^a-z']+/, '').split(/[^a-z']+/)[0] ?? '';
+  return HOLD_FIRST_WORDS.includes(first) || HOLD_PHRASE_PATTERN.test(label);
+}
+/** The question text folded into a ticket's acceptance is cut to this many characters. */
+const MAX_FOLDED_QUESTION = 200;
 /** A typed reply that is a plain approval, after normalisation (lower case, no trailing punctuation, no ticket id). */
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
@@ -79,7 +97,7 @@ export interface TicketAnswer {
 /** The option indexes that resolve the blocker: every option but hold-like ones and those Leon marked keep_blocked. */
 export function resolvingOptions(options: readonly string[], keepBlocked: readonly string[] = []): number[] {
   const kept = new Set(keepBlocked.map((label) => label.trim().toLowerCase()));
-  return options.flatMap((label, index) => (HOLD_OPTION_PATTERN.test(label) || kept.has(label.trim().toLowerCase()) ? [] : [index]));
+  return options.flatMap((label, index) => (isHoldOption(label) || kept.has(label.trim().toLowerCase()) ? [] : [index]));
 }
 
 function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
@@ -146,7 +164,9 @@ export function unblockRefusal(state: TicketState, projects: readonly ProjectCon
 }
 
 function decisionLine(ask: TicketAsk, answer: string, now: Date): string {
-  return `Kevin's decision (Telegram, ${now.toISOString().slice(0, 10)}): asked "${ask.question}"; answer "${answer}".`;
+  const question = ask.question.length > MAX_FOLDED_QUESTION ? `${ask.question.slice(0, MAX_FOLDED_QUESTION - 1)}…` : ask.question;
+  const said = answer.length > MAX_FOLDED_QUESTION ? `${answer.slice(0, MAX_FOLDED_QUESTION - 1)}…` : answer;
+  return `Kevin's decision (Telegram, ${now.toISOString().slice(0, 10)}): asked "${question}"; answer "${said}".`;
 }
 
 function foldedAcceptance(acceptance: string, line: string): string {
@@ -175,10 +195,16 @@ function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied:
 }
 
 /** Why this answer must not unblock the ticket (beyond the general guard), or undefined. */
-function answerRefusal(state: TicketState, answer: TicketAnswer, projects: readonly ProjectConfig[]): string | undefined {
-  const general = unblockRefusal(state, projects);
+/** The live blocker still is the one the question was about. The stored reason went through the redactor, so compare redacted. */
+export function sameBlocker(state: TicketState, storedReason: string | undefined, redactor: Redactor): boolean {
+  const live = state.blocker?.reason;
+  return storedReason !== undefined && live !== undefined && redactor.redact(live) === storedReason;
+}
+
+function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
+  const general = unblockRefusal(state, deps.projects);
   if (general !== undefined) return general;
-  if (answer.ask.blockerReason === undefined || state.blocker?.reason !== answer.ask.blockerReason) {
+  if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) {
     return 'its blocker changed since the question was asked';
   }
   return undefined;
@@ -195,7 +221,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`);
     return { result: 'recorded' };
   }
-  const refusal = answerRefusal(state, answer, deps.projects);
+  const refusal = answerRefusal(state, answer, deps);
   if (refusal !== undefined) {
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; not moved to Ready: ${refusal}.`);
     return { result: 'refused', reason: refusal };
@@ -206,7 +232,8 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   try {
     await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.`);
   } catch (error) {
-    if (!(error instanceof WorkbenchError)) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
   }
   return { result: 'ready' };
 }
@@ -256,15 +283,31 @@ function normalize(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').replace(/^[\s:,\-–—]+|[\s.!?,:\-–—]+$/g, '').trim();
 }
 
+/** The notice ref the morning brief sends a ticket question under, so its delivery is on record. */
+export function askNoticeRef(eventId: number): string {
+  return `ask:${eventId}`;
+}
+
+/** When the brief last delivered this question, or undefined when it never did. */
+function briefDeliveredAt(db: DatabaseSync, ask: TicketAsk): string | undefined {
+  const row = db.prepare("SELECT MAX(ts) AS ts FROM notices WHERE ref = ? AND sent = 1").get(askNoticeRef(ask.eventId));
+  return row?.['ts'] === null || row?.['ts'] === undefined ? undefined : String(row['ts']);
+}
+
+const LATER_TURN_OR_ASK = "((kind = 'message' AND actor IN ('kevin', 'system')) OR (kind = 'ask' AND actor = 'leon'))";
+
 /**
  * True while the question is still the last thing Leon said to Kevin: no later Leon turn (each turn logs its incoming
  * Kevin or system message first) and no later question. Leon's reply in the same turn as the question is allowed.
+ * A question deferred to the brief counts from its latest delivery there; one never delivered never counts.
  */
 function isLastLeonWord(db: DatabaseSync, ask: TicketAsk): boolean {
-  const row = db.prepare(
-    "SELECT 1 AS hit FROM events WHERE id > ? AND ((kind = 'message' AND actor IN ('kevin', 'system')) OR (kind = 'ask' AND actor = 'leon')) LIMIT 1",
-  ).get(ask.eventId);
-  return row === undefined;
+  if (ask.deferred) {
+    const delivered = briefDeliveredAt(db, ask);
+    if (delivered === undefined) return false;
+    return db.prepare(`SELECT 1 AS hit FROM events WHERE ts > ? AND ${LATER_TURN_OR_ASK} LIMIT 1`).get(delivered) === undefined;
+  }
+  return db.prepare(`SELECT 1 AS hit FROM events WHERE id > ? AND ${LATER_TURN_OR_ASK} LIMIT 1`).get(ask.eventId) === undefined;
 }
 
 /**
@@ -275,9 +318,8 @@ function askForTyped(db: DatabaseSync, asks: TicketAsk[], text: string): { ask: 
   const named = new Set((text.match(TICKET_ID_PATTERN) ?? []).map((id) => id.toUpperCase()));
   const matching = asks.filter((ask) => named.has(ask.ticket.toUpperCase()));
   if (named.size > 0) return matching.length === 1 && named.size === 1 && matching[0] !== undefined ? { ask: matching[0], named: true } : undefined;
-  // A question deferred to the brief may not have reached Kevin yet: only a reply naming its ticket answers it.
   const only = asks.length === 1 ? asks[0] : undefined;
-  return only !== undefined && !only.deferred && isLastLeonWord(db, only) ? { ask: only, named: false } : undefined;
+  return only !== undefined && isLastLeonWord(db, only) ? { ask: only, named: false } : undefined;
 }
 
 /**

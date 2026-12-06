@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket } from '../dispatch-authority.js';
 import { appendEvent } from '../store/events.js';
@@ -58,6 +58,12 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   return `${state.ticket.id} (${dependency} done)`;
 }
 
+/** False when the listing already shows the task is not blocked on a dependency, so no per-ticket read is needed. */
+function mayWaitOnDependency(task: WorkbenchTaskDetail): boolean {
+  if (task.listedBlocker === undefined) return true;
+  return task.listedBlocker !== null && task.listedBlocker.cause === DEPENDENCY_CAUSE && task.listedBlocker.resolutionTaskId !== undefined;
+}
+
 /** One sweep over every managed project's blocked tickets. A failure on one ticket is logged and the sweep goes on. */
 export async function unblockDoneDependencies(deps: DependencyUnblockDeps): Promise<string[]> {
   const statuses = new Map<string, Promise<string>>();
@@ -71,14 +77,14 @@ export async function unblockDoneDependencies(deps: DependencyUnblockDeps): Prom
   };
   const unblocked: string[] = [];
   for (const project of deps.projects) {
-    let tasks: WorkbenchTicket[];
+    let tasks: WorkbenchTaskDetail[];
     try {
       tasks = await deps.workbench.listTasks(project.workbenchProject, 'active');
     } catch (error) {
       logError(deps, project.workbenchProject, error);
       continue;
     }
-    for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate))) {
+    for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate) && mayWaitOnDependency(candidate))) {
       try {
         const done = await unblockOne(deps, task, statusOf);
         if (done !== undefined) unblocked.push(done);

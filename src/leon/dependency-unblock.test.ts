@@ -109,3 +109,20 @@ test('done dependencies still listed in blocked_by do not hold a ticket back; a 
   assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 1);
 });
+
+test('a listed blocker that is not a dependency needs no per-ticket read', async () => {
+  const h = harness({ 'BULLPEN-62': { status: 'done' } });
+  let reads = 0;
+  const workbench: DependencyWorkbench = {
+    listTasks: async () => [
+      { ...detail('BULLPEN-70', { status: 'blocked' }), listedBlocker: { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } },
+      { ...detail('BULLPEN-71', { status: 'blocked' }), listedBlocker: null },
+    ],
+    getTicketState: async () => { reads += 1; throw new Error('not expected'); },
+    getTicket: async () => detail('BULLPEN-62', { status: 'done' }),
+    updateTicket: async () => detail('x', { status: 'ready' }),
+    comment: async () => undefined,
+  };
+  assert.deepEqual(await unblockDoneDependencies({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench }), []);
+  assert.equal(reads, 0);
+});

@@ -53,7 +53,7 @@ export const ASK_KEVIN_SHAPE = {
   ticket: z.string().min(1).max(64).optional()
     .describe('The Workbench ticket this decision is about (e.g. BULLPEN-62), in a managed project. Set it for every question about a blocked ticket: Kevin\'s answer is then recorded on it and, if it resolves the blocker, Bullpen moves the ticket to Ready in code.'),
   keep_blocked: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).max(ASK_MAX_OPTIONS).optional()
-    .describe('Options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Options starting No, Not, Wait, Later, Hold, Cancel or Skip never resolve it anyway.'),
+    .describe('More options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Bullpen already treats declining, deferring and revise/discuss options (No, Not yet, Reject, Revise first, Later, ...) as not resolving, whatever is passed here.'),
 };
 
 export const USAGE_STATUS_SHAPE = {};

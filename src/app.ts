@@ -504,6 +504,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     auditLine: () => latestAuditLine(db, now()),
     // Without the minter token the brief omits the self-deploy lines.
     selfDeploys: listOwnSelfDeploys,
+    ticketState: (id: string) => leonWorkbench.getTicketState(id),
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.
   const audit = createAuditRunner({

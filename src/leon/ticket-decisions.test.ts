@@ -302,3 +302,31 @@ test('planTicketAsk refuses an unreadable ticket with a reason instead of throwi
   const planned = await planTicketAsk(failing, 'NOPE-1', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
   assert.equal(planned.ok, false);
 });
+
+test('declining, deferring and revise options never resolve, whatever Leon passes', () => {
+  const declining = ['Reject', 'Decline', 'Revise first', 'Abort', 'Drop it', 'Let\'s talk', 'Need more info', 'Something else', 'Postpone', 'Maybe later'];
+  assert.deepEqual(resolvingOptions(declining), []);
+  assert.deepEqual(resolvingOptions(['Dedicated Unix user', 'Container', 'Ship it', 'Approve']), [0, 1, 2, 3]);
+});
+
+test('a blocker reason the redactor alters still matches its stored (redacted) copy', async () => {
+  const secret = 'sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123456789';
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  redactor.register(secret);
+  const calls: Calls = { updates: [], comments: [], reads: [] };
+  const reason = `Token ${secret} rotated?`;
+  const deps: TicketDecisionDeps = { db, redactor, projects: PROJECTS, now: () => NOW, workbench: fakeWorkbench(calls, { blocker: { cause: 'user_input', reason, resolutionOwner: 'user' } }) };
+  const askId = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', ticket: 'BULLPEN-62', payload: { question: 'BULLPEN-62: Rotate?', options: ['Yes', 'No'], ticket: 'BULLPEN-62', blockerReason: reason, resolving: [0] } });
+  const answer = answerFromTap(db, askId, 0, NOW);
+  assert.ok(answer !== undefined);
+  assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /moved to Ready/);
+});
+
+test('a deferred question counts as Kevin\'s last seen once the brief delivered it', () => {
+  const db = openDatabase(':memory:');
+  const askId = storeAsk(db, { question: 'BULLPEN-62: Ship it?', options: ['Yes', 'No'], resolving: [0], deferred: true });
+  assert.equal(answerFromTyped(db, 'yes', NOW), undefined);
+  db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'question', ?, 1, 0, 'x')").run(new Date(Date.now() + 1000).toISOString(), `ask:${askId}`);
+  assert.equal(answerFromTyped(db, 'yes', NOW)?.answer, 'Yes');
+});

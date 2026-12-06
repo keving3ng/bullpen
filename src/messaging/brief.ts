@@ -6,7 +6,9 @@ import { flattenDirectiveText } from '../directive-notice.js';
 import { holdUntilText } from '../holds.js';
 import { KEG_MINTER_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
 import { pendingAskQuestions } from '../leon/agent.js';
-import { MAX_BRIEF_DECISIONS, openTicketAsks } from '../leon/ticket-decisions.js';
+import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
+import type { TicketAsk } from '../leon/ticket-decisions.js';
+import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -374,6 +376,8 @@ export interface BriefRunnerDeps {
   auditLine?: () => string | undefined;
   /** Keg's bullpen self-deploys since an ISO time. A failure only omits the Self-deploys lines; none: never listed. */
   selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
+  /** BULLPEN-66: reads a ticket and its blocker, so a decision whose ticket is no longer blocked on it is not resent. Absent: all are sent. */
+  ticketState?: (id: string) => Promise<TicketState>;
 }
 
 function previousFire(lastFireAt: string | undefined, now: Date, fallbackMs: number): Date {
@@ -435,10 +439,28 @@ async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date
  * (unanswered, the latest per ticket, at most MAX_BRIEF_DECISIONS), with its original ask buttons, so a tap
  * unblocks the ticket in code. Questions Leon deferred to the brief go out here for the first time.
  */
+/** False when the ticket is no longer blocked on what the question asked about; true when it is, or cannot be read. */
+async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<boolean> {
+  if (deps.ticketState === undefined) return true;
+  try {
+    const state = await deps.ticketState(ask.ticket);
+    return state.ticket.status === 'blocked' && sameBlocker(state, ask.blockerReason, deps.redactor);
+  } catch (error) {
+    logSendFailure(deps, 'brief_decision_ticket', error);
+    return true;
+  }
+}
+
 async function sendTicketDecisions(deps: BriefRunnerDeps, now: Date): Promise<void> {
-  for (const ask of openTicketAsks(deps.db, now).slice(0, MAX_BRIEF_DECISIONS)) {
+  let sent = 0;
+  for (const ask of openTicketAsks(deps.db, now)) {
+    if (sent >= MAX_BRIEF_DECISIONS) return;
+    if (!(await stillWaiting(deps, ask))) continue;
+    sent += 1;
     const text = `Decision waiting: ${ask.question}`;
-    const notice: Notice = ask.options.length === 0 ? { kind: 'question', text } : { kind: 'question', text, buttons: askButtons(ask.eventId, ask.options) };
+    // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
+    const ref = askNoticeRef(ask.eventId);
+    const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref } : { kind: 'question', text, ref, buttons: askButtons(ask.eventId, ask.options) };
     try {
       await deps.notifier.notify(notice);
     } catch (error) {
