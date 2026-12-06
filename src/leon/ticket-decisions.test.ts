@@ -95,7 +95,9 @@ test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds
   assert.equal(version, 7);
   assert.equal(patch?.['status'], 'ready');
   assert.equal(patch?.['blocker'], null);
-  assert.match(String(patch?.['acceptance']), /^Tests pass\.\n\nKevin's decision \(Telegram, 2026-12-06\): asked "BULLPEN-62: How should guarded runs be isolated\?"; answer "Dedicated Unix user"\.$/);
+  // Only Kevin's chosen answer reaches the acceptance; Leon's question stays in the comment.
+  assert.equal(String(patch?.['acceptance']), 'Tests pass.\n\nKevin\'s decision (Telegram, 2026-12-06): "Dedicated Unix user".');
+  assert.match(calls.comments[0]?.[1] ?? '', /asked "BULLPEN-62: How should guarded runs be isolated\?"/);
   assert.match(calls.comments[0]?.[1] ?? '', /moved the ticket to Ready on Kevin's answer/);
   assert.equal(decisions(db)[0]?.payload['result'], 'ready');
   assert.equal(decisions(db)[0]?.actor, 'kevin');
@@ -188,13 +190,13 @@ test('a typed reply that is exactly an option answers the only open question', a
   storeAsk(db);
   const note = await createTicketAnswerHandler(deps)({ text: 'dedicated unix user.' }, KEVIN);
   assert.match(note ?? '', /BULLPEN-62 moved to Ready/);
-  assert.match(String(calls.updates[0]?.[2]['acceptance']), /answer "Dedicated Unix user"/);
+  assert.match(String(calls.updates[0]?.[2]['acceptance']), /"Dedicated Unix user"/);
 });
 
 test('a plain approval maps to the single resolving option; ambiguous or chatty text maps to nothing', () => {
   const db = openDatabase(':memory:');
   storeAsk(db, { question: 'BULLPEN-62: Ship the isolation change?', options: ['Yes', 'No'], resolving: [0] });
-  assert.equal(answerFromTyped(db, 'I approve this', NOW)?.answer, 'Yes');
+  assert.equal(answerFromTyped(db, 'I approve this', NOW), undefined);
   assert.equal(answerFromTyped(db, 'approve BULLPEN-62', NOW)?.answer, 'Yes');
   assert.equal(answerFromTyped(db, 'what does this change?', NOW), undefined);
   assert.equal(answerFromTyped(db, 'yes but not today', NOW), undefined);
@@ -251,12 +253,17 @@ test('unblockRefusal accepts a managed, blocked, agent-owned ticket', () => {
   assert.equal(unblockRefusal(state, PROJECTS), undefined);
 });
 
-test('a typed approval without a ticket id does not count after a later turn', () => {
+test('a generic reply needs the ticket id; a specific option does not count after a later turn', () => {
   const db = openDatabase(':memory:');
   storeAsk(db, { question: 'BULLPEN-62: Ship it?', options: ['Yes', 'No'], resolving: [0] });
-  // Leon's reply in the question's own turn does not stop a plain approval.
-  appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Asked you about BULLPEN-62.' } });
-  assert.equal(answerFromTyped(db, 'yes', NOW)?.answer, 'Yes');
+  // Even right after the question, a bare "yes" could answer whatever else Leon said in that reply.
+  appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Asked you about BULLPEN-62. Also, retry overpour?' } });
+  assert.equal(answerFromTyped(db, 'yes', NOW), undefined);
+  const specific = openDatabase(':memory:');
+  storeAsk(specific);
+  assert.equal(answerFromTyped(specific, 'Container', NOW)?.answer, 'Container');
+  appendEvent(specific, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'hi' } });
+  assert.equal(answerFromTyped(specific, 'Container', NOW), undefined);
   // A later turn does.
   appendEvent(db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'how is overpour?' } });
   appendEvent(db, new Redactor(), { actor: 'leon', kind: 'message', payload: { text: 'Deploy of overpour finished. Want the details?' } });
@@ -325,10 +332,10 @@ test('a blocker reason the redactor alters still matches its stored (redacted) c
 
 test('a deferred question counts as Kevin\'s last seen once the brief delivered it', () => {
   const db = openDatabase(':memory:');
-  const askId = storeAsk(db, { question: 'BULLPEN-62: Ship it?', options: ['Yes', 'No'], resolving: [0], deferred: true });
-  assert.equal(answerFromTyped(db, 'yes', NOW), undefined);
+  const askId = storeAsk(db, { deferred: true });
+  assert.equal(answerFromTyped(db, 'Container', NOW), undefined);
   db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'question', ?, 1, 0, 'x')").run(new Date(Date.now() + 1000).toISOString(), `ask:${askId}`);
-  assert.equal(answerFromTyped(db, 'yes', NOW)?.answer, 'Yes');
+  assert.equal(answerFromTyped(db, 'Container', NOW)?.answer, 'Container');
 });
 
 test('the hold heuristic: real answers resolve, deferrals inside an answer do not', () => {

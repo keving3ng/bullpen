@@ -161,6 +161,18 @@ export function unblockRefusal(state: TicketState, projects: readonly ProjectCon
   return undefined;
 }
 
+function clip(text: string): string {
+  return text.length > MAX_FOLDED_QUESTION ? `${text.slice(0, MAX_FOLDED_QUESTION - 1)}…` : text;
+}
+
+/**
+ * What goes into the acceptance: only Kevin's chosen answer (an option he tapped or typed, or his own words). Leon's
+ * question, which may quote ticket or blocker text, stays in the comment, never in the spec.
+ */
+function foldedDecision(answer: string, now: Date): string {
+  return `Kevin's decision (Telegram, ${now.toISOString().slice(0, 10)}): "${clip(answer)}".`;
+}
+
 function decisionLine(ask: TicketAsk, answer: string, now: Date): string {
   const question = ask.question.length > MAX_FOLDED_QUESTION ? `${ask.question.slice(0, MAX_FOLDED_QUESTION - 1)}…` : ask.question;
   const said = answer.length > MAX_FOLDED_QUESTION ? `${answer.slice(0, MAX_FOLDED_QUESTION - 1)}…` : answer;
@@ -224,7 +236,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; not moved to Ready: ${refusal}.`);
     return { result: 'refused', reason: refusal };
   }
-  const patch = { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, line) };
+  const patch = { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) };
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
   // The ticket is Ready now: a failed comment must not report the answer as unapplied (the decision is in the acceptance).
   try {
@@ -321,10 +333,10 @@ function askForTyped(db: DatabaseSync, asks: TicketAsk[], text: string): { ask: 
 }
 
 /**
- * Kevin's typed reply as an answer to an open ticket question, or undefined when it is not plainly one: it must
- * be exactly one of the options, or a plain approval of a question with a single resolving option (or, naming the
- * ticket, of a question with no options). Without a ticket id it counts only while the question is the last thing
- * Leon said to Kevin.
+ * Kevin's typed reply as an answer to an open ticket question, or undefined when it is not plainly one: it must be
+ * exactly one of the options, or a plain approval naming the ticket ("approve BULLPEN-62"). A generic reply (yes, ok,
+ * no) always needs the ticket id; a specific option without it counts only while the question is the last thing Leon
+ * said to Kevin.
  */
 export function answerFromTyped(db: DatabaseSync, text: string, now: Date): TicketAnswer | undefined {
   const found = askForTyped(db, openTicketAsks(db, now), text);
@@ -332,11 +344,14 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const { ask } = found;
   const reply = normalize(text.replace(new RegExp(`\\b${escapeRegExp(ask.ticket)}\\b`, 'gi'), ' '));
   if (reply === '') return undefined;
+  // A generic reply ("yes", "ok", "i approve this", or an option that is one) could answer anything Leon or Bullpen said
+  // last, so it counts only when it names the ticket. A specific option ("Dedicated Unix user") needs no id.
+  const generic = APPROVAL_PATTERN.test(reply) || /^(?:no|nope)$/.test(reply);
+  if (generic && !found.named) return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === reply);
   if (index >= 0) return { ask, source: 'typed', answer: ask.options[index] ?? reply, resolves: ask.resolving.includes(index) };
-  if (!APPROVAL_PATTERN.test(reply)) return undefined;
-  // An open question (no options) is approved only by a reply that names its ticket ("approve BULLPEN-62").
-  if (ask.options.length === 0) return found.named ? { ask, source: 'typed', answer: text.trim(), resolves: true } : undefined;
+  if (!generic) return undefined;
+  if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
   return option === undefined ? undefined : { ask, source: 'typed', answer: option, resolves: true };
