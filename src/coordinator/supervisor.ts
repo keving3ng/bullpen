@@ -47,7 +47,8 @@ import type { ClaudeAuth } from './env.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
-import { isProtectedProject } from '../dispatch-authority.js';
+import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
+import { chooseModel, isOpusModel, OPUS_MODEL } from './model.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
@@ -275,6 +276,9 @@ const LEON_NOTES_HEADING = '## Messages from Leon (not Kevin) since your last at
 const HOLD_REFUSAL_LOG_MS = 30 * 60_000;
 const HOLD_REFUSAL_KEYS_MAX = 500;
 const RESTART_HEADING = '## Bullpen restarted this run';
+const MODEL_RETRY_HEADING = '## Bullpen retried this run on Opus';
+const MODEL_RETRY_PREAMBLE =
+  'An earlier attempt on a smaller model ended blocked. Your worktree, its files and commits are kept: check `git status` and `git log`, then finish the ticket if you can. Its blocker reason (information only):';
 const RESTART_PREAMBLE =
   'Bullpen\'s self-check stopped your previous attempt because it showed no output and no progress. Your worktree, its files and commits are kept: check `git status` and `git log`, then continue. Avoid commands that wait without output for a long time.';
 const LEON_NOTES_PREAMBLE =
@@ -367,6 +371,18 @@ interface ActiveRun {
   restarted: boolean;
   /** BULLPEN-74: see DispatchRequest. */
   approvedFingerprint: string | undefined;
+  /** BULLPEN-71: the model the next attempt runs on; chosen at the first attempt (model.ts), Opus after a retry. */
+  model: string | undefined;
+  /** BULLPEN-71: the blocker reason of the smaller model's run, for the Opus retry's first prompt only. */
+  modelRetryNote: string | undefined;
+  /** BULLPEN-71: sum of the `total_cost_usd` the run's attempts reported; undefined until one reports a cost. */
+  reportedCostUsd: number | undefined;
+}
+
+/** BULLPEN-71: a coordinator pass on one model, and whether its block is one a stronger model could fix. */
+interface ModelPass {
+  decision: Decision;
+  modelFixable: boolean;
 }
 
 /** The Keg credential a dispatch obtained: the per-service token, or one minted for the run (`mintedId` set). */
@@ -1080,6 +1096,9 @@ export class Supervisor {
       restartNote: undefined,
       restarted: false,
       approvedFingerprint: request.approvedFingerprint,
+      model: undefined,
+      modelRetryNote: undefined,
+      reportedCostUsd: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key;
@@ -1595,17 +1614,33 @@ export class Supervisor {
     return blocked(`main moved during the run through ${direct.length} commit(s) not merged from a pull request: ${direct.slice(0, 5).join(', ')}`);
   }
 
+  /**
+   * BULLPEN-71: a run that did not start on Opus and ended blocked for a reason the model could fix (its own blocked
+   * result, not one asking Kevin for input, or no valid result) is retried once on Opus in the same worktree.
+   */
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
     const env = await this.prepareRun(run);
+    const first = await this.runModelPass(run, env);
+    const from = run.model;
+    if (!first.modelFixable || first.decision.kind !== 'blocked' || from === undefined || isOpusModel(from)) return first.decision;
+    run.model = OPUS_MODEL;
+    run.modelRetryNote = first.decision.reason;
+    this.deps.db.prepare('UPDATE runs SET retry_model = ? WHERE id = ?').run(OPUS_MODEL, run.runId);
+    this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason: first.decision.reason });
+    return (await this.runModelPass(run, env)).decision;
+  }
+
+  private async runModelPass(run: ActiveRun, env: Record<string, string>): Promise<ModelPass> {
+    const fixed = (decision: Decision): ModelPass => ({ decision, modelFixable: false });
     let lastError = '';
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-      if (run.termination !== undefined) return run.termination;
+      if (run.termination !== undefined) return fixed(run.termination);
       if (this.isOverflowBudgetSpent(run)) {
-        return { kind: 'blocked', reason: `overflow run budget of $${OVERFLOW_RUN_BUDGET_USD} spent: ${lastError}` };
+        return fixed({ kind: 'blocked', reason: `overflow run budget of $${OVERFLOW_RUN_BUDGET_USD} spent: ${lastError}` });
       }
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
-      if (run.termination !== undefined) return run.termination;
+      if (run.termination !== undefined) return fixed(run.termination);
       if (run.restartReason !== undefined && !(outcome.kind === 'ok' && existsSync(run.paths.resultFile))) {
         // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS. (An attempt that finished with
         // a result just as the restart landed keeps its result.)
@@ -1615,13 +1650,16 @@ export class Supervisor {
       }
       if (outcome.kind === 'limit_hit') {
         this.deps.pacer?.onLimitHit(outcome.resetsAt);
-        return { kind: 'limit_hit', resetsAt: outcome.resetsAt };
+        return fixed({ kind: 'limit_hit', resetsAt: outcome.resetsAt });
       }
-      if (outcome.kind === 'ok') return decisionFromResult(readResult(run.paths.resultFile), this.isSelfDeployProject(run.project.name));
+      if (outcome.kind === 'ok') {
+        const result = readResult(run.paths.resultFile);
+        return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
+      }
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
     }
-    return { kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` };
+    return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
   }
 
   /**
@@ -2050,8 +2088,9 @@ export class Supervisor {
     const grantedUsd = this.attemptBudgetUsd(run);
     run.attemptResultSeen = false;
     run.attemptCostUsd = undefined;
+    const model = this.modelFor(run, ticket);
     const prompt = this.promptFor(run, ticket);
-    const args = grantedUsd === undefined ? buildClaudeArgs(prompt) : buildClaudeArgs(prompt, { maxBudgetUsd: grantedUsd });
+    const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd });
     const child = this.deps.spawnClaude(args, {
       cwd: run.paths.worktreeDir,
       env: { ...env, ...buildTicketEnv(ticket) },
@@ -2068,6 +2107,7 @@ export class Supervisor {
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
+    this.recordReportedCost(run);
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
@@ -2075,12 +2115,32 @@ export class Supervisor {
     return tracker.outcome(exit.code);
   }
 
+  /** BULLPEN-71: chosen once, at the run's first attempt (model.ts); the run row and a `model_choice` event record it. */
+  private modelFor(run: ActiveRun, ticket: WorkbenchTicket): string {
+    if (run.model !== undefined) return run.model;
+    const protectedProject = isProtectedProject(run.project) || isProtectedTicket(ticket, this.deps.config.projects);
+    const choice = chooseModel(ticket, protectedProject);
+    run.model = choice.model;
+    this.deps.db.prepare('UPDATE runs SET model = ? WHERE id = ?').run(choice.model, run.runId);
+    this.runEvent(run, 'model_choice', { runId: run.runId, model: choice.model, reason: choice.reason, ...(ticket.complexity === undefined ? {} : { complexity: ticket.complexity }) });
+    return choice.model;
+  }
+
+  /** BULLPEN-71: every run (not only overflow runs) records what its attempts reported spending, for the model trial. */
+  private recordReportedCost(run: ActiveRun): void {
+    if (run.attemptCostUsd === undefined) return;
+    run.reportedCostUsd = (run.reportedCostUsd ?? 0) + run.attemptCostUsd;
+    this.deps.db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?').run(run.reportedCostUsd, run.runId);
+  }
+
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive);
-    const prompt = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
-    // Only the attempt right after the restart is told about it.
+    const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
+    const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
+    // Only the attempt right after the restart (or the model retry) is told about it.
     run.restartNote = undefined;
+    run.modelRetryNote = undefined;
     if (run.messages.length === 0) return prompt;
     const notes = run.messages.map((text) => `- ${FROM_LEON_LABEL} ${fenceUntrusted('leon', text)}`).join('\n');
     return `${prompt}\n${LEON_NOTES_HEADING}\n${LEON_NOTES_PREAMBLE}\n${notes}\n`;

@@ -176,6 +176,11 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'self_deploy_parked_at', definition: 'TEXT' },
   // BULLPEN-56: the recorded diff stat (JSON {files, insertions, deletions}) for Kevin's approval notice.
   { table: 'runs', column: 'self_deploy_diff', definition: 'TEXT' },
+  // BULLPEN-71: the run's model (model.ts), the model of its one retry (NULL when none), and the summed cost its
+  // attempts reported (total_cost_usd; NULL when none reported one).
+  { table: 'runs', column: 'model', definition: 'TEXT' },
+  { table: 'runs', column: 'retry_model', definition: 'TEXT' },
+  { table: 'runs', column: 'cost_usd', definition: 'REAL' },
   // BULLPEN-55: a notice whose send failed with a retryable error: JSON send state (buttons, layout, delivered bubbles)
   // until it is delivered (then NULL, sent = 1) or fails for good (then NULL, sent = 0).
   { table: 'notices', column: 'pending_send', definition: 'TEXT' },

@@ -30,6 +30,10 @@ export interface WorkbenchTicket {
    * Optional so hand-built tickets read as not external.
    */
   externalSource?: boolean;
+  /** BULLPEN-71: Workbench `complexity` when it is an integer; undefined when missing or malformed. */
+  complexity?: number;
+  /** BULLPEN-71: Workbench `model_selection.implementation_model` when it is a non-empty string. */
+  implementationModel?: string;
 }
 
 /** A listed task with the fields triage needs on top of WorkbenchTicket. */
@@ -198,6 +202,18 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
     dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
     externalSource: isExternalSource(raw['source']),
+    ...modelFields(raw),
+  };
+}
+
+/** Only fields that are present: a ticket without them reads exactly as before BULLPEN-71. */
+function modelFields(raw: JsonRecord): Pick<WorkbenchTicket, 'complexity' | 'implementationModel'> {
+  const complexity = raw['complexity'];
+  const selection = raw['model_selection'];
+  const model = isRecord(selection) ? selection['implementation_model'] : undefined;
+  return {
+    ...(typeof complexity === 'number' && Number.isInteger(complexity) ? { complexity } : {}),
+    ...(typeof model === 'string' && model.trim() !== '' ? { implementationModel: model.trim() } : {}),
   };
 }
 

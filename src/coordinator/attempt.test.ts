@@ -19,7 +19,7 @@ test('claudeSpawnOptions carries no uid/gid when isolation is off', () => {
 });
 
 test('overflow args include --max-budget-usd 10', () => {
-  const args = buildClaudeArgs('do it', { maxBudgetUsd: 10 });
+  const args = buildClaudeArgs('do it', 'opus', { maxBudgetUsd: 10 });
   const flag = args.indexOf('--max-budget-usd');
   assert.ok(flag > 0);
   assert.equal(args[flag + 1], '10');
@@ -28,8 +28,8 @@ test('overflow args include --max-budget-usd 10', () => {
 });
 
 test('subscription runs carry no budget flag', () => {
-  assert.equal(buildClaudeArgs('do it').includes('--max-budget-usd'), false);
-  assert.equal(buildClaudeArgs('do it', {}).includes('--max-budget-usd'), false);
+  assert.equal(buildClaudeArgs('do it', 'opus').includes('--max-budget-usd'), false);
+  assert.equal(buildClaudeArgs('do it', 'opus', {}).includes('--max-budget-usd'), false);
 });
 
 test('BULLPEN-70: claude is spawned directly (no shell, no forking wrapper), so the child pid is the claude process the resource guard roots at', () => {
@@ -40,7 +40,7 @@ test('BULLPEN-70: claude is spawned directly (no shell, no forking wrapper), so 
 });
 
 test('BULLPEN-70: coordinators start no MCP servers (--strict-mcp-config, no --mcp-config)', () => {
-  const args = buildClaudeArgs('do it');
+  const args = buildClaudeArgs('do it', 'opus');
   assert.ok(args.includes('--strict-mcp-config'));
   assert.equal(args.includes('--mcp-config'), false);
 });

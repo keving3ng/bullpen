@@ -201,6 +201,10 @@ interface FakeOptions {
   duringMint?: (db: DatabaseSync) => void;
   /** BULLPEN-73: the self-check's dispatch hold. */
   dispatchHold?: () => string | undefined;
+  /** BULLPEN-71: fields merged into every ticket Workbench returns (complexity, implementationModel). */
+  ticketFields?: Partial<WorkbenchTicket>;
+  /** BULLPEN-71: the result each successive coordinator spawn writes (the last repeats); overrides `result`. */
+  results?: unknown[];
 }
 
 interface MintCall {
@@ -310,7 +314,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async getTicket(id) {
         record('getTicket', id);
         if (options.getTicketFails === true) throw new WorkbenchError('unreachable', 0);
-        return { ...makeTicket(), status: 'in_progress', version: 5, labels: options.ticketLabels ?? [] };
+        return { ...makeTicket(), ...options.ticketFields, status: 'in_progress', version: 5, labels: options.ticketLabels ?? [] };
       },
       async createTicket() {
         record('createTicket');
@@ -327,7 +331,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async claim(id, leaseSeconds) {
         record('claim', id, leaseSeconds);
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
-        return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), projectId: options.claimProjectId ?? 'pour', labels: options.claimLabels ?? [] } };
+        return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), ...options.ticketFields, projectId: options.claimProjectId ?? 'pour', labels: options.claimLabels ?? [] } };
       },
       async heartbeat(id, claimToken) {
         record('heartbeat', id, claimToken);
@@ -537,9 +541,10 @@ function makeHarness(options: FakeOptions): Harness {
       rmSync(tokenFile);
       mkdirSync(join(tokenFile, 'inside'), { recursive: true });
     }
+    const result = options.results?.[Math.min(spawns.length, options.results.length) - 1];
     return spawn(process.execPath, [FAKE_CLAUDE], {
       cwd: opts.cwd,
-      env: { ...opts.env, ...fixtureEnv(options) },
+      env: { ...opts.env, ...fixtureEnv(result === undefined ? options : { ...options, result }) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -3765,4 +3770,35 @@ test('BULLPEN-73: a leftover work dir whose work can be saved now is saved and r
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 1);
   assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
+// BULLPEN-71: the model trial (model.ts covers the choice table; these cover the run).
+const modelArg = (spawn: SpawnRecord | undefined): string | undefined => spawn?.args[(spawn?.args.indexOf('--model') ?? -2) + 1];
+const SONNET_BLOCKED = { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
+
+test('BULLPEN-71: a blocked Sonnet run is retried once on Opus in the same worktree, and the run records both models and the summed reported cost', async () => {
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', ticketFields: { complexity: 2 }, results: [SONNET_BLOCKED, DONE_RESULT] });
+  const runId = await dispatchAndWait(h);
+  assert.deepEqual(h.spawns.map(modelArg), ['sonnet', 'opus']);
+  assert.equal(h.spawns[1]?.cwd, h.spawns[0]?.cwd);
+  const retryPrompt = h.spawns[1]?.args[1] ?? '';
+  assert.ok(retryPrompt.includes('## Bullpen retried this run on Opus') && retryPrompt.includes('tests fail and I cannot see why'), retryPrompt);
+  const row = h.runRow(runId);
+  assert.deepEqual([row?.['status'], row?.['model'], row?.['retry_model'], row?.['cost_usd']], ['done', 'sonnet', 'opus', 5]);
+  assert.deepEqual(h.events().find((e) => e.kind === 'model_retry')?.payload, { runId, from: 'sonnet', to: 'opus', reason: 'tests fail and I cannot see why' });
+});
+
+test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected project, or a block that asks Kevin for input', async () => {
+  const cases: [string, FakeOptions, boolean, string[]][] = [
+    ['no complexity: Opus, blocked, not retried', { ticketFields: {} }, true, ['opus']],
+    ['protected project: Opus even at complexity 1', { ...PROTECTED_RUN, ticketFields: { complexity: 1 } }, false, ['opus']],
+    ['Sonnet blocked on user input: not retried', { ticketFields: { complexity: 1 }, results: [{ ...SONNET_BLOCKED, blocker_cause: 'user_input' }] }, true, ['sonnet']],
+    ['Sonnet done: not retried', { ticketFields: { complexity: 3 }, result: DONE_RESULT }, true, ['sonnet']],
+  ];
+  for (const [name, options, autonomous, models] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: SONNET_BLOCKED, ...options });
+    const runId = await dispatchAndWait(h, autonomous);
+    assert.deepEqual(h.spawns.map(modelArg), models, name);
+    assert.deepEqual([h.runRow(runId)?.['model'], h.runRow(runId)?.['retry_model'], h.runRow(runId)?.['cost_usd']], [models[0], null, null], name);
+  }
 });

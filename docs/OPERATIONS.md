@@ -1077,7 +1077,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   - **Priority is never changed.** Workbench gives every ticket a priority (P2 when filed without one),
     so there is never an unset priority to fill. Kevin steers through priorities alone. `work_type` is
     likewise always set by Workbench (`planned` by default), so in practice triage leaves it alone.
-  - `model_selection` is accepted in the decision but not acted on yet.
+  - `model_selection` is accepted in the decision but not acted on yet (the coordinator reads the ticket's own
+    Workbench `model_selection.implementation_model`; see "Coordinator model").
 - **Provenance rule (code, not the model):** a ticket whose content came from outside Kevin never
   goes to Ready through triage. A ticket has external provenance when its Workbench `source` has
   `external: true`; or `source: "github"` from any repository other than Kevin's private intake repo
@@ -1425,6 +1426,29 @@ is the base URL); unset, nothing is built or sent.
 - Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
 - The self-check (see "Self-healing") may stop a command, restart a run's coordinator once, end a run and return its
   ticket to Ready, or end it blocked with the cause. Every one of those is a `healing` event and one Telegram line.
+
+## Coordinator model (BULLPEN-71 trial)
+
+Each run picks its model once, at its first attempt (`src/coordinator/model.ts`):
+
+1. A protected project (Bullpen, Workbench, kegclaude): Opus, whatever the ticket says.
+2. The ticket's Workbench `model_selection.implementation_model`, when it is a model name (`opus`, `sonnet`,
+   `haiku` or a `claude-*` id). Free text is ignored.
+3. Workbench `complexity` 1-3: Sonnet. Anything else, including no complexity: Opus.
+
+A run that did not start on Opus and ends blocked by its own result (or with no valid result) is retried once on
+Opus in the same worktree, with the earlier blocker reason in the prompt. A block with `blocker_cause: user_input`,
+a usage limit, a stop, a timeout or repeated crashes is not retried.
+
+The run row records `model`, `retry_model` (NULL when not retried) and `cost_usd` (the sum of the attempts' reported
+`total_cost_usd`; NULL when none reported one). Events `model_choice` and `model_retry` carry the reason. The audit's
+run list includes the three columns. To compare the trial (after 10 Sonnet runs):
+
+```sql
+SELECT model, COUNT(*) AS runs, SUM(status = 'blocked') AS blocked, COUNT(retry_model) AS retried,
+       ROUND(AVG(cost_usd), 2) AS avg_cost, ROUND(SUM(cost_usd), 2) AS total_cost
+FROM runs WHERE model IS NOT NULL AND ended_at IS NOT NULL GROUP BY model;
+```
 
 ## Command limits (BULLPEN-70)
 

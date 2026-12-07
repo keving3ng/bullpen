@@ -24,12 +24,12 @@ const CLAUDE_BINARY = 'claude';
 const MAX_STDERR_CHARS = 2_000;
 
 /**
- * `maxBudgetUsd` caps what this claude process may spend (overflow API-key runs only). `--strict-mcp-config` with no
+ * `model` is the run's model (BULLPEN-71, model.ts). `maxBudgetUsd` caps what this claude process may spend (overflow API-key runs only). `--strict-mcp-config` with no
  * `--mcp-config` (BULLPEN-70): no MCP server from a repo's `.mcp.json` or any settings file is started, so `claude`
  * has no long-lived children and the resource guard's time limit can apply to every command it starts.
  */
-export function buildClaudeArgs(prompt: string, opts?: { maxBudgetUsd?: number }): string[] {
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', 'opus', '--strict-mcp-config'];
+export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number }): string[] {
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', model, '--strict-mcp-config'];
   if (opts?.maxBudgetUsd === undefined) return args;
   return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }

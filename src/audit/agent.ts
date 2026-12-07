@@ -163,7 +163,7 @@ type RunsInput = z.output<z.ZodObject<typeof RUNS_SHAPE>>;
 async function readRuns(deps: AuditReadDeps, input: RunsInput): Promise<string> {
   const rows = deps.db
     .prepare(
-      'SELECT id, project, ticket, directive, status, outcome, started_at, ended_at, usage_delta FROM runs '
+      'SELECT id, project, ticket, directive, status, outcome, started_at, ended_at, usage_delta, model, retry_model, cost_usd FROM runs '
         + 'WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?',
     )
     .all(sinceIso(deps), input.limit ?? DEFAULT_RUN_LIMIT);

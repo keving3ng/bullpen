@@ -362,3 +362,16 @@ test('BENCH-85: the auth info reader GETs /api/auth/info with the Bearer token a
   assert.equal(fake.calls[0]?.headers['Authorization'], `Bearer ${WB_TOKEN}`);
   await assert.rejects(createWorkbenchAuthInfoReader({ baseUrl: 'http://wb.test', agent: 'a', fetch: makeFake(404, {}).fetch })(), WorkbenchError);
 });
+
+test('BULLPEN-71: ticket complexity and model_selection.implementation_model are read when well-formed', async () => {
+  const cases: [Record<string, unknown>, number | undefined, string | undefined][] = [
+    [{ complexity: 2, model_selection: { implementation_model: ' sonnet ' } }, 2, 'sonnet'],
+    [{ complexity: 2.5, model_selection: 'haiku implements' }, undefined, undefined],
+    [{ complexity: '2', model_selection: { implementation_model: '' } }, undefined, undefined],
+    [{}, undefined, undefined],
+  ];
+  for (const [fields, complexity, model] of cases) {
+    const ticket = await clientWith(makeFake(200, { ...TASK_JSON, ...fields })).getTicket('T-1');
+    assert.deepEqual([ticket.complexity, ticket.implementationModel], [complexity, model], JSON.stringify(fields));
+  }
+});
