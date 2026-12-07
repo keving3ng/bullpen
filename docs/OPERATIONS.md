@@ -604,11 +604,29 @@ otherwise the reason is `daytime_reserve`.
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
   It is NULL when the run reported none, or when the delta is negative because the window
   reset mid-run.
-- **Weekly ceilings:** a `seven_day` or `seven_day_opus` reading of 0.80 or more blocks morning and
-  daytime dispatch. A reading of 0.95 or more blocks every band. The reason is `weekly_reserve`.
-  `seven_day_sonnet` is recorded but never blocks.
-- **`allowed_warning`** on any window blocks new dispatch until that window's `resetsAt`
-  (reason `usage_warning`).
+- **Weekly pace** (`src/usage/weekly-pace.ts`): for `seven_day` and `seven_day_opus`, a run starts only
+  while `used + run cost + reserve per day × days to reset <= 0.95` (reason `weekly_reserve`).
+  Run cost is the predicted five-hour cost × 0.1 (a full five-hour window is about a tenth of a week).
+  The reserve per day is 0.10 for P2/P3 and 0.05 for P1, so P1 keeps starting after P2/P3 stop.
+  `retryAt` is when the pace line catches up, at the latest the reset. A weekly reading with no reset
+  time keeps a fixed 0.80 ceiling for the 30 min it counts, then reads as reset. `seven_day_sonnet` is paced only while the API warns about it.
+
+  | Time to reset | P2/P3 start up to | P1 starts up to |
+  |---|---|---|
+  | 5 days | 45% | 70% |
+  | 2 days | 75% | 85% |
+  | 17 hours | 88% | 91% |
+
+- **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
+  window, P0 and Kevin's override included.
+- **`allowed_warning`** on the five-hour window blocks new dispatch until its `resetsAt` (reason
+  `usage_warning`). On a weekly window it no longer blocks by itself: the pace decides.
+- **Kevin's override** (`src/usage/override.ts`): a ticket starts despite the five-hour warning, the weekly
+  pace and the five-hour ceiling when Kevin's own typed Telegram message names its id and says
+  regardless, anyway, override, or despite/ignore the usage limit or warning (with no "not" or "don't"), and Leon dispatches it with `override_usage`. Button
+  taps, heartbeats and system turns never qualify. Pauses, stale usage, concurrency and the hard
+  ceiling still apply. The `dispatch` event carries `usageOverride: true`.
+- `usage_status` has a `weekly` line in plain words; the morning brief shows it while P2/P3 are held.
 - **Stale usage:** the five-hour reading is unknown when there is none from the last 15 min.
   Overnight allows. Morning and daytime allow only when no coordinator is running and there
   was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. The
@@ -622,10 +640,11 @@ otherwise the reason is `daytime_reserve`.
   probes returned rate limits and `five_hour` moved by less than 0.01. Exit code 0 = enable,
   2 = keep-disabled, 1 = error. It never prints a secret, opens the database read-only (it records
   no readings) and does not start the app or touch the pacer.
-- **Priority:** Workbench P0 tickets skip the ceilings, warnings and concurrency limit. They
-  never pass a pause or the stale-usage rule. P1–P3 obey every limit whoever asked, Kevin included. A
+- **Priority:** Workbench P0 tickets skip the pace, ceilings, warnings and concurrency limit. They
+  never pass a pause, the stale-usage rule or the hard ceiling. P1–P3 obey every limit whoever asked,
+  except Kevin's override above. A
   ticket with no valid priority counts as P2. Whether Kevin or a system turn started the
-  dispatch is logged (`dispatch` event `payload.auto`) but never changes the verdict.
+  dispatch is logged (`dispatch` event `payload.auto`) and changes the verdict only through the override.
 
 **Pause behaviour.** A `rejected` reading on any window, or a coordinator ending on
 `limit_hit`, pauses all dispatch (P0 included, reason `usage_paused`). The pause lasts until

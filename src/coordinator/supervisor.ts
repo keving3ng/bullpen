@@ -100,6 +100,8 @@ export interface DispatchRequest {
    * protected project; the claimed ticket must still match it.
    */
   approvedFingerprint?: string;
+  /** BULLPEN-77: Kevin asked for this ticket despite the usage limits. Ignored on an autonomous dispatch. */
+  usageOverride?: boolean;
 }
 
 export interface SupervisorDeps {
@@ -389,6 +391,7 @@ interface RunRequest {
   priority: number;
   autonomous: boolean;
   approvedFingerprint?: string;
+  usageOverride?: boolean;
 }
 
 /** What a run works on, as resolved by the dispatch guard. */
@@ -742,7 +745,8 @@ export class Supervisor {
     // Docs tickets are paced as P3 whatever their own priority (dispatchPriorityOf).
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     const priority = project === undefined ? input.priority : dispatchPriorityOf(project, input.priority);
-    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size });
+    const override = input.usageOverride === true && !input.autonomous ? { override: true } : {};
+    const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size, ...override });
     return decision.allow ? undefined : decision;
   }
 
@@ -1083,7 +1087,7 @@ export class Supervisor {
     const ownLast = ownVersion(this.deps.db, ticketId);
     const reset = ticketVersion !== undefined && ownLast !== undefined && ticketVersion > ownLast;
     const version = ticketVersion === undefined ? {} : { version: ticketVersion, reset };
-    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, overflow: overflowKey !== undefined, ...version });
+    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, ...(request.usageOverride === true && !request.autonomous ? { usageOverride: true } : {}), overflow: overflowKey !== undefined, ...version });
     this.runEvent(run, 'run_start', { runId });
     // Durable before any spend: if Bullpen dies mid-run, the monthly sum still counts the full run budget.
     if (overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId, costUsd: OVERFLOW_RUN_BUDGET_USD, reserved: true });

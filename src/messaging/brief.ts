@@ -19,6 +19,7 @@ import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
+import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, Notifier } from './notifier.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
@@ -367,6 +368,12 @@ function readingFor(readings: WindowReading[], window: WindowReading['window']):
   return readings.find((reading) => reading.window === window);
 }
 
+/** The pace is news only when it holds work back. */
+function weeklyPaceNews(readings: WindowReading[], now: Date): string | undefined {
+  const line = isWeeklyPaceTight(readings, now) ? weeklyPaceLine(readings, now) : undefined;
+  return line === undefined ? undefined : bullet(line);
+}
+
 /** Usage is news only when it is high. */
 function highUsageLine(readings: WindowReading[], tz: string): string | undefined {
   const fiveHour = readingFor(readings, 'five_hour');
@@ -508,6 +515,7 @@ export function buildBrief(input: BriefInput): string {
     ...fyiSection([
       selfDeployTrouble(input.selfDeploys ?? []),
       highUsageLine(input.readings, input.tz),
+      weeklyPaceNews(input.readings, input.now),
       triageStuckLine(input.db, input.now),
       holdLine(input.db, input.now),
       ...heldLines(input.held, titleOf),

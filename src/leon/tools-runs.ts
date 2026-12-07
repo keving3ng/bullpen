@@ -12,6 +12,7 @@ import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { mayOverrideUsage, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -23,6 +24,8 @@ export const DISPATCH_SHAPE = {
   ticket: z.string().min(1).describe('Workbench ticket id'),
   directive_id: z.number().int().min(0).optional()
     .describe("Defaults to the ticket's linked directive, else #0 when the ticket is Ready. #0 only covers Ready tickets with no other directive"),
+  override_usage: z.boolean().optional()
+    .describe('Only when Kevin, in the message you are handling, names this ticket id and says to start it despite the usage limit'),
 };
 
 export const MESSAGE_COORDINATOR_SHAPE = {
@@ -131,9 +134,12 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const needsApproval = autonomous && isProtectedProject(project);
       if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') return refuseDispatch(deps, project.name, ticket.id, START_UNAPPROVED_REASON);
       const approved = needsApproval ? { approvedFingerprint: ticketFingerprint(ticket) } : {};
+      const override = input.override_usage === true;
+      if (override && !mayOverrideUsage(deps.turn.current(), ticket.id)) return refuseDispatch(deps, project.name, ticket.id, OVERRIDE_REFUSAL);
+      const usageOverride = override ? { usageOverride: true } : {};
       // Read before the supervisor logs this dispatch, which would make the hold look already reported.
       const holdNote = priorHoldNote(deps, ticket.id);
-      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous, ...approved });
+      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous, ...approved, ...usageOverride });
       if (!result.ok) return `refused: ${result.reason}`;
       await announceRuleFired(deps, project.name, ticket, result.directiveId);
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}${holdNote}`;

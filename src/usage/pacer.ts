@@ -5,7 +5,8 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
-import type { UsageWindow, WindowReading } from './readings.js';
+import type { WindowReading } from './readings.js';
+import { HARD_CEILING, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
 export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
 
@@ -13,8 +14,8 @@ export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' |
 export type PacerDecision = { allow: true; band: Band } | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined };
 
 /**
- * Everything `decide` looks at. There is deliberately no origin field: whether Kevin or a heartbeat
- * asked does not change the decision. `pausedUntil` is Unix epoch seconds.
+ * Everything `decide` looks at. `override` is set only for a ticket Kevin named in his own Telegram turn
+ * (src/usage/override.ts); otherwise who asked does not change the decision. `pausedUntil` is Unix epoch seconds.
  */
 export interface PacerInput {
   now: Date;
@@ -25,6 +26,7 @@ export interface PacerInput {
   activeRuns: number;
   priority: number;
   recentPause: boolean;
+  override?: boolean;
 }
 
 export interface UsageStatus {
@@ -33,6 +35,8 @@ export interface UsageStatus {
   pausedUntil: number | undefined;
   pauseReason: string | undefined;
   lastDecision: PacerDecision | undefined;
+  /** The weekly pace in plain words. */
+  weekly?: string;
 }
 
 export interface PacerDeps {
@@ -46,14 +50,9 @@ export interface PacerDeps {
 
 /** Five-hour ceiling per band: utilization + predicted run cost must stay at or below it. */
 const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
-/** Weekly windows at or above this block morning and daytime dispatch. */
-const WEEKLY_DAYTIME_CEILING = 0.8;
-/** Weekly windows at or above this block dispatch in every band. */
-const WEEKLY_HARD_CEILING = 0.95;
-const WEEKLY_WINDOWS: UsageWindow[] = ['seven_day', 'seven_day_opus'];
 /** Daytime and morning: one coordinator in total for P1–P3 work (overnight is one per repo, enforced by the dispatch guard). */
 const DAYTIME_MAX_ACTIVE_RUNS = 1;
-/** Workbench P0 skips ceilings, warnings and concurrency, but never a pause or the stale-usage rule. */
+/** Workbench P0 skips ceilings, warnings and concurrency, but never a pause, the stale-usage rule or the hard ceiling. */
 const P0_PRIORITY = 0;
 /** A rejected window pauses until its reset plus this margin. */
 const PAUSE_MARGIN_S = 120;
@@ -112,15 +111,26 @@ function concurrencyDecision(input: PacerInput, band: Band): PacerDecision | und
   return deny(band, 'concurrency', undefined);
 }
 
-function warningDecision(band: Band, readings: WindowReading[]): PacerDecision | undefined {
-  const warning = readings.find((reading) => reading.status === 'allowed_warning');
-  return warning === undefined ? undefined : deny(band, 'usage_warning', warning.resetsAt);
+/** A five-hour warning blocks; a weekly warning is left to the weekly pace. */
+function warningDecision(band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
+  return fiveHour?.status === 'allowed_warning' ? deny(band, 'usage_warning', fiveHour.resetsAt) : undefined;
 }
 
-function weeklyDecision(band: Band, readings: WindowReading[]): PacerDecision | undefined {
-  const ceiling = band === 'overnight' ? WEEKLY_HARD_CEILING : WEEKLY_DAYTIME_CEILING;
-  const over = readings.find((reading) => WEEKLY_WINDOWS.includes(reading.window) && reading.utilization >= ceiling);
-  return over === undefined ? undefined : deny(band, 'weekly_reserve', over.resetsAt);
+function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
+  const cost = input.predictedCost * WEEK_PER_FIVE_HOUR;
+  const over = pacedWindows(readings).find((reading) => reading.utilization + cost > paceCeiling(reading, input.now, input.priority));
+  if (over === undefined) return undefined;
+  return deny(band, 'weekly_reserve', paceRetryAt(over, over.utilization + cost, input.priority) ?? over.resetsAt);
+}
+
+/** The hard ceiling near 100%, on both windows: nothing passes it, P0 and Kevin's override included. */
+function hardCeilingDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
+  const weeklyCost = input.predictedCost * WEEK_PER_FIVE_HOUR;
+  const week = pacedWindows(readings).find((reading) => reading.utilization + weeklyCost > HARD_CEILING);
+  if (week !== undefined) return deny(band, 'weekly_reserve', week.resetsAt);
+  const fiveHour = readings.find((reading) => reading.window === 'five_hour');
+  if (fiveHour === undefined || fiveHour.utilization + input.predictedCost <= HARD_CEILING) return undefined;
+  return deny(band, 'daytime_reserve', fiveHour.resetsAt);
 }
 
 /** Readings are lower bounds until their window resets, so stale ones still count against the ceiling. */
@@ -131,8 +141,9 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
 }
 
 /**
- * Pure dispatch verdict. Order: pause and stale usage (every priority) → P0 allowed → concurrency →
- * allowed_warning → weekly ceilings → five-hour ceiling (reported as `daytime_reserve` in every band).
+ * Pure dispatch verdict. Order: pause and stale usage (everyone) → hard ceiling (everyone) → P0 allowed →
+ * concurrency → Kevin's override allowed → five-hour warning → weekly pace → five-hour ceiling (reported as
+ * `daytime_reserve` in every band).
  */
 export function decide(input: PacerInput): PacerDecision {
   const band = bandAt(input.now, input.tz);
@@ -140,14 +151,13 @@ export function decide(input: PacerInput): PacerDecision {
   const paused = pauseDecision(input, band, readings);
   if (paused !== undefined) return paused;
   const fiveHour = readings.find((reading) => reading.window === 'five_hour');
-  const stale = staleDecision(input, band, fiveHour);
-  if (stale !== undefined) return stale;
+  const blocked = staleDecision(input, band, fiveHour) ?? hardCeilingDecision(input, band, readings);
+  if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  const refusal =
-    concurrencyDecision(input, band) ??
-    warningDecision(band, readings) ??
-    weeklyDecision(band, readings) ??
-    fiveHourDecision(input, band, fiveHour);
+  const concurrency = concurrencyDecision(input, band);
+  if (concurrency !== undefined) return concurrency;
+  if (input.override === true) return { allow: true, band };
+  const refusal = warningDecision(band, fiveHour) ?? weeklyDecision(input, band, readings) ?? fiveHourDecision(input, band, fiveHour);
   return refusal ?? { allow: true, band };
 }
 
@@ -177,7 +187,7 @@ export class Pacer {
   constructor(private readonly deps: PacerDeps) {}
 
   /** Verdict for one dispatch. Clears an expired pause (logging `usage_resume`) and probes stale usage first. */
-  async admit(input: { priority: number; activeRuns: number }): Promise<PacerDecision> {
+  async admit(input: { priority: number; activeRuns: number; override?: boolean }): Promise<PacerDecision> {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
@@ -190,6 +200,7 @@ export class Pacer {
       activeRuns: input.activeRuns,
       priority: input.priority,
       recentPause: this.hadRecentPause(now),
+      override: input.override === true,
     });
     this.lastDecision = decision;
     return decision;
@@ -213,9 +224,12 @@ export class Pacer {
   status(): UsageStatus {
     const now = this.deps.now();
     const pause = this.pauseState();
+    const windows = latestReadings(this.deps.db, now);
+    const weekly = weeklyPaceLine(windows, now);
     return {
+      ...(weekly === undefined ? {} : { weekly }),
       band: bandAt(now, this.deps.tz),
-      windows: latestReadings(this.deps.db, now),
+      windows,
       pausedUntil: pause.pausedUntil,
       pauseReason: pause.reason,
       lastDecision: this.lastDecision,

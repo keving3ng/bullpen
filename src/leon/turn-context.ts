@@ -3,7 +3,7 @@
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
  */
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };

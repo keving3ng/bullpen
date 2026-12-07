@@ -90,11 +90,10 @@ test('a reading without resetsAt expires 30 min after it was observed', () => {
   assert.equal(allowed.allow, true);
 });
 
-test('allowed_warning blocks until its resetsAt', () => {
+test('five-hour allowed_warning blocks until its resetsAt', () => {
   const resetsAt = nowSeconds(OVERNIGHT) + HOUR_S;
   const readings = [
-    reading('five_hour', 0.1, OVERNIGHT),
-    reading('seven_day', 0.5, OVERNIGHT, {
+    reading('five_hour', 0.1, OVERNIGHT, {
       status: 'allowed_warning',
       resetsAt,
     }),
@@ -109,7 +108,7 @@ test('allowed_warning blocks until its resetsAt', () => {
   assert.deepEqual(
     decide(
       input(after, {
-        readings: [reading('five_hour', 0.1, after), readings[1] as WindowReading],
+        readings: [readings[0] as WindowReading],
       }),
     ),
     { allow: true, band: 'overnight' },
@@ -125,25 +124,11 @@ test('seven_day_opus 0.96 blocks overnight', () => {
     reason: 'weekly_reserve',
     retryAt: resetsAt,
   });
-  // 0.85 blocks morning and daytime but not overnight; seven_day_sonnet never blocks.
-  const high = [reading('five_hour', 0.1, OVERNIGHT), reading('seven_day', 0.85, OVERNIGHT)];
-  assert.equal(decide(input(OVERNIGHT, { readings: high })).allow, true);
-  assert.equal(
-    decide(
-      input(DAYTIME, {
-        readings: [reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.85, DAYTIME)],
-      }),
-    ).allow,
-    false,
-  );
-  assert.equal(
-    decide(
-      input(DAYTIME, {
-        readings: [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)],
-      }),
-    ).allow,
-    true,
-  );
+  // Without a reset time the fixed 0.80 ceiling applies; seven_day_sonnet never blocks unless warned.
+  const high = [reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.85, DAYTIME)];
+  assert.equal(decide(input(DAYTIME, { readings: high })).allow, false);
+  const sonnet = [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)];
+  assert.equal(decide(input(DAYTIME, { readings: sonnet })).allow, true);
 });
 
 test('stale readings: daytime with active run → stale_usage', () => {
@@ -381,4 +366,54 @@ test('a throwing probe is logged and the stale rule decides', async () => {
   });
   assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 1 }), { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined });
   assert.equal(listEvents(db, 0, 100).find((e) => e.kind === 'error')?.payload['stage'], 'usage_probe');
+});
+
+/** Weekly use with this many hours left before the reset, five-hour nearly empty. */
+function week(utilization: number, hoursLeft: number, extra: Partial<WindowReading> = {}, fiveHour = 0.02): WindowReading[] {
+  const resetsAt = nowSeconds(DAYTIME) + hoursLeft * HOUR_S;
+  return [reading('five_hour', fiveHour, DAYTIME), reading('seven_day', utilization, DAYTIME, { resetsAt, ...extra })];
+}
+
+function verdictFor(readings: WindowReading[], overrides: Partial<PacerInput> = {}): boolean {
+  return decide(input(DAYTIME, { readings, predictedCost: 0.02, ...overrides })).allow;
+}
+
+test('76% used with 17 h left allows dispatch, warning or not', () => {
+  assert.equal(verdictFor(week(0.76, 17)), true);
+  assert.equal(verdictFor(week(0.77, 15, { status: 'allowed_warning' })), true);
+});
+
+test('a fast burn early in the week throttles, P1 outlasts P2, P0 passes', () => {
+  assert.equal(verdictFor(week(0.5, 120)), false);
+  assert.equal(verdictFor(week(0.2, 144)), true);
+  assert.equal(verdictFor(week(0.6, 120), { priority: 1 }), true);
+  assert.equal(verdictFor(week(0.6, 120), { priority: 2 }), false);
+  assert.equal(verdictFor(week(0.8, 120), { priority: 1 }), false);
+  assert.equal(verdictFor(week(0.8, 120), { priority: 0 }), true);
+});
+
+test('a pace refusal says when the pace line catches up', () => {
+  const decision = decide(input(DAYTIME, { readings: week(0.5, 120), predictedCost: 0 }));
+  assert.equal(decision.allow === false && decision.reason, 'weekly_reserve');
+  // 0.95 - 0.50 = 45 points of room, at 10 points a day: 4.5 days before the reset.
+  assert.equal(decision.allow === false && decision.retryAt, nowSeconds(DAYTIME) + 12 * HOUR_S);
+});
+
+test('near 100% always stops, P0 and override included', () => {
+  for (const readings of [week(0.99, 1), week(0.1, 100, {}, 0.99)]) {
+    assert.equal(verdictFor(readings, { priority: 0 }), false);
+    assert.equal(verdictFor(readings, { override: true }), false);
+  }
+});
+
+test('the five-hour window still applies with a healthy week', () => {
+  assert.equal(verdictFor(week(0.2, 17, {}, 0.6)), false);
+});
+
+test('override passes pace, warning and five-hour reserve, not concurrency or a pause', () => {
+  const readings = week(0.9, 120, { status: 'allowed_warning' }, 0.6);
+  assert.equal(verdictFor(readings), false);
+  assert.equal(verdictFor(readings, { override: true }), true);
+  assert.equal(verdictFor(readings, { override: true, activeRuns: 1 }), false);
+  assert.equal(verdictFor(readings, { override: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }), false);
 });

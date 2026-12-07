@@ -51,7 +51,8 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       await deps.notifier.notify(commandNotice(commandReply));
       return;
     }
-    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text };
+    const tapped = message.askTap === undefined ? {} : { tapped: true };
+    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped };
     const leonTurn = async (): Promise<void> => {
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
       const note = deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);

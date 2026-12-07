@@ -184,6 +184,7 @@ function usageStatusJson(status: UsageStatus): string {
     pausedUntil: status.pausedUntil ?? null,
     pauseReason: status.pauseReason ?? null,
     lastDecision: decisionJson(status.lastDecision),
+    weekly: status.weekly ?? null,
   });
 }
 
@@ -191,7 +192,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'usage_status',
-    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, and its last dispatch decision.',
+    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, and the weekly pace in plain words (weekly).',
     USAGE_STATUS_SHAPE,
     async () => usageStatusJson(deps.pacer.status()),
   );
