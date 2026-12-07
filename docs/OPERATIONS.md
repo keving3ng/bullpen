@@ -873,7 +873,7 @@ keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; K
 - **No answer.** The ticket stays Ready and does not start.
 - **What an approval covers.** The ticket's title, description and acceptance as they read when Kevin was asked; an
   edit voids it, and the supervisor compares the text once more after the claim. It survives an interrupted run and
-  has no expiry. It approves no deploy, catalog change or result. Bullpen reads it from Keg by request id before every
+  has no expiry: the unchanged ticket can start again later, also after an edit that was reverted, until Kevin denies it. It approves no deploy, catalog change or result. Bullpen reads it from Keg by request id before every
   start.
 - **Leon.** His `dispatch` tool needs the same approval outside Kevin's turn. The supervisor refuses any autonomous
   protected dispatch that carries no approved fingerprint (`start_unapproved`).

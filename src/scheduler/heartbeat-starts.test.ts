@@ -35,7 +35,8 @@ interface KegStart {
   state: string;
 }
 
-type KegMode = 'up' | 'down' | 'without_api';
+/** post_times_out: Keg makes the request, but Bullpen never gets the answer. */
+type KegMode = 'up' | 'down' | 'without_api' | 'post_times_out';
 
 interface World {
   db: DatabaseSync;
@@ -71,6 +72,7 @@ function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string
       const stale = ticket?.status !== 'ready' || ticketFingerprint(ticket) !== start.fingerprint;
       if (start.state === 'pending' && stale) start.state = 'superseded';
     }
+    if (init?.method === 'GET' && path === '/api/ticket-starts') return json(200, { items: [...starts].reverse() });
     if (init?.method === 'GET') {
       const found = starts.find((start) => path === `/api/ticket-starts/${start.id}`);
       return found === undefined ? json(404, { error: 'unknown request', code: 'start_not_found' }) : json(200, found);
@@ -85,6 +87,7 @@ function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string
     if (pending !== undefined) return json(409, { error: 'another start is pending', code: 'start_pending', pending });
     const created = { id: `start-${starts.length + 1}`, task_id: ticket.id, project_id: ticket.projectId, fingerprint: body.fingerprint, state: 'pending' };
     starts.push(created);
+    if (keg.mode === 'post_times_out') throw new Error('timed out');
     return json(201, created);
   };
 }
@@ -154,6 +157,8 @@ function world(): World {
     tap: (id, state) => {
       const pending = starts.find((start) => start.task_id === id && start.state === 'pending');
       assert.ok(pending, `no pending request for ${id}`);
+      // A denial also ends earlier approvals of the same ticket.
+      for (const start of starts) if (state === 'denied' && start.task_id === id && start.state === 'approved') start.state = 'superseded';
       pending.state = state;
     },
     beat: () => runHeartbeat(deps),
@@ -338,6 +343,38 @@ test('Keg down or without the API: nothing protected starts, even once approved,
     await w.beat();
     assert.deepEqual(tickets(w), ['POUR-1', 'BULLPEN-1'], mode);
   }
+});
+
+test('a POST that timed out after Keg messaged Kevin: his answer still counts, and he is not asked twice', async () => {
+  for (const answer of ['denied', 'approved'] as const) {
+    const w = world();
+    w.add('BULLPEN-1', 'bullpen');
+    w.keg.mode = 'post_times_out';
+    await w.beat();
+    w.keg.mode = 'up';
+    w.tap('BULLPEN-1', answer);
+    await w.beat();
+    assert.equal(w.tickets.get('BULLPEN-1')?.status, answer === 'denied' ? 'blocked' : 'ready', answer);
+    await w.beat();
+    assert.deepEqual(tickets(w), answer === 'denied' ? [] : ['BULLPEN-1'], answer);
+    assert.deepEqual(w.asked(), ['BULLPEN-1'], answer);
+    assert.equal(w.keg.posts, 1, answer);
+  }
+});
+
+test('a later denial ends an earlier approval: reverting the text does not revive it', async () => {
+  const w = world();
+  w.add('BULLPEN-1', 'bullpen');
+  await w.beat();
+  w.tap('BULLPEN-1', 'approved');
+  w.edit('BULLPEN-1', { description: 'edited' });
+  await w.beat();
+  w.tap('BULLPEN-1', 'denied');
+  await w.beat();
+  w.edit('BULLPEN-1', { description: 'd', status: 'ready' });
+  await w.beat();
+  assert.deepEqual(w.dispatched, []);
+  assert.deepEqual(w.asked(), ['BULLPEN-1', 'BULLPEN-1', 'BULLPEN-1']);
 });
 
 test('a request Keg no longer has is asked again', async () => {

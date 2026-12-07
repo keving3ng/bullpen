@@ -19,6 +19,10 @@ export function recordTicketStart(db: DatabaseSync, start: TicketStartRow, now: 
     .run(start.id, start.ticket, start.fingerprint, now.toISOString());
 }
 
+export function isTicketStartRecorded(db: DatabaseSync, id: string): boolean {
+  return db.prepare('SELECT 1 AS hit FROM ticket_starts WHERE id = ?').get(id) !== undefined;
+}
+
 /** The open request for this ticket with this text, newest first. */
 export function findOpenTicketStart(db: DatabaseSync, ticket: string, fingerprint: string): TicketStartRow | undefined {
   const row = db

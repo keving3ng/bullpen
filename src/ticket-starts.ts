@@ -4,7 +4,7 @@ import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-st
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
-import { closeTicketStart, findOpenTicketStart, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
+import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
 import type { TicketStartRow } from './store/ticket-starts.js';
 import { ticketFingerprint } from './triage/approval.js';
 
@@ -97,6 +97,16 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     logStart(row.ticket, row.id, 'approved');
   }
 
+  /**
+   * Keg messages Kevin before it answers the POST, so a POST that timed out may have made a request Bullpen never
+   * recorded. Found here, its answer counts (a denial above all) and Kevin is not asked twice.
+   */
+  async function findUnrecorded(ticket: string, fingerprint: string): Promise<TicketStart | undefined> {
+    const latest = (await keg.list()).find((start) => start.ticket === ticket && start.fingerprint === fingerprint);
+    if (latest === undefined || latest.state === 'superseded' || isTicketStartRecorded(db, latest.id)) return undefined;
+    return latest;
+  }
+
   return {
     async status(ticket) {
       const row = findOpenTicketStart(db, ticket.id, ticketFingerprint(ticket));
@@ -112,9 +122,11 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
     },
     async ask(ticket, fingerprint) {
       try {
-        const start = await keg.request(ticket, fingerprint);
+        const found = await findUnrecorded(ticket, fingerprint);
+        const start = found ?? (await keg.request(ticket, fingerprint));
         recordTicketStart(db, start, now());
         logStart(ticket, start.id, 'asked');
+        if (found !== undefined) await applyAnswer(found);
       } catch (error) {
         if (!isStartPending(error)) logError('ticket_start_ask', ticket, error);
       }

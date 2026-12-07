@@ -18,6 +18,8 @@ export interface KegTicketStartsClient {
   /** The open or approved request for this ticket and text, or a new one. Rejects when another ticket's is open: see isStartPending. */
   request(ticket: string, fingerprint: string): Promise<TicketStart>;
   get(id: string): Promise<TicketStart>;
+  /** Keg's latest requests, newest first. */
+  list(): Promise<TicketStart[]>;
 }
 
 export interface KegTicketStartsOptions {
@@ -78,6 +80,12 @@ export function createKegTicketStartsClient(opts: KegTicketStartsOptions): KegTi
       const start = parseStart(await send({ method: 'GET', path: `${TICKET_STARTS_PATH}/${encodeURIComponent(id)}`, token: await opts.getToken() }));
       requireMatch(start.id === id);
       return start;
+    },
+    async list() {
+      const payload = await send({ method: 'GET', path: TICKET_STARTS_PATH, token: await opts.getToken() });
+      const items = isRecord(payload) ? payload['items'] : undefined;
+      if (!Array.isArray(items)) throw new KegError('keg ticket start list has no items', STATUS_BAD_RESPONSE);
+      return items.map(parseStart);
     },
   };
 }
