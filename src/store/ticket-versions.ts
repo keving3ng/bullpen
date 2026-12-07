@@ -20,9 +20,9 @@ export function ownVersion(db: DatabaseSync, ticket: string): number | undefined
 
 /**
  * A Workbench client that notes the version after each of Bullpen's own ticket writes. A write that returns the ticket
- * notes its version; a release or comment (no body) is followed by one read, best effort. A heartbeat is not followed:
- * the run's closing write comes after it. A human edit landing between a write and its read is taken as Bullpen's
- * (it can only keep the cap, never lift it).
+ * notes its version; a release, comment or heartbeat (no body) is followed by one read, best effort. The supervisor
+ * also notes the version at every run end, so whatever happened during a run (lease expiry, a lost write) is Bullpen's.
+ * A human edit landing between a write and its read is taken as Bullpen's (it can only keep the cap, never lift it).
  */
 export function recordingOwnVersions(client: WorkbenchClient, db: DatabaseSync, now: () => Date): WorkbenchClient {
   const note = (ticket: WorkbenchTicket): void => noteOwnVersion(db, ticket.id, ticket.version, now());
@@ -53,6 +53,10 @@ export function recordingOwnVersions(client: WorkbenchClient, db: DatabaseSync, 
     },
     async release(id, claimToken, reason, blocker) {
       await client.release(id, claimToken, reason, blocker);
+      await reread(id);
+    },
+    async heartbeat(id, claimToken) {
+      await client.heartbeat(id, claimToken);
       await reread(id);
     },
     async comment(id, body) {

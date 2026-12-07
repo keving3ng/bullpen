@@ -829,7 +829,7 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   - the autonomous cap (3 in 24 h per ticket, `dispatch` events with `payload.auto`), also re-read. Runs that ended
     `claim_failed` or `setup_failed` never count, and the count starts again when someone other than Bullpen changed
     the ticket: its Workbench version is past the highest one Bullpen's own writes left it at (table
-    `ticket_own_versions`, kept by every Workbench client). A dispatch that saw such a change logs `reset: true` and the
+    `ticket_own_versions`, kept by every Workbench client and at every run end). A dispatch that saw such a change logs `reset: true` and the
     count starts there; Bullpen's own writes (runs, Leon, Tess) never reset it (BULLPEN-54);
   - a stop sticks: a ticket whose run ended without `done` in the last 24 h (stopped with
     `stop_coordinator`, blocked, failed, timed out) is never auto-started again in that window, so

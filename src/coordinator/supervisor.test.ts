@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
+import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
@@ -775,6 +776,17 @@ test('missing result file → blocked "coordinator produced no valid result"', a
   assert.equal(h.events().find((e) => e.kind === 'blocked')?.payload['reason'], 'coordinator produced no valid result');
 });
 
+test('BULLPEN-54: a dispatch that reads a version past Bullpen\'s own last write logs reset; the run end notes the version', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl' });
+  noteOwnVersion(h.db, TICKET_ID, 3, new Date());
+  await dispatchAndWait(h);
+  const dispatch = h.events().find((e) => e.kind === 'dispatch');
+  assert.equal(dispatch?.payload['version'], 5);
+  assert.equal(dispatch?.payload['reset'], true);
+  // Whatever happened during the run is Bullpen's own: the ticket's version at the end (the fake's 5) is noted.
+  assert.equal(ownVersion(h.db, TICKET_ID), 5);
+});
+
 test('blocked result → ticket blocked with the coordinator reason', async () => {
   const h = makeHarness({
     fixture: 'stream-ok.jsonl',
@@ -978,7 +990,8 @@ test('finalize re-reads the version and retries after a 409', async () => {
   // After the claim: the pre-dispatch human-only label read is not part of finalize.
   const afterClaim = h.wbCalls.slice(h.wbCalls.findIndex((c) => c.method === 'claim'));
   const finalizeCalls = afterClaim.filter((c) => ['getTicket', 'updateTicket'].includes(c.method)).map((c) => c.method);
-  assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket']);
+  // The last getTicket notes the version the run ended at (BULLPEN-54), after cleanup.
+  assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket', 'getTicket']);
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 

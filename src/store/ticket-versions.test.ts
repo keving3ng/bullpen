@@ -36,7 +36,7 @@ test('noteOwnVersion keeps the highest version, whatever the id case', () => {
   assert.equal(ownVersion(db, 'POUR-1'), 7);
 });
 
-test('claims, updates, releases and comments note the version they leave; reads and heartbeats do not', async () => {
+test('claims, updates, heartbeats, releases and comments note the version they leave; reads do not', async () => {
   const db = openDatabase(':memory:');
   const fake = fakeWorkbench();
   const wb = recordingOwnVersions(fake.client, db, () => NOW);
@@ -45,7 +45,7 @@ test('claims, updates, releases and comments note the version they leave; reads 
   await wb.claim('POUR-1', 60);
   assert.equal(ownVersion(db, 'POUR-1'), 2);
   await wb.heartbeat('POUR-1', 'c');
-  assert.equal(ownVersion(db, 'POUR-1'), 2);
+  assert.equal(ownVersion(db, 'POUR-1'), 3);
   await wb.updateTicket('POUR-1', 3, { status: 'blocked' }, 'c');
   assert.equal(ownVersion(db, 'POUR-1'), 4);
   await wb.release('POUR-1', 'c', 'why');

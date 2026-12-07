@@ -17,7 +17,7 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
-import { ownVersion } from '../store/ticket-versions.js';
+import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
@@ -1119,6 +1119,21 @@ export class Supervisor {
       this.closeTranscript(run);
       this.active.delete(run.runId);
       this.notifyRunEnd(run);
+      // BULLPEN-54: last, so it never delays cleanup. Only for a run that ended (not a shutdown or a self-deploy wait).
+      if (this.runEnded(run.runId)) await this.noteEndVersion(run.project.name, run.ticketId);
+    }
+  }
+
+  /**
+   * BULLPEN-54: whatever happened to the ticket during a run (heartbeats, Workbench's lease expiry, a write that never
+   * landed) is taken as Bullpen's own, so only a change after the run can reset the autonomous cap. Best effort.
+   */
+  private async noteEndVersion(project: string, ticketId: string): Promise<void> {
+    try {
+      const ticket = await this.deps.workbench(coordinatorAgent(project, ticketId)).getTicket(ticketId);
+      noteOwnVersion(this.deps.db, ticketId, ticket.version, this.deps.now());
+    } catch {
+      // A failed read records nothing: the next dispatch may then count from zero, as before this run.
     }
   }
 
@@ -1127,6 +1142,12 @@ export class Supervisor {
     if (credentialId === undefined) return;
     await this.revokeMintedCredential(this.contextOf(run), credentialId);
     run.kegCredentialId = undefined;
+  }
+
+  private runEnded(runId: string): boolean {
+    const row = this.deps.db.prepare('SELECT status FROM runs WHERE id = ?').get(runId);
+    const status = row === undefined ? undefined : String(row['status']);
+    return status !== undefined && status !== 'running' && status !== AWAITING_DEPLOY_STATUS;
   }
 
   /** Skipped for a shutdown (the row stays 'running' for reconcileOnStartup). A throwing callback is logged. */
@@ -2449,6 +2470,7 @@ export class Supervisor {
     const directive = this.deps.db.prepare('SELECT directive FROM runs WHERE id = ?').get(row.id);
     const summary = { runId: row.id, project: row.project, ticket: row.ticket, directiveId: Number(directive?.['directive'] ?? 0), status, startedAt: row.started_at };
     this.callOnRunEnd(summary, runContext);
+    await this.noteEndVersion(row.project, row.ticket);
   }
 
   private async reconcileRow(row: RunningRow): Promise<void> {
@@ -2468,6 +2490,7 @@ export class Supervisor {
     await this.removeRunDir(runDirFor(this.deps.config.dataDir, runId), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, runId, true);
     this.event('run_end', { ...context, payload: { runId, status: 'interrupted', outcome: 'interrupted' } });
+    await this.noteEndVersion(row.project, row.ticket);
   }
 
   // ---- helpers ---------------------------------------------------------------------------------
