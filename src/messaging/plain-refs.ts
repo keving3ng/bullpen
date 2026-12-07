@@ -26,6 +26,8 @@ const NAMED_FILE = /(?<![\w/.@~-])(?:Dockerfile|Makefile|Procfile|\.env|\.gitign
 const SLASHED = /(?<![\w/.@~*+-])(?:~|\.{1,2})?\/?(?:[\w.@*+-]+\/)+[\w.@*+-]*/g;
 /** "app.ts:42" or "app.ts:42:7": the line number goes with the file. */
 const LINE_NUMBER = /(?<=[\u0001\u0002])(?::\d+)+/g;
+/** A single-segment absolute path ("/data") is told from a bot command ("/hold") by the usual filesystem roots. */
+const ROOT_FOLDER = /(?<![\w/.~@-])\/(?:data|tmp|etc|usr|var|home|root|opt|srv|mnt|proc|sys|dev|run|bin|lib|app|workspace)(?![\w/-])/g;
 const HASH_RANGE = /(?<![\w./-])[0-9a-f]{7,40}\.{2,3}[0-9a-f]{7,40}(?![\w/-])/g;
 /** 7 to 40 lower-case hex characters with at least one digit and one letter ("deadbeef" or "2026120" stay). */
 const HASH = /(?<![\w./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-])/g;
@@ -74,6 +76,7 @@ function stripPart(part: string): string {
     })
     .replace(BARE_FILE, (token) => (NOT_FILES.has(token.toLowerCase()) ? token : FILE_MARK))
     .replace(NAMED_FILE, FILE_MARK)
+    .replace(ROOT_FOLDER, FOLDER_MARK)
     .replace(LINE_NUMBER, '')
     .replace(HASH, '')
     .replace(/`([\u0001\u0002\s,]*)`/g, '$1')
@@ -94,16 +97,16 @@ function tidy(line: string): string {
     .replace(/(?<=\S)\s+$/, '');
 }
 
-/** A blocker reason's "Details:" line and everything after it is for Workbench, not Kevin (see the coordinator prompt). */
-const DETAILS_HEADING = /^[ \t]*details[ \t]*:/im;
+/** A blocker reason's "Details:" section (up to the next blank line) is for Workbench, not Kevin (see the coordinator prompt). */
+const DETAILS_SECTION = /^[ \t]*details[ \t]*:.*(?:\n(?![ \t]*$).*)*\n?/gim;
 
 /**
- * Text with file names, paths and commit hashes replaced by plain words (see the file comment). A "Details:"
- * section is dropped. Fenced code blocks (an exact command Kevin must run) are left exactly as written.
+ * Text with file names, paths and commit hashes replaced by plain words (see the file comment). "Details:"
+ * sections are dropped; the sections after them stay. Fenced code blocks (an exact command Kevin must run)
+ * are left exactly as written.
  */
 export function plainRefs(text: string): string {
-  const details = DETAILS_HEADING.exec(text);
-  const summary = details === null || details.index === 0 ? text : text.slice(0, details.index).trimEnd();
+  const summary = text.replace(DETAILS_SECTION, '').replace(/\n{3,}/g, '\n\n').trimEnd();
   let inCode = false;
   return summary
     .split('\n')

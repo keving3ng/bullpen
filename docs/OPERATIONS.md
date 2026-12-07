@@ -758,10 +758,10 @@ the Telegram client.
 - **Plain words (BULLPEN-79):** after redaction, every notice has file names, paths and commit hashes
   replaced by plain words ("a file", "3 files", "a folder"; hashes, and Keg ids of the same shape, are
   dropped), whoever wrote the text. Links, bot commands and fenced code blocks (an exact command Kevin
-  must run) are kept. A "Details:" line and everything after it is not sent: coordinators write a blocker
-  reason as a plain summary line, then paths and logs under "Details:" for Workbench. Button labels are
-  rewritten the same way unless two would then read alike. The `notices` table keeps the text as sent
-  (queued notices are resent from it). Leon's persona and his ask_kevin and notify_kevin tools carry the rule.
+  must run) are kept. A "Details:" section (up to the next blank line) is not sent: coordinators write a
+  blocker reason as a plain summary line, then paths and logs under "Details:" for Workbench. Button labels
+  are rewritten the same way; labels that would then read alike get their option number. The `notices` table keeps the text as sent
+  (queued notices are resent from it); a ref-less alert dedupes on its text before the rewrite. Leon's persona and his ask_kevin and notify_kevin tools carry the rule.
 - **keg-stamper (not Bullpen's code):** Keg's approval bot has the same problem, but it lives in Keg's
   jonas-config repo, which is not a Bullpen project, so Bullpen does not change it. Next step for Kevin:
   file a ticket in the Keg project titled "keg-stamper: no file names, paths or commit hashes in approval

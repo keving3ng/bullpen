@@ -12,6 +12,8 @@ const CASES: readonly [string, string][] = [
   ['Fixed at commit abc1234, see the log.', 'Fixed, see the log.'],
   // The "Details:" section of a blocker reason is for Workbench only.
   ['Tests fail in the usage-limit code.\nDetails:\nsrc/usage/pacer.ts:40 expected 3', 'Tests fail in the usage-limit code.'],
+  ['Blocked.\nDetails: log\n\nDecision:\n- Retry', 'Blocked.\n\nDecision:\n- Retry'],
+  ['Keg cannot read /data (0711); reply /hold or /release.', 'Keg cannot read a folder (0711); reply /hold or /release.'],
   // An exact command in a code block stays runnable.
   ['Run this:\n```\nchmod 755 /data/keg/releases\n```', 'Run this:\n```\nchmod 755 /data/keg/releases\n```'],
   ['Self-deploy b1ce6fe0d63d4bbeb4a6a3c4b881ad6e waits', 'Self-deploy waits'],

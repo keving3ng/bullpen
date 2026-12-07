@@ -134,21 +134,23 @@ function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, sil
 }
 
 /**
- * BULLPEN-79: labels in plain words too, unless that would make two buttons read the same ("Revert a file"
- * twice): then Kevin could not tell them apart, so the redacted labels are kept.
+ * BULLPEN-79: labels in plain words too. When two would then read the same ("Revert" twice), each label
+ * gets its option number, so Kevin can still tell them apart. A tap carries the button's data, not its label.
  */
 function plainLabels(buttons: NoticeButton[] | undefined): NoticeButton[] | undefined {
   if (buttons === undefined) return undefined;
   const plain = buttons.map((button) => ({ ...button, label: plainRefs(button.label) }));
-  return new Set(plain.map((button) => button.label)).size === plain.length ? plain : buttons;
+  if (new Set(plain.map((button) => button.label)).size === plain.length) return plain;
+  return plain.map((button, index) => ({ ...button, label: `${button.label} (option ${index + 1})` }));
 }
 
 async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {
   // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
-  const text = plainRefs(deps.redactor.redact(original.text));
+  const redacted = deps.redactor.redact(original.text);
+  const text = plainRefs(redacted);
   const silent = bandAt(deps.now(), deps.tz) === 'overnight';
-  // Deduped kinds always carry a ref: the caller's, else the (redacted) text.
-  const notice: Notice = isCapped(original.kind) ? { ...original, ref: original.ref ?? text } : original;
+  // Deduped kinds always carry a ref: the caller's, else the redacted text before plainRefs, so notices that differ only in a file still differ.
+  const notice: Notice = isCapped(original.kind) ? { ...original, ref: original.ref ?? redacted } : original;
   if (isCapped(notice.kind) && notice.ref !== undefined) {
     if (isDuplicate(deps, notice.kind, notice.ref)) {
       logNotice(deps, notice, 'deduped', silent);
@@ -160,7 +162,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
       return 'held';
     }
   }
-  // Labels are redacted like the text, so they match the stored (redacted) ask options.
+  // Labels are redacted and put in plain words like the text.
   const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
   const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
   if (buttons !== undefined) pending.buttons = buttons;
