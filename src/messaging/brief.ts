@@ -662,39 +662,15 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
 }
 
 /**
- * BULLPEN-66: the open ticket decisions to send after the brief (unanswered, the latest per ticket, at most
- * MAX_BRIEF_DECISIONS, still blocked on what they asked). Picked before the brief so it can count them.
+ * BULLPEN-66: the open ticket decisions (unanswered, the latest per ticket, still blocked on what they asked).
+ * Every one is checked, so the brief's count holds only real ones; the first MAX_BRIEF_DECISIONS are sent.
  */
 async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<{ picked: TicketAsk[]; more: number }> {
-  const picked: TicketAsk[] = [];
-  const asks = openTicketAsks(deps.db, now);
-  let examined = 0;
-  for (const ask of asks) {
-    if (picked.length >= MAX_BRIEF_DECISIONS) break;
-    examined += 1;
-    if (await stillWaiting(deps, ask)) picked.push(ask);
+  const waiting: TicketAsk[] = [];
+  for (const ask of openTicketAsks(deps.db, now)) {
+    if (await stillWaiting(deps, ask)) waiting.push(ask);
   }
-  // Asks past the cap are not checked one by one (no Workbench reads); they are counted as still open.
-  return { picked, more: asks.length - examined };
-}
-
-/** Tickets blocked on Kevin that Workbench says are no longer blocked (answered or moved there). Unreadable: kept. */
-async function resolvedKevinBlocks(deps: BriefRunnerDeps, kevinBlocks: readonly string[]): Promise<Set<string>> {
-  const resolved = new Set<string>();
-  const read = deps.ticketState;
-  if (read === undefined) return resolved;
-  const tickets = kevinBlocks.slice(0, MAX_TITLE_LOOKUPS);
-  const results = await Promise.allSettled(tickets.map(async (id) => [id, (await read(id)).ticket.status] as const));
-  let logged = false;
-  for (const result of results) {
-    if (result.status === 'fulfilled') {
-      if (result.value[1] !== 'blocked') resolved.add(result.value[0]);
-    } else if (!logged) {
-      logged = true;
-      logSendFailure(deps, 'brief_kevin_blocks', result.reason);
-    }
-  }
-  return resolved;
+  return { picked: waiting.slice(0, MAX_BRIEF_DECISIONS), more: Math.max(0, waiting.length - MAX_BRIEF_DECISIONS) };
 }
 
 /**
@@ -715,25 +691,38 @@ async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketA
   }
 }
 
+/** What the runner read from Workbench for the report. */
+interface TicketReads {
+  /** Titles of tickets whose events carry none. */
+  titles: Map<string, string>;
+  /** Tickets blocked on Kevin that Workbench reads as no longer blocked (answered or moved there). */
+  resolved: Set<string>;
+}
+
 /**
- * BULLPEN-50: titles for the window's tickets whose events carry none, read from Workbench so the report can
- * name the work. A failed lookup only leaves that ticket unnamed (counted); the first failure is logged.
+ * BULLPEN-50: one Workbench read per ticket, for the Kevin-blocked tickets (still blocked?) and the tickets
+ * whose events carry no title (what is it called?). A failed read only leaves that ticket unnamed and, if
+ * blocked on Kevin, kept; the first failure is logged.
  */
-async function lookUpTitles(deps: BriefRunnerDeps, since: Date, now: Date, kevinBlocks: readonly string[]): Promise<Map<string, string>> {
-  const titles = new Map<string, string>();
+async function readTickets(deps: BriefRunnerDeps, since: Date, now: Date): Promise<TicketReads> {
+  const reads: TicketReads = { titles: new Map(), resolved: new Set() };
   const read = deps.ticketState;
-  if (read === undefined) return titles;
-  const results = await Promise.allSettled(ticketsWithoutTitles(deps.db, since, now, kevinBlocks).map(async (id) => [id, (await read(id)).ticket.title] as const));
+  if (read === undefined) return reads;
+  const kevinBlocks = standingKevinBlocks(deps.db, now).slice(0, MAX_TITLE_LOOKUPS);
+  const ids = [...new Set([...kevinBlocks, ...ticketsWithoutTitles(deps.db, since, now, kevinBlocks)])];
+  const results = await Promise.allSettled(ids.map(async (id) => ({ id, ticket: (await read(id)).ticket })));
   let logged = false;
   for (const result of results) {
     if (result.status === 'fulfilled') {
-      if (result.value[1].trim() !== '') titles.set(result.value[0], result.value[1]);
+      const { id, ticket } = result.value;
+      if (ticket.title.trim() !== '') reads.titles.set(id, ticket.title);
+      if (kevinBlocks.includes(id) && ticket.status !== 'blocked') reads.resolved.add(id);
     } else if (!logged) {
       logged = true;
       logSendFailure(deps, 'brief_titles', result.reason);
     }
   }
-  return titles;
+  return reads;
 }
 
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
@@ -744,9 +733,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     // Asked before the held notices are taken, so a slow Keg or Workbench never delays a brief that already holds them.
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
     const decisions = await openDecisions(deps, now);
-    const kevinBlocks = standingKevinBlocks(deps.db, now);
-    const resolved = await resolvedKevinBlocks(deps, kevinBlocks);
-    const titles = await lookUpTitles(deps, since, now, kevinBlocks);
+    const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
     const held = deps.notifier.takeHeld();
@@ -784,7 +771,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_DIGEST_LOOKBACK_MS);
-    const kevinBlocks = standingKevinBlocks(deps.db, now);
+    const { titles, resolved } = await readTickets(deps, since, now);
     const text = buildDigest({
       db: deps.db,
       since,
@@ -792,8 +779,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
       overflowUsd: overflowSpentSince(deps.db, since, now),
-      titles: await lookUpTitles(deps, since, now, kevinBlocks),
-      resolved: await resolvedKevinBlocks(deps, kevinBlocks),
+      titles,
+      resolved,
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
     });
     try {

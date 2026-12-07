@@ -537,3 +537,17 @@ test('a self-deploy that went out but failed its health watch is mentioned', () 
   const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), selfDeploys: [selfDeployRow({ state: 'live', watchResult: 'failed' }), selfDeployRow({})] });
   assert.ok(text.endsWith("- Bullpen's own deploys in the last day: 1 went out but failed the health watch and is still live."), text);
 });
+
+test('the runner reads each ticket from Workbench once, for both its title and whether it is still blocked', async () => {
+  const h = runnerHarness();
+  h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-11-20T06:00:00.000Z', 'bullpen', 'blocked', 'bullpen', 'BULLPEN-8', ?)").run(JSON.stringify({ reason: 'pick', cause: 'user_input' }));
+  const asked: string[] = [];
+  h.deps.ticketState = async (id) => {
+    asked.push(id);
+    return { ticket: { id, projectId: 'bullpen', title: `Title of ${id}`, description: '', acceptance: '', status: 'blocked', version: 1, labels: [], priority: 2, createdBy: '' }, blocker: undefined };
+  };
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(asked.filter((id) => id === 'BULLPEN-8').length, 1);
+  assert.equal(new Set(asked).size, asked.length);
+  assert.match(h.sent[0] ?? '', /^- bullpen: Title of BULLPEN-8 \(BULLPEN-8\) is waiting for your input/m);
+});
