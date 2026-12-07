@@ -41,7 +41,7 @@ class FakeProc implements ProcSource {
     this.calls.push(`${signal}:${pid}`);
     this.signals.push([pid, signal]);
   }
-  setOomScoreAdj(pid: number, value: number): void {
+  async setOomScoreAdj(pid: number, value: number): Promise<void> {
     this.oom.push([pid, value]);
   }
 }
@@ -59,7 +59,7 @@ function harness(entries: ProcEntry[], overrides: Partial<ResourceGuardDeps> = {
   const notes: Harness['notes'] = [];
   const guard = new ResourceGuard({
     proc: fake,
-    limits: () => LIMITS,
+    limits: async () => LIMITS,
     roots: () => [ROOT],
     coordUids: [COORD_UID],
     selfPid: SELF_PID,
@@ -218,15 +218,40 @@ test('a cmdline read that hangs never holds up SIGTERM and falls back to comm', 
   assert.equal(hung.events[0]?.payload['command'], 'bash');
 });
 
-test('the time limit applies to shell commands only: a long-lived MCP server under claude is not stopped for time', async () => {
-  const h = harness([...tree(100), proc(250, 100, 80, 90)]);
+test('the time limit applies to every command: one that exec\'d in place (node under claude) and a non-shell orphan', async () => {
+  const h = harness([...tree(100), proc(250, 100, 80, 90), proc(450, 1, 80, 90)]);
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals.map(([pid]) => pid).sort(), [250, 450]);
+  assert.deepEqual(h.events.map((event) => event.payload['reason']), ['time', 'time']);
+});
+
+test('a run\'s claude is pinned by start time: a reused pid after claude exited is not treated as that run', async () => {
+  const h = harness(tree(100));
+  await h.guard.check();
+  // claude 100 exited, the pid was reused by an unrelated root process with an old child.
+  h.fake.entries = [proc(SELF_PID, 1, 150, 100, 0), proc(100, 1, 10, 0, 0, 77), proc(260, 100, 10, 90, 0)];
   await h.guard.check();
   assert.deepEqual(h.fake.signals, []);
-  // ...but it is still limited by memory.
-  const big = harness([...tree(100), proc(250, 100, 1500, 90)]);
-  await big.guard.check();
-  assert.deepEqual(big.fake.signals.map(([pid]) => pid), [250]);
-  assert.equal(big.events[0]?.payload['reason'], 'memory');
+});
+
+test('a process that exited and had its pid reused while notify ran is not sent SIGTERM', async () => {
+  const h = harness(tree(100, 57));
+  const fake = h.fake;
+  const original = tree(100, 57);
+  let calls = 0;
+  fake.list = async () => {
+    calls += 1;
+    // First list: the tree. Second (just before SIGTERM): 202 was replaced by another process with the same pid.
+    return calls === 1 ? original : original.map((entry) => (entry.pid === 202 ? { ...entry, startTicks: 1 } : entry));
+  };
+  await h.guard.check();
+  assert.deepEqual(fake.signals.filter(([, signal]) => signal === 'SIGTERM').map(([pid]) => pid).sort(), [200, 201]);
+});
+
+test('when Bullpen is PID 1 nothing is exempted as its own command: an orphan reparented to it is still limited', async () => {
+  const h = harness([proc(1, 0, 150, 100, 0), proc(100, 1, 250, 50), proc(470, 1, 10, 90, COORD_UID, 4700, 'node')], { selfPid: 1 });
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals.map(([pid]) => pid), [470]);
 });
 
 test('over the cap with no command of at least 256 MiB: nothing is stopped, one action none event per episode', async () => {
@@ -271,15 +296,15 @@ test('a failing /proc read is an error event, never a throw', async () => {
   assert.equal(h.events[0]?.kind, 'error');
 });
 
-test('the cap is the container limit minus Bullpen\'s headroom, an explicit value, or the floor', () => {
+test('the cap is the container limit minus Bullpen\'s headroom, an explicit value, or the floor', async () => {
   assert.equal(memoryCapBytes(undefined, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(1024, 2048 * MIB), 1024 * MIB);
   // An explicit value above the container-derived cap is clamped: it can never switch the cap off.
   assert.equal(memoryCapBytes(8192, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(undefined, 600 * MIB), MIN_MEMORY_CAP_BYTES);
-  assert.equal(containerMemoryLimitBytes(() => '2147483648\n', 8 * 1024 * MIB), 2048 * MIB);
-  assert.equal(containerMemoryLimitBytes(() => 'max\n', 8 * 1024 * MIB), 8 * 1024 * MIB);
-  assert.equal(containerMemoryLimitBytes(() => {
+  assert.equal(await containerMemoryLimitBytes(async () => '2147483648\n', 8 * 1024 * MIB), 2048 * MIB);
+  assert.equal(await containerMemoryLimitBytes(async () => 'max\n', 8 * 1024 * MIB), 8 * 1024 * MIB);
+  assert.equal(await containerMemoryLimitBytes(async () => {
     throw new Error('ENOENT');
   }, 4096 * MIB), 4096 * MIB);
 });
@@ -316,7 +341,7 @@ function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[]):
   const exec = createCoordExec(undefined);
   return new ResourceGuard({
     proc: realProcSource,
-    limits: () => limits,
+    limits: async () => limits,
     roots: () => [{ ...ROOT, pid: rootPid }],
     coordUids: [],
     selfPid: process.pid,

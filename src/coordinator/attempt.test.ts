@@ -38,3 +38,9 @@ test('BULLPEN-70: claude is spawned directly (no shell, no forking wrapper), so 
   assert.equal(options.detached, true);
   assert.equal(options.uid, 1001);
 });
+
+test('BULLPEN-70: coordinators start no MCP servers (--strict-mcp-config, no --mcp-config)', () => {
+  const args = buildClaudeArgs('do it');
+  assert.ok(args.includes('--strict-mcp-config'));
+  assert.equal(args.includes('--mcp-config'), false);
+});

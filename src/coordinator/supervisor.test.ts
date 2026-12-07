@@ -719,6 +719,7 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     'bypassPermissions',
     '--model',
     'opus',
+    '--strict-mcp-config',
   ]);
   assert.deepEqual(h.sup.activeRuns(), []);
 });

@@ -1,5 +1,4 @@
-import { closeSync, openSync, readFileSync, writeSync } from 'node:fs';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import type { NewEvent } from '../store/events.js';
 
@@ -12,8 +11,9 @@ import type { NewEvent } from '../store/events.js';
  * every few seconds:
  * - a "command" is one child subtree of a run's `claude` process (each Bash tool call, background ones included, and the
  *   CLI's own helpers such as a search), plus any process of a coordinator uid that left its run's tree (an orphan);
- * - time: a shell command (every Bash tool call runs through a shell) older than the limit is stopped; other children
- *   (an MCP server, a search helper) are limited by memory only;
+ * - time: any command older than the limit is stopped, whatever it is (a shell, or a process that exec'd in place or
+ *   outlived its shell). Coordinators start no MCP servers (`--strict-mcp-config`, attempt.ts), so `claude` has no
+ *   long-lived children that this would wrongly stop;
  * - memory: when the resident memory of all coordinator process trees together (the `claude` processes included)
  *   exceeds the cap, the command using the most memory is stopped if it holds at least 256 MiB. The cap is the
  *   container's memory limit minus headroom for Bullpen itself (an explicit setting may only lower it);
@@ -24,9 +24,10 @@ import type { NewEvent } from '../store/events.js';
  * - every stop is a `resource_limit` event (Leon's heartbeat reports it; the weekly self-audit reads events);
  * - defence in depth for spikes between polls: each command root gets oom_score_adj 1000 and each `claude` 500, so the
  *   kernel's OOM killer picks a coordinator command, then a coordinator, before Bullpen (0);
- * - /proc is read asynchronously (status and stat only, which take no mmap lock; a stopped command's cmdline is read
- *   off the event loop with a 1 s bound, so SIGTERM is never held up indefinitely),
- *   so a struggling process cannot block Bullpen's event loop.
+ * - every /proc and cgroup access is asynchronous (status and stat only, which take no mmap lock; a stopped command's
+ *   cmdline with a 1 s bound, so SIGTERM is never held up indefinitely), so a struggling process cannot block Bullpen;
+ * - processes are identified by pid + start time: a run's `claude` is pinned at first sight, and SIGTERM/SIGKILL go
+ *   only to processes re-listed with the same start time, so a reused pid is never signalled.
  * `claude` is spawned directly with the coordinator uid (attempt.ts claudeSpawnOptions, no forking wrapper), so the
  * run's child pid is the `claude` process itself.
  * Bullpen's own git and kill commands as the coordinator user (children of Bullpen, not of a `claude`) are not limited.
@@ -53,7 +54,7 @@ export interface ProcSource {
   /** The command line, NUL separators as spaces; '' when unreadable. */
   cmdline(pid: number): Promise<string>;
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void;
-  setOomScoreAdj(pid: number, value: number): void;
+  setOomScoreAdj(pid: number, value: number): Promise<void>;
 }
 
 /** A run's `claude` process, with who it works for. */
@@ -74,11 +75,14 @@ export interface ResourceLimits {
 export interface ResourceGuardDeps {
   proc: ProcSource;
   /** Read at every check: the cap follows the container's limit. */
-  limits: () => ResourceLimits;
+  limits: () => Promise<ResourceLimits>;
   roots: () => GuardRoot[];
   /** The coordinator uids (coord, guarded): their processes outside every run tree and outside Bullpen's own children are orphans. */
   coordUids: readonly number[];
-  /** Bullpen's own pid: its direct coordinator-user commands (git, kill-all) are not limited. */
+  /**
+   * Bullpen's own pid: its direct coordinator-user commands (git, kill-all) are not limited. When Bullpen is PID 1 (no
+   * tini) every orphan is reparented to it, so nothing is exempted then: Bullpen's own commands are limited too.
+   */
   selfPid: number;
   /** Appends `message` to the process's stderr as the process's own user. Must settle; failures are ignored. */
   notify: (pid: number, uid: number, message: string) => Promise<void>;
@@ -119,17 +123,13 @@ const OOM_SCORE_ADJ_CLAUDE = 500;
  * `resource_limit` event with action `none` is recorded instead, until the total is under the cap again.
  */
 export const MIN_MEMORY_STOP_BYTES = 256 * 1024 * 1024;
-/**
- * The time limit applies to shell commands: every Bash tool call (background ones included) runs through a shell.
- * Other children of `claude` (an MCP server a project configures, a search helper) are long-lived by design or short;
- * they are limited by memory only.
- */
-export const SHELL_COMMS: ReadonlySet<string> = new Set(['sh', 'bash', 'dash', 'zsh']);
+
 const MIB = 1024 * 1024;
 const MINUTE_MS = 60_000;
 const MAX_COMMAND_CHARS = 300;
 const GUARD_ACTOR = 'bullpen';
 export const MESSAGE_PREFIX = '[bullpen]';
+const INIT_PID = 1;
 export const RESOURCE_LIMIT_KIND = 'resource_limit';
 
 function mib(bytes: number): number {
@@ -165,6 +165,8 @@ export class ResourceGuard {
    */
   private readonly stopping = new Set<string>();
   private readonly oomAdjusted = new Set<string>();
+  /** Each run's `claude` (pid + start time) as first seen: a later process with that pid and another start time is not it. */
+  private readonly rootKeys = new Map<string, string>();
   /** Set while the total is over the cap with no command big enough to stop (recorded once per episode). */
   private overCapUnstoppable = false;
   private readonly escalations = new Set<Promise<void>>();
@@ -216,7 +218,7 @@ export class ResourceGuard {
     const entries = await this.deps.proc.list();
     const byPid = new Map(entries.map((entry) => [entry.pid, entry]));
     const children = childrenOf(entries);
-    const roots = this.deps.roots().filter((root) => byPid.has(root.pid));
+    const roots = this.pinRoots(this.deps.roots(), byPid);
     const inTrees = new Set<number>();
     const commands: Command[] = [];
     let totalRss = 0;
@@ -236,14 +238,14 @@ export class ResourceGuard {
       totalRss += orphan.rssBytes;
       commands.push(orphan);
     }
-    this.adjustOomScores(roots, commands, byPid);
-    const limits = this.deps.limits();
+    await this.adjustOomScores(roots, commands, byPid);
+    const limits = await this.deps.limits();
     const present = new Set(entries.map(keyOf));
     for (const key of this.stopping) if (!present.has(key)) this.stopping.delete(key);
     const handled = (command: Command): boolean => this.stopping.has(keyOf(command.root));
     const live = commands.filter((command) => !handled(command));
     for (const command of live) {
-      if (SHELL_COMMS.has(command.root.comm) && command.root.ageMs > limits.commandMaxMs) await this.stopCommand(command, 'time', totalRss, limits);
+      if (command.root.ageMs > limits.commandMaxMs) await this.stopCommand(command, 'time', totalRss, limits);
     }
     const stillLive = live.filter((command) => !handled(command));
     // A command being stopped still holds its memory until it is gone; it is not counted against the others.
@@ -288,6 +290,7 @@ export class ResourceGuard {
   }
 
   private descendsFromSelf(entry: ProcEntry, byPid: Map<number, ProcEntry>): boolean {
+    if (this.deps.selfPid === INIT_PID) return false;
     const seen = new Set<number>();
     let current: ProcEntry | undefined = entry;
     while (current !== undefined && !seen.has(current.pid)) {
@@ -298,15 +301,33 @@ export class ResourceGuard {
     return false;
   }
 
+  /** The runs whose `claude` is listed with the start time first seen for that run (pinned now if new). */
+  private pinRoots(roots: GuardRoot[], byPid: Map<number, ProcEntry>): GuardRoot[] {
+    const pinned: GuardRoot[] = [];
+    const runs = new Set<string>();
+    for (const root of roots) {
+      runs.add(root.runId);
+      const entry = byPid.get(root.pid);
+      if (entry === undefined) continue;
+      const known = this.rootKeys.get(root.runId);
+      if (known === undefined) this.rootKeys.set(root.runId, keyOf(entry));
+      else if (known !== keyOf(entry)) continue;
+      pinned.push(root);
+    }
+    for (const runId of this.rootKeys.keys()) if (!runs.has(runId)) this.rootKeys.delete(runId);
+    return pinned;
+  }
+
   /** Each `claude` once at 500, each command root once at 1000 (inherited by what it starts later). */
-  private adjustOomScores(roots: GuardRoot[], commands: Command[], byPid: Map<number, ProcEntry>): void {
+  private async adjustOomScores(roots: GuardRoot[], commands: Command[], byPid: Map<number, ProcEntry>): Promise<void> {
     const live = new Set<string>();
+    const writes: Array<Promise<void>> = [];
     const adjust = (entry: ProcEntry, value: number): void => {
       const key = keyOf(entry);
       live.add(key);
       if (this.oomAdjusted.has(key)) return;
       this.oomAdjusted.add(key);
-      this.deps.proc.setOomScoreAdj(entry.pid, value);
+      writes.push(this.deps.proc.setOomScoreAdj(entry.pid, value).catch(() => undefined));
     };
     for (const root of roots) {
       const entry = byPid.get(root.pid);
@@ -314,6 +335,7 @@ export class ResourceGuard {
     }
     for (const command of commands) adjust(command.root, OOM_SCORE_ADJ_COMMAND);
     for (const key of this.oomAdjusted) if (!live.has(key)) this.oomAdjusted.delete(key);
+    await withTimeout(Promise.all(writes).then(() => undefined), CMDLINE_WAIT_MS, undefined);
   }
 
   private async stopCommand(command: Command, reason: BreachReason, totalRss: number, limits: ResourceLimits): Promise<void> {
@@ -325,7 +347,8 @@ export class ResourceGuard {
     // Both off the event loop and bounded (cmdline takes the process's mmap lock, which a process in reclaim may hold):
     // SIGTERM waits at most max(notifyWaitMs, 1 s), never indefinitely, and the command line falls back to comm.
     const [line, notified] = await Promise.all([this.cmdlineBounded(command.root), this.notifyBounded(command.root, message)]);
-    for (const member of command.pids) this.deps.proc.signal(member.pid, 'SIGTERM');
+    // Re-listed after those waits: only processes with the same start time are signalled (never a reused pid).
+    await this.signalSame(command.pids, 'SIGTERM');
     this.safeRecord({
       actor: owner?.agent ?? GUARD_ACTOR,
       kind: RESOURCE_LIMIT_KIND,
@@ -349,6 +372,11 @@ export class ResourceGuard {
     const escalation = this.escalateLater(key, owner, command.root.pid, reason);
     this.escalations.add(escalation);
     void escalation.finally(() => this.escalations.delete(escalation));
+  }
+
+  private async signalSame(members: ProcEntry[], signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
+    const current = new Set((await this.deps.proc.list()).map(keyOf));
+    for (const member of members) if (current.has(keyOf(member))) this.deps.proc.signal(member.pid, signal);
   }
 
   private async cmdlineBounded(entry: ProcEntry): Promise<string> {
@@ -458,9 +486,9 @@ export const MIN_MEMORY_CAP_BYTES = 512 * MIB;
 const CGROUP_MEMORY_MAX = '/sys/fs/cgroup/memory.max';
 
 /** The container's memory limit (cgroup v2 memory.max), or the host's memory when unlimited or unreadable. */
-export function containerMemoryLimitBytes(read: (path: string) => string = (path) => readFileSync(path, 'utf8'), hostBytes: number = totalmem()): number {
+export async function containerMemoryLimitBytes(read: (path: string) => Promise<string> = (path) => readFile(path, 'utf8'), hostBytes: number = totalmem()): Promise<number> {
   try {
-    const raw = read(CGROUP_MEMORY_MAX).trim();
+    const raw = (await read(CGROUP_MEMORY_MAX)).trim();
     const value = Number(raw);
     if (raw !== 'max' && Number.isSafeInteger(value) && value > 0) return Math.min(value, hostBytes);
   } catch {
@@ -538,14 +566,9 @@ export const realProcSource: ProcSource = {
       // Gone already.
     }
   },
-  setOomScoreAdj(pid, value) {
+  async setOomScoreAdj(pid, value) {
     try {
-      const fd = openSync(`${PROC}/${pid}/oom_score_adj`, 'w');
-      try {
-        writeSync(fd, String(value));
-      } finally {
-        closeSync(fd);
-      }
+      await writeFile(`${PROC}/${pid}/oom_score_adj`, String(value));
     } catch {
       // Gone, or not permitted (unprivileged local dev): best effort.
     }
@@ -555,8 +578,12 @@ export const realProcSource: ProcSource = {
 /**
  * The argv that appends `message` to `/proc/<pid>/fd/2`, run as the process's own user: Bullpen (root) never opens a
  * path a coordinator chose. O_APPEND (`>>`) adds the line after what the command wrote. Falls back to fd 1; when
- * neither can be reopened (closed, or a socket) the write fails and the stop goes ahead anyway.
+ * neither can be reopened (closed, or a socket) the write fails and the stop goes ahead anyway. `timeout -s KILL`
+ * ends the helper if the write blocks (a FIFO nobody reads), so no helper process is left behind.
  */
+/** The notify helper is killed after this (a FIFO stderr nobody reads would block it forever). */
+const NOTIFY_TIMEOUT_SECONDS = 2;
+
 export function notifyCommand(pid: number, message: string): string[] {
-  return ['sh', '-c', 'printf "\\n%s\\n" "$1" 2>/dev/null >> "/proc/$2/fd/2" || printf "\\n%s\\n" "$1" >> "/proc/$2/fd/1"', 'sh', message, String(pid)];
+  return ['timeout', '-s', 'KILL', String(NOTIFY_TIMEOUT_SECONDS), 'sh', '-c', 'printf "\\n%s\\n" "$1" 2>/dev/null >> "/proc/$2/fd/2" || printf "\\n%s\\n" "$1" >> "/proc/$2/fd/1"', 'sh', message, String(pid)];
 }

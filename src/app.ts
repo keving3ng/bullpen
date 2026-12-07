@@ -726,8 +726,8 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (
   const ownExec = config.coordUser === undefined ? createCoordExec(undefined) : undefined;
   return new ResourceGuard({
     proc: realProcSource,
-    limits: () => ({
-      memoryCapBytes: memoryCapBytes(config.coordMemoryCapMiB, containerMemoryLimitBytes()),
+    limits: async () => ({
+      memoryCapBytes: memoryCapBytes(config.coordMemoryCapMiB, await containerMemoryLimitBytes()),
       commandMaxMs: config.commandMaxMinutes * 60_000,
     }),
     roots: () => supervisor.commandRoots(),
