@@ -500,7 +500,7 @@ test('BULLPEN-70: command limits default to 45 min and the container-derived mem
   assert.equal(set.commandMaxMinutes, 25);
   assert.equal(set.coordMemoryCapMiB, 1536);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_COMMAND_MAX_MINUTES: '', BULLPEN_COORD_MEMORY_MB: '' }, PROJECTS_JSON).commandMaxMinutes, 45);
-  for (const bad of [{ BULLPEN_COMMAND_MAX_MINUTES: '0' }, { BULLPEN_COMMAND_MAX_MINUTES: '121' }, { BULLPEN_COMMAND_MAX_MINUTES: '1.5' }, { BULLPEN_COORD_MEMORY_MB: '100' }, { BULLPEN_COORD_MEMORY_MB: 'lots' }]) {
+  for (const bad of [{ BULLPEN_COMMAND_MAX_MINUTES: '0' }, { BULLPEN_COMMAND_MAX_MINUTES: '121' }, { BULLPEN_COMMAND_MAX_MINUTES: '1.5' }, { BULLPEN_COORD_MEMORY_MB: '511' }, { BULLPEN_COORD_MEMORY_MB: 'lots' }]) {
     assert.throws(() => loadConfig({ ...FULL_ENV, ...bad }, PROJECTS_JSON), ConfigError);
   }
 });

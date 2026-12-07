@@ -12,7 +12,8 @@ const DEFAULT_CANARY_MAX_AGE_DAYS = '7';
 const DEFAULT_COMMAND_MAX_MINUTES = '45';
 /** A run is at most 2 h (MAX_RUN_MS): a longer command limit would never apply. */
 const MAX_COMMAND_MINUTES = 120;
-const MIN_COORD_MEMORY_MB = 256;
+/** The derived cap's floor (MIN_MEMORY_CAP_BYTES): one coordinator alone takes about 250 MB. */
+const MIN_COORD_MEMORY_MB = 512;
 /** A plain positive decimal: digits with an optional fraction (no sign, exponent, unit or Infinity). */
 const POSITIVE_DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
 /** BULLPEN_TZ when unset. */

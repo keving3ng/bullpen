@@ -21,7 +21,7 @@ import { createCoordExec } from './coordinator/coord-exec.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
-import { containerMemoryLimitBytes, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
+import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
 import { seedDirectiveZero } from './directives.js';
 import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
@@ -726,10 +726,12 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (
   const ownExec = config.coordUser === undefined ? createCoordExec(undefined) : undefined;
   return new ResourceGuard({
     proc: realProcSource,
-    limits: async () => ({
-      memoryCapBytes: memoryCapBytes(config.coordMemoryCapMiB, await containerMemoryLimitBytes()),
-      commandMaxMs: config.commandMaxMinutes * 60_000,
-    }),
+    limits: async () => {
+      const limit = await containerMemoryLimit();
+      const cap = memoryCapBytes(config.coordMemoryCapMiB, limit.bytes);
+      const explicit = config.coordMemoryCapMiB !== undefined && cap === config.coordMemoryCapMiB * 1024 * 1024;
+      return { memoryCapBytes: cap, commandMaxMs: config.commandMaxMinutes * 60_000, memorySource: explicit ? 'explicit' : limit.source };
+    },
     roots: () => supervisor.commandRoots(),
     coordUids: users.map((user) => user.uid),
     selfPid: process.pid,

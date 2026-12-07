@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { NewEvent } from '../store/events.js';
 import { createCoordExec } from './coord-exec.js';
 import {
-  BULLPEN_HEADROOM_BYTES, breachMessage, containerMemoryLimitBytes, MESSAGE_PREFIX, MIN_MEMORY_CAP_BYTES, memoryCapBytes, notifyCommand,
+  BULLPEN_HEADROOM_BYTES, breachMessage, containerMemoryLimit, MESSAGE_PREFIX, MIN_MEMORY_CAP_BYTES, memoryCapBytes, notifyCommand,
   parseProcEntry, realProcSource, ResourceGuard,
 } from './resource-guard.js';
 import type { GuardRoot, ProcEntry, ProcSource, ResourceGuardDeps, ResourceLimits } from './resource-guard.js';
@@ -51,12 +51,14 @@ interface Harness {
   fake: FakeProc;
   events: NewEvent[];
   notes: Array<{ pid: number; uid: number; message: string }>;
+  limitEvents: NewEvent[];
 }
 
 function harness(entries: ProcEntry[], overrides: Partial<ResourceGuardDeps> = {}): Harness {
   const fake = new FakeProc(entries);
   const events: NewEvent[] = [];
   const notes: Harness['notes'] = [];
+  const limitEvents: NewEvent[] = [];
   const guard = new ResourceGuard({
     proc: fake,
     limits: async () => LIMITS,
@@ -66,11 +68,15 @@ function harness(entries: ProcEntry[], overrides: Partial<ResourceGuardDeps> = {
     notify: async (pid, uid, message) => {
       notes.push({ pid, uid, message });
     },
-    record: (event) => events.push(event),
+    // The `limits` event (first pass, and on change) has its own test; the others look at stops only.
+    record: (event) => {
+      if (event.payload['action'] === 'limits') limitEvents.push(event);
+      else events.push(event);
+    },
     killGraceMs: 5,
     ...overrides,
   });
-  return { guard, fake, events, notes };
+  return { guard, fake, events, notes, limitEvents };
 }
 
 /** Bullpen (7) -> claude (100) -> bash (200) -> vitest (201) and its worker (202); bash (300) -> rg (301). */
@@ -177,20 +183,20 @@ test('no SIGKILL and no second event when the command is gone after SIGTERM', as
   assert.equal(h.events.length, 1);
 });
 
-test('orphaned coordinator processes count and are stopped; Bullpen\'s own coordinator-user commands are not limited', async () => {
+test('orphaned coordinator processes count and are stopped, and so does anything else of a coordinator uid outside the run trees', async () => {
   const entries = [
     ...tree(100),
     // A vitest left behind by an ended run (reparented to tini) and its worker.
     proc(400, 1, 900, 70),
     proc(401, 400, 100, 70),
-    // Bullpen's own git clone as coord: child of Bullpen, old and big, never touched.
+    // A coordinator-uid tree under Bullpen with no pinned claude (e.g. a stuck git of Bullpen's own): not exempt.
     proc(500, SELF_PID, 900, 70),
     // Another uid entirely.
     proc(600, 1, 900, 70, 0),
   ];
-  const h = harness(entries, { roots: () => [] });
+  const h = harness(entries);
   await h.guard.check();
-  assert.deepEqual(h.fake.signals.map(([pid]) => pid).sort(), [400, 401]);
+  assert.deepEqual(h.fake.signals.map(([pid]) => pid).sort(), [400, 401, 500]);
   assert.equal(h.events[0]?.payload['orphan'], true);
   assert.equal(h.events[0]?.actor, 'bullpen');
   assert.equal(h.events[0]?.project, undefined);
@@ -302,11 +308,11 @@ test('the cap is the container limit minus Bullpen\'s headroom, an explicit valu
   // An explicit value above the container-derived cap is clamped: it can never switch the cap off.
   assert.equal(memoryCapBytes(8192, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(undefined, 600 * MIB), MIN_MEMORY_CAP_BYTES);
-  assert.equal(await containerMemoryLimitBytes(async () => '2147483648\n', 8 * 1024 * MIB), 2048 * MIB);
-  assert.equal(await containerMemoryLimitBytes(async () => 'max\n', 8 * 1024 * MIB), 8 * 1024 * MIB);
-  assert.equal(await containerMemoryLimitBytes(async () => {
+  assert.deepEqual(await containerMemoryLimit(async () => '2147483648\n', 8 * 1024 * MIB), { bytes: 2048 * MIB, source: 'cgroup' });
+  assert.deepEqual(await containerMemoryLimit(async () => 'max\n', 8 * 1024 * MIB), { bytes: 8 * 1024 * MIB, source: 'host' });
+  assert.deepEqual(await containerMemoryLimit(async () => {
     throw new Error('ENOENT');
-  }, 4096 * MIB), 4096 * MIB);
+  }, 4096 * MIB), { bytes: 4096 * MIB, source: 'host' });
 });
 
 test('parseProcEntry reads ppid, uid, VmRSS and start time (a comm with spaces and parens included)', () => {
@@ -315,6 +321,18 @@ test('parseProcEntry reads ppid, uid, VmRSS and start time (a comm with spaces a
   const stat = `201 (node (vitest) x) ${fields.join(' ')}`;
   assert.deepEqual(parseProcEntry(201, status, stat, 200), { pid: 201, ppid: 200, uid: 1001, comm: 'node (vitest) x', rssBytes: 1740800 * 1024, startTicks: 12345, ageMs: 76_550 });
   assert.equal(parseProcEntry(2, 'Name:\tkthreadd\nPPid:\t0\nUid:\t0\t0\t0\t0\n', stat, 200)?.rssBytes, 0);
+});
+
+test('the limits in force are recorded at the first pass and again only when they change', async () => {
+  let limits: ResourceLimits = { ...LIMITS, memorySource: 'host' };
+  const h = harness(tree(100), { limits: async () => limits });
+  await h.guard.check();
+  await h.guard.check();
+  assert.equal(h.limitEvents.length, 1);
+  assert.deepEqual(h.limitEvents[0]?.payload, { action: 'limits', capMiB: 1000, limitMin: 40, memorySource: 'host' });
+  limits = { ...LIMITS, memoryCapBytes: 1500 * MIB, memorySource: 'cgroup' };
+  await h.guard.check();
+  assert.equal(h.limitEvents.length, 2);
 });
 
 test('breachMessage explains the time limit in minutes', () => {
@@ -337,7 +355,7 @@ function fakeCoordinator(command: string): { pid: number; output: Promise<string
   return { pid: child.pid, output };
 }
 
-function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[]): ResourceGuard {
+function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[], minMemoryStopBytes?: number): ResourceGuard {
   const exec = createCoordExec(undefined);
   return new ResourceGuard({
     proc: realProcSource,
@@ -349,8 +367,11 @@ function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[]):
       const result = await exec(notifyCommand(pid, message), '/');
       if (result.code !== 0) throw new Error(result.stderr);
     },
-    record: (event) => events.push(event),
+    record: (event) => {
+      if (event.payload['action'] !== 'limits') events.push(event);
+    },
     killGraceMs: 500,
+    ...(minMemoryStopBytes === undefined ? {} : { minMemoryStopBytes }),
   });
 }
 
@@ -375,14 +396,15 @@ test('real process: a command past the time limit is stopped, the coordinator re
 });
 
 test('real process: a command over the memory cap is stopped and recorded; the event loop stays responsive', async () => {
-  // Holds about 320 MiB resident (over the 256 MiB a command needs before it is stopped for memory) (filled, so the pages are really used) until stopped.
-  const hog = `${JSON.stringify(process.execPath)} -e "globalThis.b = Buffer.alloc(320 * 1024 * 1024, 1); setInterval(() => {}, 1000)"`;
+  // Holds about 64 MiB of filled buffer (pages really used) until stopped: kept small, since this runs inside Bullpen's
+  // own test suite, which a coordinator runs under the real cap; the stop minimum is lowered to match.
+  const hog = `${JSON.stringify(process.execPath)} -e "globalThis.b = Buffer.alloc(64 * 1024 * 1024, 1); setInterval(() => {}, 1000)"`;
   const coordinator = fakeCoordinator(hog);
   const events: NewEvent[] = [];
-  const guard = realGuard(coordinator.pid, { memoryCapBytes: 150 * MIB, commandMaxMs: 10 * MINUTE }, events);
+  const guard = realGuard(coordinator.pid, { memoryCapBytes: 64 * MIB, commandMaxMs: 10 * MINUTE }, events, 32 * MIB);
   const rssOf = async (): Promise<number> => (await realProcSource.list()).filter((entry) => entry.ppid === coordinator.pid).reduce((sum, entry) => sum + entry.rssBytes, 0);
   const deadline = Date.now() + 10_000;
-  while ((await rssOf()) <= 300 * MIB && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  while ((await rssOf()) <= 80 * MIB && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   let ticks = 0;
   const ticker = setInterval(() => {
     ticks += 1;

@@ -30,7 +30,7 @@ import type { NewEvent } from '../store/events.js';
  *   only to processes re-listed with the same start time, so a reused pid is never signalled.
  * `claude` is spawned directly with the coordinator uid (attempt.ts claudeSpawnOptions, no forking wrapper), so the
  * run's child pid is the `claude` process itself.
- * Bullpen's own git and kill commands as the coordinator user (children of Bullpen, not of a `claude`) are not limited.
+ * Bullpen's own git and kill commands as a coordinator user count too (they are short); nothing of those uids is exempt.
  */
 
 export interface ProcEntry {
@@ -70,6 +70,8 @@ export interface GuardRoot {
 export interface ResourceLimits {
   memoryCapBytes: number;
   commandMaxMs: number;
+  /** Where the cap came from, for the `limits` event (e.g. `cgroup`, `host`, `explicit`). */
+  memorySource?: string;
 }
 
 export interface ResourceGuardDeps {
@@ -77,13 +79,15 @@ export interface ResourceGuardDeps {
   /** Read at every check: the cap follows the container's limit. */
   limits: () => Promise<ResourceLimits>;
   roots: () => GuardRoot[];
-  /** The coordinator uids (coord, guarded): their processes outside every run tree and outside Bullpen's own children are orphans. */
-  coordUids: readonly number[];
   /**
-   * Bullpen's own pid: its direct coordinator-user commands (git, kill-all) are not limited. When Bullpen is PID 1 (no
-   * tini) every orphan is reparented to it, so nothing is exempted then: Bullpen's own commands are limited too.
+   * The coordinator uids (coord, guarded): every process of theirs outside the run trees counts as a command too (an
+   * orphan, or one of Bullpen's own short coordinator-user commands such as git or kill-all; nothing is exempt).
    */
+  coordUids: readonly number[];
+  /** Bullpen's own pid: never signalled. */
   selfPid: number;
+  /** A command smaller than this is never stopped for memory; default MIN_MEMORY_STOP_BYTES (tests use less). */
+  minMemoryStopBytes?: number;
   /** Appends `message` to the process's stderr as the process's own user. Must settle; failures are ignored. */
   notify: (pid: number, uid: number, message: string) => Promise<void>;
   record: (event: NewEvent) => void;
@@ -129,7 +133,6 @@ const MINUTE_MS = 60_000;
 const MAX_COMMAND_CHARS = 300;
 const GUARD_ACTOR = 'bullpen';
 export const MESSAGE_PREFIX = '[bullpen]';
-const INIT_PID = 1;
 export const RESOURCE_LIMIT_KIND = 'resource_limit';
 
 function mib(bytes: number): number {
@@ -169,6 +172,7 @@ export class ResourceGuard {
   private readonly rootKeys = new Map<string, string>();
   /** Set while the total is over the cap with no command big enough to stop (recorded once per episode). */
   private overCapUnstoppable = false;
+  private lastLimits: string | undefined;
   private readonly escalations = new Set<Promise<void>>();
   private timer: NodeJS.Timeout | undefined;
   private checking: Promise<void> | undefined;
@@ -240,6 +244,7 @@ export class ResourceGuard {
     }
     await this.adjustOomScores(roots, commands, byPid);
     const limits = await this.deps.limits();
+    this.recordLimitsIfChanged(limits);
     const present = new Set(entries.map(keyOf));
     for (const key of this.stopping) if (!present.has(key)) this.stopping.delete(key);
     const handled = (command: Command): boolean => this.stopping.has(keyOf(command.root));
@@ -255,7 +260,7 @@ export class ResourceGuard {
       return;
     }
     const biggest = stillLive.reduce<Command | undefined>((best, command) => (best === undefined || command.rssBytes > best.rssBytes ? command : best), undefined);
-    if (biggest !== undefined && biggest.rssBytes >= MIN_MEMORY_STOP_BYTES) {
+    if (biggest !== undefined && biggest.rssBytes >= (this.deps.minMemoryStopBytes ?? MIN_MEMORY_STOP_BYTES)) {
       this.overCapUnstoppable = false;
       await this.stopCommand(biggest, 'memory', totalRss, limits);
       return;
@@ -273,12 +278,27 @@ export class ResourceGuard {
     });
   }
 
-  /** Coordinator-uid processes in no run tree and not Bullpen's own direct commands, grouped by their topmost such process. */
+  /**
+   * One `resource_limit` event with action `limits` at the first pass and whenever the limits change, so the cap in
+   * force (and a fallback to the host's memory, which makes it loose) is visible in the events.
+   */
+  private recordLimitsIfChanged(limits: ResourceLimits): void {
+    const text = `${limits.memoryCapBytes}/${limits.commandMaxMs}/${limits.memorySource ?? ''}`;
+    if (text === this.lastLimits) return;
+    this.lastLimits = text;
+    this.safeRecord({
+      actor: GUARD_ACTOR,
+      kind: RESOURCE_LIMIT_KIND,
+      payload: { action: 'limits', capMiB: mib(limits.memoryCapBytes), limitMin: minutes(limits.commandMaxMs), memorySource: limits.memorySource ?? null },
+    });
+  }
+
+  /** Coordinator-uid processes in no run tree, grouped by their topmost such process. */
   private orphanCommands(entries: ProcEntry[], byPid: Map<number, ProcEntry>, children: Map<number, ProcEntry[]>, inTrees: Set<number>): Command[] {
     const uids = new Set(this.deps.coordUids);
     if (uids.size === 0) return [];
     const isOrphan = (entry: ProcEntry): boolean =>
-      uids.has(entry.uid) && !inTrees.has(entry.pid) && entry.pid !== this.deps.selfPid && !this.descendsFromSelf(entry, byPid);
+      uids.has(entry.uid) && !inTrees.has(entry.pid) && entry.pid !== this.deps.selfPid;
     const orphans: Command[] = [];
     for (const entry of entries) {
       if (!isOrphan(entry)) continue;
@@ -287,18 +307,6 @@ export class ResourceGuard {
       orphans.push(subtree(entry, children, undefined));
     }
     return orphans;
-  }
-
-  private descendsFromSelf(entry: ProcEntry, byPid: Map<number, ProcEntry>): boolean {
-    if (this.deps.selfPid === INIT_PID) return false;
-    const seen = new Set<number>();
-    let current: ProcEntry | undefined = entry;
-    while (current !== undefined && !seen.has(current.pid)) {
-      if (current.ppid === this.deps.selfPid) return true;
-      seen.add(current.pid);
-      current = byPid.get(current.ppid);
-    }
-    return false;
   }
 
   /** The runs whose `claude` is listed with the start time first seen for that run (pinned now if new). */
@@ -485,16 +493,22 @@ export const BULLPEN_HEADROOM_BYTES = 512 * MIB;
 export const MIN_MEMORY_CAP_BYTES = 512 * MIB;
 const CGROUP_MEMORY_MAX = '/sys/fs/cgroup/memory.max';
 
+export interface MemoryLimit {
+  bytes: number;
+  /** `cgroup` (the container's memory.max) or `host` (unlimited or unreadable: the cap is then loose). */
+  source: 'cgroup' | 'host';
+}
+
 /** The container's memory limit (cgroup v2 memory.max), or the host's memory when unlimited or unreadable. */
-export async function containerMemoryLimitBytes(read: (path: string) => Promise<string> = (path) => readFile(path, 'utf8'), hostBytes: number = totalmem()): Promise<number> {
+export async function containerMemoryLimit(read: (path: string) => Promise<string> = (path) => readFile(path, 'utf8'), hostBytes: number = totalmem()): Promise<MemoryLimit> {
   try {
     const raw = (await read(CGROUP_MEMORY_MAX)).trim();
     const value = Number(raw);
-    if (raw !== 'max' && Number.isSafeInteger(value) && value > 0) return Math.min(value, hostBytes);
+    if (raw !== 'max' && Number.isSafeInteger(value) && value > 0 && value < hostBytes) return { bytes: value, source: 'cgroup' };
   } catch {
     // No cgroup v2 (local dev): the host's memory.
   }
-  return hostBytes;
+  return { bytes: hostBytes, source: 'host' };
 }
 
 /**
@@ -556,7 +570,7 @@ export const realProcSource: ProcSource = {
     return entries.filter((entry): entry is ProcEntry => entry !== undefined);
   },
   async cmdline(pid) {
-    // Read only for a command being stopped, after SIGTERM: cmdline takes the process's mmap lock, status and stat do not.
+    // Read only for a command being stopped (bounded, before SIGTERM): cmdline takes the process's mmap lock, status and stat do not.
     return ((await readOrUndefined(`${PROC}/${pid}/cmdline`)) ?? '').replaceAll('\0', ' ').trim();
   },
   signal(pid, signal) {
