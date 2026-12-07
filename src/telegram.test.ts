@@ -118,6 +118,7 @@ test('http error logs method and status only', async () => {
 
 test('first poll is quick (timeout=0), later polls long-poll (timeout=50) and keep offset handling', async () => {
   const t = setup((_call, index) => updatesResponse(index === 0 ? [msg(7, OWNER, 'hi')] : []));
+  assert.equal(t.telegram.lastPollOkAt(), undefined, 'no poll yet');
   await t.telegram.pollOnce();
   assert.equal(typeof t.telegram.lastPollOkAt(), 'number', 'a successful poll sets lastPollOkAt');
   await t.telegram.pollOnce();

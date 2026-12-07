@@ -95,6 +95,15 @@ test('nothing moves while the dependency is open, another dependency is open, or
   assert.deepEqual(h.updates, []);
 });
 
+test('tickets of unmanaged projects are never swept', async () => {
+  const h = harness({
+    'X-1': { status: 'done', projectId: 'elsewhere' },
+    'X-2': { status: 'blocked', projectId: 'elsewhere', blocker: waitsOn('X-1') },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, []);
+});
+
 test('done dependencies still listed in blocked_by do not hold a ticket back; a failed comment still records the move', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'done' },
