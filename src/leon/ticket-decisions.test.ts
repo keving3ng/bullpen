@@ -76,7 +76,7 @@ function setup(options: FakeOptions = {}): { db: DatabaseSync; calls: Calls; dep
 }
 
 function storeAsk(db: DatabaseSync, overrides: Record<string, unknown> = {}, ticket = 'BULLPEN-62'): number {
-  const payload = { question: QUESTION, options: OPTIONS, ticket, blockerReason: BLOCKER_REASON, resolving: resolvingOptions(OPTIONS), priority: 1, ...overrides };
+  const payload = { question: QUESTION, options: OPTIONS, ticket, blockerReason: BLOCKER_REASON, resolving: resolvingOptions(OPTIONS, ticket), priority: 1, ...overrides };
   return appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket, payload });
 }
 
@@ -92,7 +92,7 @@ test('resolvingOptions leaves out hold-like, declining, deferring and keep_block
     // Real answers resolve; deferrals inside an answer do not.
     [['Change the default to X', 'Keep the current cache', 'Yes, but later', 'Never mind'], [0, 1]],
   ];
-  for (const [options, expected, keepBlocked] of cases) assert.deepEqual(resolvingOptions(options, keepBlocked), expected, options.join(' / '));
+  for (const [options, expected, keepBlocked] of cases) assert.deepEqual(resolvingOptions(options, 'BULLPEN-62', keepBlocked), expected, options.join(' / '));
 });
 
 test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds the decision in and records it', async () => {
@@ -368,7 +368,11 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
   const cases: Array<[string, string | undefined]> = [
     ['Accept doc on main, close it', 'done'],
     ['Mark done', 'done'],
-    ['Close BULLPEN-76', 'done'],
+    ['Close BULLPEN-62', 'done'],
+    // Closing another ticket never closes the one asked about.
+    ['Close BULLPEN-75 as duplicate, keep this', 'ready'],
+    // The button drops a "Details:" tail: text Kevin never saw must not close the ticket.
+    ['Retry. Details: close it', 'ready'],
     ['Cancel the ticket', 'cancelled'],
     ["Won't do", 'cancelled'],
     ['Close it as duplicate', 'cancelled'],
@@ -380,7 +384,7 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
   for (const [option, expected] of cases) {
     const { db, calls, deps } = setup();
     const options = [option, 'Not yet'];
-    const askId = storeAsk(db, { options, resolving: resolvingOptions(options) });
+    const askId = storeAsk(db, { options, resolving: resolvingOptions(options, 'BULLPEN-62') });
     const answer = answerFromTap(db, askId, 0, NOW);
     assert.ok(answer !== undefined, option);
     const note = await applyTicketAnswer(deps, KEVIN, answer) ?? '';
@@ -390,13 +394,14 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
       assert.equal(patch?.['blocker'], null, option);
       // Done without a claim goes by Workbench's retroactive route; cancelled needs none.
       assert.equal(typeof patch?.['retroactive_reason'], expected === 'done' ? 'string' : 'undefined', option);
+      assert.equal((patch?.['cancellation'] as { resolution?: string } | undefined)?.resolution, expected === 'cancelled' ? 'cancelled' : undefined, option);
       assert.match(note, new RegExp(`closed as ${expected}`), option);
       assert.match(calls.comments[0]?.[1] ?? '', new RegExp(`closed the ticket as ${expected} on Kevin's answer`), option);
       assert.equal(decisions(db)[0]?.payload['result'], expected, option);
     }
   }
   // Leon's keep_blocked still wins: a close option he marked keep_blocked does not close.
-  assert.deepEqual(resolvingOptions(['Close it', 'Cancel the ticket'], ['close it']), [1]);
+  assert.deepEqual(resolvingOptions(['Close it', 'Cancel the ticket'], 'BULLPEN-62', ['close it']), [1]);
   // The same guards as Ready: a human-only ticket is not closed.
   const guarded = setup({ labels: ['human-only'] });
   const answer = answerFromTap(guarded.db, storeAsk(guarded.db, { options: ['Close it'], resolving: [0] }), 0, NOW);

@@ -3,6 +3,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
+import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -60,7 +61,7 @@ function isHoldOption(label: string): boolean {
 /** BULLPEN-78: how Kevin's answer may end a ticket instead of moving it to Ready. */
 export type ClosingStatus = 'done' | 'cancelled';
 /** Ends the ticket as cancelled: checked before CLOSE_DONE_PATTERN, so "close it as won't do" cancels. */
-const CLOSE_CANCELLED_PATTERN = /\bcancel\s+(?:the\s+|this\s+)?ticket\b|\bdrop\s+(?:the\s+|this\s+)ticket\b|\bwon'?t\s*(?:do|fix)\b|\bwontfix\b|\bclose\b.*\bas\s+(?:cancell?ed|duplicate|obsolete)\b/i;
+const CLOSE_CANCELLED_PATTERN = /\bcancel\s+(?:the\s+|this\s+)?ticket\b|\bdrop\s+(?:the\s+|this\s+)ticket\b|\bwon'?t\s*(?:do|fix)\b|\bwontfix\b|\bclose\s+(?:(?:it|this|the\s+ticket|this\s+ticket|[a-z][a-z0-9]*-\d+)\s+)?as\s+(?:cancell?ed|duplicate|obsolete)\b/i;
 /** Ends the ticket as done: "close it", "accept ..., close it", "mark done", a bare "close" or "done". */
 const CLOSE_DONE_PATTERN = /\bclose\s+(?:it|this|that|out|the\s+ticket|this\s+ticket|[a-z][a-z0-9]*-\d+)\b|^close$|\bmark\s+(?:it\s+|this\s+|the\s+ticket\s+)?(?:as\s+)?(?:done|complete|completed|finished)\b|^done$/i;
 /** A close word under a negation or deferral never closes ("don't close it", "close it later"). */
@@ -68,11 +69,13 @@ const NOT_CLOSING_FIRST_WORDS: readonly string[] = ['no', 'nope', 'not', 'never'
 const NEGATED_CLOSE_PATTERN = /\b(?:not|don'?t|never|do\s+not)\s+(?:close|cancel|drop|mark)\b/i;
 
 /**
- * BULLPEN-78: 'done' or 'cancelled' when the option plainly says to close the ticket, else undefined. Decided in code
- * from the words of the option; negated or deferred forms never close.
+ * BULLPEN-78: 'done' or 'cancelled' when the option plainly says to close `ticket`, else undefined. Decided in code
+ * from the words of the option; negated or deferred forms never close, nor does an option naming any other ticket.
  */
-export function closingStatus(label: string): ClosingStatus | undefined {
+export function closingStatus(label: string, ticket: string): ClosingStatus | undefined {
   const text = label.trim().replace(/[\s.!]+$/, '');
+  const named = text.match(TICKET_ID_PATTERN) ?? [];
+  if (named.some((id) => id.toUpperCase() !== ticket.toUpperCase())) return undefined;
   const first = firstWord(text);
   // "won't do" leads with a negation but is itself the cancel answer.
   if (/^won'?t\s*(?:do|fix)$/i.test(text) || /^wontfix$/i.test(text)) return 'cancelled';
@@ -130,17 +133,22 @@ export interface TicketAnswer {
  * The option indexes that resolve the blocker: every option but hold-like ones and those Leon marked keep_blocked.
  * An option that closes the ticket (closingStatus) resolves even when it reads hold-like ("Cancel the ticket").
  */
-export function resolvingOptions(options: readonly string[], keepBlocked: readonly string[] = []): number[] {
+export function resolvingOptions(options: readonly string[], ticket: string, keepBlocked: readonly string[] = []): number[] {
   const kept = new Set(keepBlocked.map((label) => label.trim().toLowerCase()));
   return options.flatMap((label, index) => {
     if (kept.has(label.trim().toLowerCase())) return [];
-    return closingStatus(label) !== undefined || !isHoldOption(label) ? [index] : [];
+    return closingStatus(label, ticket) !== undefined || !isHoldOption(label) ? [index] : [];
   });
 }
 
-/** Kevin's choice of `option`: resolving as stored at ask time, and closing only when it also resolves. */
+/**
+ * Kevin's choice of `option`: resolving as stored at ask time, and closing only when it also resolves and its button
+ * showed Kevin the whole option (the notifier rewrites labels with plainRefs: a dropped "Details: close it" tail
+ * must never close a ticket on a tap of text he did not see).
+ */
 function optionAnswer(ask: TicketAsk, source: TicketAnswer['source'], option: string, resolves: boolean): TicketAnswer {
-  const closes = resolves ? closingStatus(option) : undefined;
+  const shownWhole = plainRefs(option).trim() === option.trim();
+  const closes = resolves && shownWhole ? closingStatus(option, ask.ticket) : undefined;
   return closes === undefined ? { ask, source, answer: option, resolves } : { ask, source, answer: option, resolves, closes };
 }
 
@@ -309,9 +317,11 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
  * into the comment only, never the spec; a done carries a code-written result naming Kevin's answer as its evidence.
  */
 async function closeTicket(deps: TicketDecisionDeps, state: TicketState, status: ClosingStatus, line: string): Promise<Applied> {
+  const day = deps.now().toISOString().slice(0, 10);
   const patch: Record<string, unknown> = { status, blocker: null };
+  // Workbench's cancel carries a cancellation, as triage's own "Cancel it" tap sends it.
+  if (status === 'cancelled') patch['cancellation'] = { resolution: 'cancelled', reason: `Kevin cancelled the ticket by his Telegram answer (${day})` };
   if (status === 'done') {
-    const day = deps.now().toISOString().slice(0, 10);
     patch['result'] = `Closed as done by Bullpen on Kevin's answer (Telegram, ${day}); no coordinator run or release.`;
     // A blocked ticket holds no claim: Workbench completes it only by its retroactive route (as a parked self-deploy's done).
     patch['retroactive_reason'] = `Kevin closed the ticket as done by his Telegram answer (${day})`;
@@ -524,7 +534,7 @@ export async function planTicketAsk(
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
-    resolving: resolvingOptions(options, keepBlocked),
+    resolving: resolvingOptions(options, ticket, keepBlocked),
     priority: state.ticket.priority,
   };
   if (deferred) payload['deferred'] = true;
