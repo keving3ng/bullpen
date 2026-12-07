@@ -414,6 +414,27 @@ Other projects get neither the file nor the variable.
    its usage delta, as a finished run does.
    A bullpen row with no record keeps the plain interrupted behaviour.
 
+**Docs-only or empty-diff bullpen tickets (BULLPEN-78).** These still need a succeeded self-deploy to end
+`done` from a run, on purpose. The supervisor decides a bullpen `done` only from Keg (C1 above), never from
+the coordinator's word, and "this run changed only docs" or "nothing changed" would be exactly that word: a run
+that pushed nothing new and a run whose earlier commit is already on main look the same from the result file,
+and Bullpen holds no trusted record of which commits a run made. Relaxing it would let any bullpen run end
+`done` with no release. A docs-only change still self-deploys fine (Keg builds the same image; the reviewer
+sees the docs diff). When the work is already on main and nothing is left to deploy, the run blocks and Leon
+asks Kevin with `ask_kevin` on the ticket: an option such as "Accept as is, close it" closes it in code (see
+"Kevin's answers to ticket questions" below), with no run or release.
+
+**Kevin's answers to ticket questions (BULLPEN-66, BULLPEN-78).** Kevin's tap (or exact typed option) on an
+`ask_kevin` question tied to a blocked ticket is recorded on the ticket in code (`ticket_decision` event and
+a comment). An answer that resolves the blocker moves the ticket to Ready, unless the chosen option plainly
+closes it: "close it", "close <ticket id>", "mark done", a bare "close" or "done" end it `done` (blocker
+cleared, a code-written `result`, Workbench's `retroactive_reason` route since a blocked ticket has no claim);
+"cancel the ticket", "drop the ticket", "won't do", "wontfix", "close it as cancelled/duplicate/obsolete" end it
+`cancelled`. Negated or deferred forms ("don't close it", "close it later") and options Leon marked
+`keep_blocked` never close. The same guards as Ready apply (Kevin's own Telegram turn, managed project, not
+human-only, blocker owner agent or user, same blocker as asked, Workbench and kegclaude tickets refused).
+A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
+
 The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` (at most 120 characters)
 and `BULLPEN_TICKET_ACCEPTANCE` (at most 4000), control characters other than newline removed,
 which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.

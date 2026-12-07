@@ -17,6 +17,9 @@ import type { TurnOrigin } from './turn-context.js';
  *   approval ("i approve this", "yes"), is recorded on the ticket. If it resolves the blocker, the ticket goes
  *   to Ready with no blocker and the decision folded into its acceptance, so the coordinator builds the right thing
  *   (a protected project's acceptance, Bullpen's own included, is never rewritten: the decision stays in the comment).
+ * - BULLPEN-78: an option that plainly closes the ticket ("Accept doc on main, close it", "Mark done", "Cancel the
+ *   ticket", "Won't do") ends it as done or cancelled instead of Ready, decided in code from the chosen option's words
+ *   (closingStatus), under the same guards.
  * - Only Kevin's own Telegram turns count. Unblocking is refused for unmanaged projects, human-step/human-only
  *   tickets (BULLPEN-60), blockers whose resolution owner is neither agent nor user, Workbench and kegclaude tickets
  *   (protectedUnblockRefusal), and a blocker that changed since the question was asked.
@@ -46,9 +49,37 @@ const HOLD_FIRST_WORDS: readonly string[] = [
 ];
 const HOLD_PHRASE_PATTERN = /\b(?:later|not now|not yet|but not|hold off|let'?s talk|talk first|more info|need more|something else|keep blocked|leave it|leave blocked|let me think|i'?ll do it myself)\b/i;
 
+function firstWord(label: string): string {
+  return label.trim().toLowerCase().replace(/^[^a-z']+/, '').split(/[^a-z']+/)[0] ?? '';
+}
+
 function isHoldOption(label: string): boolean {
-  const first = label.trim().toLowerCase().replace(/^[^a-z']+/, '').split(/[^a-z']+/)[0] ?? '';
-  return HOLD_FIRST_WORDS.includes(first) || HOLD_PHRASE_PATTERN.test(label);
+  return HOLD_FIRST_WORDS.includes(firstWord(label)) || HOLD_PHRASE_PATTERN.test(label);
+}
+
+/** BULLPEN-78: how Kevin's answer may end a ticket instead of moving it to Ready. */
+export type ClosingStatus = 'done' | 'cancelled';
+/** Ends the ticket as cancelled: checked before CLOSE_DONE_PATTERN, so "close it as won't do" cancels. */
+const CLOSE_CANCELLED_PATTERN = /\bcancel\s+(?:the\s+|this\s+)?ticket\b|\bdrop\s+(?:the\s+|this\s+)ticket\b|\bwon'?t\s*(?:do|fix)\b|\bwontfix\b|\bclose\b.*\bas\s+(?:cancell?ed|duplicate|obsolete)\b/i;
+/** Ends the ticket as done: "close it", "accept ..., close it", "mark done", a bare "close" or "done". */
+const CLOSE_DONE_PATTERN = /\bclose\s+(?:it|this|that|out|the\s+ticket|this\s+ticket|[a-z][a-z0-9]*-\d+)\b|^close$|\bmark\s+(?:it\s+|this\s+|the\s+ticket\s+)?(?:as\s+)?(?:done|complete|completed|finished)\b|^done$/i;
+/** A close word under a negation or deferral never closes ("don't close it", "close it later"). */
+const NOT_CLOSING_FIRST_WORDS: readonly string[] = ['no', 'nope', 'not', 'never', "don't", 'dont', 'keep', 'leave', 'hold', 'wait', 'maybe', 'unsure', 'undecided', 'reopen'];
+const NEGATED_CLOSE_PATTERN = /\b(?:not|don'?t|never|do\s+not)\s+(?:close|cancel|drop|mark)\b/i;
+
+/**
+ * BULLPEN-78: 'done' or 'cancelled' when the option plainly says to close the ticket, else undefined. Decided in code
+ * from the words of the option; negated or deferred forms never close.
+ */
+export function closingStatus(label: string): ClosingStatus | undefined {
+  const text = label.trim().replace(/[\s.!]+$/, '');
+  const first = firstWord(text);
+  // "won't do" leads with a negation but is itself the cancel answer.
+  if (/^won'?t\s*(?:do|fix)$/i.test(text) || /^wontfix$/i.test(text)) return 'cancelled';
+  if (NOT_CLOSING_FIRST_WORDS.includes(first) || NEGATED_CLOSE_PATTERN.test(text) || HOLD_PHRASE_PATTERN.test(text)) return undefined;
+  if (CLOSE_CANCELLED_PATTERN.test(text)) return 'cancelled';
+  if (CLOSE_DONE_PATTERN.test(text)) return 'done';
+  return undefined;
 }
 /** The question text folded into a ticket's acceptance is cut to this many characters. */
 const MAX_FOLDED_QUESTION = 200;
@@ -89,14 +120,28 @@ export interface TicketAnswer {
   /** What Kevin chose: the option label, or his own approval text. */
   answer: string;
   resolves: boolean;
+  /** BULLPEN-78: set when the chosen option closes the ticket (as done or cancelled) instead of moving it to Ready. */
+  closes?: ClosingStatus;
 }
 
 // ---- asks --------------------------------------------------------------------------------------------
 
-/** The option indexes that resolve the blocker: every option but hold-like ones and those Leon marked keep_blocked. */
+/**
+ * The option indexes that resolve the blocker: every option but hold-like ones and those Leon marked keep_blocked.
+ * An option that closes the ticket (closingStatus) resolves even when it reads hold-like ("Cancel the ticket").
+ */
 export function resolvingOptions(options: readonly string[], keepBlocked: readonly string[] = []): number[] {
   const kept = new Set(keepBlocked.map((label) => label.trim().toLowerCase()));
-  return options.flatMap((label, index) => (isHoldOption(label) || kept.has(label.trim().toLowerCase()) ? [] : [index]));
+  return options.flatMap((label, index) => {
+    if (kept.has(label.trim().toLowerCase())) return [];
+    return closingStatus(label) !== undefined || !isHoldOption(label) ? [index] : [];
+  });
+}
+
+/** Kevin's choice of `option`: resolving as stored at ask time, and closing only when it also resolves. */
+function optionAnswer(ask: TicketAsk, source: TicketAnswer['source'], option: string, resolves: boolean): TicketAnswer {
+  const closes = resolves ? closingStatus(option) : undefined;
+  return closes === undefined ? { ask, source, answer: option, resolves } : { ask, source, answer: option, resolves, closes };
 }
 
 function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
@@ -184,7 +229,7 @@ function foldedAcceptance(acceptance: string, line: string): string {
 
 // ---- applying an answer ------------------------------------------------------------------------------
 
-type DecisionResult = 'ready' | 'recorded' | 'refused';
+type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused';
 
 interface Applied {
   result: DecisionResult;
@@ -236,9 +281,11 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   }
   const refusal = answerRefusal(state, answer, deps);
   if (refusal !== undefined) {
-    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; not moved to Ready: ${refusal}.`);
+    const not = answer.closes === undefined ? 'not moved to Ready' : `not closed as ${answer.closes}`;
+    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; ${not}: ${refusal}.`);
     return { result: 'refused', reason: refusal };
   }
+  if (answer.closes !== undefined) return closeTicket(deps, state, answer.closes, line);
   // The answer text may be an option label Leon wrote: never fold it into a protected ticket's spec (Bullpen's own tickets
   // included), whose creator the dispatch gate trusts. There the decision is recorded in the comment only.
   const fold = mayFoldIntoSpec(state, deps.projects);
@@ -257,6 +304,28 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   return { result: 'ready', folded: fold };
 }
 
+/**
+ * BULLPEN-78: Kevin's answer ends the ticket as done or cancelled (no blocker, never dispatched again). The answer goes
+ * into the comment only, never the spec; a done carries a code-written result naming Kevin's answer as its evidence.
+ */
+async function closeTicket(deps: TicketDecisionDeps, state: TicketState, status: ClosingStatus, line: string): Promise<Applied> {
+  const patch: Record<string, unknown> = { status, blocker: null };
+  if (status === 'done') {
+    const day = deps.now().toISOString().slice(0, 10);
+    patch['result'] = `Closed as done by Bullpen on Kevin's answer (Telegram, ${day}); no coordinator run or release.`;
+    // A blocked ticket holds no claim: Workbench completes it only by its retroactive route (as a parked self-deploy's done).
+    patch['retroactive_reason'] = `Kevin closed the ticket as done by his Telegram answer (${day})`;
+  }
+  await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
+  try {
+    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and closed the ticket as ${status} on Kevin's answer.`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
+  }
+  return { result: status };
+}
+
 /** False for a protected project's ticket (Bullpen, Workbench, kegclaude): code never writes model-chosen text into its spec. */
 export function mayFoldIntoSpec(state: TicketState, projects: readonly ProjectConfig[]): boolean {
   return protectedProjectOfTicket(state.ticket, projects) === undefined;
@@ -269,8 +338,10 @@ function noteFor(answer: TicketAnswer, applied: Applied): string {
       ? `${ticket} moved to Ready; the decision is recorded in a comment (a protected project's acceptance is never rewritten).`
       : `${ticket} moved to Ready with the decision folded into its acceptance.`;
   }
+  if (applied.result === 'done' || applied.result === 'cancelled') return `${ticket} closed as ${applied.result} on Kevin's answer; it will not be dispatched again.`;
   if (applied.result === 'recorded') return `${ticket}: the answer was recorded on the ticket; it does not resolve the blocker, so the ticket stays blocked.`;
-  return `${ticket}: the answer was recorded but the ticket was not moved to Ready (${applied.reason ?? 'refused'}).`;
+  const not = answer.closes === undefined ? 'moved to Ready' : `closed as ${answer.closes}`;
+  return `${ticket}: the answer was recorded but the ticket was not ${not} (${applied.reason ?? 'refused'}).`;
 }
 
 /**
@@ -300,7 +371,7 @@ export function answerFromTap(db: DatabaseSync, eventId: number, index: number, 
   const option = ask?.options[index];
   // A tap on an old button (answered, superseded by a later question, or expired) is never applied.
   if (ask === undefined || option === undefined || !isOpen(db, ask, now)) return undefined;
-  return { ask, source: 'tap', answer: option, resolves: ask.resolving.includes(index) };
+  return optionAnswer(ask, 'tap', option, ask.resolving.includes(index));
 }
 
 function escapeRegExp(text: string): string {
@@ -367,12 +438,12 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const generic = APPROVAL_PATTERN.test(reply) || /^(?:no|nope)$/.test(reply);
   if (generic && !found.named) return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === reply);
-  if (index >= 0) return { ask, source: 'typed', answer: ask.options[index] ?? reply, resolves: ask.resolving.includes(index) };
+  if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, ask.resolving.includes(index));
   if (!generic) return undefined;
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
-  return option === undefined ? undefined : { ask, source: 'typed', answer: option, resolves: true };
+  return option === undefined ? undefined : optionAnswer(ask, 'typed', option, true);
 }
 
 /** One of Kevin's messages as the router sees it: his text, and the ask button he tapped, if any. */
