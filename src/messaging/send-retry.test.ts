@@ -1,0 +1,166 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createTelegram } from '../telegram.js';
+import type { Telegram } from '../telegram.js';
+import { createNotifier, runPendingResend } from './notifier.js';
+import { isSendFailure, SendFailure } from './send-failure.js';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import type { NewEvent } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+
+// BULLPEN-55: sendMessage retries with backoff, and undelivered notices are kept and resent once Telegram recovers.
+
+const TOKEN = '123456:SECRET-token';
+const OWNER = 42;
+const OK = (): Response => new Response(JSON.stringify({ ok: true, result: {} }));
+const DOWN = (): Response => new Response('bad gateway', { status: 502 });
+
+/** A Telegram whose sendMessage answers from `state.down`; every attempt and every delivered text is recorded. */
+function fakeTelegram(delays: number[] = [0, 0, 0]) {
+  const state = { down: false, attempts: 0, delivered: [] as string[], failNext: [] as (() => Response | Error)[] };
+  const events: NewEvent[] = [];
+  const fetchFn = (async (_input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    state.attempts += 1;
+    const scripted = state.failNext.shift();
+    if (scripted !== undefined) {
+      const result = scripted();
+      if (result instanceof Error) throw result;
+      if (!result.ok) return result;
+    } else if (state.down) {
+      return DOWN();
+    }
+    state.delivered.push(String((JSON.parse(String(init?.body)) as { text: string }).text));
+    return OK();
+  }) as typeof fetch;
+  const telegram = createTelegram({ token: TOKEN, ownerId: OWNER, fetch: fetchFn, onMessage: async () => {}, log: (e) => events.push(e), sendRetryDelaysMs: delays });
+  return { telegram, state, events };
+}
+
+function notifierOver(telegram: Telegram) {
+  const db = openDatabase(':memory:');
+  const notifier = createNotifier({
+    db,
+    redactor: new Redactor(),
+    tz: 'America/Toronto',
+    now: () => new Date('2026-12-02T15:00:00Z'),
+    send: (text, opts) => telegram.send(text, { silent: opts.silent, layout: opts.layout === true, ...(opts.skipChunks === undefined ? {} : { skipChunks: opts.skipChunks }), ...(opts.buttons === undefined ? {} : { buttons: opts.buttons }) }),
+  });
+  return { db, notifier };
+}
+
+test('a sendMessage that fails twice is retried with backoff and delivered once', async () => {
+  const t = fakeTelegram();
+  t.state.failNext.push(DOWN, () => new TypeError('fetch failed'));
+  await t.telegram.send('hello');
+  assert.equal(t.state.attempts, 3);
+  assert.deepEqual(t.state.delivered, ['hello']);
+  const retries = t.events.filter((e) => e.kind === 'error').map((e) => String(e.payload['message']));
+  assert.deepEqual(retries, ['sendMessage failed: HTTP 502; retry 1 of 3 in 0 ms', 'sendMessage failed: TypeError; retry 2 of 3 in 0 ms']);
+  assert.ok(retries.every((m) => !m.includes('SECRET')));
+});
+
+test('a 400 is never retried; exhausted retries throw a retryable SendFailure', async () => {
+  const t = fakeTelegram();
+  t.state.failNext.push(() => new Response('bad', { status: 400 }));
+  await assert.rejects(t.telegram.send('x'), (e: unknown) => isSendFailure(e) && !e.retryable && e.message === 'sendMessage failed: HTTP 400');
+  assert.equal(t.state.attempts, 1);
+  t.state.down = true;
+  await assert.rejects(t.telegram.send('y'), (e: unknown) => isSendFailure(e) && e.retryable && e.deliveredChunks === 0 && !e.message.includes('SECRET'));
+  assert.equal(t.state.attempts, 1 + 4);
+});
+
+test('a 429 waits for retry_after; one longer than 30 s fails at once (still retryable)', async () => {
+  const t = fakeTelegram([0]);
+  const tooMany = (seconds: number) => (): Response => new Response(JSON.stringify({ ok: false, parameters: { retry_after: seconds } }), { status: 429 });
+  t.state.failNext.push(tooMany(0.01));
+  await t.telegram.send('a');
+  assert.deepEqual(t.state.delivered, ['a']);
+  assert.match(String(t.events[0]?.payload['message']), /HTTP 429; retry 1 of 1 in 10 ms/);
+  t.state.failNext.push(tooMany(60));
+  await assert.rejects(t.telegram.send('b'), (e: unknown) => isSendFailure(e) && e.retryable);
+  assert.equal(t.state.attempts, 3);
+});
+
+test('a partly delivered message reports its delivered bubbles and a resend skips them', async () => {
+  const t = fakeTelegram([]);
+  const long = `${'a'.repeat(4000)}\n${'b'.repeat(4000)}`;
+  t.state.failNext.push(() => OK(), DOWN);
+  let failure: SendFailure | undefined;
+  await t.telegram.send(long).catch((e: unknown) => { failure = e as SendFailure; });
+  assert.equal(failure?.deliveredChunks, 1);
+  await t.telegram.send(long, { skipChunks: 1 });
+  // Each bubble reached Kevin exactly once.
+  assert.deepEqual(t.state.delivered, ['a'.repeat(4000), 'b'.repeat(4000)]);
+});
+
+test('acceptance: a reply Telegram refuses is kept, then delivered once when Telegram recovers, with no duplicate', async () => {
+  const t = fakeTelegram();
+  const { db, notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  assert.equal(await notifier.notify({ kind: 'conversation_reply', text: 'Adding the projects now.' }), 'queued');
+  // A later notice waits behind the first, so Kevin reads them in order.
+  assert.equal(await notifier.notify({ kind: 'command_reply', text: 'second' }), 'queued');
+  assert.equal(await notifier.resendPending(), 2);
+  assert.deepEqual(t.state.delivered, []);
+  const stored = db.prepare('SELECT kind, sent, pending_send IS NOT NULL AS pending FROM notices ORDER BY id').all();
+  assert.deepEqual(stored.map((r) => [r['kind'], r['sent'], r['pending']]), [['conversation_reply', 0, 1], ['command_reply', 0, 1]]);
+
+  t.state.down = false;
+  assert.equal(await notifier.resendPending(), 0);
+  assert.deepEqual(t.state.delivered, ['Adding the projects now.', 'second']);
+  // Nothing left: further resends and a new notice never repeat a delivered one.
+  assert.equal(await notifier.resendPending(), 0);
+  assert.equal(await notifier.notify({ kind: 'command_reply', text: 'third' }), 'sent');
+  assert.deepEqual(t.state.delivered, ['Adding the projects now.', 'second', 'third']);
+  const after = db.prepare('SELECT sent, pending_send FROM notices ORDER BY id').all();
+  assert.deepEqual(after.map((r) => [r['sent'], r['pending_send']]), [[1, null], [1, null], [1, null]]);
+  const results = listEvents(db, 0, 1000).filter((e) => e.kind === 'notice').map((e) => (e.payload as Record<string, unknown>)['result']);
+  assert.deepEqual(results, ['queued', 'queued', 'sent', 'sent', 'sent']);
+});
+
+test('a new notice first flushes the queue once Telegram is back', async () => {
+  const t = fakeTelegram();
+  const { notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  await notifier.notify({ kind: 'conversation_reply', text: 'lost reply' });
+  t.state.down = false;
+  assert.equal(await notifier.notify({ kind: 'conversation_reply', text: 'next reply' }), 'sent');
+  assert.deepEqual(t.state.delivered, ['lost reply', 'next reply']);
+});
+
+test('a permanent failure on resend drops that notice and records an error; buttons survive the queue', async () => {
+  const t = fakeTelegram();
+  const { db, notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  await notifier.notify({ kind: 'conversation_reply', text: 'bad' });
+  await notifier.notify({ kind: 'approval_request', text: 'approve?', buttons: [{ label: 'Yes', data: 'y:1' }] });
+  t.state.down = false;
+  t.state.failNext.push(() => new Response('bad', { status: 400 }));
+  assert.equal(await notifier.resendPending(), 0);
+  assert.deepEqual(t.state.delivered, ['approve?']);
+  const errors = listEvents(db, 0, 1000).filter((e) => e.kind === 'error').map((e) => (e.payload as Record<string, unknown>)['stage']);
+  assert.deepEqual(errors, ['notice_resend']);
+});
+
+test('a notice with secret stored text is never queued: the failure throws as before', async () => {
+  const t = fakeTelegram();
+  const { db, notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  await assert.rejects(notifier.notify({ kind: 'command_reply', text: 'link with secret', storedText: 'link (redacted)' }), (e: unknown) => isSendFailure(e));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notices').get()?.['n'], 0);
+});
+
+test('runPendingResend resends on its interval and stops on abort', async () => {
+  const t = fakeTelegram();
+  const { notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  await notifier.notify({ kind: 'conversation_reply', text: 'later' });
+  t.state.down = false;
+  const controller = new AbortController();
+  const loop = runPendingResend(notifier, controller.signal, () => {}, 1);
+  while (t.state.delivered.length === 0) await new Promise((resolve) => setTimeout(resolve, 2));
+  controller.abort();
+  await loop;
+  assert.deepEqual(t.state.delivered, ['later']);
+});

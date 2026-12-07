@@ -3,6 +3,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { bandAt, localParts } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { isSendFailure } from './send-failure.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception'
@@ -25,7 +26,8 @@ export interface Notice {
   noLinkPreview?: boolean;
 }
 
-export type NotifyResult = 'sent' | 'deduped' | 'held';
+/** `queued`: Telegram kept failing after its retries; the notice is kept and resent once Telegram recovers (BULLPEN-55). */
+export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued';
 
 export interface SendOptions {
   /** Telegram `disable_notification`. */
@@ -35,6 +37,8 @@ export interface SendOptions {
   layout?: boolean;
   /** Telegram `link_preview_options.is_disabled`. */
   noLinkPreview?: boolean;
+  /** Leading bubbles already delivered by an earlier, partly failed send of the same text: not sent again. */
+  skipChunks?: number;
 }
 
 /** Notice kinds whose text Leon writes. Only these get the phone layout. */
@@ -51,6 +55,11 @@ export interface Notifier {
   notify(notice: Notice): Promise<NotifyResult>;
   /** Notices held by the daily cap and not yet cleared; the next brief reports them, then clears them. */
   takeHeld(): HeldNotices;
+  /**
+   * BULLPEN-55: resends queued notices, oldest first, stopping at the first one Telegram still refuses.
+   * Serialised with `notify`. Returns how many are still queued.
+   */
+  resendPending(): Promise<number>;
 }
 
 export interface NotifierDeps {
@@ -69,6 +78,18 @@ export const MAX_ALERTS_PER_LOCAL_DAY = 6;
 const DAY_LOOKBACK_MS = 48 * 60 * 60 * 1000;
 const NOTIFIER_ACTOR = 'bullpen';
 const CAPPED_KINDS: NoticeKind[] = ['exception', 'rule_fired'];
+/** BULLPEN-55: at most this many notices wait for Telegram; past it a failed send throws as before. */
+export const MAX_PENDING_NOTICES = 100;
+/** BULLPEN-55: how often queued notices are resent while any wait. */
+export const PENDING_RESEND_INTERVAL_MS = 60_000;
+
+/** What a queued notice needs to be resent exactly as first sent (silence is decided again at resend time). */
+interface PendingSend {
+  layout: boolean;
+  buttons?: NoticeButton[];
+  noLinkPreview?: boolean;
+  deliveredChunks: number;
+}
 
 function isCapped(kind: NoticeKind): boolean {
   return CAPPED_KINDS.includes(kind);
@@ -125,17 +146,103 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
       return 'held';
     }
   }
-  // A failed send throws before anything is recorded, so a retry is not treated as a duplicate.
   // Labels are redacted like the text, so they match the stored (redacted) ask options.
   const buttons = original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }));
-  const layout = PHONE_LAYOUT_KINDS.includes(notice.kind);
-  const sendOptions: SendOptions = { silent, layout };
-  if (buttons !== undefined) sendOptions.buttons = buttons;
-  if (original.noLinkPreview === true) sendOptions.noLinkPreview = true;
-  await deps.send(text, sendOptions);
+  const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
+  if (buttons !== undefined) pending.buttons = buttons;
+  if (original.noLinkPreview === true) pending.noLinkPreview = true;
+  // A notice whose stored text differs from the sent text (a secret link) can never be resent, so it is never queued.
+  const queueable = original.storedText === undefined;
+  // Order is kept: while older notices wait for Telegram, a new one waits behind them.
+  if (queueable && pendingCount(deps) > 0) {
+    await resendPendingNow(deps);
+    if (pendingCount(deps) > 0) return queueNotice(deps, notice, text, pending, silent);
+  }
+  try {
+    await deps.send(text, sendOptionsFor(pending, silent));
+  } catch (cause) {
+    // A permanent failure throws before anything is recorded, so a retry is not treated as a duplicate.
+    if (!queueable || !isSendFailure(cause) || !cause.retryable || pendingCount(deps) >= MAX_PENDING_NOTICES) throw cause;
+    return queueNotice(deps, notice, text, { ...pending, deliveredChunks: cause.deliveredChunks }, silent);
+  }
   record(deps, notice, original.storedText ?? text, { sent: true, held: false });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
+}
+
+function sendOptionsFor(pending: PendingSend, silent: boolean): SendOptions {
+  const options: SendOptions = { silent, layout: pending.layout };
+  if (pending.buttons !== undefined) options.buttons = pending.buttons;
+  if (pending.noLinkPreview === true) options.noLinkPreview = true;
+  if (pending.deliveredChunks > 0) options.skipChunks = pending.deliveredChunks;
+  return options;
+}
+
+function pendingCount(deps: NotifierDeps): number {
+  const row = deps.db.prepare('SELECT COUNT(*) AS n FROM notices WHERE pending_send IS NOT NULL').get();
+  return Number(row?.['n'] ?? 0);
+}
+
+/** Kept with sent = 0 and its send state, so a duplicate check sees it and `resendPending` delivers it later. */
+function queueNotice(deps: NotifierDeps, notice: Notice, text: string, pending: PendingSend, silent: boolean): NotifyResult {
+  deps.db
+    .prepare('INSERT INTO notices (ts, kind, ref, sent, held, text, pending_send) VALUES (?, ?, ?, 0, 0, ?, ?)')
+    .run(deps.now().toISOString(), notice.kind, notice.ref ?? null, text, JSON.stringify(pending));
+  logNotice(deps, notice, 'queued', silent);
+  return 'queued';
+}
+
+function parsePending(raw: unknown): PendingSend | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== 'object' || value === null) return undefined;
+    const record = value as Record<string, unknown>;
+    const pending: PendingSend = {
+      layout: record['layout'] === true,
+      deliveredChunks: typeof record['deliveredChunks'] === 'number' ? record['deliveredChunks'] : 0,
+    };
+    if (Array.isArray(record['buttons'])) pending.buttons = record['buttons'] as NoticeButton[];
+    if (record['noLinkPreview'] === true) pending.noLinkPreview = true;
+    return pending;
+  } catch {
+    return undefined;
+  }
+}
+
+function dropPending(deps: NotifierDeps, id: number, notice: Notice, message: string): void {
+  deps.db.prepare('UPDATE notices SET pending_send = NULL WHERE id = ?').run(id);
+  appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_resend', kind: notice.kind, ref: notice.ref ?? null, message } });
+}
+
+/** Oldest first; stops at the first retryable failure so order is kept. A permanent failure drops that notice. */
+async function resendPendingNow(deps: NotifierDeps): Promise<number> {
+  const rows = deps.db.prepare('SELECT id, kind, ref, text, pending_send FROM notices WHERE pending_send IS NOT NULL ORDER BY id').all();
+  for (const row of rows) {
+    const id = Number(row['id']);
+    const notice = toNotice(row);
+    const pending = parsePending(row['pending_send']);
+    if (pending === undefined) {
+      dropPending(deps, id, notice, 'unreadable pending send state');
+      continue;
+    }
+    const silent = bandAt(deps.now(), deps.tz) === 'overnight';
+    try {
+      await deps.send(notice.text, sendOptionsFor(pending, silent));
+    } catch (cause) {
+      if (isSendFailure(cause) && cause.retryable) {
+        const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, cause.deliveredChunks) };
+        deps.db.prepare('UPDATE notices SET pending_send = ? WHERE id = ?').run(JSON.stringify(progress), id);
+        break;
+      }
+      dropPending(deps, id, notice, cause instanceof Error ? cause.message : String(cause));
+      continue;
+    }
+    // Delivered: from now on it counts like any sent notice (daily cap, status preface), at its delivery time.
+    deps.db.prepare('UPDATE notices SET sent = 1, pending_send = NULL, ts = ? WHERE id = ?').run(deps.now().toISOString(), id);
+    logNotice(deps, notice, 'sent', silent);
+  }
+  return pendingCount(deps);
 }
 
 function toNotice(row: Record<string, unknown>): Notice {
@@ -172,7 +279,40 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     takeHeld() {
       return takeHeldNotices(deps);
     },
+    resendPending() {
+      const result = queue.then(() => resendPendingNow(deps));
+      queue = result.catch(() => undefined);
+      return result;
+    },
   };
+}
+
+/**
+ * BULLPEN-55: every `intervalMs` until `signal` aborts, resends queued notices (a no-op when none wait).
+ * Never throws: a failure is passed to `onError`.
+ */
+export async function runPendingResend(notifier: Pick<Notifier, 'resendPending'>, signal: AbortSignal, onError: (error: unknown) => void, intervalMs = PENDING_RESEND_INTERVAL_MS): Promise<void> {
+  while (!signal.aborted) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, intervalMs);
+      function done(): void {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      }
+      signal.addEventListener('abort', done, { once: true });
+    });
+    if (signal.aborted) return;
+    try {
+      await notifier.resendPending();
+    } catch (error) {
+      try {
+        onError(error);
+      } catch {
+        // Recording must not throw (the DB may be closed at shutdown).
+      }
+    }
+  }
 }
 
 /**

@@ -161,6 +161,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
       const result = await deps.notify({ kind: input.category, ref: input.ref, text: input.text });
+      if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;
     },
   );

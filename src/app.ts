@@ -39,7 +39,7 @@ import { buildLeonTools } from './leon/tools.js';
 import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
-import { createNotifier } from './messaging/notifier.js';
+import { createNotifier, runPendingResend } from './messaging/notifier.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
@@ -432,6 +432,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const sendOptions: TelegramSendOptions = { silent: opts.silent, layout };
       if (opts.buttons !== undefined) sendOptions.buttons = opts.buttons;
       if (opts.noLinkPreview === true) sendOptions.noLinkPreview = true;
+      if (opts.skipChunks !== undefined) sendOptions.skipChunks = opts.skipChunks;
       await late.telegram.send(text, sendOptions);
     },
   });
@@ -719,6 +720,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const polling = new RestartableLoop((signal) => telegram.run(signal), abort.signal, loopCrash('telegram_loop'));
   const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal, loopCrash('scheduler_loop'));
+  // BULLPEN-55: notices Telegram refused after its retries are resent every minute until delivered.
+  let resending: Promise<void> = Promise.resolve();
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
     config,
@@ -753,6 +756,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       // After a deploy with no proven canary write: one delayed rotation run (never blocks start).
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
       polling.start();
+      resending = runPendingResend(notifier, abort.signal, loopCrash('notice_resend'));
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();
@@ -772,7 +776,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled()]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending]), SHUTDOWN_WAIT_MS);
     // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
     eventStream.close();
     await closeServer(server);

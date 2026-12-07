@@ -722,6 +722,15 @@ the Telegram client.
   once per `ref` forever. A notice without a `ref` is deduped on its text.
 - **Cap:** at most 6 `exception` plus `rule_fired` notices are sent per local day (`BULLPEN_TZ`).
   Further ones are held (`notices.held = 1`) for the next brief, which collects them with `takeHeld()`.
+- **Retry and resend (BULLPEN-55):** `telegram.ts` retries a failed `sendMessage` after 1 s, 3 s and 9 s
+  (network error, timeout, HTTP 429 honouring `retry_after` up to 30 s, or 5xx; a 400 is never retried), logging
+  each retry as an `error` event. If every try fails, the notifier keeps the notice (`notices.pending_send`, with
+  its buttons, layout and how many bubbles were already delivered) and `notify` returns `queued`. Queued notices
+  are resent oldest first every minute and before any new notice (which waits behind them), so Kevin reads them
+  in order and never gets a delivered bubble twice. A resend refused for good (4xx) drops the notice with an
+  `error` event (stage `notice_resend`). At most 100 wait; past that a failed send throws as before. A notice whose
+  stored text differs from the sent text (the `/web` link) is never queued. A send that timed out after Telegram
+  accepted it may still arrive twice: Telegram has no idempotency key.
 - **Silent overnight:** every send from 23:00 to 07:00 `BULLPEN_TZ` (the overnight band) sets Telegram
   `disable_notification`. Nothing is held for being overnight.
 - **Standing-rule notice:** the first successful dispatch of a ticket under a standing directive other

@@ -174,6 +174,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'self_deploy_unreachable_since', definition: 'TEXT' },
   // When the ticket was blocked for Kevin's keg-stamper approval while the self-deploy waited.
   { table: 'runs', column: 'self_deploy_parked_at', definition: 'TEXT' },
+  // BULLPEN-55: a notice whose send failed with a retryable error: JSON send state (buttons, layout, delivered bubbles)
+  // until it is delivered (then NULL, sent = 1) or fails for good (then NULL, sent = 0).
+  { table: 'notices', column: 'pending_send', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
