@@ -133,6 +133,16 @@ function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, sil
   appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'notice', payload });
 }
 
+/**
+ * BULLPEN-79: labels in plain words too, unless that would make two buttons read the same ("Revert a file"
+ * twice): then Kevin could not tell them apart, so the redacted labels are kept.
+ */
+function plainLabels(buttons: NoticeButton[] | undefined): NoticeButton[] | undefined {
+  if (buttons === undefined) return undefined;
+  const plain = buttons.map((button) => ({ ...button, label: plainRefs(button.label) }));
+  return new Set(plain.map((button) => button.label)).size === plain.length ? plain : buttons;
+}
+
 async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {
   // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
   const text = plainRefs(deps.redactor.redact(original.text));
@@ -151,7 +161,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
     }
   }
   // Labels are redacted like the text, so they match the stored (redacted) ask options.
-  const buttons = original.buttons?.map((button) => ({ label: plainRefs(deps.redactor.redact(button.label)), data: button.data }));
+  const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
   const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
   if (buttons !== undefined) pending.buttons = buttons;
   if (original.noLinkPreview === true) pending.noLinkPreview = true;

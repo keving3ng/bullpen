@@ -295,7 +295,7 @@ function missingTokenLine(services: string[]): string | undefined {
   if (services.length === 0) return undefined;
   const named = namedList(services.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, services.length);
   const deploys = plural(services.length, 'its deploys are', 'their deploys are');
-  return bullet(`${named}: ${deploys} skipped because Bullpen has no Keg token. Add Bullpen's Keg minter token to the vault and list ${JSON.stringify([KEG_MINTER_NAME])} as a deployer in Keg.`);
+  return bullet(`${named}: ${deploys} skipped because Bullpen has no Keg token. Add the secret keg-minter-token to Bullpen's vault and list ${JSON.stringify([KEG_MINTER_NAME])} as a deployer in Keg.`);
 }
 
 function countNeed(count: number, one: string, many: (n: number) => string): Need | undefined {

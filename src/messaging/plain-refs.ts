@@ -2,7 +2,8 @@
  * BULLPEN-79: Kevin does not read file names, paths or commit hashes ("they mean nothing to me"). Every notice
  * passes through `plainRefs` on its way to Telegram, so text a coordinator, reviewer, Keg or Leon wrote cannot
  * carry them either: a file or path becomes "a file" (a list of them "3 files"), a folder "a folder", and a
- * commit hash or hash range is dropped. Links (http/https) are kept whole: the /web login link and keg-stamper's
+ * commit hash or hash range is dropped (Keg ids of the same shape too: Kevin approves in keg-stamper, not by id).
+ * Links (http/https, or a domain with a path) are kept whole: the /web login link and keg-stamper's
  * address are links Kevin taps. Bot commands (/hold, /approve 12) are kept: one leading-slash word is not a path.
  */
 
@@ -36,6 +37,9 @@ function pathKind(token: string): 'file' | 'folder' | undefined {
   if (segments.length === 0 || segments.every((segment) => /^\d+$/.test(segment))) return undefined;
   const kind = token.endsWith('/') ? 'folder' : 'file';
   if (/^(?:~|\.{1,2})\//.test(token)) return kind;
+  // A link written without its scheme ("kgeng.dev/web/login") is an address, not a file.
+  const first = segments[0] ?? '';
+  if (!token.startsWith('/') && /^[\w-]+(?:\.[\w-]+)+$/.test(first) && !EXTENSION.test(first)) return undefined;
   if (segments.length >= 2 && (token.startsWith('/') || token.split('/').length >= 3)) return kind;
   if (EXTENSION.test(token) || token.endsWith('/') || token.includes('*')) return kind;
   return undefined;
@@ -76,23 +80,41 @@ function stripPart(part: string): string {
     .replace(MARK_RUN, describe);
 }
 
-/** Tidies a line something was taken out of: empty brackets, doubled spaces, a space before punctuation. */
+/** Words left hanging when what followed them was dropped ("fixed at commit." becomes "fixed."). */
+const DANGLING = /\s+(?:at|in|of|on|from|to|by|since|commits?|range)(?=\s*(?:[,.;:!?)]|$))/gi;
+
+/** Tidies a line something was taken out of: empty brackets, dangling words, doubled spaces, a space before punctuation. */
 function tidy(line: string): string {
   return line
     .replace(/\(\s*\)|\[\s*\]/g, '')
+    .replace(DANGLING, '')
+    .replace(DANGLING, '')
     .replace(/(?<=\S) {2,}/g, ' ')
     .replace(/ +(?=[,.;:!?)])/g, '')
     .replace(/(?<=\S)\s+$/, '');
 }
 
-/** Text with file names, paths and commit hashes replaced by plain words (see the file comment). */
+/** A blocker reason's "Details:" line and everything after it is for Workbench, not Kevin (see the coordinator prompt). */
+const DETAILS_HEADING = /^[ \t]*details[ \t]*:/im;
+
+/**
+ * Text with file names, paths and commit hashes replaced by plain words (see the file comment). A "Details:"
+ * section is dropped. Fenced code blocks (an exact command Kevin must run) are left exactly as written.
+ */
 export function plainRefs(text: string): string {
-  return text
+  const details = DETAILS_HEADING.exec(text);
+  const summary = details === null || details.index === 0 ? text : text.slice(0, details.index).trimEnd();
+  let inCode = false;
+  return summary
     .split('\n')
     .map((line) => {
+      if (line.trimStart().startsWith('```')) {
+        inCode = !inCode;
+        return line;
+      }
+      if (inCode) return line;
       const stripped = line.split(LINK).map((part, index) => (index % 2 === 1 ? part : stripPart(part))).join('');
       return stripped === line ? line : tidy(stripped);
     })
     .join('\n');
 }
-

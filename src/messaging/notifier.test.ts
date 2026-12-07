@@ -192,5 +192,9 @@ test('BULLPEN-79: no notice kind or button label reaches Telegram with a file pa
   for (const message of shown) {
     assert.doesNotMatch(message, /\w\/\w|\.(?:ts|md)\b|\b[0-9a-f]{7,}\b/, message);
   }
-  assert.match(calls[0]?.text ?? '', /tests fail in a file\.\nReviewer: 2 files at\.$/);
+  assert.match(calls[0]?.text ?? '', /tests fail in a file\.\nReviewer: 2 files\.$/);
+  // Buttons that would read the same in plain words keep their own labels, so Kevin can tell them apart.
+  const twins = [{ label: 'Revert 771276d', data: 'ask:2:0' }, { label: 'Revert abc1234', data: 'ask:2:1' }];
+  await notifier.notify({ kind: 'question', text: 'Which?', buttons: twins });
+  assert.deepEqual(calls.at(-1)?.opts.buttons, twins);
 });
