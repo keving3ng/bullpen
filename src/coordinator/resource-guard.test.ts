@@ -19,21 +19,26 @@ const COORD_UID = 1001;
 const LIMITS: ResourceLimits = { memoryCapBytes: 1000 * MIB, commandMaxMs: 40 * MINUTE };
 const ROOT: GuardRoot = { pid: 100, runId: 'run-1', project: 'vivi', ticket: 'VIVI-82', agent: 'coord-vivi', directive: 0 };
 
-function proc(pid: number, ppid: number, rssMiB: number, ageMin = 1, uid = COORD_UID, startTicks = pid * 10): ProcEntry {
-  return { pid, ppid, uid, rssBytes: rssMiB * MIB, startTicks, ageMs: ageMin * MINUTE };
+/** Pids 200-299 and 300-399 ending in 00 are shells (Bash tool calls), like 400 (an orphaned shell); the rest node. */
+function proc(pid: number, ppid: number, rssMiB: number, ageMin = 1, uid = COORD_UID, startTicks = pid * 10, comm = pid % 100 === 0 && pid >= 200 ? 'bash' : 'node'): ProcEntry {
+  return { pid, ppid, uid, comm, rssBytes: rssMiB * MIB, startTicks, ageMs: ageMin * MINUTE };
 }
 
 class FakeProc implements ProcSource {
   signals: Array<[number, string]> = [];
   oom: Array<[number, number]> = [];
+  /** Signals and cmdline reads in order. */
+  calls: string[] = [];
   constructor(public entries: ProcEntry[]) {}
-  list(): ProcEntry[] {
+  async list(): Promise<ProcEntry[]> {
     return this.entries;
   }
-  cmdline(pid: number): string {
+  async cmdline(pid: number): Promise<string> {
+    this.calls.push(`cmdline:${pid}`);
     return pid === 201 ? 'vitest run --root / /tmp/vivi82-db/dump.test.ts' : `cmd-${pid}`;
   }
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void {
+    this.calls.push(`${signal}:${pid}`);
     this.signals.push([pid, signal]);
   }
   setOomScoreAdj(pid: number, value: number): void {
@@ -198,16 +203,68 @@ test('a notify that never settles does not hold up the stop', async () => {
   assert.equal(h.fake.signals.length, 3);
 });
 
-test('each claude process gets oom_score_adj 1000 once', async () => {
+test('oom_score_adj: claude 500 and each command root 1000, once each', async () => {
   const h = harness(tree(100));
   await h.guard.check();
   await h.guard.check();
-  assert.deepEqual(h.fake.oom, [[100, 1000]]);
+  assert.deepEqual(h.fake.oom, [[100, 500], [200, 1000], [300, 1000]]);
+});
+
+test('a cmdline read that hangs never holds up SIGTERM and falls back to comm', async () => {
+  const hung = harness(tree(100, 57));
+  hung.fake.cmdline = () => new Promise(() => undefined);
+  await hung.guard.check();
+  assert.equal(hung.fake.signals.filter(([, signal]) => signal === 'SIGTERM').length, 3);
+  assert.equal(hung.events[0]?.payload['command'], 'bash');
+});
+
+test('the time limit applies to shell commands only: a long-lived MCP server under claude is not stopped for time', async () => {
+  const h = harness([...tree(100), proc(250, 100, 80, 90)]);
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals, []);
+  // ...but it is still limited by memory.
+  const big = harness([...tree(100), proc(250, 100, 1500, 90)]);
+  await big.guard.check();
+  assert.deepEqual(big.fake.signals.map(([pid]) => pid), [250]);
+  assert.equal(big.events[0]?.payload['reason'], 'memory');
+});
+
+test('over the cap with no command of at least 256 MiB: nothing is stopped, one action none event per episode', async () => {
+  const roots: GuardRoot[] = [100, 110, 120, 130, 140].map((pid, index) => ({ ...ROOT, pid, runId: `run-${index}` }));
+  const entries = [proc(SELF_PID, 1, 150, 100, 0), ...roots.map((root) => proc(root.pid, SELF_PID, 250, 10)), proc(200, 100, 100, 1)];
+  const h = harness(entries, { roots: () => roots });
+  await h.guard.check();
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals, []);
+  assert.equal(h.events.length, 1);
+  assert.equal(h.events[0]?.payload['action'], 'none');
+  assert.equal(h.events[0]?.payload['runs'], 5);
+  // Under the cap again, then over again: a new episode.
+  h.fake.entries = entries.slice(0, 3);
+  await h.guard.check();
+  h.fake.entries = entries;
+  await h.guard.check();
+  assert.equal(h.events.length, 2);
+});
+
+test('children that outlive their stopped parent (reparented) are not stopped or recorded a second time as an orphan', async () => {
+  const h = harness(tree(100, 57), { killGraceMs: 300 });
+  await h.guard.check();
+  // 200 died; 201 and 202 (members of the command being stopped) were reparented to tini.
+  h.fake.entries = [proc(1, 0, 1, 100, 0), proc(SELF_PID, 1, 150, 100, 0), proc(100, SELF_PID, 250, 50), proc(201, 1, 100, 57), proc(202, 201, 50, 57)];
+  h.fake.signals = [];
+  await h.guard.check();
+  assert.equal(h.fake.signals.length, 0);
+  assert.equal(h.events.length, 1);
+  await h.guard.settled();
+  assert.deepEqual(h.fake.signals.map(([pid, signal]) => `${pid}:${signal}`).sort(), ['201:SIGKILL', '202:SIGKILL']);
+  await h.guard.check();
+  assert.equal(h.events.filter((event) => event.payload['action'] === 'sigterm').length, 1);
 });
 
 test('a failing /proc read is an error event, never a throw', async () => {
   const h = harness([]);
-  h.fake.list = () => {
+  h.fake.list = async () => {
     throw new Error('proc unreadable');
   };
   await h.guard.check();
@@ -216,7 +273,9 @@ test('a failing /proc read is an error event, never a throw', async () => {
 
 test('the cap is the container limit minus Bullpen\'s headroom, an explicit value, or the floor', () => {
   assert.equal(memoryCapBytes(undefined, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
-  assert.equal(memoryCapBytes(1536, 2048 * MIB), 1536 * MIB);
+  assert.equal(memoryCapBytes(1024, 2048 * MIB), 1024 * MIB);
+  // An explicit value above the container-derived cap is clamped: it can never switch the cap off.
+  assert.equal(memoryCapBytes(8192, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(undefined, 600 * MIB), MIN_MEMORY_CAP_BYTES);
   assert.equal(containerMemoryLimitBytes(() => '2147483648\n', 8 * 1024 * MIB), 2048 * MIB);
   assert.equal(containerMemoryLimitBytes(() => 'max\n', 8 * 1024 * MIB), 8 * 1024 * MIB);
@@ -229,7 +288,7 @@ test('parseProcEntry reads ppid, uid, VmRSS and start time (a comm with spaces a
   const status = 'Name:\tvitest\nPPid:\t200\nUid:\t1001\t1001\t1001\t1001\nVmRSS:\t  1740800 kB\n';
   const fields = ['S', '200', ...Array.from({ length: 17 }, () => '0'), '12345', '0', '0'];
   const stat = `201 (node (vitest) x) ${fields.join(' ')}`;
-  assert.deepEqual(parseProcEntry(201, status, stat, 200), { pid: 201, ppid: 200, uid: 1001, rssBytes: 1740800 * 1024, startTicks: 12345, ageMs: 76_550 });
+  assert.deepEqual(parseProcEntry(201, status, stat, 200), { pid: 201, ppid: 200, uid: 1001, comm: 'node (vitest) x', rssBytes: 1740800 * 1024, startTicks: 12345, ageMs: 76_550 });
   assert.equal(parseProcEntry(2, 'Name:\tkthreadd\nPPid:\t0\nUid:\t0\t0\t0\t0\n', stat, 200)?.rssBytes, 0);
 });
 
@@ -246,7 +305,7 @@ test('breachMessage explains the time limit in minutes', () => {
 function fakeCoordinator(command: string): { pid: number; output: Promise<string> } {
   const file = join(mkdtempSync(join(tmpdir(), 'bullpen-guard-')), 'task.output');
   const fd = openSync(file, 'a');
-  const child = spawn('sh', ['-c', `${command} & wait $!; echo "exit=$?"`], { stdio: ['ignore', fd, fd] });
+  const child = spawn('sh', ['-c', `${command} & wait $!; echo "exit=$?"`], { stdio: ['ignore', fd, fd], detached: true });
   closeSync(fd);
   const output = new Promise<string>((resolve) => child.on('close', () => resolve(readFileSync(file, 'utf8'))));
   if (child.pid === undefined) throw new Error('spawn failed');
@@ -270,40 +329,42 @@ function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[]):
   });
 }
 
-async function waitFor(predicate: () => boolean, ms: number): Promise<void> {
-  const deadline = Date.now() + ms;
-  while (!predicate() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
-}
 
 test('real process: a command past the time limit is stopped, the coordinator reads why and carries on', async () => {
-  const coordinator = fakeCoordinator('sleep 30');
+  // A shell, like every Bash tool call (`; true` keeps sh from exec-ing sleep in place).
+  const coordinator = fakeCoordinator(`sh -c 'sleep 30; true'`);
   const events: NewEvent[] = [];
   const guard = realGuard(coordinator.pid, { memoryCapBytes: 64 * 1024 * MIB, commandMaxMs: 200 }, events);
   await new Promise((resolve) => setTimeout(resolve, 300));
   const started = Date.now();
   await guard.check();
+  // Never hang the suite if the guard failed to stop it.
+  if (events.length === 0) process.kill(-coordinator.pid, 'SIGKILL');
   const output = await coordinator.output;
   await guard.settled();
   assert.ok(Date.now() - started < 10_000);
   assert.match(output, /\[bullpen\] Bullpen stopped this command/);
   assert.match(output, /exit=143/);
   assert.equal(events[0]?.payload['reason'], 'time');
-  assert.match(String(events[0]?.payload['command']), /sleep 30/);
+  assert.match(String(events[0]?.payload['command']), /sh -c sleep 30; true/);
 });
 
 test('real process: a command over the memory cap is stopped and recorded; the event loop stays responsive', async () => {
-  // Holds about 200 MiB resident (filled, so the pages are really used) until stopped.
-  const hog = `${JSON.stringify(process.execPath)} -e "globalThis.b = Buffer.alloc(200 * 1024 * 1024, 1); setInterval(() => {}, 1000)"`;
+  // Holds about 320 MiB resident (over the 256 MiB a command needs before it is stopped for memory) (filled, so the pages are really used) until stopped.
+  const hog = `${JSON.stringify(process.execPath)} -e "globalThis.b = Buffer.alloc(320 * 1024 * 1024, 1); setInterval(() => {}, 1000)"`;
   const coordinator = fakeCoordinator(hog);
   const events: NewEvent[] = [];
   const guard = realGuard(coordinator.pid, { memoryCapBytes: 150 * MIB, commandMaxMs: 10 * MINUTE }, events);
-  const rssOf = (): number => realProcSource.list().filter((entry) => entry.ppid === coordinator.pid).reduce((sum, entry) => sum + entry.rssBytes, 0);
-  await waitFor(() => rssOf() > 180 * MIB, 10_000);
+  const rssOf = async (): Promise<number> => (await realProcSource.list()).filter((entry) => entry.ppid === coordinator.pid).reduce((sum, entry) => sum + entry.rssBytes, 0);
+  const deadline = Date.now() + 10_000;
+  while ((await rssOf()) <= 300 * MIB && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   let ticks = 0;
   const ticker = setInterval(() => {
     ticks += 1;
   }, 10);
   await guard.check();
+  // Never hang the suite if the guard failed to stop it.
+  if (events.length === 0) process.kill(-coordinator.pid, 'SIGKILL');
   const output = await coordinator.output;
   await guard.settled();
   clearInterval(ticker);

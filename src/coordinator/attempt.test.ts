@@ -31,3 +31,10 @@ test('subscription runs carry no budget flag', () => {
   assert.equal(buildClaudeArgs('do it').includes('--max-budget-usd'), false);
   assert.equal(buildClaudeArgs('do it', {}).includes('--max-budget-usd'), false);
 });
+
+test('BULLPEN-70: claude is spawned directly (no shell, no forking wrapper), so the child pid is the claude process the resource guard roots at', () => {
+  const options = claudeSpawnOptions({ cwd: '/data/repos/x', env: { PATH: '/usr/bin' }, user: { uid: 1001, gid: 1002 } });
+  assert.equal(options.shell, undefined);
+  assert.equal(options.detached, true);
+  assert.equal(options.uid, 1001);
+});

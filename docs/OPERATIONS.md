@@ -27,7 +27,7 @@
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
-| `BULLPEN_COORD_MEMORY_MB` | no | BULLPEN-70: cap, in MiB (at least 256), on the resident memory of all coordinator process trees together. Unset or empty: the container's memory limit (cgroup `memory.max`, else the host's memory) minus 512 MiB of headroom for Bullpen, never below 512 MiB. See "Command limits" |
+| `BULLPEN_COORD_MEMORY_MB` | no | BULLPEN-70: lowers the cap, in MiB (at least 256), on the resident memory of all coordinator process trees together. The cap is otherwise the container's memory limit (cgroup `memory.max`, else the host's memory) minus 512 MiB of headroom for Bullpen, never below 512 MiB; a larger value is clamped to that, so it can never switch the cap off. See "Command limits" |
 | `BULLPEN_COMMAND_MAX_MINUTES` | no | BULLPEN-70: longest one coordinator command may run, whole minutes `1..120`, default `45` (a self-deploy fits: its tests, the reviewer (at most 15 min) and Keg (at most 15 min)). See "Command limits" |
 | `PORT` | no | Health server port, default `8410` |
 
@@ -1323,27 +1323,35 @@ so one command cannot starve the container.
 
 - **Mechanism.** The container's cgroup is mounted read-only, so Bullpen cannot give coordinators their own cgroup.
   `RLIMIT_AS` would break Node/V8, which reserves far more address space than it uses. Instead Bullpen itself (root)
-  reads `/proc` every 2 s (`src/coordinator/resource-guard.ts`). Each read takes only `status` and `stat`, which do not
-  take the process's memory lock. A *command* is one child subtree of a run's `claude` process. That covers each Bash
+  reads `/proc` every 2 s (`src/coordinator/resource-guard.ts`). The reads are asynchronous (off the event loop), and
+  each one takes only `status` and `stat`, which do not take the process's memory lock. The `cmdline` of a command being
+  stopped is read the same way, with a 1 s bound, so a struggling process can never block Bullpen or hold up its SIGTERM. A *command* is one child subtree of a run's `claude` process. That covers each Bash
   tool call, background ones included, and the CLI's own helpers such as a search. A process of a coordinator uid
   (coord or coordg) that left every run's tree also counts as a command (an orphan). Bullpen's own git and kill-all
   commands run as the coordinator user too, but as children of Bullpen, so they are not limited. Neither are the
   `claude` processes themselves.
-- **Time.** A command older than `BULLPEN_COMMAND_MAX_MINUTES` (default 45) is stopped. This includes long-lived
-  children of `claude` such as an MCP server a project configures.
+- **Time.** A shell command older than `BULLPEN_COMMAND_MAX_MINUTES` (default 45) is stopped. Every Bash tool call runs
+  through a shell (`sh`, `bash`, `dash` or `zsh` as the subtree's top process). Other children of `claude` are limited
+  by memory only: they are long-lived by design (an MCP server a project configures) or short (a search helper).
 - **Memory.** All coordinator process trees together (the `claude` processes and orphans included) are summed by
-  resident memory. When the total exceeds the cap, the command using the most memory is stopped. Only one command is
-  stopped per pass, and a command that is already being stopped no longer counts against the others. The cap defaults
+  resident memory. When the total exceeds the cap, the command using the most memory is stopped, but only if it holds
+  at least 256 MiB. Only one command is stopped per pass, and a command that is already being stopped no longer counts
+  against the others. If the total is over the cap and no command is that big, the `claude` processes themselves fill
+  it: too many coordinators at once for the container, or a cap set too low. Stopping small commands over and over
+  would not help, so nothing is stopped. Instead one `resource_limit` event with `action` `none` is recorded per
+  episode, until the total drops under the cap again. The cap defaults
   to the container limit minus 512 MiB of headroom for Bullpen (`BULLPEN_COORD_MEMORY_MB` overrides it). With the
-  container at 2 GiB that is 1.5 GiB, which leaves room for a coordinator (about 250 MB) plus a managed project's
-  normal test suite.
+  container at 2 GiB that is 1.5 GiB. Each concurrent coordinator takes about 250 MB, and Bullpen's own `npm test` peaks
+  at about 1.05 GiB for its whole tree, so a 2 GiB container fits one coordinator running Bullpen's suite. Run more at
+  once only with a bigger container (it was 6 GiB on 2026-12-07, a cap of 5.5 GiB).
 - **Stopping.** First a line `[bullpen] Bullpen stopped this command (SIGTERM, then SIGKILL): <why>. Run tests from the
   worktree; ...` is appended to the command's stderr through `/proc/<pid>/fd/2`, falling back to fd 1. The line is
   written as the command's own user, never as root, so Bullpen never opens a path a coordinator chose. Claude Code
   sends command output to a file, so the coordinator sees the line in the tool result, along with exit status 143 or
   137. Then every process of the subtree gets SIGTERM, and whatever is still alive after 10 s gets SIGKILL (in the
-  incident, the process survived SIGTERM). The pid plus start time is checked, so a reused pid is never killed. A command that is still listed after SIGKILL (stuck in disk wait
-  until the kernel lets it die) is not stopped or recorded again, and its memory is not counted against the others. The
+  incident, the process survived SIGTERM). The pid plus start time is checked, so a reused pid is never killed. Processes of a command being stopped, including ones still
+  listed after SIGKILL (stuck in disk wait until the kernel lets them die) and children reparented when their parent died
+  first, are not stopped or recorded again, and their memory is not counted against the others. The
   coordinator itself keeps running and can try a narrower command.
 - **Events.** Each stop is a `resource_limit` event (actor: the run's coordinator, or `bullpen` for an orphan). Its
   payload holds `runId`, `orphan`, `reason` (`memory`/`time`), `action` `sigterm`, `pid`, `command` (the first 300
@@ -1351,9 +1359,14 @@ so one command cannot starve the container.
   line was written). A second event with `action` `sigkill` follows when SIGKILL was needed. The heartbeat reports each
   stop to Leon once, as the `resource_limit` change (fenced as coordinator text). The weekly self-audit reads it from
   `audit_events`. A failed `/proc` read is an `error` event with `stage: resource_limit`.
-- **OOM killer.** Memory can spike between two passes. As a backstop, each `claude` process gets `oom_score_adj` 1000,
-  which every command it starts later inherits. If the kernel runs out of memory it then kills a coordinator command
-  before Bullpen.
+- **OOM killer.** Memory can spike between two passes. As a backstop, at its first pass the guard gives each command's
+  top process `oom_score_adj` 1000, which everything it starts later inherits, and each `claude` 500. If the kernel runs
+  out of memory it then kills a coordinator command first, then a coordinator, and Bullpen (0) last. A command started
+  less than one pass (2 s) ago has not been adjusted yet.
+- `claude` is spawned directly with the coordinator uid/gid (`claudeSpawnOptions` in `src/coordinator/attempt.ts`, no
+  sudo or other forking wrapper), so the run's child pid is the `claude` process itself.
+- A process of a uid with no coordinator user (for example root through a setuid binary) is stopped without the
+  `[bullpen]` line (`notified: false`): the line is never written as root.
 - The coordinator prompt says: run tests from the worktree; never point a test runner, watcher or search at `/`.
 
 ## Deploy-time isolation checks

@@ -735,7 +735,8 @@ function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (
     selfPid: process.pid,
     notify: async (pid, uid, message) => {
       const exec = execs.get(uid) ?? ownExec;
-      if (exec === undefined) return;
+      // Never written as root: the event then records notified=false.
+      if (exec === undefined) throw new Error(`no coordinator user for uid ${uid}`);
       const result = await exec(notifyCommand(pid, message), '/');
       if (result.code !== 0) throw new Error(result.stderr || result.spawnError || 'notify failed');
     },
