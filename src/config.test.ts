@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
-import { isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
+import { isAutoStartExcluded, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
 
@@ -61,6 +61,9 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
   assert.equal(workbench?.workbenchProject, 'bench');
   assert.deepEqual(workbench?.testCommand, ['npm', 'test']);
   assert.equal(workbench?.healthUrl, undefined);
+  // BULLPEN-65: only Kevin deploys Workbench (deploy kind none), and it is the only project the heartbeat never auto-starts.
+  assert.deepEqual(workbench?.deploy, { kind: 'none' });
+  assert.deepEqual(projects.filter(isAutoStartExcluded).map((project) => project.name), ['workbench']);
   const kegclaude = projects.find((project) => project.name === 'kegclaude');
   assert.equal(kegclaude?.workbenchProject, 'agentconfig');
   assert.deepEqual(kegclaude?.testCommand, []);

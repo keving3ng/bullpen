@@ -441,3 +441,26 @@ test('a ticket under another directive is asked about too, and once approved is 
   assert.deepEqual(w.dispatched, []);
   assert.match(w.prompts.at(-1)?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-1/);
 });
+
+test('BULLPEN-65: the heartbeat never starts a Workbench (BENCH) ticket, even approved; Leon is offered it', async () => {
+  const w = world();
+  w.add('BENCH-1', 'bench');
+  w.add('BULLPEN-1', 'bullpen');
+  await w.beat();
+  w.tap('BENCH-1', 'approved');
+  w.tap('BULLPEN-1', 'approved');
+  for (let i = 0; i < 3; i += 1) await w.beat();
+  assert.deepEqual(tickets(w), ['BULLPEN-1'], 'only the Bullpen ticket is started');
+  assert.ok(w.prompts.some((prompt) => /BENCH-1/.test(prompt.split('Admissible Ready tickets')[1] ?? '')), 'Leon is offered BENCH-1');
+  assert.equal(w.starts.filter((start) => start.task_id === 'BENCH-1').length, 1, 'Kevin is asked once');
+});
+
+test('BULLPEN-65: a renamed Workbench entry (Workbench id bench) is never auto-started either', async () => {
+  const w = world();
+  w.deps.projects = [{ name: 'wb', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  w.add('BENCH-1', 'bench');
+  await w.beat();
+  w.tap('BENCH-1', 'approved');
+  for (let i = 0; i < 2; i += 1) await w.beat();
+  assert.deepEqual(w.dispatched, []);
+});

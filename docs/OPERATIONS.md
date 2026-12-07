@@ -235,8 +235,17 @@ instructions. For all three:
   run whose main changed at all ends blocked for Kevin's review, whatever the run's own outcome (`blocker_cause:
   user_input`, a `warn` event with `stage: docs_review`). The block names the paths and the sha range, keeps the run's
   own reason, and is never done. A lost claim or a shutdown is not turned into a block (it only gets the event).
-Workbench is `none`: Bullpen never deploys it, and Kevin deploys it through Keg. Its gate is `npm test` (stdlib
-unittest plus node). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the
+Workbench (BULLPEN-65) is managed with three extra limits, because it is Bullpen's authorization source:
+- dispatch: the self-ticket trust rule applies to every `bench` ticket (trusted creator, and after Workbench's auth
+  cutover one Workbench authenticated), keyed on the Workbench id so a renamed entry is still covered;
+- start: the heartbeat never auto-starts its tickets, even approved ones; Leon dispatches one only on purpose
+  (with Kevin's keg-stamper approval outside Kevin's own turn), or Kevin asks for it;
+- deploy: its deploy kind is `none`. Bullpen never deploys, restarts or rolls back the Keg service `workbench`, and a
+  run's `done` means pushed to main, not live. Only Kevin deploys it, through Keg. Moving it to Keg's gated self-deploy
+  (Kevin's approval in keg-stamper) would need Kevin to add `bullpen` as a deployer of `workbench` in the Keg catalog
+  first, then a `keg` deploy entry here. Until then the deploy stays with Kevin.
+Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Workbench's data or its auth
+configuration (`WORKBENCH_AUTH_MODE`, the admin password hash). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the
 agent instruction files.
 
 Python projects with dependencies (`kwant`, `kegrun`) run their tests with `uv`, whose version the image pins.
@@ -874,7 +883,9 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - `/revoke 0`: nothing is started while #0 is inactive.
   In the protected projects (`bullpen`, `workbench`, `kegclaude`) a ticket is admissible only once Kevin
-  approved its start in keg-stamper (see "Starting protected tickets"). Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
+  approved its start in keg-stamper (see "Starting protected tickets"). The heartbeat never auto-starts a `workbench`
+  ticket (Workbench id `bench`), approved or not (BULLPEN-65, `isAutoStartExcluded`): Leon is offered it and dispatches
+  it only on purpose. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
@@ -907,7 +918,9 @@ keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; K
   autonomous cap, a run that ended without `done` in the last 24 h). A usage-limit refusal alone does not stop the
   question. One question is open per project; nobody reminds Kevin. Questions are sent at any hour.
 - **Approved.** The next beat starts the ticket like any other project's, with every brake. It goes ahead of asking
-  about another ticket there. A ticket linked to a directive other than #0 is left to Leon, as elsewhere.
+  about another ticket there. A ticket linked to a directive other than #0 is left to Leon, as elsewhere. A
+  `workbench` (BENCH) ticket is never started by the beat (BULLPEN-65): once approved it is offered to Leon, who
+  dispatches it on purpose (still with the approved fingerprint) or leaves it.
 - **Denied.** The next beat sets the ticket Blocked ("Denied by Kevin in keg-stamper"), once per denial. Moved back to
   Ready, it is asked about again. If its text changed after the question, it is not blocked: Kevin is asked again.
 - **No answer.** The ticket stays Ready and does not start.

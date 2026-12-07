@@ -124,6 +124,23 @@ test('BENCH-85: after the cutover a Bullpen ticket counts only when its creator 
   assert.deepEqual(off.map((c) => [c.ticket, c.verdict]), [['B-1', 'admissible'], ['B-2', 'admissible'], ['B-3', 'admissible'], ['B-4', 'admissible'], ['B-5', 'refused']]);
 });
 
+test('BULLPEN-65: a BENCH ticket from an untrusted or unauthenticated creator is refused for dispatch', async () => {
+  const projects: ProjectConfig[] = [{ name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
+  const untrusted = 'tickets in protected project workbench need a ticket created by Kevin or the self-audit';
+  const unauthenticated = 'tickets in protected project workbench created after Workbench\'s auth cutover need a creator Workbench authenticated';
+  const ready = {
+    bench: [
+      { ...ticket('BENCH-1', 'bench', 2), createdBy: 'bullpen-leon', createdByAuthenticated: true, createdAt: 2000 },
+      { ...ticket('BENCH-2', 'bench', 2), createdBy: 'human', createdByAuthenticated: false, createdAt: 2000 },
+      { ...ticket('BENCH-3', 'bench', 2), createdBy: 'human', createdByAuthenticated: true, createdAt: 2000 },
+    ],
+  };
+  const candidates = await setup().run({ projects, ready, cutover: { since: 1000 } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason]), [
+    ['BENCH-1', 'refused', untrusted], ['BENCH-2', 'refused', unauthenticated], ['BENCH-3', 'admissible', undefined],
+  ]);
+});
+
 test('linked directive preferred over #0', async () => {
   const s = setup();
   const rule = createDirective(s.db, s.redactor, 'standing', 'Keep deps current');

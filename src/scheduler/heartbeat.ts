@@ -4,7 +4,7 @@ import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary, Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
-import { isAutoDispatchCapped, isProtectedProject, READY_QUEUE_DIRECTIVE_ID } from '../dispatch-authority.js';
+import { isAutoDispatchCapped, isAutoStartExcluded, isProtectedProject, READY_QUEUE_DIRECTIVE_ID } from '../dispatch-authority.js';
 import { holdUntilText, refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
@@ -670,7 +670,7 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: str
 
 /**
  * Starts, for each idle repo, its top runnable Ready ticket under directive #0 (in a protected repo, one whose start
- * Kevin approved in keg-stamper). `projects` are exactly
+ * Kevin approved in keg-stamper; never Workbench's, see isAutoStartExcluded). `projects` are exactly
  * the ones this beat checked (collectState ran a Workbench check for each, busy ones included), so a
  * `workbench:<project>` failure count is this beat's: runCheck deletes it on success. Such a repo
  * (stale candidates) is skipped. The candidate list already applied the self-ticket trust rule,
@@ -687,6 +687,8 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   for (const project of projects) {
     // Re-read for each repo: a dispatch awaited for an earlier repo, or a Leon turn, may have changed them.
     if (getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active !== true) break;
+    // BULLPEN-65: Workbench's tickets are left to Leon, approved or not.
+    if (isAutoStartExcluded(project)) continue;
     const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);
     if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const top = pickAutoStart(deps, state, project.name, deps.now());
