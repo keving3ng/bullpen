@@ -1,4 +1,5 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { Worker } from 'node:worker_threads';
 import { totalmem } from 'node:os';
 import type { NewEvent } from '../store/events.js';
 
@@ -24,8 +25,9 @@ import type { NewEvent } from '../store/events.js';
  * - every stop is a `resource_limit` event (Leon's heartbeat reports it; the weekly self-audit reads events);
  * - defence in depth for spikes between polls: each command root gets oom_score_adj 1000 and each `claude` 500, so the
  *   kernel's OOM killer picks a coordinator command, then a coordinator, before Bullpen (0);
- * - every /proc and cgroup access is asynchronous (status and stat only, which take no mmap lock; a stopped command's
- *   cmdline with a 1 s bound, so SIGTERM is never held up indefinitely), so a struggling process cannot block Bullpen;
+ * - every /proc access runs in a worker thread with its own synchronous reads (createWorkerProcSource), bounded by a
+ *   timeout, never on the event loop or in libuv's shared pool; the poll reads status and stat only (no mmap lock),
+ *   a stopped command's cmdline is bounded to 1 s, so a struggling process cannot block Bullpen or its SIGTERM;
  * - processes are identified by pid + start time: a run's `claude` is pinned at first sight, and SIGTERM/SIGKILL go
  *   only to processes re-listed with the same start time, so a reused pid is never signalled.
  * `claude` is spawned directly with the coordinator uid (attempt.ts claudeSpawnOptions, no forking wrapper), so the
@@ -54,7 +56,8 @@ export interface ProcSource {
   /** The command line, NUL separators as spaces; '' when unreadable. */
   cmdline(pid: number): Promise<string>;
   signal(pid: number, signal: 'SIGTERM' | 'SIGKILL'): void;
-  setOomScoreAdj(pid: number, value: number): Promise<void>;
+  /** Writes only if the process still has this start time (never a reused pid). */
+  setOomScoreAdj(pid: number, startTicks: number, value: number): Promise<void>;
 }
 
 /** A run's `claude` process, with who it works for. */
@@ -135,6 +138,7 @@ const GUARD_ACTOR = 'bullpen';
 export const MESSAGE_PREFIX = '[bullpen]';
 /** The coordinator CLI's process name (/proc/<pid>/comm). */
 const CLAUDE_COMM = 'claude';
+const INIT_PID = 1;
 export const RESOURCE_LIMIT_KIND = 'resource_limit';
 
 function mib(bytes: number): number {
@@ -175,6 +179,7 @@ export class ResourceGuard {
   /** Set while the total is over the cap with no command big enough to stop (recorded once per episode). */
   private overCapUnstoppable = false;
   private lastLimits: string | undefined;
+  private lastError: string | undefined;
   private readonly escalations = new Set<Promise<void>>();
   private timer: NodeJS.Timeout | undefined;
   private checking: Promise<void> | undefined;
@@ -206,12 +211,19 @@ export class ResourceGuard {
     await Promise.all([...this.escalations]);
   }
 
-  /** One pass. Never rejects: a failure is recorded as an `error` event and the next poll tries again. */
+  /**
+   * One pass. Never rejects: a failure is recorded as an `error` event (once per distinct message until a pass
+   * succeeds, so a lasting failure does not write an event every 2 s) and the next poll tries again.
+   */
   async check(): Promise<void> {
     try {
       await this.checkOnce();
+      this.lastError = undefined;
     } catch (error) {
-      this.safeRecord({ actor: GUARD_ACTOR, kind: 'error', payload: { stage: RESOURCE_LIMIT_KIND, message: error instanceof Error ? error.message : String(error) } });
+      const message = error instanceof Error ? error.message : String(error);
+      if (message === this.lastError) return;
+      this.lastError = message;
+      this.safeRecord({ actor: GUARD_ACTOR, kind: 'error', payload: { stage: RESOURCE_LIMIT_KIND, message } });
     }
   }
 
@@ -343,6 +355,8 @@ export class ResourceGuard {
   /** Coordinator-uid processes named `claude` that Bullpen itself started (its direct children) and no run lists. */
   private unlistedCoordinators(entries: ProcEntry[], listed: Set<number>): ProcEntry[] {
     const uids = new Set(this.deps.coordUids);
+    // Bullpen as PID 1 (no tini) would adopt every orphan: then nothing is taken for an unlisted coordinator.
+    if (this.deps.selfPid === INIT_PID) return [];
     return entries.filter((entry) => uids.has(entry.uid) && entry.ppid === this.deps.selfPid && entry.comm === CLAUDE_COMM && !listed.has(entry.pid));
   }
 
@@ -355,7 +369,7 @@ export class ResourceGuard {
       live.add(key);
       if (this.oomAdjusted.has(key)) return;
       this.oomAdjusted.add(key);
-      writes.push(this.deps.proc.setOomScoreAdj(entry.pid, value).catch(() => undefined));
+      writes.push(this.deps.proc.setOomScoreAdj(entry.pid, entry.startTicks, value).catch(() => undefined));
     };
     for (const root of roots) adjust(root, OOM_SCORE_ADJ_CLAUDE);
     for (const command of commands) adjust(command.root, OOM_SCORE_ADJ_COMMAND);
@@ -539,72 +553,100 @@ export function memoryCapBytes(explicitMiB: number | undefined, limitBytes: numb
 
 // ---- the real /proc ------------------------------------------------------------------------------------
 
-/** Linux USER_HZ: /proc start times are in these ticks (100 on every architecture Bullpen runs on). */
-const CLOCK_TICKS_PER_SECOND = 100;
-const PROC = '/proc';
-const NUMERIC = /^\d+$/;
-/** Fields of /proc/<pid>/stat after the `(comm)` field: index 19 is starttime (field 22 overall). */
-const STAT_STARTTIME_INDEX = 19;
-const KIB = 1024;
+export { parseProcEntry } from './proc-ops.js';
 
-function statusField(status: string, name: string): string | undefined {
-  const line = status.split('\n').find((candidate) => candidate.startsWith(`${name}:`));
-  return line?.slice(name.length + 1).trim();
-}
+/** Bounds on one worker call: a /proc read that blocks this long marks the worker stuck. */
+const WORKER_LIST_TIMEOUT_MS = 5_000;
+const WORKER_CALL_TIMEOUT_MS = 1_000;
+/** Stuck workers left behind (each blocked in a syscall) before the source gives up until Bullpen restarts. */
+const MAX_ABANDONED_WORKERS = 3;
 
-/** One process, or undefined when it is gone or unreadable (a kernel thread has no VmRSS: 0). */
-export function parseProcEntry(pid: number, status: string, stat: string, uptimeSeconds: number): ProcEntry | undefined {
-  const comm = stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')'));
-  const ppid = Number(statusField(status, 'PPid'));
-  const uid = Number(statusField(status, 'Uid')?.split(/\s+/)[0]);
-  const rssKiB = Number(statusField(status, 'VmRSS')?.split(/\s+/)[0] ?? '0');
-  const after = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  const startTicks = Number(after[STAT_STARTTIME_INDEX]);
-  if (![ppid, uid, rssKiB, startTicks].every(Number.isFinite)) return undefined;
-  const ageMs = Math.max(0, Math.round((uptimeSeconds - startTicks / CLOCK_TICKS_PER_SECOND) * 1000));
-  return { pid, ppid, uid, comm, rssBytes: rssKiB * KIB, startTicks, ageMs };
-}
+type WorkerRequest = { op: 'list' } | { op: 'cmdline'; pid: number } | { op: 'oom'; pid: number; startTicks: number; value: number };
 
-async function readOrUndefined(path: string): Promise<string | undefined> {
-  try {
-    return await readFile(path, 'utf8');
-  } catch {
-    return undefined;
-  }
-}
-
-async function readEntry(name: string, uptime: number): Promise<ProcEntry | undefined> {
-  const [status, stat] = await Promise.all([readOrUndefined(`${PROC}/${name}/status`), readOrUndefined(`${PROC}/${name}/stat`)]);
-  if (status === undefined || stat === undefined) return undefined;
-  return parseProcEntry(Number(name), status, stat, uptime);
-}
-
-export const realProcSource: ProcSource = {
-  async list() {
-    const uptime = Number((await readFile(`${PROC}/uptime`, 'utf8')).split(' ')[0]);
-    const names = (await readdir(PROC)).filter((name) => NUMERIC.test(name));
-    const entries = await Promise.all(names.map((name) => readEntry(name, uptime)));
-    return entries.filter((entry): entry is ProcEntry => entry !== undefined);
-  },
-  async cmdline(pid) {
-    // Read only for a command being stopped (bounded, before SIGTERM): cmdline takes the process's mmap lock, status and stat do not.
-    return ((await readOrUndefined(`${PROC}/${pid}/cmdline`)) ?? '').replaceAll('\0', ' ').trim();
-  },
-  signal(pid, signal) {
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Gone already.
+/**
+ * /proc through a worker thread (src/coordinator/proc-worker.ts) that reads synchronously on its own thread: never on
+ * Bullpen's event loop and never in libuv's shared thread pool, so a read that blocks on a struggling process can stall
+ * neither. Every call has a timeout; on one the worker is abandoned (terminated; a thread stuck in a syscall stays
+ * blocked but holds nothing Bullpen needs) and the next call starts a fresh one. After MAX_ABANDONED_WORKERS stuck
+ * workers every call fails at once (the guard records the error), so stuck threads cannot pile up.
+ */
+export function createWorkerProcSource(workerUrl: URL = new URL('./proc-worker.js', import.meta.url)): ProcSource {
+  let worker: Worker | undefined;
+  let abandoned = 0;
+  let nextId = 0;
+  const waiting = new Map<number, { owner: Worker; resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  /** Fails the calls sent to `owner` only: an abandoned worker's exit must not fail its replacement's calls. */
+  const failAll = (owner: Worker, error: Error): void => {
+    for (const [id, entry] of waiting) {
+      if (entry.owner !== owner) continue;
+      waiting.delete(id);
+      entry.reject(error);
     }
-  },
-  async setOomScoreAdj(pid, value) {
-    try {
-      await writeFile(`${PROC}/${pid}/oom_score_adj`, String(value));
-    } catch {
-      // Gone, or not permitted (unprivileged local dev): best effort.
-    }
-  },
-};
+  };
+  const current = (): Worker => {
+    if (worker !== undefined) return worker;
+    const created = new Worker(workerUrl);
+    created.on('message', (reply: { id: number; ok: boolean; result?: unknown; error?: string }) => {
+      const entry = waiting.get(reply.id);
+      if (entry === undefined) return;
+      waiting.delete(reply.id);
+      if (reply.ok) entry.resolve(reply.result);
+      else entry.reject(new Error(reply.error ?? 'proc worker failed'));
+    });
+    created.on('error', (error) => {
+      if (worker === created) worker = undefined;
+      failAll(created, error);
+    });
+    created.on('exit', () => {
+      if (worker === created) worker = undefined;
+      failAll(created, new Error('proc worker exited'));
+    });
+    // After the listeners (adding a 'message' listener refs the port again): the worker never keeps Bullpen alive.
+    created.unref();
+    worker = created;
+    return created;
+  };
+  const call = (request: WorkerRequest, timeoutMs: number): Promise<unknown> => {
+    if (abandoned >= MAX_ABANDONED_WORKERS) return Promise.reject(new Error(`proc worker stuck ${abandoned} times; the resource guard is off until Bullpen restarts`));
+    const target = current();
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiting.delete(id);
+        abandoned += 1;
+        if (worker === target) worker = undefined;
+        void target.terminate();
+        reject(new Error(`proc worker ${request.op} timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      waiting.set(id, {
+        owner: target,
+        resolve: (value) => { clearTimeout(timer); resolve(value); },
+        reject: (error) => { clearTimeout(timer); reject(error); },
+      });
+      target.postMessage({ id, ...request });
+    });
+  };
+  return {
+    async list() {
+      return (await call({ op: 'list' }, WORKER_LIST_TIMEOUT_MS)) as ProcEntry[];
+    },
+    async cmdline(pid) {
+      return (await call({ op: 'cmdline', pid }, WORKER_CALL_TIMEOUT_MS)) as string;
+    },
+    signal(pid, signal) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        // Gone already.
+      }
+    },
+    async setOomScoreAdj(pid, startTicks, value) {
+      await call({ op: 'oom', pid, startTicks, value }, WORKER_CALL_TIMEOUT_MS);
+    },
+  };
+}
+
+export const realProcSource: ProcSource = createWorkerProcSource();
 
 /**
  * The argv that appends `message` to `/proc/<pid>/fd/2`, run as the process's own user: Bullpen (root) never opens a

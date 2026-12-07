@@ -1,14 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NewEvent } from '../store/events.js';
 import { createCoordExec } from './coord-exec.js';
 import {
   BULLPEN_HEADROOM_BYTES, breachMessage, containerMemoryLimit, MESSAGE_PREFIX, MIN_MEMORY_CAP_BYTES, memoryCapBytes, notifyCommand,
-  parseProcEntry, realProcSource, ResourceGuard,
+  createWorkerProcSource, parseProcEntry, realProcSource, ResourceGuard,
 } from './resource-guard.js';
 import type { GuardRoot, ProcEntry, ProcSource, ResourceGuardDeps, ResourceLimits } from './resource-guard.js';
 
@@ -41,7 +42,7 @@ class FakeProc implements ProcSource {
     this.calls.push(`${signal}:${pid}`);
     this.signals.push([pid, signal]);
   }
-  async setOomScoreAdj(pid: number, value: number): Promise<void> {
+  async setOomScoreAdj(pid: number, _startTicks: number, value: number): Promise<void> {
     this.oom.push([pid, value]);
   }
 }
@@ -441,4 +442,36 @@ test('real process: a command over the memory cap is stopped and recorded; the e
   assert.match(output, /exit=143/);
   assert.equal(events[0]?.kind, 'resource_limit');
   assert.equal(events[0]?.payload['reason'], 'memory');
+});
+
+test('a lasting failure is one error event, not one per pass', async () => {
+  const h = harness([]);
+  h.fake.list = async () => {
+    throw new Error('proc worker stuck 3 times');
+  };
+  await h.guard.check();
+  await h.guard.check();
+  assert.equal(h.events.filter((event) => event.kind === 'error').length, 1);
+});
+
+test('the worker /proc source: a call that blocks times out, the worker is replaced, and after three stuck workers it gives up', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-procworker-'));
+  const script = join(dir, 'stuck-worker.mjs');
+  // Answers nothing: every call times out like a read blocked in the kernel.
+  writeFileSync(script, "import { parentPort } from 'node:worker_threads'; parentPort.on('message', () => {});\n");
+  const source = createWorkerProcSource(pathToFileURL(script));
+  const started = Date.now();
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await assert.rejects(source.cmdline(1), /timed out/);
+  }
+  await assert.rejects(source.list(), /stuck 3 times/);
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test('the real worker /proc source lists this process and reads its cmdline', async () => {
+  const entries = await realProcSource.list();
+  const self = entries.find((entry) => entry.pid === process.pid);
+  assert.ok(self);
+  assert.ok(self.rssBytes > 0);
+  assert.match(await realProcSource.cmdline(process.pid), /node/);
 });
