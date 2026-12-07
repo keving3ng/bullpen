@@ -1,6 +1,8 @@
 import { layoutForPhone, phoneBubbles } from './messaging/phone-format.js';
 import { SendFailure } from './messaging/send-failure.js';
 import type { NewEvent } from './store/events.js';
+import { isRecord } from './errors.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /** A text message from Kevin (already past the owner gate). */
 export interface OwnerMessage {
@@ -92,10 +94,6 @@ interface TelegramUpdate {
   messageId: number | undefined;
   /** Set for a button tap (callback_query): its id and callback_data. */
   callback?: { id: string; data: string | undefined };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** A callback_query: the tapper is `from`; the chat and message are those of the message that carried the button. */
@@ -203,10 +201,6 @@ async function retryAfterOf(response: Response): Promise<number | undefined> {
   } catch {
     return undefined;
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 class SendChunkError extends Error {

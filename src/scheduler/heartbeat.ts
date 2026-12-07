@@ -21,6 +21,7 @@ import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
 import type { JobRunner } from './scheduler.js';
+import { errorMessage, isRecord } from '../errors.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -186,10 +187,6 @@ const WAKE_INSTRUCTIONS = [
 const NONE_LINE = '- (none)';
 
 // ---- collection --------------------------------------------------------------------------------
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function logError(deps: HeartbeatDeps, stage: string, error: unknown): void {
   appendEvent(deps.db, deps.redactor, { actor: HEARTBEAT_ACTOR, kind: 'error', payload: { stage, message: errorMessage(error) } });
@@ -365,11 +362,6 @@ async function collectDocsGaps(deps: HeartbeatDeps, failures: Record<string, num
   return runCheck(deps, failures, DOCS_GAPS_CHECK, docsGaps, []);
 }
 
-/** The current snapshot, read against the stored state (which this does not change). */
-export async function collectSnapshot(deps: HeartbeatDeps, now: Date): Promise<HeartbeatSnapshot> {
-  return (await collectState(deps, now, readStoredState(deps))).snapshot;
-}
-
 // ---- diff ----------------------------------------------------------------------------------------
 
 function appeared(before: string[], after: string[]): string[] {
@@ -412,10 +404,6 @@ export function diffSnapshots(prev: HeartbeatSnapshot | undefined, next: Heartbe
 }
 
 // ---- persistence -----------------------------------------------------------------------------------
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');

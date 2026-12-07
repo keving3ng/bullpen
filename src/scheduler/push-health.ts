@@ -1,6 +1,7 @@
 import type { ProjectConfig } from '../config.js';
 import { flattenDirectiveText } from '../directive-notice.js';
 import type { Notice } from '../messaging/notifier.js';
+import { errorMessage } from '../errors.js';
 
 /**
  * Task B5: after a `done` run on a `push` project (CI or Pages ships main), watch the project's health_url
@@ -59,10 +60,6 @@ export function shortSha(commit: string | undefined): string {
 
 export function rollbackTitle(project: string, commit: string | undefined): string {
   return `Rollback needed: ${project} ${shortSha(commit)}`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function safeProbe(deps: PushHealthDeps, url: string): Promise<ProbeOutcome> {

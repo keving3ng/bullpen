@@ -6,6 +6,7 @@ import { parkNotice, resolutionNotice } from '../messaging/self-deploy-notices.j
 import type { SelfDeployResolution } from '../messaging/self-deploy-notices.js';
 import { evaluateSelfDeploy, parseDiffStat } from './self-deploy-record.js';
 import type { SelfDeployFacts, SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
+import { errorMessage } from '../errors.js';
 
 /**
  * A bullpen run whose outcome is Keg's: its coordinator died with the container during its own deploy,
@@ -61,10 +62,6 @@ export interface AwaitingDeployHost {
   notify?: (notice: Notice) => Promise<unknown>;
   /** BULLPEN-56: the ticket's title for the park notice; undefined when it cannot be read. May reject. */
   ticketTitle?: (row: AwaitingRow) => Promise<string | undefined>;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export class AwaitingDeploys {

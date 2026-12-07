@@ -1,3 +1,4 @@
+import { isRecord } from '../errors.js';
 /**
  * The public office snapshot Bullpen pushes to kgeng.dev (BULLPEN-29), schema v1, agreed with the site.
  * Only enums, counts, timestamps and allowlisted project keys and labels: no ticket ids, titles,
@@ -63,10 +64,6 @@ const PROJECT_KEYS = ['key', 'label', 'ready', 'running', 'last_shipped_at'];
 const TOTALS_KEYS = ['shipped_24h', 'runs_24h', 'triaged_24h'];
 
 type Problems = string[];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function isIsoUtc(value: unknown): boolean {
   return typeof value === 'string' && ISO_UTC_PATTERN.test(value) && !Number.isNaN(Date.parse(value));

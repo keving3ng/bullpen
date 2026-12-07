@@ -1,5 +1,6 @@
 import { parseSelfDeployList, SELF_DEPLOYS_LIST_LIMIT, SELF_DEPLOYS_LIST_PATH } from './keg-self-deploys.js';
 import type { KegSelfDeployRow } from './keg-self-deploys.js';
+import { isRecord } from '../errors.js';
 
 export interface KegServiceStatus {
   service: string;
@@ -103,10 +104,6 @@ type JsonRecord = Record<string, unknown>;
  * `unavailable` (anything else: auth, limits, outage, network, a non-Keg error).
  */
 export type MintFailureKind = 'not_permitted' | 'unsupported' | 'unavailable';
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 // Conservative: healthy only when Keg observed the container and it is running.
 // The service-inspect response has no explicit health flag.

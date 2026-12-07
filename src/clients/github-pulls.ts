@@ -1,3 +1,4 @@
+import { isRecord } from '../errors.js';
 /**
  * GitHub's view of one pull request, for PR-mode projects (BULLPEN-61, src/coordinator/pr-watch.ts).
  * Read with the project's own GitHub token (github_token_secret, else github-token); never logged.
@@ -129,10 +130,6 @@ export function parsePullUrl(prUrl: string, projectRepo: string): PullRef | unde
 /** The canonical URL of a pull request. */
 export function pullUrlOf(ref: PullRef): string {
   return `https://${GITHUB_HOST}/${slugText(ref.slug)}/pull/${ref.number}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function stringAt(record: Record<string, unknown>, key: string): string | undefined {

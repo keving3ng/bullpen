@@ -4,6 +4,7 @@ import type { Redactor } from '../store/redact.js';
 import { checkDraft, publicText } from './check.js';
 import { BLOG_SLUG_PATTERN, getBlogPost, markApproved, markPublished, sha256Hex } from './posts.js';
 import type { BlogPost, BlogStatus } from './posts.js';
+import { errorMessage } from '../errors.js';
 
 /**
  * Approval and publishing of Leon's blog posts (Task B15). Code, never an agent: only Kevin's exact
@@ -66,10 +67,6 @@ function fail(deps: PublishDeps, id: number, detail: Record<string, unknown>): '
   return 'failed';
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** Why `post` may not be published now, or an empty list. Hashes the body itself, never trusting body_sha256. */
 function refusalReasons(post: BlogPost | undefined): string[] {
   if (post === undefined) return ['no such post'];
@@ -113,14 +110,14 @@ async function sendAndVerify(deps: PublishDeps, post: BlogPost, secret: string):
   try {
     putStatus = await putPost(deps, post, secret);
   } catch (error) {
-    return fail(deps, post.id, { step: 'put', message: messageOf(error) });
+    return fail(deps, post.id, { step: 'put', message: errorMessage(error) });
   }
   if (putStatus < HTTP_OK || putStatus >= HTTP_SUCCESS_END) return fail(deps, post.id, { step: 'put', status: putStatus });
   let getStatus: number;
   try {
     getStatus = await getPublicStatus(deps, post.slug);
   } catch (error) {
-    return fail(deps, post.id, { step: 'verify', putLanded: true, message: messageOf(error) });
+    return fail(deps, post.id, { step: 'verify', putLanded: true, message: errorMessage(error) });
   }
   if (getStatus !== HTTP_OK) return fail(deps, post.id, { step: 'verify', putLanded: true, status: getStatus });
   return 'published';
@@ -140,7 +137,7 @@ export async function publishApproved(deps: PublishDeps, id: number): Promise<Pu
   try {
     secret = await deps.getSecret(CMS_SECRET_NAME);
   } catch (error) {
-    return fail(deps, id, { step: 'secret', message: messageOf(error) });
+    return fail(deps, id, { step: 'secret', message: errorMessage(error) });
   }
   const check = checkDraft(publicText({ title: post.title, slug: post.slug, markdown: post.body }), deps.redactor, deps.privateTerms);
   if (!check.ok) return refuse(deps, id, check.reasons);

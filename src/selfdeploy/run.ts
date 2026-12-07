@@ -4,6 +4,7 @@ import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /** Runs `git <args>` in the worktree; resolves to trimmed stdout, rejects on a non-zero exit. */
 export type GitRunner = (args: string[]) => Promise<string>;
@@ -57,10 +58,6 @@ class Refusal extends Error {
 
 /** Keg's verdict on an accepted self-deploy: printed as is, it is already the whole reason. */
 class OutcomeRefusal extends Refusal {}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function pollSettingsFrom(deps: SelfDeployDeps): PollSettings {
   return {

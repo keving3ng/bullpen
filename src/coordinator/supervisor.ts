@@ -73,6 +73,7 @@ import { KeyedLock } from './keyed-lock.js';
 import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner } from './worktree.js';
+import { errorMessage } from '../errors.js';
 
 export type { ChildProcessLike } from './attempt.js';
 
@@ -436,10 +437,6 @@ function finishStatus(decision: AwaitingDecision, written: string | undefined | 
 }
 
 const NO_SELF_DEPLOY_REASON = 'no self-deploy recorded: a bullpen ticket is done only through Keg\'s self-deploy';
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT';

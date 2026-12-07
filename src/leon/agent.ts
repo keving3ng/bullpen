@@ -9,6 +9,7 @@ import { LEON_SYSTEM_PROMPT } from './persona.js';
 import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
 import { LEON_ACTOR } from './tool-kit.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
+import { errorMessage } from '../errors.js';
 
 export const LEON_MODEL = 'claude-opus-5-5';
 export const LEON_MCP_SERVER = 'bullpen';
@@ -94,10 +95,6 @@ export function leonAllowedTools(tools: SdkMcpToolDefinition[]): string[] {
   return tools.map((definition) => `mcp__${LEON_MCP_SERVER}__${definition.name}`);
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 type ToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
 
 /**
@@ -154,7 +151,7 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
     }
   } catch (error) {
     if (abort.signal.aborted) return { ok: false, error: TIMEOUT_ERROR, timedOut: true };
-    return { ok: false, error: messageOf(error), timedOut: false };
+    return { ok: false, error: errorMessage(error), timedOut: false };
   }
   if (outcome === undefined && abort.signal.aborted) return { ok: false, error: TIMEOUT_ERROR, timedOut: true };
   return outcome ?? { ok: false, error: NO_RESULT_ERROR, timedOut: false };
@@ -236,7 +233,7 @@ export function createLeon(deps: LeonDeps): Leon {
       currentEnv = () => rebuilt;
       return true;
     } catch (error) {
-      log(LEON_ACTOR, 'error', { stage: 'claude_auth_reload', message: messageOf(error) });
+      log(LEON_ACTOR, 'error', { stage: 'claude_auth_reload', message: errorMessage(error) });
       return false;
     }
   }

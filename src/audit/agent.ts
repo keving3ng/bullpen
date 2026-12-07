@@ -15,6 +15,8 @@ import { fenceUntrusted } from '../untrusted.js';
 import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FINDINGS_SHAPE } from './report.js';
 import type { AuditRecord, AuditStatus, Finding } from './report.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
+import { errorMessage } from '../errors.js';
+import { errorResult, textResult } from '../leon/tool-kit.js';
 
 /**
  * The weekly self-improvement audit (Task B14). A separate SDK query, never Leon's conversation, reads
@@ -100,18 +102,6 @@ export interface AuditSession {
   findings: Finding[] | undefined;
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function textResult(text: string): CallToolResult {
-  return { content: [{ type: 'text', text }] };
-}
-
-function errorResult(text: string): CallToolResult {
-  return { content: [{ type: 'text', text: `error: ${text}` }], isError: true };
-}
-
 /** Validates input, refuses calls after the audit ended, redacts output and turns throws into tool errors. */
 function defineAuditTool<S extends z.ZodRawShape>(
   deps: AuditReadDeps,
@@ -131,7 +121,7 @@ function defineAuditTool<S extends z.ZodRawShape>(
       try {
         return textResult(deps.redactor.redact(await body(schema.parse(args))));
       } catch (error) {
-        const message = deps.redactor.redact(messageOf(error));
+        const message = deps.redactor.redact(errorMessage(error));
         appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'error', payload: { tool: name, message } });
         return errorResult(message);
       }
@@ -267,7 +257,7 @@ async function consumeQuery(deps: AuditDeps, tools: SdkMcpToolDefinition[], abor
       failure = failureOf(message) ?? failure;
     }
   } catch (error) {
-    return abort.signal.aborted ? TIMEOUT_ERROR : messageOf(error);
+    return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
   }
   return failure;
 }
@@ -366,7 +356,7 @@ export function createAuditRunner(deps: AuditRunnerDeps): JobRunner {
     try {
       result = await deps.audit();
     } catch (error) {
-      recordAudit(deps, week, 'failed', { reason: messageOf(error) });
+      recordAudit(deps, week, 'failed', { reason: errorMessage(error) });
       throw error;
     }
     recordAudit(deps, week, 'ok', result === undefined ? { findings: 0 } : { docId: result.docId, findings: result.findings });

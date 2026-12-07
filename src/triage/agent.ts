@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { QueryFn } from '../leon/agent.js';
 import { SUBMIT_DECISION_SHAPE } from './decision.js';
 import { TRIAGE_SYSTEM_PROMPT } from './prompt.js';
+import { errorMessage } from '../errors.js';
 
 /**
  * One triage query per ticket: a fresh, unsaved SDK session on a cheap model whose only tool is
@@ -43,10 +44,6 @@ export type DecideTicket = (prompt: string) => Promise<TriageQueryResult>;
 interface QuerySession {
   open: boolean;
   submitted: unknown;
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function errorResult(text: string): CallToolResult {
@@ -107,7 +104,7 @@ async function consumeQuery(deps: TriageQueryDeps, prompt: string, tools: SdkMcp
       failure = failureOf(message) ?? failure;
     }
   } catch (error) {
-    return abort.signal.aborted ? TIMEOUT_ERROR : messageOf(error);
+    return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
   }
   return failure;
 }

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { MAX_READY, MAX_TOTAL } from './snapshot-schema.js';
 import type { SnapshotTotals } from './snapshot-schema.js';
+import { isRecord } from '../errors.js';
 
 /**
  * The database reads behind the office snapshot: counts and timestamps only. Nothing here returns a
@@ -11,10 +12,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const HEARTBEAT_STATE_ID = 1;
 const SHIPPED_OUTCOME = 'done';
 const TRIAGE_OFF_COMMAND = 'triage_off';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function countOf(db: DatabaseSync, sql: string, ...params: string[]): number {
   const row = db.prepare(sql).get(...params);

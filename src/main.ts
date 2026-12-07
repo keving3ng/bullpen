@@ -3,17 +3,14 @@ import { readFile } from 'node:fs/promises';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { decideIsolationAtStartup, hardenProcess } from './isolation.js';
+import { errorMessage } from './errors.js';
 
 const DEFAULT_PORT = 8410;
 const MAX_PORT = 65_535;
 const PROJECTS_FILE = new URL('../config/projects.json', import.meta.url);
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function failStartup(error: unknown): never {
-  process.stderr.write(`bullpen: startup failed: ${messageOf(error).split('\n').join(' | ')}\n`);
+  process.stderr.write(`bullpen: startup failed: ${errorMessage(error).split('\n').join(' | ')}\n`);
   process.exit(1);
 }
 
@@ -43,7 +40,7 @@ async function main(): Promise<void> {
     app.shutdown().then(
       () => process.exit(0),
       (error: unknown) => {
-        process.stderr.write(`bullpen: shutdown error: ${messageOf(error)}\n`);
+        process.stderr.write(`bullpen: shutdown error: ${errorMessage(error)}\n`);
         process.exit(1);
       },
     );

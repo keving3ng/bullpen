@@ -10,6 +10,7 @@ import {
 } from './memory/areas.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
+import { errorMessage } from './errors.js';
 
 const APP_ACTOR = 'bullpen';
 const ROOT_UID = 0;
@@ -111,10 +112,6 @@ function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectN
   rules.push(...memoryRules(dataDir, coordUser, projectNames.filter((name) => !guardedNames.has(name))));
   rules.push(...guardedRules(dataDir, coordUser, guarded));
   return rules;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function problemFor(rule: PathRule, reason: string): LayoutProblem {

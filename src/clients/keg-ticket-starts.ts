@@ -1,4 +1,5 @@
 import { createKegRequester, KegError } from './keg.js';
+import { isRecord } from '../errors.js';
 
 /**
  * Keg's ticket-start requests (INFRA-91): Keg asks Kevin in keg-stamper whether a protected project's ticket may start.
@@ -37,10 +38,6 @@ const HTTP_NOT_FOUND = 404;
 const HTTP_CONFLICT = 409;
 const PENDING_CODE = 'start_pending';
 const NOT_FOUND_CODE = 'start_not_found';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function parseStart(payload: unknown): TicketStart {
   const raw = isRecord(payload) ? payload : {};

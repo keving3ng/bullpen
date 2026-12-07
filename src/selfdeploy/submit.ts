@@ -1,5 +1,6 @@
 import { createKegRequester, KegError } from '../clients/keg.js';
 import type { KegReview } from './reviewer.js';
+import { isRecord } from '../errors.js';
 
 /** Bullpen's own Keg service: the only service with a self-deploy endpoint. */
 export const SELF_DEPLOY_SERVICE = 'bullpen';
@@ -43,10 +44,6 @@ export interface SelfDeploySummary {
 }
 
 type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** The idempotency key Keg dedupes on: one submit per ticket and commit. */
 export function selfDeployIdempotencyKey(ticket: string, commitSha: string): string {

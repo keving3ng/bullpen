@@ -20,6 +20,7 @@ import { enforceProvenance } from './provenance.js';
 import type { RepoDoc, RepoDocsReader } from './repo-docs.js';
 import { needsSpecCandidates, gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE } from './select.js';
 import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageListing } from './select.js';
+import { errorMessage } from '../errors.js';
 
 /**
  * Tess's run (the `backlog-triage` job): the oldest unclaimed needs_spec tickets across every Workbench
@@ -78,12 +79,8 @@ interface RunState {
   cutover: AuthCutover;
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function logError(deps: TriageRunDeps, stage: string, error: unknown, extra: Record<string, unknown> = {}): void {
-  appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage, message: messageOf(error), ...extra } });
+  appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage, message: errorMessage(error), ...extra } });
 }
 
 function logListingFailures(deps: TriageRunDeps, failures: ProjectListingFailure[]): void {

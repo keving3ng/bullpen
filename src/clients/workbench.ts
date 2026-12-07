@@ -1,3 +1,4 @@
+import { isRecord } from '../errors.js';
 export interface WorkbenchTicket {
   id: string;
   projectId: string;
@@ -163,10 +164,6 @@ const TASK_PAGE_SIZE = 500;
 const MAX_TASK_PAGES = 20;
 
 type JsonRecord = Record<string, unknown>;
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function stringField(record: JsonRecord, key: string): string {
   const value = record[key];

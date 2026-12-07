@@ -4,6 +4,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { readingsFromUsageResponse } from './readings.js';
 import type { WindowReading } from './readings.js';
+import { errorMessage } from '../errors.js';
 
 const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_ACTOR = 'usage-probe';
@@ -40,10 +41,6 @@ class ProbeTimeoutError extends Error {
     super(TIMEOUT_MESSAGE);
     this.name = 'ProbeTimeoutError';
   }
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function buildOptions(deps: UsageProbeDeps, abortController: AbortController): Options {
@@ -107,7 +104,7 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
       if (readings === undefined) disable(NULL_LIMITS_MESSAGE);
       return readings;
     } catch (error) {
-      if (!(error instanceof ProbeTimeoutError)) disable(messageOf(error));
+      if (!(error instanceof ProbeTimeoutError)) disable(errorMessage(error));
       return undefined;
     } finally {
       timeout.cancel();

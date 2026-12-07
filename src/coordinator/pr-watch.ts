@@ -3,6 +3,7 @@ import { prBranchFor } from '../config.js';
 import type { ChecksView, PullRef, PullView } from '../clients/github-pulls.js';
 import { pullUrlOf, slugText } from '../clients/github-pulls.js';
 import type { Decision } from './finalize.js';
+import { errorMessage } from '../errors.js';
 
 /**
  * PR-mode projects (projects.json `delivery.mode: "pr"`, BULLPEN-61). The coordinator pushes `bullpen/<ticket>`,
@@ -117,10 +118,6 @@ export interface PrWatchHost {
    */
   finish: (row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>) => Promise<boolean>;
   logError: (row: PrWatchRow | undefined, message: string) => void;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 export class PrWatches {

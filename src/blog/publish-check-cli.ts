@@ -14,6 +14,7 @@ import { createSecretReader } from '../secrets.js';
 import { Redactor } from '../store/redact.js';
 import { CMS_SECRET_NAME } from './publish.js';
 import { EXIT_FAIL, runPublishCheck } from './publish-check.js';
+import { errorMessage } from '../errors.js';
 
 const PROJECTS_FILE = new URL('../../config/projects.json', import.meta.url);
 
@@ -21,10 +22,6 @@ const redactor = new Redactor();
 
 function print(line: string): void {
   process.stdout.write(`${redactor.redact(line)}\n`);
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function main(): Promise<number> {
@@ -49,7 +46,7 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (error: unknown) => {
-    process.stderr.write(`publish-check: error: ${redactor.redact(messageOf(error)).split('\n').join(' | ')}\n`);
+    process.stderr.write(`publish-check: error: ${redactor.redact(errorMessage(error)).split('\n').join(' | ')}\n`);
     process.exit(EXIT_FAIL);
   },
 );

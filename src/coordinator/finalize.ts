@@ -2,6 +2,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
 import type { BlockerCause, CoordinatorResult } from './result.js';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /**
  * Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). BULLPEN-73's self-check
@@ -120,10 +121,6 @@ export function redactDeep(value: unknown, redact: (text: string) => string): un
 function isRetryable(error: unknown): boolean {
   if (!(error instanceof WorkbenchError)) return false;
   return error.status === HTTP_CONFLICT || error.status === STATUS_UNREACHABLE || error.status >= HTTP_SERVER_ERROR_MIN;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Re-reads the version and PATCHes, up to FINALIZE_ATTEMPTS times on retryable errors; throws the last error. */

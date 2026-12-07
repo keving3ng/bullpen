@@ -12,6 +12,7 @@ import type { Readable, Writable } from 'node:stream';
 import { Redactor } from '../store/redact.js';
 import { buildReviewerEnv, registerReviewerCredentials } from './reviewer-env.js';
 import { EXIT_FAIL, runSelfDeploy } from './run.js';
+import { errorMessage } from '../errors.js';
 
 const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const REVIEWER_TIMEOUT_MS = 15 * 60 * 1000;
@@ -30,10 +31,6 @@ const redactor = new Redactor();
 
 function print(line: string): void {
   process.stdout.write(`${redactor.redact(line)}\n`);
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function git(args: string[]): Promise<string> {
@@ -111,7 +108,7 @@ function exitWith(code: number): never {
 }
 
 function exitOnError(error: unknown): never {
-  process.stderr.write(`self-deploy: error: ${redactor.redact(messageOf(error))}\n`);
+  process.stderr.write(`self-deploy: error: ${redactor.redact(errorMessage(error))}\n`);
   process.exit(EXIT_FAIL);
 }
 

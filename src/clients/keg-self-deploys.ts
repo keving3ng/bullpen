@@ -1,3 +1,4 @@
+import { isRecord } from '../errors.js';
 /**
  * Keg's list of bullpen self-deploys, as the morning brief reads it with the minter token (Task B5).
  * Rows carry no secrets. Fields Keg does not send read as null, so an older Keg still yields rows.
@@ -33,10 +34,6 @@ const FILES_KEYS: readonly string[] = ['files', 'files_changed', 'changed_files'
 const LINES_KEYS: readonly string[] = ['lines', 'lines_changed', 'changed_lines'];
 const STAT_KEYS: readonly string[] = ['diff_stat', 'diffstat', 'stats'];
 const APPROVED_STATE = 'approved';
-
-function isRecord(value: unknown): value is JsonRecord {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;

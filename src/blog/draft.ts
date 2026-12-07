@@ -15,6 +15,8 @@ import { fenceUntrusted } from '../untrusted.js';
 import { checkDraft, publicText } from './check.js';
 import type { PublicPost } from './check.js';
 import { BLOG_SLUG_PATTERN, insertDraft, isSlugTaken, listRecentBlogPosts, setDraftDocId } from './posts.js';
+import { errorMessage } from '../errors.js';
+import { errorResult, textResult } from '../leon/tool-kit.js';
 
 /**
  * Leon's blog drafts (Task B15). A separate SDK query, never Leon's conversation, reads Bullpen's own
@@ -90,18 +92,6 @@ export const SUBMIT_DRAFT_SHAPE = {
 };
 const SUBMIT_DRAFT_SCHEMA = z.object(SUBMIT_DRAFT_SHAPE);
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function textResult(text: string): CallToolResult {
-  return { content: [{ type: 'text', text }] };
-}
-
-function errorResult(text: string): CallToolResult {
-  return { content: [{ type: 'text', text: `error: ${text}` }], isError: true };
-}
-
 /** Refuses calls after the query ended, redacts output and turns throws into tool errors. */
 function guarded(deps: BlogDraftDeps, session: BlogSession, body: (args: unknown) => string): SdkMcpToolDefinition['handler'] {
   return async (args: unknown): Promise<CallToolResult> => {
@@ -109,7 +99,7 @@ function guarded(deps: BlogDraftDeps, session: BlogSession, body: (args: unknown
     try {
       return textResult(deps.redactor.redact(body(args)));
     } catch (error) {
-      return errorResult(deps.redactor.redact(messageOf(error)));
+      return errorResult(deps.redactor.redact(errorMessage(error)));
     }
   };
 }
@@ -186,7 +176,7 @@ async function consumeQuery(deps: BlogDraftDeps, tools: SdkMcpToolDefinition[], 
       failure = failureOf(message) ?? failure;
     }
   } catch (error) {
-    return abort.signal.aborted ? TIMEOUT_ERROR : messageOf(error);
+    return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
   }
   return failure;
 }
