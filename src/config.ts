@@ -8,6 +8,11 @@ const ALLOW_UNISOLATED_VALUE = '1';
 /** BULLPEN_ROTATION_WRITES: on by default (the vault lets Bullpen write only the canary); this value turns it off. */
 const ROTATION_WRITES_OFF_VALUE = '0';
 const DEFAULT_CANARY_MAX_AGE_DAYS = '7';
+/** BULLPEN-70: one coordinator command's wall-clock limit (a self-deploy fits: tests, reviewer up to 15 min, Keg up to 15 min). */
+const DEFAULT_COMMAND_MAX_MINUTES = '45';
+/** A run is at most 2 h (MAX_RUN_MS): a longer command limit would never apply. */
+const MAX_COMMAND_MINUTES = 120;
+const MIN_COORD_MEMORY_MB = 256;
 /** A plain positive decimal: digits with an optional fraction (no sign, exponent, unit or Infinity). */
 const POSITIVE_DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
 /** BULLPEN_TZ when unset. */
@@ -185,6 +190,13 @@ export interface AppConfig {
   publicProjects: string[];
   /** BULLPEN_SELF_TRUSTED_CREATORS: Workbench creators trusted for Bullpen self-improvement tickets, beyond the built-in ones. */
   selfTrustedCreators: string[];
+  /**
+   * BULLPEN-70 BULLPEN_COORD_MEMORY_MB: cap on the resident memory of all coordinator process trees together.
+   * Undefined: the container's memory limit minus Bullpen's headroom (src/coordinator/resource-guard.ts).
+   */
+  coordMemoryCapMiB: number | undefined;
+  /** BULLPEN-70 BULLPEN_COMMAND_MAX_MINUTES (default 45): longest one coordinator command may run. */
+  commandMaxMinutes: number;
   projects: ProjectConfig[];
 }
 
@@ -287,6 +299,14 @@ const envSchema = z.object({
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
   BULLPEN_PUBLIC_PROJECTS: z.string().optional(),
+  BULLPEN_COORD_MEMORY_MB: z.preprocess(
+    emptyToUndefined,
+    z.string().regex(/^\d+$/, 'must be a whole number of MiB').refine((value) => isPositiveSafeInteger(value) && Number(value) >= MIN_COORD_MEMORY_MB, `must be at least ${MIN_COORD_MEMORY_MB}`).optional(),
+  ),
+  BULLPEN_COMMAND_MAX_MINUTES: z.preprocess(
+    emptyToUndefined,
+    z.string().regex(/^\d+$/, 'must be a whole number of minutes').refine((value) => isPositiveSafeInteger(value) && Number(value) <= MAX_COMMAND_MINUTES, `must be 1..${MAX_COMMAND_MINUTES}`).default(DEFAULT_COMMAND_MAX_MINUTES),
+  ),
 });
 
 const commandSchema = z.array(requiredString).min(1);
@@ -535,6 +555,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     publicProjects: resolvePublicProjects(values.BULLPEN_PUBLIC_PROJECTS, projects),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
+    coordMemoryCapMiB: values.BULLPEN_COORD_MEMORY_MB === undefined ? undefined : Number(values.BULLPEN_COORD_MEMORY_MB),
+    commandMaxMinutes: Number(values.BULLPEN_COMMAND_MAX_MINUTES),
     projects,
   };
 }

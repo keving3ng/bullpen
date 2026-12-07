@@ -477,6 +477,8 @@ function makeHarness(options: FakeOptions): Harness {
     heartbeatMinutes: 30,
     rotationWrites: false,
     canaryMaxAgeDays: 7,
+    coordMemoryCapMiB: undefined,
+    commandMaxMinutes: 45,
     blogSchedule: undefined,
     blogPublishUrl: undefined,
     publicUrl: 'https://bullpen.keglab.dev',

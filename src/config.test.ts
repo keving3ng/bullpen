@@ -116,7 +116,7 @@ test('rejects duplicate project names', () => {
 
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
-  'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'coordUser',
+  'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
   'dataDir', 'gitIdentity', 'guardedCoordUser', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
   'workbenchUrl',
 ];
@@ -490,4 +490,17 @@ test('guardedRunRefusal: a denied_paths project is refused without both users; o
   assert.match(guardedRunRefusal({ ...both, guardedCoordUser: undefined }, guarded) ?? '', /BULLPEN_GUARDED_COORD_UID\/GID/);
   assert.match(guardedRunRefusal({ coordUser: undefined, guardedCoordUser: undefined }, guarded) ?? '', /not configured/);
   assert.equal(guardedRunRefusal({ coordUser: undefined, guardedCoordUser: undefined }, plain), undefined);
+});
+
+test('BULLPEN-70: command limits default to 45 min and the container-derived memory cap', () => {
+  const config = loadConfig(FULL_ENV, PROJECTS_JSON);
+  assert.equal(config.commandMaxMinutes, 45);
+  assert.equal(config.coordMemoryCapMiB, undefined);
+  const set = loadConfig({ ...FULL_ENV, BULLPEN_COMMAND_MAX_MINUTES: '25', BULLPEN_COORD_MEMORY_MB: '1536' }, PROJECTS_JSON);
+  assert.equal(set.commandMaxMinutes, 25);
+  assert.equal(set.coordMemoryCapMiB, 1536);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_COMMAND_MAX_MINUTES: '', BULLPEN_COORD_MEMORY_MB: '' }, PROJECTS_JSON).commandMaxMinutes, 45);
+  for (const bad of [{ BULLPEN_COMMAND_MAX_MINUTES: '0' }, { BULLPEN_COMMAND_MAX_MINUTES: '121' }, { BULLPEN_COMMAND_MAX_MINUTES: '1.5' }, { BULLPEN_COORD_MEMORY_MB: '100' }, { BULLPEN_COORD_MEMORY_MB: 'lots' }]) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, ...bad }, PROJECTS_JSON), ConfigError);
+  }
 });

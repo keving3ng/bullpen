@@ -66,6 +66,7 @@ import { readResult } from './result.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
+import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 
@@ -806,6 +807,17 @@ export class Supervisor {
 
   /** Docs base writes by a run's check, per project, so the heartbeat's gap check never overwrites a newer listing. */
   private readonly docsBaseWrites = new Map<string, number>();
+
+  /** BULLPEN-70: each active run's live `claude` process, for the resource guard (src/coordinator/resource-guard.ts). */
+  commandRoots(): GuardRoot[] {
+    const roots: GuardRoot[] = [];
+    for (const run of this.active.values()) {
+      const pid = run.child?.pid;
+      if (pid === undefined) continue;
+      roots.push({ pid, runId: run.runId, project: run.project.name, ticket: run.ticketId, agent: run.agent, directive: run.directive.id });
+    }
+    return roots;
+  }
 
   activeRuns(): RunSummary[] {
     return [...this.active.values()].map((run) => ({

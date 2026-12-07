@@ -927,3 +927,27 @@ test('BULLPEN-69: a Ready ticket from outside without Kevin\'s approval wakes Le
   assert.match(prompt, /Ready but from outside[^\n]*\n- [^\n]*POUR-9/);
   assert.match(prompt, /Admissible Ready tickets[^\n]*\n- \(none\)/);
 });
+
+test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced as coordinator text; the SIGKILL follow-up does not', async () => {
+  const h = harness();
+  const insert = (ts: Date, project: string | null, ticket: string | null, payload: Record<string, unknown>): void => {
+    h.db.prepare('INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(ts.toISOString(), 'coord', 'resource_limit', project, ticket, 0, JSON.stringify(payload));
+  };
+  const before = new Date(h.world.now.getTime() - 60_000);
+  insert(before, 'vivi', 'VIVI-82', { reason: 'memory', action: 'sigterm', command: 'vitest run --root / /tmp/x.test.ts' });
+  insert(before, 'vivi', 'VIVI-82', { reason: 'memory', action: 'sigkill' });
+  const first = await runHeartbeat(h.deps);
+  const breaches = first.changes.filter((change) => change.kind === 'resource_limit');
+  assert.equal(breaches.length, 1);
+  assert.match(breaches[0]?.ref ?? '', /^#\d+ vivi:VIVI-82 memory: vitest run --root \//);
+  assert.equal(first.wokeLeon, true);
+  assert.match(h.prompts[0] ?? '', /resource_limit: <untrusted source="coordinator">#\d+ vivi:VIVI-82 memory/);
+  h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
+  assert.equal((await runHeartbeat(h.deps)).changes.some((change) => change.kind === 'resource_limit'), false);
+  // An orphan stopped later is reported on the next beat.
+  insert(new Date(h.world.now.getTime() + 60_000), null, null, { reason: 'time', action: 'sigterm', command: 'sleep 9999' });
+  h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
+  const third = await runHeartbeat(h.deps);
+  assert.deepEqual(third.changes.filter((change) => change.kind === 'resource_limit').map((change) => change.ref.replace(/^#\d+ /, '')), ['orphaned coordinator process time: sleep 9999']);
+});

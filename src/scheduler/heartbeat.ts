@@ -45,10 +45,15 @@ export interface HeartbeatSnapshot {
   secretsDue: string[];
   /** Docs repos changed since Bullpen's last docs check, one `<project>: <note>` each (BULLPEN-58). Absent in older stored state. */
   docsGaps?: string[];
+  /**
+   * BULLPEN-70: coordinator commands the resource guard stopped since the last full heartbeat, one
+   * `#<event id> <project>:<ticket> <reason>: <command>` each. Absent in older stored state.
+   */
+  resourceBreaches?: string[];
 }
 
 export type HeartbeatChange = {
-  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready';
+  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit';
   ref: string;
 };
 
@@ -143,6 +148,8 @@ const STUCK_CHECK = 'runs:stuck';
 const ENDED_CHECK = 'runs:ended';
 const SECRETS_CHECK = 'secrets';
 const DOCS_GAPS_CHECK = 'docs:gaps';
+const RESOURCE_CHECK = 'runs:resource_limits';
+const MAX_BREACH_COMMAND_CHARS = 120;
 const EMPTY_SNAPSHOT: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
 const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefined> = {
   ready_changed: 'workbench',
@@ -158,6 +165,8 @@ const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefine
   docs_gap: 'repo',
   // Ticket ids come from Workbench.
   dependency_ready: 'workbench',
+  // The command line and ticket id come from what a coordinator ran.
+  resource_limit: 'coordinator',
 };
 const WAKE_HEADERS: Record<WakeReason, string> = {
   heartbeat: '[Heartbeat] Bullpen checked its state in code and found something new since your last wake.',
@@ -280,6 +289,19 @@ function endedBadRuns(db: DatabaseSync, since: string): HeartbeatSnapshot['ended
   });
 }
 
+/** BULLPEN-70: the resource guard's stops (`resource_limit` events with action sigterm) recorded after `since`. */
+function resourceBreaches(db: DatabaseSync, since: string): string[] {
+  const rows = db
+    .prepare("SELECT id, project, ticket, payload FROM events WHERE kind = 'resource_limit' AND ts > ? AND json_extract(payload, '$.action') = 'sigterm' ORDER BY id ASC")
+    .all(since);
+  return rows.map((row) => {
+    const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
+    const where = row['project'] === null ? 'orphaned coordinator process' : `${String(row['project'])}:${String(row['ticket'])}`;
+    const command = typeof payload['command'] === 'string' ? payload['command'].slice(0, MAX_BREACH_COMMAND_CHARS) : '';
+    return `#${String(row['id'])} ${where} ${String(payload['reason'])}: ${command}`;
+  });
+}
+
 function failingChecks(failures: Record<string, number>): string[] {
   return Object.entries(failures)
     .filter(([, count]) => count >= FAILING_CHECK_THRESHOLD)
@@ -302,10 +324,14 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
   const endedBad = await runCheck(deps, failures, ENDED_CHECK, async () => endedBadRuns(deps.db, since), last.endedBad);
   const secretsDue = only === undefined ? await collectSecretsDue(deps, failures, last.secretsDue) : last.secretsDue;
   const docsGaps = only === undefined ? await collectDocsGaps(deps, failures) : [];
-  // The cursor moves only on a full beat whose ended-runs query succeeded, so no bad ending is skipped.
-  const endedOk = failures[ENDED_CHECK] === undefined;
+  // A restricted beat keeps the stored list, so the next full beat (same cursor) does not report a breach twice.
+  const breaches = only === undefined
+    ? await runCheck(deps, failures, RESOURCE_CHECK, async () => resourceBreaches(deps.db, since), last.resourceBreaches ?? [])
+    : last.resourceBreaches ?? [];
+  // The cursor moves only on a full beat whose ended-runs and breach queries succeeded, so nothing is skipped.
+  const endedOk = failures[ENDED_CHECK] === undefined && failures[RESOURCE_CHECK] === undefined;
   return {
-    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: failingChecks(failures), secretsDue, docsGaps },
+    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: failingChecks(failures), secretsDue, docsGaps, resourceBreaches: breaches },
     failures,
     endedBadSince: only === undefined && endedOk ? now.toISOString() : since,
     at: now.toISOString(),
@@ -372,6 +398,7 @@ export function diffSnapshots(prev: HeartbeatSnapshot | undefined, next: Heartbe
     ...changesOf('check_failing', appeared(before.failingChecks, next.failingChecks)),
     ...changesOf('secret_due', appeared(before.secretsDue, next.secretsDue)),
     ...changesOf('docs_gap', appeared(before.docsGaps ?? [], next.docsGaps ?? [])),
+    ...changesOf('resource_limit', appeared(before.resourceBreaches ?? [], next.resourceBreaches ?? [])),
   ];
 }
 
@@ -403,7 +430,8 @@ function isSnapshot(value: unknown): value is HeartbeatSnapshot {
     && Array.isArray(endedBad) && endedBad.every(isEndedBad)
     && isStringArray(value['stuck']) && isStringArray(value['unhealthy'])
     && isStringArray(value['failingChecks']) && isStringArray(value['secretsDue'])
-    && (value['docsGaps'] === undefined || isStringArray(value['docsGaps']));
+    && (value['docsGaps'] === undefined || isStringArray(value['docsGaps']))
+    && (value['resourceBreaches'] === undefined || isStringArray(value['resourceBreaches']));
 }
 
 function isAutoStart(value: unknown): value is AutoStart {
@@ -542,6 +570,7 @@ function logHeartbeat(
       failingChecks: snapshot.failingChecks.length,
       secretsDue: snapshot.secretsDue.length,
       docsGaps: (snapshot.docsGaps ?? []).length,
+      resourceBreaches: (snapshot.resourceBreaches ?? []).length,
       changes: changes.length,
       started: started.map((run) => `${run.project}:${run.ticket}`),
       wokeLeon,

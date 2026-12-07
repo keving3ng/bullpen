@@ -15,12 +15,13 @@ import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { DEFAULT_GITHUB_TOKEN_SECRET, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isProtectedProject } from './dispatch-authority.js';
-import type { AppConfig, ProjectConfig } from './config.js';
+import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
+import { containerMemoryLimitBytes, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
 import { seedDirectiveZero } from './directives.js';
 import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
@@ -60,6 +61,7 @@ import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
+import type { NewEvent } from './store/events.js';
 import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
@@ -678,6 +680,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
     web: { db, now, api: webApi, stream: { events: eventStream, allowedOrigin: config.publicUrl }, site: webSite },
   });
+  const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
   let polling: Promise<void> = Promise.resolve();
   let scheduling: Promise<void> = Promise.resolve();
@@ -692,6 +695,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();
+      // BULLPEN-70: memory cap and per-command time limit for coordinator commands.
+      resourceGuard.start();
     },
     async shutdown() {
       // Stops Telegram polling and the scheduler (no new job starts) before coordinators are stopped.
@@ -702,9 +707,38 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       eventStream.close();
       await closeServer(server);
       await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
+      await waitAtMost(resourceGuard.stop(), SHUTDOWN_WAIT_MS);
       pushWatchAbort.abort();
       await waitAtMost(Promise.all([...pushWatches]), SHUTDOWN_WAIT_MS);
       db.close();
     },
   };
+}
+
+/**
+ * BULLPEN-70: the resource guard over every run's `claude` process tree and orphaned coordinator processes. The
+ * `[bullpen]` line is written as the stopped command's own user (coord or guarded), never as Bullpen's root; a
+ * process of any other uid is stopped without a line. Without isolation (local dev) it is written as Bullpen's user.
+ */
+function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (event: NewEvent) => void): ResourceGuard {
+  const users = [config.coordUser, config.guardedCoordUser].filter((user): user is CoordUser => user !== undefined);
+  const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
+  const ownExec = config.coordUser === undefined ? createCoordExec(undefined) : undefined;
+  return new ResourceGuard({
+    proc: realProcSource,
+    limits: () => ({
+      memoryCapBytes: memoryCapBytes(config.coordMemoryCapMiB, containerMemoryLimitBytes()),
+      commandMaxMs: config.commandMaxMinutes * 60_000,
+    }),
+    roots: () => supervisor.commandRoots(),
+    coordUids: users.map((user) => user.uid),
+    selfPid: process.pid,
+    notify: async (pid, uid, message) => {
+      const exec = execs.get(uid) ?? ownExec;
+      if (exec === undefined) return;
+      const result = await exec(notifyCommand(pid, message), '/');
+      if (result.code !== 0) throw new Error(result.stderr || result.spawnError || 'notify failed');
+    },
+    record,
+  });
 }

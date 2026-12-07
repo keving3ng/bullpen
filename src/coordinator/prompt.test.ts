@@ -190,3 +190,10 @@ test('a denied_paths project: no push or PR commands, the denied globs listed, B
     assert.match(prompt, project.deliveryMode === 'pr' ? /pushes your commit to `bullpen\/POUR-7`, opens the pull request/ : /it pushes your commit to main/);
   }
 });
+
+test('BULLPEN-70: every prompt says to run tests from the worktree and never point a runner, watcher or search at /', () => {
+  const line = '- Run tests from the worktree; never point a test runner, watcher or search at `/`.';
+  for (const project of [PROJECT, { ...PROJECT, deploy: { kind: 'push' as const } }, { ...PROJECT, kind: 'docs' as const, deploy: { kind: 'none' as const } }]) {
+    assert.ok(buildCoordinatorPrompt(TICKET, project, DIRECTIVE).includes(line));
+  }
+});
