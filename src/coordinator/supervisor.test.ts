@@ -802,6 +802,9 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
     await dispatchAndWait(other);
     const patch = other.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
     assert.equal((patch['blocker'] as Record<string, unknown>)['cause'], 'verification', cause);
+    // BULLPEN-50: outside the self-deploy project the blocked event carries no cause either, so the brief never
+    // lists such a ticket under "needs you" from a coordinator's word.
+    assert.equal('cause' in (other.events().find((e) => e.kind === 'blocked')?.payload ?? { cause: 'missing event' }), false, cause);
   }
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail' } });
   await dispatchAndWait(plain);

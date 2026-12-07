@@ -251,7 +251,7 @@ or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 
 The morning brief reads Bullpen's self-deploys of the last 24 h with the minter token from Keg's
 `GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line under "Also:"
-says how many were rolled back or did not go out. Nothing is said when all went fine or Keg could not be asked.
+says how many were rolled back, did not go out, or went out but failed the health watch. Nothing is said when all went fine or Keg could not be asked.
 Revert buttons stay in keg-approver.
 
 ### Morning brief and weekly digest (BULLPEN-50)
@@ -272,7 +272,7 @@ to read on a phone:
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
 4. **Also:** only when something is off: rolled-back or failed self-deploys, usage at or above 90% of the
    5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held overnight
-   (counted, not quoted: their text names tickets by code); the digest adds overflow spend (when above $0) and the self-audit line.
+   (one about a ticket the brief already names is counted; any other is quoted, at most 3); the digest adds overflow spend (when above $0) and the self-audit line.
 
 Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
 the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.

@@ -366,14 +366,35 @@ function highUsageLine(readings: WindowReading[], tz: string): string | undefine
   return parts.length === 0 ? undefined : bullet(`Usage is high: ${parts.join(' and ')}.`);
 }
 
+/** Code-composed alert text is shown on one line, at most this long. */
+const MAX_HELD_LINE_LENGTH = 160;
+/** Held alerts quoted in the brief; the rest are counted. */
+const MAX_HELD_SHOWN = 3;
+
 /**
- * Alerts held during quiet hours, counted (identical ones once). Their text names tickets by code and is not
- * an action, so it is not repeated here; the failed runs they were about show up in the sections above.
+ * Alerts held during quiet hours (identical ones once). An alert about a ticket the brief already names is
+ * only counted: its text repeats a ticket code with no action. Any other alert (a push-deploy health
+ * failure, an error with no ticket) is quoted, because the brief is the only place Kevin will see it.
  */
-function heldLine(held: Notice[]): string | undefined {
-  const count = new Set(held.map((notice) => notice.text)).size;
-  if (count === 0) return undefined;
-  return bullet(count === 1 ? '1 alert was held overnight; the work it was about is above.' : `${count} alerts were held overnight; the work they were about is above.`);
+function heldLines(held: Notice[], named: ReadonlySet<string>): string[] {
+  const unique = [...new Map(held.map((notice) => [notice.text, notice])).values()];
+  const covered = unique.filter((notice) => notice.ref !== undefined && named.has(notice.ref)).length;
+  const other = unique.filter((notice) => notice.ref === undefined || !named.has(notice.ref));
+  const lines = other.slice(0, MAX_HELD_SHOWN).map((notice) => bullet(`Alert held overnight: ${flatten(notice.text, MAX_HELD_LINE_LENGTH)}`));
+  const more = other.length - MAX_HELD_SHOWN;
+  if (more > 0) lines.push(bullet(`and ${more} more held ${plural(more, 'alert', 'alerts')}.`));
+  if (covered > 0) lines.push(bullet(covered === 1 ? '1 more alert was held overnight about work named above.' : `${covered} more alerts were held overnight about work named above.`));
+  return lines;
+}
+
+/** Every ticket the brief names (done, blocked or parked). */
+function namedTickets(stats: WindowStats, parked: readonly ParkedSelfDeploy[]): Set<string> {
+  const named = parkedTickets(parked);
+  for (const data of stats.projects.values()) {
+    for (const ticket of data.done) named.add(ticket);
+    for (const item of data.blocked) named.add(item.ticket);
+  }
+  return named;
 }
 
 /** Kevin's (or Leon's) holds in force at brief time, counted. */
@@ -432,7 +453,7 @@ export function buildBrief(input: BriefInput): string {
   const done = doneSection(`Done since ${since}:`, stats, titleOf);
   const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
   const ready = input.readyCount === undefined || input.readyCount === 0 ? '' : ` ${tickets(input.readyCount)} ${plural(input.readyCount, 'is', 'are')} Ready.`;
-  const quiet = !stats.ran && done.length === 0 && stuck.length === 0 ? `Nothing ran since ${since}.${ready}` : undefined;
+  const quiet = !stats.ran && stats.projects.size === 0 ? `Nothing ran since ${since}.${ready}` : undefined;
   return compact([
     opening('Morning brief', wanted),
     ...wanted.map((item) => item.line),
@@ -444,7 +465,7 @@ export function buildBrief(input: BriefInput): string {
       highUsageLine(input.readings, input.tz),
       triageStuckLine(input.db, input.now),
       holdLine(input.db, input.now),
-      heldLine(input.held),
+      ...heldLines(input.held, namedTickets(stats, parked)),
     ]),
   ]).join('\n');
 }
@@ -481,7 +502,7 @@ export function buildDigest(input: DigestInput): string {
   const since = dayTime(input.since, input.tz);
   const done = doneSection(`Done this week (since ${since}):`, stats, titleOf);
   const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
-  const quiet = done.length === 0 && stuck.length === 0 ? `Nothing ran since ${since}.` : undefined;
+  const quiet = !stats.ran && stats.projects.size === 0 ? `Nothing ran since ${since}.` : undefined;
   const auditLine = input.auditLine === undefined ? undefined : bullet(flatten(input.auditLine, MAX_AUDIT_LINE_LENGTH));
   return compact([
     opening('Weekly digest', wanted),
@@ -496,12 +517,7 @@ export function buildDigest(input: DigestInput): string {
 /** Tickets the window names (done, blocked, parked) whose events carry no title: the runner looks these up. */
 export function ticketsWithoutTitles(db: DatabaseSync, since: Date, now: Date): string[] {
   const stats = gatherStats(db, since, now);
-  const named = new Set<string>();
-  for (const data of stats.projects.values()) {
-    for (const ticket of data.done) named.add(ticket);
-    for (const item of data.blocked) named.add(item.ticket);
-  }
-  for (const row of parkedSelfDeploys(db)) named.add(flatten(row.ticket, MAX_REASON_LENGTH));
+  const named = namedTickets(stats, parkedSelfDeploys(db));
   return [...named].filter((ticket) => ticket !== UNKNOWN_PROJECT && !stats.titles.has(ticket)).slice(0, MAX_TITLE_LOOKUPS);
 }
 

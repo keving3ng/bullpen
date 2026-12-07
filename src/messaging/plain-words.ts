@@ -32,10 +32,10 @@ export const STUCK_BLOCKER: PlainBlocker = { phrase: 'stuck with no progress', n
 
 /** First match wins, so the more specific rules come first. Matched against the lower-cased reason. */
 const BLOCKER_RULES: readonly BlockerRule[] = [
+  { test: /reviewer/, phrase: 'the reviewer turned the change down' },
   { test: /approval|keg-stamper|exit 3\b/, phrase: APPROVAL_PHRASE },
   { test: /frozen/, phrase: 'held by a deploy freeze' },
   { test: /stale_base|stale base/, phrase: 'main moved on before it could deploy' },
-  { test: /reviewer/, phrase: 'the reviewer turned the change down' },
   { test: /usage limit|rate limit|limit reached|usage_pause/, phrase: 'paused at the usage limit' },
   { test: /self-check/, phrase: 'kept failing, so the self-check stopped retrying' },
   { test: /could not start the coordinator/, phrase: 'could not get started' },

@@ -157,8 +157,7 @@ test('held exceptions included and cleared', async () => {
   const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(status, 'ok');
   assert.equal(h.sent.length, 1);
-  assert.ok(h.sent[0]?.includes('Also:\n- 1 alert was held overnight; the work it was about is above.'), h.sent[0]);
-  assert.ok(!h.sent[0]?.includes('T-7'), h.sent[0]);
+  assert.ok(h.sent[0]?.includes('Also:\n- Alert held overnight: run for T-7 failed'), h.sent[0]);
   assert.deepEqual(h.deps.notifier.takeHeld().notices, []);
 });
 
@@ -297,7 +296,6 @@ test('several parked self-deploys share one line, and their blocked events are n
   assert.equal(text, [
     'Morning brief: 2 things need you.',
     '- Approve 2 deploys in keg-stamper: Workbench Bearer token (BULLPEN-48) and BULLPEN-49. The oldest has waited 17 h.',
-    'Nothing ran since Mon 08:00. 9 tickets are Ready.',
   ].join('\n'));
 });
 
@@ -462,4 +460,27 @@ test('the brief runner looks up titles in Workbench for tickets whose events car
   assert.match(h.sent[0] ?? '', /^- overpour: Title of OVERPOUR-01, Title of OVERPOUR-03, Title of OVERPOUR-04 and 2 more\.$/m);
   assert.match(h.sent[0] ?? '', /^- overpour: Title of OVERPOUR-31, tests failing\.$/m);
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error' && event.payload['stage'] === 'brief_titles').length, 1);
+});
+
+test('held alerts about work the brief names are counted; other alerts are quoted', () => {
+  const held: Notice[] = [
+    { kind: 'exception', ref: 'OVERPOUR-31', text: 'run for OVERPOUR-31 failed' },
+    { kind: 'exception', ref: 'OVERPOUR-31', text: 'run for OVERPOUR-31 failed' },
+    { kind: 'exception', ref: 'push:overpour:abc', text: 'Rollback needed: overpour abc1234' },
+  ];
+  const text = buildBrief({ ...BASE, db: seededDb(), held });
+  assert.ok(text.endsWith('Also:\n- Alert held overnight: Rollback needed: overpour abc1234\n- 1 more alert was held overnight about work named above.'), text);
+  assert.doesNotMatch(text, /OVERPOUR-31/);
+});
+
+test('a ticket blocked on Kevin without a run in the window does not read as a quiet night', () => {
+  const db = openDatabase(':memory:');
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-12-01T06:00:00.000Z', 'bullpen', 'blocked', 'bullpen', 'BULLPEN-9', ?)").run(JSON.stringify({ reason: 'pick one', cause: 'user_input', title: 'Pick a name' }));
+  const text = buildBrief({ ...BASE, db });
+  assert.equal(text, 'Morning brief: 1 thing needs you.\n- bullpen: Pick a name (BULLPEN-9) is waiting for your input (details in Workbench).');
+});
+
+test('a self-deploy that went out but failed its health watch is mentioned', () => {
+  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), selfDeploys: [selfDeployRow({ state: 'live', watchResult: 'failed' }), selfDeployRow({})] });
+  assert.ok(text.endsWith("- Bullpen's own deploys in the last day: 1 went out but failed the health watch and is still live."), text);
 });

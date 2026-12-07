@@ -25,7 +25,7 @@ test('only the (gated) user_input cause waits on Kevin', () => {
   assert.deepEqual(plainBlocker('tests failing, pick a fix', 'user_input'), { phrase: 'waiting for your input (details in Workbench)', needsKevin: true });
   assert.deepEqual(plainBlocker("waiting for Kevin's approval", 'user_input'), { phrase: 'waiting for your approval (details in Workbench)', needsKevin: true });
   assert.equal(plainBlocker('tests failing', 'verification').needsKevin, false);
-  assert.equal(plainBlocker('the reviewer withheld approval').needsKevin, false);
+  assert.deepEqual(plainBlocker('the reviewer withheld approval'), { phrase: 'the reviewer turned the change down', needsKevin: false });
 });
 
 test('titles are flattened and shortened, keeping their case', () => {
