@@ -1,5 +1,6 @@
 import { test } from 'node:test';
-import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
+import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
+import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -160,6 +161,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     tz: 'America/Toronto',
     selfTrustedCreators: extraSelfCreators,
     authCutover: async () => ({}),
+    ticketStarts: { status: async () => 'approved' },
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
   };
   return {
@@ -1067,6 +1069,30 @@ test('dispatch of a Workbench or kegclaude ticket needs a trusted, believable cr
     ok.setTicketCreator('human');
     assert.match((await call(ok, 'dispatch', { project: name, ticket: id, directive_id: 0 })).text, /^dispatched/, name);
   }
+});
+
+test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper approval or in Kevin\'s own turn', async () => {
+  for (const status of ['unasked', 'waiting', 'unavailable'] as const) {
+    const h = harness(PROTECTED_MANAGED);
+    h.deps.ticketStarts = { status: async () => status };
+    h.setTicketProject('bench');
+    for (const origin of [{ kind: 'heartbeat' }, { kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1' }] as const) {
+      h.turn.begin(origin);
+      const result = await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 });
+      h.turn.end();
+      if (origin.kind === 'heartbeat') assert.equal(result.text, `refused: ${START_UNAPPROVED_REASON}`, status);
+      else assert.match(result.text, /^dispatched/, status);
+    }
+    assert.deepEqual(h.dispatched, [{ project: 'workbench', ticket: 'BENCH-1', directiveId: 0, priority: 2, autonomous: false }], status);
+  }
+  const approved = harness(PROTECTED_MANAGED);
+  approved.setTicketProject('bench');
+  assert.match((await call(approved, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, /^dispatched/);
+  assert.equal(approved.dispatched[0]?.approvedFingerprint, ticketFingerprint(ticket({})));
+  // Other projects never ask.
+  const other = harness(PROTECTED_MANAGED);
+  other.deps.ticketStarts = { status: notUsed };
+  assert.match((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched/);
 });
 
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {

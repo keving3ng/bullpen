@@ -72,6 +72,7 @@ function setup(): Setup {
         now: () => NOW,
         selfTrustedCreators: [],
         authCutover: async () => options.cutover ?? {},
+        ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined },
       }, options.only);
     },
   };

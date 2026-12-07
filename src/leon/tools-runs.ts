@@ -3,13 +3,14 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
-import { refuseUnapprovedExternalTicket } from '../triage/approval.js';
+import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
+import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
@@ -95,7 +96,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
     'dispatch',
-    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it.',
+    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it. A ticket in a protected project (bullpen, workbench, kegclaude) starts only once Kevin approved it in keg-stamper, or in his own conversation; Bullpen asks him by itself, so never remind him.',
     DISPATCH_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
@@ -126,9 +127,13 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const directiveId = resolution.ok ? resolution.directiveId : undefined;
       // It is logged and capped, but never changes the pacer's verdict.
       if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date())) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
+      // BULLPEN-74: outside Kevin's own turn, a protected project's ticket needs his keg-stamper approval of its current text.
+      const needsApproval = autonomous && isProtectedProject(project);
+      if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') return refuseDispatch(deps, project.name, ticket.id, START_UNAPPROVED_REASON);
+      const approved = needsApproval ? { approvedFingerprint: ticketFingerprint(ticket) } : {};
       // Read before the supervisor logs this dispatch, which would make the hold look already reported.
       const holdNote = priorHoldNote(deps, ticket.id);
-      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous });
+      const result = await deps.supervisor.dispatch({ project: project.name, ticket: ticket.id, directiveId, priority: ticket.priority, autonomous, ...approved });
       if (!result.ok) return `refused: ${result.reason}`;
       await announceRuleFired(deps, project.name, ticket, result.directiveId);
       return `dispatched: run ${result.runId ?? '(unknown)'} on ${ticket.id} under directive ${result.directiveId}${holdNote}`;

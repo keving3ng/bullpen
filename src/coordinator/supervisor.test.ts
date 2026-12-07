@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
+import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import { spawn } from 'node:child_process';
@@ -672,8 +674,9 @@ function makeHarness(options: FakeOptions): Harness {
   };
 }
 
-async function dispatchAndWait(h: Harness): Promise<string> {
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+/** `autonomous: false` (Kevin's own dispatch) is for protected projects, where an autonomous one needs his approval. */
+async function dispatchAndWait(h: Harness, autonomous = true): Promise<string> {
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous });
   assert.equal(guard.ok, true);
   const runId = guard.runId ?? '';
   await h.sup.whenIdle(runId);
@@ -2727,6 +2730,38 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
   assert.equal(row?.['outcome'], 'human_only');
 });
 
+// BULLPEN-74: the last gate for protected projects, whichever path dispatched.
+const PROTECTED_RUN = { overpourWorkbenchProject: 'bench', claimProjectId: 'bench', fixture: 'stream-ok.jsonl', result: DONE_RESULT };
+
+test('an autonomous dispatch in a protected project without an approved fingerprint is refused before any claim', async () => {
+  const h = makeHarness(PROTECTED_RUN);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true });
+  assert.deepEqual(guard, { ok: false, reason: 'start_unapproved' });
+  assert.deepEqual(h.wbCalls, []);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+  await dispatchAndWait(h, false);
+  assert.equal(h.spawns.length > 0, true, "Kevin's own dispatch runs");
+});
+
+test('a claimed ticket whose text is not the approved text is released at once, with no coordinator', async () => {
+  const h = makeHarness(PROTECTED_RUN);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: 'other-text' });
+  assert.equal(guard.ok, true);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.spawns.length, 0);
+  assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, 'The ticket text changed after Kevin approved its start']);
+  assert.equal(h.db.prepare('SELECT outcome FROM runs').get()?.['outcome'], START_TEXT_CHANGED_OUTCOME);
+});
+
+test('a claimed ticket that still reads as approved runs', async () => {
+  const probe = makeHarness(PROTECTED_RUN);
+  const ticket = await probe.sup['deps'].workbench('probe').getTicket(TICKET_ID);
+  const h = makeHarness(PROTECTED_RUN);
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket) });
+  await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
+  assert.equal(h.spawns.length > 0, true);
+});
+
 /** `git log --raw -z` output for regular files modified at these paths. */
 function rawDiff(paths: string[]): string {
   return paths.map((path) => `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${path}\0`).join('');
@@ -2845,7 +2880,7 @@ test('docs project: a push between docs runs is named by the next run as a gap n
 test('protected docs project: a push between docs runs blocks the next run for Kevin\'s review', async () => {
   const h = gapHarness((range) => (range === `checked0..${DOCS_HEAD}` ? ['workspace-router.md'] : []), { workbenchProject: 'agentconfig' });
   writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
-  await dispatchAndWait(h);
+  await dispatchAndWait(h, false);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"blocked"/);
   assert.match(write, /main changed workspace-router\.md; Kevin should review it/);
@@ -2885,7 +2920,7 @@ test('protected docs project: a blocked run that changed main is still blocked f
       return undefined;
     },
   });
-  await dispatchAndWait(h);
+  await dispatchAndWait(h, false);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /protected docs project overpour: main changed workspace-router\.md .*Kevin must review.*the run itself ended blocked: link target unclear/);
 });
@@ -2918,7 +2953,7 @@ test('checkDocsGaps (heartbeat): a protected docs project reports documentation 
 
 test('protected docs project (kegclaude): any change on main is blocked for Kevin\'s review, naming the paths', async () => {
   const h = docsHarness(['workspace-router.md'], { workbenchProject: 'agentconfig' });
-  await dispatchAndWait(h);
+  await dispatchAndWait(h, false);
   const write = JSON.stringify(finalTicketWrite(h));
   assert.match(write, /"status":"blocked"/);
   assert.match(write, /protected docs project overpour: main changed workspace-router\.md \(base0000\.\.head1111\); Kevin must review/);
@@ -2940,7 +2975,7 @@ test('protected docs project with nothing changed on main stays done', async () 
       return undefined;
     },
   });
-  await dispatchAndWait(h);
+  await dispatchAndWait(h, false);
   assert.equal(listings, 2);
   assert.match(JSON.stringify(finalTicketWrite(h)), /"status":"done"/);
 });

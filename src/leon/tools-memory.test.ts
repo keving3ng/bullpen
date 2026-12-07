@@ -56,6 +56,7 @@ function harness(options: { guardedExec?: CoordExec; projects?: ProjectConfig[] 
     tz: 'America/Toronto',
     selfTrustedCreators: [],
     authCutover: async () => ({}),
+    ticketStarts: { status: async () => 'approved' },
     memory: { dataDir, fs: realFsOps, exec: createCoordExec(undefined), ...(options.guardedExec === undefined ? {} : { guardedExec: options.guardedExec }) },
   };
   return { dataDir, tools: buildLeonTools(deps) };

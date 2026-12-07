@@ -8,6 +8,7 @@ import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './aud
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
+import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader } from './clients/github-pulls.js';
 import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
@@ -72,6 +73,7 @@ import { buttonTapText, parseAskTap } from './messaging/ask-buttons.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
+import { createTicketStartGate } from './ticket-starts.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
 import { runTriageQuery } from './triage/agent.js';
@@ -434,6 +436,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   late.notifier = notifier;
   const turn = new TurnContext();
   const leonWorkbench = workbenchFor(LEON_AGENT);
+  // BULLPEN-74: Kevin's keg-stamper decisions on starting protected projects' tickets, read with the minter token.
+  const ticketStarts = createTicketStartGate({
+    db,
+    redactor,
+    keg: createKegTicketStartsClient({
+      baseUrl: config.kegUrl,
+      agent: KEG_MINTER_AGENT,
+      fetch: deps.fetch,
+      getToken: async () => {
+        const minterToken = await readMinterToken();
+        if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+        return minterToken;
+      },
+    }),
+    workbench: leonWorkbench,
+    now: () => new Date(),
+  });
   // Leon's memory tools read coord areas only as coord.
   // BULLPEN-62: a guarded project's area is read as the guarded user (never as coord, which cannot enter it).
   const leonMemory = {
@@ -447,7 +466,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
@@ -475,6 +494,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     leon,
     now,
     secretsDue,
+    ticketStarts,
     // BULLPEN-52: each beat and run end starts the top runnable #0 ticket of every idle repo.
     dispatcher: supervisor,
     // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).

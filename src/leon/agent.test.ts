@@ -452,6 +452,7 @@ function realToolsFor(db: DatabaseSync, turn: TurnContext): SdkMcpToolDefinition
     tz: 'America/Toronto',
     selfTrustedCreators: [],
     authCutover: async () => ({}),
+    ticketStarts: { status: async () => 'approved' },
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: unusedTool },
   });
 }

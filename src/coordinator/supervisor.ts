@@ -47,6 +47,8 @@ import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEven
 import type { Decision, Termination } from './finalize.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isProtectedProject } from '../dispatch-authority.js';
+import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
+import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
@@ -92,6 +94,11 @@ export interface DispatchRequest {
   /** Workbench priority 0–3 of the ticket. */
   priority: number;
   autonomous: boolean;
+  /**
+   * BULLPEN-74: fingerprint of the ticket text Kevin approved in keg-stamper. Required for an autonomous dispatch in a
+   * protected project; the claimed ticket must still match it.
+   */
+  approvedFingerprint?: string;
 }
 
 export interface SupervisorDeps {
@@ -287,6 +294,7 @@ const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
 const WRONG_PROJECT_STATUS = 'wrong_project';
 const HUMAN_ONLY_OUTCOME = 'human_only';
+const START_TEXT_CHANGED_REASON = 'The ticket text changed after Kevin approved its start';
 export const HUMAN_ONLY_UNREADABLE_REASON = 'ticket labels unreadable, so a human-only label cannot be ruled out';
 const FINALIZE_FAILED_STATUS = 'finalize_failed';
 /** kill's stderr when a process exited between listing and signalling: nothing left to kill. */
@@ -349,6 +357,8 @@ interface ActiveRun {
   restartNote: string | undefined;
   /** BULLPEN-73: the run had its one self-check restart. */
   restarted: boolean;
+  /** BULLPEN-74: see DispatchRequest. */
+  approvedFingerprint: string | undefined;
 }
 
 /** The Keg credential a dispatch obtained: the per-service token, or one minted for the run (`mintedId` set). */
@@ -377,6 +387,7 @@ type PacerRefusal = Extract<PacerDecision, { allow: false }>;
 interface RunRequest {
   priority: number;
   autonomous: boolean;
+  approvedFingerprint?: string;
 }
 
 /** What a run works on, as resolved by the dispatch guard. */
@@ -503,6 +514,12 @@ export class Supervisor {
     if (hold !== undefined) {
       this.logHoldRefusal(input, hold, request);
       return { ok: false, reason: 'healing_hold' };
+    }
+    // BULLPEN-74: every dispatch path ends here, so no protected ticket starts without Kevin's approval or his own turn.
+    const requested = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    if (input.autonomous && input.approvedFingerprint === undefined && requested !== undefined && isProtectedProject(requested)) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
+      return { ok: false, reason: 'start_unapproved' };
     }
     const refusal = await this.pacerRefusal(input);
     let overflowKey: string | undefined;
@@ -1052,6 +1069,7 @@ export class Supervisor {
       restartReason: undefined,
       restartNote: undefined,
       restarted: false,
+      approvedFingerprint: request.approvedFingerprint,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
@@ -1074,6 +1092,10 @@ export class Supervisor {
       const labelRefusal = run.ticket === undefined ? undefined : refuseHumanOnlyTicket(run.ticket);
       if (labelRefusal !== undefined) {
         await this.refuseHumanOnlyClaim(run, labelRefusal);
+        return;
+      }
+      if (run.approvedFingerprint !== undefined && (run.ticket === undefined || ticketFingerprint(run.ticket) !== run.approvedFingerprint)) {
+        await this.refuseChangedText(run);
         return;
       }
       await this.workClaimed(run);
@@ -1156,6 +1178,18 @@ export class Supervisor {
     }
     this.endRow(run.runId, 'ended', HUMAN_ONLY_OUTCOME);
     this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME });
+  }
+
+  /** BULLPEN-74: the claim races an edit of the approved text: release at once, so Kevin is asked about the new text. */
+  private async refuseChangedText(run: ActiveRun): Promise<void> {
+    this.runEvent(run, 'refused', { runId: run.runId, reason: START_TEXT_CHANGED_OUTCOME });
+    try {
+      await run.wb.release(run.ticketId, run.claimToken, START_TEXT_CHANGED_REASON);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `release after changed text failed: ${errorMessage(error)}` });
+    }
+    this.endRow(run.runId, 'ended', START_TEXT_CHANGED_OUTCOME);
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: START_TEXT_CHANGED_OUTCOME });
   }
 
   private async workClaimed(run: ActiveRun): Promise<void> {

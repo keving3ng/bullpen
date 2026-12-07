@@ -5,10 +5,12 @@ import type { ProjectConfig } from '../config.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
-import { refuseUnapprovedExternalTicket } from '../triage/approval.js';
+import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
+import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
+import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
@@ -23,6 +25,11 @@ export interface ReadyCandidate {
   directiveId: number | undefined;
   verdict: CandidateVerdict;
   reason?: string;
+  /**
+   * Protected projects only (BULLPEN-74), on a ticket that passed every check but the pacer: Kevin's keg-stamper
+   * decision on the text with this fingerprint.
+   */
+  start?: { fingerprint: string; status: StartStatus };
 }
 
 export interface ReadyCandidateDeps {
@@ -41,6 +48,8 @@ export interface ReadyCandidateDeps {
   selfTrustedCreators: string[];
   /** Workbench's auth cutover (BENCH-85) for the self-ticket trust check; never throws (src/creator-auth.ts). */
   authCutover: () => Promise<AuthCutover>;
+  /** Kevin's keg-stamper decisions on starting protected projects' tickets (BULLPEN-74). */
+  ticketStarts: TicketStartGate;
 }
 
 /** Lowest number first; Array.sort is stable, so Workbench's own order (oldest first) holds within a priority. */
@@ -60,8 +69,9 @@ function pacerReason(decision: PacerDecision): string {
 /**
  * Ready tickets of each idle project, most urgent first, each with its directive resolution and the
  * pacer's verdict. Decision 3 as amended by BULLPEN-52: the heartbeat starts the top admissible
- * ticket of each idle repo (Bullpen's own excepted) when it is under directive #0 (on every beat and after every run end, in
+ * ticket of each idle repo when it is under directive #0 (on every beat and after every run end, in
  * every band) and tells Leon; Leon chooses among the rest and can stop what was started.
+ * A protected project's ticket is admissible only once Kevin approved its start in keg-stamper (BULLPEN-74).
  * The pacer is asked once per priority per call (its answer depends on priority and the active-run
  * count, not the ticket), which also keeps `usage_resume` logging to one per call.
  */
@@ -127,9 +137,15 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
         candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'capped', reason: AUTO_CAP_REASON });
         continue;
       }
+      const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket) } : undefined;
+      const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
+      if (start !== undefined && start.status !== 'approved') {
+        candidates.push({ ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON });
+        continue;
+      }
       const decision = await admitOnce(ticket.priority);
-      if (decision.allow) candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'admissible' });
-      else candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: pacerReason(decision) });
+      if (decision.allow) candidates.push({ ...passed, verdict: 'admissible' });
+      else candidates.push({ ...passed, verdict: 'refused', reason: pacerReason(decision) });
     }
   }
   return candidates.sort((a, b) => a.priority - b.priority);

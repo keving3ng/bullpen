@@ -13,6 +13,7 @@ import type { MemoryAccess } from '../memory/areas.js';
 import type { Notice, NotifyResult } from '../messaging/notifier.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import type { TicketStartGate } from '../ticket-starts.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { TurnContext } from './turn-context.js';
@@ -48,6 +49,8 @@ export interface LeonToolDeps {
   authCutover: () => Promise<AuthCutover>;
   /** The memory areas: Leon's own through no-follow fs ops, coord areas only through coordExec as coord. */
   memory: MemoryAccess;
+  /** Kevin's keg-stamper decisions on starting protected projects' tickets (BULLPEN-74). */
+  ticketStarts: Pick<TicketStartGate, 'status'>;
 }
 
 /** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */

@@ -225,7 +225,8 @@ authorizes Bullpen (creator trust, claims, the Ready queue), and kegclaude's Mar
 instructions. For all three:
 - dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
 - Leon cannot edit their tickets;
-- the heartbeat never auto-starts them, so each run is Leon's (or Kevin's) dispatch decision;
+- a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
+  "Starting protected tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
   would reach a coordinator under the creator's trust;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
@@ -819,7 +820,7 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   nobody. A quiet beat makes no model call and sends nothing. Leon's reply is logged by his turn, never sent.
 - **Keep work flowing (BULLPEN-52, amends Decision 3).** On every beat (the overnight kickoff
   included) and right after every run ends, in every band, Bullpen itself starts the top admissible
-  Ready ticket of each idle managed repo except its own, through the supervisor's normal `dispatch` with directive #0 and
+  Ready ticket of each idle managed repo, through the supervisor's normal `dispatch` with directive #0 and
   `autonomous: true`. Before this, a run that ended in the daytime started nothing until Leon chose
   to act, and repos sat idle for hours with runnable work waiting. Every brake still applies:
   - the pacer: a refused priority is never admissible, and the supervisor asks the pacer again;
@@ -832,9 +833,8 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
   - `/revoke 0`: nothing is started while #0 is inactive.
-  Bullpen's own repo (`bullpen`) is never auto-started: a self-ticket changes and self-deploys
-  Bullpen, so it stays Leon's dispatch decision (Decision 3 still holds for it), and he is woken for
-  it as before. The same goes for the other protected projects (`workbench`, `kegclaude`). Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
+  In the protected projects (`bullpen`, `workbench`, `kegclaude`) a ticket is admissible only once Kevin
+  approved its start in keg-stamper (see "Starting protected tickets"). Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
@@ -855,6 +855,31 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   `snapshot` JSON with the last snapshot and the failure counts, and `at`) is created with
   `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start and a restart does not
   re-report what Leon already saw.
+
+## Starting protected tickets
+
+A ticket of a protected project (`bullpen`, `workbench`, `kegclaude`) starts only after Kevin taps Approve in
+keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; Keg's side is INFRA-91). Code:
+`src/ticket-starts.ts`, `src/clients/keg-ticket-starts.ts`, table `ticket_starts`.
+- **Asking.** On each beat, for each idle protected project, Bullpen takes the top Ready ticket that could start but
+  for this approval and posts it to Keg (`POST /api/ticket-starts`, with the minter token). Tickets refused for any
+  other reason are passed over (human-only, creator trust, outside provenance, dependencies, holds, directive, the
+  autonomous cap, a run that ended without `done` in the last 24 h). A usage-limit refusal alone does not stop the
+  question. One question is open per project; nobody reminds Kevin. Questions are sent at any hour.
+- **Approved.** The next beat starts the ticket like any other project's, with every brake. It goes ahead of asking
+  about another ticket there. A ticket linked to a directive other than #0 is left to Leon, as elsewhere.
+- **Denied.** The next beat sets the ticket Blocked ("Denied by Kevin in keg-stamper"), once per denial. Moved back to
+  Ready, it is asked about again. If its text changed after the question, it is not blocked: Kevin is asked again.
+- **No answer.** The ticket stays Ready and does not start.
+- **What an approval covers.** The ticket's title, description and acceptance as they read when Kevin was asked; an
+  edit voids it, and the supervisor compares the text once more after the claim. It survives an interrupted run and
+  has no expiry. It approves no deploy, catalog change or result. Bullpen reads it from Keg by request id before every
+  start.
+- **Leon.** His `dispatch` tool needs the same approval outside Kevin's turn. The supervisor refuses any autonomous
+  protected dispatch that carries no approved fingerprint (`start_unapproved`).
+- **Keg unreachable, or without this API:** nothing protected starts, an `error` event is logged (`ticket_start_read`,
+  `ticket_start_ask` or `ticket_start_answer`), and other projects go on.
+- **Record:** `ticket_start` events with the request id and `asked`, `approved`, `denied` or `denied_ticket_changed`.
 
 ## Secret age and rotation
 

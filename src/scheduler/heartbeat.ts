@@ -14,6 +14,7 @@ import { listActiveHolds } from '../store/holds.js';
 import type { TicketHold } from '../store/holds.js';
 import type { JobRunStatus } from '../store/jobs.js';
 import type { Redactor } from '../store/redact.js';
+import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
@@ -24,11 +25,12 @@ import type { JobRunner } from './scheduler.js';
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
  * since the last beat. A quiet beat makes no model call and sends nothing. On every beat and after
- * every run end (in any band), it starts the top admissible Ready ticket of each idle repo (Bullpen's
- * own excepted, which stays Leon's decision) under
+ * every run end (in any band), it starts the top admissible Ready ticket of each idle repo under
  * directive #0 through the supervisor, so every brake (pacer, holds, the autonomous cap, the repo
  * lock, the self-ticket trust rule, /revoke 0) still applies, and tells Leon what it started
- * (BULLPEN-52). Leon decides everything else; his reply text is ignored (system turns have no voice).
+ * (BULLPEN-52). A protected repo's ticket (Bullpen, Workbench, kegclaude) is admissible only once Kevin approved its
+ * start in keg-stamper; the beat asks him about one ticket per repo at a time (BULLPEN-74).
+ * Leon decides everything else; his reply text is ignored (system turns have no voice).
  */
 
 export interface HeartbeatSnapshot {
@@ -631,13 +633,14 @@ const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
 /**
  * True when a run of this ticket ended in the last 24 h with any outcome but `done` (stopped, blocked,
  * failed, timed out). Auto-starting it again would undo a stop_coordinator, or retry a failure at once;
- * such a ticket is left to Leon.
+ * such a ticket is left to Leon. A run handed back because the approved text had changed never worked on the ticket,
+ * so it does not count: Kevin is asked about the new text.
  */
 function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
   const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
   const row = db
-    .prepare("SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) <> 'done' LIMIT 1")
-    .get(ticket, since);
+    .prepare("SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?) LIMIT 1")
+    .get(ticket, since, START_TEXT_CHANGED_OUTCOME);
   return row !== undefined;
 }
 
@@ -664,7 +667,8 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: str
 }
 
 /**
- * Starts, for each idle repo except the protected ones (Bullpen, Workbench, kegclaude), its top runnable Ready ticket under directive #0. `projects` are exactly
+ * Starts, for each idle repo, its top runnable Ready ticket under directive #0 (in a protected repo, one whose start
+ * Kevin approved in keg-stamper). `projects` are exactly
  * the ones this beat checked (collectState ran a Workbench check for each, busy ones included), so a
  * `workbench:<project>` failure count is this beat's: runCheck deletes it on success. Such a repo
  * (stale candidates) is skipped. The candidate list already applied the self-ticket trust rule,
@@ -679,19 +683,16 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   if (dispatcher === undefined) return [];
   const started: AutoStart[] = [];
   for (const project of projects) {
-    // A protected repo is never auto-started: a self-ticket changes and self-deploys Bullpen, and Workbench
-    // (Bullpen's authorization source) and kegclaude (live agent instructions) reach as far, so each waits
-    // for Leon's dispatch decision (Decision 3 stands for them).
-    if (isProtectedProject(project)) continue;
     // Re-read for each repo: a dispatch awaited for an earlier repo, or a Leon turn, may have changed them.
     if (getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active !== true) break;
     const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);
     if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const top = pickAutoStart(deps, state, project.name, deps.now());
     if (top === undefined) continue;
+    const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint } : {};
     try {
       const result = await dispatcher.dispatch({
-        project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true,
+        project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
       });
       if (result.ok) {
         if (result.runId === undefined) logError(deps, 'auto_start_run_id', new Error(`dispatch of ${top.ticket} returned no run id`));
@@ -703,6 +704,30 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
     }
   }
   return started;
+}
+
+/**
+ * The ticket to ask Kevin about in one protected repo: the top one that could start but for his approval (and the
+ * pacer). None while an approved ticket is due to run there, Kevin still owes an answer, or Keg cannot say.
+ */
+function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project: string, now: Date): ReadyCandidate | undefined {
+  const startable = state.snapshot.ready.filter(
+    (candidate) => candidate.project === project && candidate.start !== undefined && lateRefusal(deps, candidate.ticket, now) === undefined,
+  );
+  if (startable.some((candidate) => candidate.start?.status !== 'unasked')) return undefined;
+  return startable[0];
+}
+
+/** Asks Kevin in keg-stamper about the next ticket of each idle protected repo this beat checked (BULLPEN-74). */
+async function askForStarts(deps: HeartbeatDeps, state: StoredHeartbeat, projects: ProjectConfig[]): Promise<void> {
+  if (deps.dispatcher === undefined) return;
+  for (const project of projects.filter(isProtectedProject)) {
+    const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);
+    // A failed Workbench check leaves the last beat's candidates, which may be stale.
+    if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
+    const next = pickStartQuestion(deps, state, project.name, deps.now());
+    if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
+  }
 }
 
 /** A started repo is busy: its candidates leave the snapshot (they come back as new once its run ends). */
@@ -725,11 +750,14 @@ async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   // A project-scoped beat (after a run end) sweeps only its projects.
   const unblocked = await runUnblockDependencies(deps, options.only);
+  // Before the Ready queue is read, so a ticket Kevin denied is Blocked by then.
+  await deps.ticketStarts.applyAnswers();
   const now = deps.now();
   const previous = readStoredState(deps);
   const collected = await collectState(deps, now, previous, options.only);
   const started = await autoStart(deps, collected, selectedProjects(deps, options.only));
   const next = withoutStartedRepos(collected, started);
+  await askForStarts(deps, next, selectedProjects(deps, options.only));
   // Starts an earlier beat could not tell Leon about (its wake failed) are told now.
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];
   const changes = [

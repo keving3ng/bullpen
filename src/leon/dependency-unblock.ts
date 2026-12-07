@@ -27,7 +27,7 @@ import { unblockRefusal } from './ticket-decisions.js';
  * Who can write the fields it trusts: Kevin and Bullpen's main process. Coordinators never hold a Workbench token
  * (BENCH-85: the token is main-process only and reaches no coordinator env); their blockers are written by finalize
  * with cause user_input or verification and no task_id, so a coordinator cannot craft a dependency blocker. A ticket
- * freed here goes through every dispatch brake as any Ready ticket does, and Bullpen's own tickets are never auto-started.
+ * freed here goes through every dispatch brake as any Ready ticket does, and Bullpen's own tickets start only once Kevin approved them in keg-stamper (BULLPEN-74).
  */
 
 const ACTOR = 'bullpen';

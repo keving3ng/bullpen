@@ -117,6 +117,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     pacer: { admit: async () => ALLOW },
     selfTrustedCreators: [],
     authCutover: async () => ({}),
+    ticketStarts: { status: async () => 'unasked', ask: async () => undefined, applyAnswers: async () => undefined },
     hasKegToken: async (service) => {
       if (world.failingTokenCheck) throw new Error('vault unavailable');
       return !world.missingTokens.has(service);
@@ -702,30 +703,6 @@ test('a busy repo, an untrusted self-ticket or a failing Workbench check starts 
   self.world.ready = { bullpen: [{ ...ticket('BULLPEN-9', 'bullpen'), createdBy: 'someone-else' }] };
   await runHeartbeat(self.deps);
   assert.equal(selfSpy.calls.length, 0);
-});
-
-test("Bullpen's own repo is never auto-started, even for a trusted self-ticket; Leon is offered it", async () => {
-  const self = harness({ world: emptyWorld(DAYTIME_NOW) });
-  const selfSpy = withDispatcher(self);
-  self.deps.projects = [{ name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }, ...PROJECTS];
-  self.world.ready = { bullpen: [ticket('BULLPEN-9', 'bullpen')], pour: [ticket('P-1', 'pour')] };
-  const result = await runHeartbeat(self.deps);
-  assert.deepEqual(selfSpy.calls.map((call) => call.ticket), ['P-1']);
-  assert.match(self.prompts[0]?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-9/);
-  assert.deepEqual(result.changes, [{ kind: 'ready_changed', ref: 'bullpen:BULLPEN-9' }, { kind: 'auto_started', ref: 'overpour:P-1' }]);
-});
-
-test('Workbench and kegclaude (protected projects) are never auto-started, even for trusted tickets', async () => {
-  const h = harness({ world: emptyWorld(DAYTIME_NOW) });
-  const spy = withDispatcher(h);
-  h.deps.projects = [
-    { name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
-    { name: 'kegclaude', kind: 'docs', workbenchProject: 'agentconfig', repo: 'r', testCommand: [], deploy: { kind: 'none' } },
-    ...PROJECTS,
-  ];
-  h.world.ready = { bench: [ticket('BENCH-9', 'bench')], agentconfig: [ticket('AGENTCONFIG-9', 'agentconfig')], pour: [ticket('P-1', 'pour')] };
-  await runHeartbeat(h.deps);
-  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1']);
 });
 
 test('a supervisor refusal starts nothing, is not reported as started, and leaves the ticket for Leon', async () => {

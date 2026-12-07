@@ -29,7 +29,8 @@ export const SELF_UNAUTHENTICATED_REASON = 'self-improvement tickets created aft
  * - bullpen deploys itself;
  * - workbench is Bullpen's authorization source (tickets, creators, claims, the Ready queue);
  * - kegclaude is Markdown that Kevin's agents load as instructions (root CLAUDE.md/AGENTS.md link to it).
- * Their tickets get the self-ticket trust rule, Leon may not edit them, and the heartbeat never auto-starts them.
+ * Their tickets get the self-ticket trust rule, Leon may not edit them, and they start only
+ * once Kevin approved the start in keg-stamper or asked for it in Telegram (src/ticket-starts.ts, BULLPEN-74).
  */
 export const PROTECTED_PROJECTS: readonly string[] = [SELF_PROJECT, 'workbench', 'kegclaude'];
 /** The Workbench ids of PROTECTED_PROJECTS, so the gate holds even if an entry is renamed or missing from projects.json. */
@@ -62,7 +63,7 @@ export function protectedProjectOfTicket(ticket: Pick<WorkbenchTicket, 'projectI
  * BULLPEN-66: refusal for clearing a blocker in code (Kevin's answer, the dependency sweep) on a ticket of a protected
  * project whose tickets Leon cannot edit (Workbench, kegclaude), or undefined. Bullpen's own tickets are the exception
  * the ticket names (BULLPEN-62, and BULLPEN-63 and BULLPEN-39 waiting on it); their spec is never rewritten (see
- * mayFoldIntoSpec), only status and blocker change, and the heartbeat never auto-starts them.
+ * mayFoldIntoSpec), only status and blocker change, and they start only with Kevin's approval.
  */
 export function protectedUnblockRefusal(ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): string | undefined {
   const name = protectedProjectOfTicket(ticket, projects);

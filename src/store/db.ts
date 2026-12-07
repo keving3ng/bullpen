@@ -126,6 +126,15 @@ CREATE TABLE IF NOT EXISTS pr_watches (
   unreachable_since TEXT,
   verified INTEGER NOT NULL DEFAULT 0
 );
+-- BULLPEN-74: start requests for protected projects' tickets that Kevin answers in keg-stamper (src/store/ticket-starts.ts).
+CREATE TABLE IF NOT EXISTS ticket_starts (
+  id TEXT PRIMARY KEY,
+  ticket TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  requested_at TEXT NOT NULL,
+  approved_seen INTEGER NOT NULL DEFAULT 0,
+  closed_at TEXT
+);
 CREATE TABLE IF NOT EXISTS web_sessions (
   id_hash TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
