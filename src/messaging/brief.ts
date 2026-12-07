@@ -48,6 +48,11 @@ const HIGH_WEEK = 0.8;
 export const MAX_TITLE_LOOKUPS = 20;
 const FIRST_BRIEF_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 const FIRST_DIGEST_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * A ticket blocked on Kevin stays in "needs you" until a later event supersedes it (a run start, a done, a
+ * new block) or the runner reads that it is no longer blocked, however long ago it blocked: up to this far back.
+ */
+const KEVIN_BLOCK_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
 const MS_PER_HOUR = 60 * 60 * 1000;
 const PERCENT = 100;
 const MS_PER_SECOND = 1_000;
@@ -71,6 +76,10 @@ export interface BriefInput {
   selfDeploys?: KegSelfDeployRow[];
   /** Ticket decisions sent right after the brief (BULLPEN-66). */
   decisions?: number;
+  /** Open ticket decisions beyond the ones sent (over the cap); counted in the same line. */
+  moreDecisions?: number;
+  /** Tickets blocked on Kevin that the runner read as no longer blocked in Workbench. */
+  resolved?: ReadonlySet<string>;
   /** Ticket titles by id, for tickets whose events carry none (looked up in Workbench by the runner). */
   titles?: ReadonlyMap<string, string>;
 }
@@ -84,6 +93,7 @@ export interface DigestInput {
   overflowUsd: number;
   auditLine?: string;
   titles?: ReadonlyMap<string, string>;
+  resolved?: ReadonlySet<string>;
 }
 
 interface BlockedItem {
@@ -194,6 +204,8 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
     const title = stringField(payload, 'title');
     if (title !== undefined && row.ticket !== null) stats.titles.set(ticket, title);
     const key = stateKey(row, index);
+    // A new run supersedes the ticket's earlier block: it is being worked on again.
+    if (row.kind === 'run_start') pending.delete(key);
     if (row.kind === 'done') {
       pending.delete(key);
       const done = projectStats(stats, project).done;
@@ -212,9 +224,9 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
 /** Looks a ticket's title up: the window's events first, then the runner's Workbench lookups. */
 type TitleOf = (ticket: string) => string | undefined;
 
-function titleSource(stats: WindowStats, extra: ReadonlyMap<string, string> | undefined): TitleOf {
+function titleSource(stats: readonly WindowStats[], extra: ReadonlyMap<string, string> | undefined): TitleOf {
   return (ticket) => {
-    const title = stats.titles.get(ticket) ?? extra?.get(ticket);
+    const title = stats.map((one) => one.titles.get(ticket)).find((found) => found !== undefined) ?? extra?.get(ticket);
     return title === undefined ? undefined : workName(title);
   };
 }
@@ -372,18 +384,14 @@ const MAX_HELD_LINE_LENGTH = 160;
 const MAX_HELD_SHOWN = 3;
 
 /**
- * Alerts held during quiet hours (identical ones once). An alert about a ticket the brief already names is
- * only counted: its text repeats a ticket code with no action. Any other alert (a push-deploy health
- * failure, an error with no ticket) is quoted, because the brief is the only place Kevin will see it.
+ * Alerts held during quiet hours (identical ones once), quoted: they are composed by code (never blocker or
+ * coordinator text), and the brief is the only place Kevin will see them, since held notices are cleared after it.
  */
-function heldLines(held: Notice[], named: ReadonlySet<string>): string[] {
-  const unique = [...new Map(held.map((notice) => [notice.text, notice])).values()];
-  const covered = unique.filter((notice) => notice.ref !== undefined && named.has(notice.ref)).length;
-  const other = unique.filter((notice) => notice.ref === undefined || !named.has(notice.ref));
-  const lines = other.slice(0, MAX_HELD_SHOWN).map((notice) => bullet(`Alert held overnight: ${flatten(notice.text, MAX_HELD_LINE_LENGTH)}`));
-  const more = other.length - MAX_HELD_SHOWN;
-  if (more > 0) lines.push(bullet(`and ${more} more held ${plural(more, 'alert', 'alerts')}.`));
-  if (covered > 0) lines.push(bullet(covered === 1 ? '1 more alert was held overnight about work named above.' : `${covered} more alerts were held overnight about work named above.`));
+function heldLines(held: Notice[]): string[] {
+  const texts = [...new Set(held.map((notice) => flatten(notice.text, MAX_HELD_LINE_LENGTH)))];
+  const lines = texts.slice(0, MAX_HELD_SHOWN).map((text) => bullet(`Alert held overnight: ${text}`));
+  const more = texts.length - MAX_HELD_SHOWN;
+  if (more > 0) lines.push(bullet(`and ${more} more held ${plural(more, 'alert', 'alerts')}; ask Leon for them.`));
   return lines;
 }
 
@@ -427,10 +435,32 @@ function parkedTickets(parked: readonly ParkedSelfDeploy[]): Set<string> {
   return new Set(parked.map((row) => flatten(row.ticket, MAX_REASON_LENGTH)));
 }
 
-/** Ticket-level needs: parked deploys, then tickets blocked on Kevin, grouped. */
-function ticketNeeds(stats: WindowStats, parked: readonly ParkedSelfDeploy[], now: Date, titleOf: TitleOf): Need[] {
-  const skip = parkedTickets(parked);
-  const blocked = groupBlocked(stats, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length));
+/** "Answer 9 ticket decisions; the first 8 are sent below with buttons." */
+function decisionNeed(sent: number, more: number): Need | undefined {
+  const total = sent + more;
+  if (total <= 0) return undefined;
+  if (more > 0) return { line: bullet(`Answer ${total} ticket decisions; the first ${sent} ${plural(sent, 'is', 'are')} sent below with buttons.`), items: total };
+  return { line: bullet(total === 1 ? 'Answer 1 ticket decision; it is sent below with buttons.' : `Answer ${total} ticket decisions; they are sent below with buttons.`), items: total };
+}
+
+/** Every ticket's latest state over the Kevin lookback: where tickets still blocked on Kevin are found. */
+function standingStats(db: DatabaseSync, now: Date): WindowStats {
+  return gatherStats(db, new Date(now.getTime() - KEVIN_BLOCK_LOOKBACK_MS), now);
+}
+
+/** Tickets whose latest state is a block on Kevin (cause user_input), however long ago; the runner checks these in Workbench. */
+export function standingKevinBlocks(db: DatabaseSync, now: Date): string[] {
+  return groupBlocked(standingStats(db, now), true, new Set()).flatMap((group) => group.tickets);
+}
+
+/**
+ * Ticket-level needs: parked deploys, then tickets blocked on Kevin, grouped. Both come from current state
+ * (parked runs; each ticket's latest event over the lookback), not from the report's window, so a ticket that
+ * blocked before the window still leads the brief until it moves.
+ */
+function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
+  const skip = new Set([...parkedTickets(parked), ...(resolved ?? [])]);
+  const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length));
   return needs([need(parkedLine(parked, now, titleOf), parked.length), ...blocked]);
 }
 
@@ -439,12 +469,13 @@ function ticketNeeds(stats: WindowStats, parked: readonly ParkedSelfDeploy[], no
 /** The morning brief, built from the event log in code (no model call). */
 export function buildBrief(input: BriefInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
-  const titleOf = titleSource(stats, input.titles);
+  const standing = standingStats(input.db, input.now);
+  const titleOf = titleSource([stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
   const wanted = needs([
-    ...ticketNeeds(stats, parked, input.now, titleOf),
-    countNeed(input.decisions ?? 0, 'Answer 1 ticket decision; it is sent below with buttons.', (n) => `Answer ${n} ticket decisions; they are sent below with buttons.`),
+    ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
+    decisionNeed(input.decisions ?? 0, input.moreDecisions ?? 0),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
     need(missingTokenLine(input.missingKegTokens)),
@@ -465,7 +496,7 @@ export function buildBrief(input: BriefInput): string {
       highUsageLine(input.readings, input.tz),
       triageStuckLine(input.db, input.now),
       holdLine(input.db, input.now),
-      ...heldLines(input.held, namedTickets(stats, parked)),
+      ...heldLines(input.held),
     ]),
   ]).join('\n');
 }
@@ -496,9 +527,10 @@ function overflowLine(usd: number): string | undefined {
 /** The weekly digest, built from the event log in code (no model call), in the brief's style. */
 export function buildDigest(input: DigestInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
-  const titleOf = titleSource(stats, input.titles);
+  const standing = standingStats(input.db, input.now);
+  const titleOf = titleSource([stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  const wanted = ticketNeeds(stats, parked, input.now, titleOf);
+  const wanted = ticketNeeds(standing, parked, input.resolved, input.now, titleOf);
   const since = dayTime(input.since, input.tz);
   const done = doneSection(`Done this week (since ${since}):`, stats, titleOf);
   const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
@@ -517,8 +549,10 @@ export function buildDigest(input: DigestInput): string {
 /** Tickets the window names (done, blocked, parked) whose events carry no title: the runner looks these up. */
 export function ticketsWithoutTitles(db: DatabaseSync, since: Date, now: Date): string[] {
   const stats = gatherStats(db, since, now);
+  const standing = standingStats(db, now);
   const named = namedTickets(stats, parkedSelfDeploys(db));
-  return [...named].filter((ticket) => ticket !== UNKNOWN_PROJECT && !stats.titles.has(ticket)).slice(0, MAX_TITLE_LOOKUPS);
+  for (const ticket of standingKevinBlocks(db, now)) named.add(ticket);
+  return [...named].filter((ticket) => ticket !== UNKNOWN_PROJECT && !stats.titles.has(ticket) && !standing.titles.has(ticket)).slice(0, MAX_TITLE_LOOKUPS);
 }
 
 export interface BriefRunnerDeps {
@@ -612,13 +646,36 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
  * BULLPEN-66: the open ticket decisions to send after the brief (unanswered, the latest per ticket, at most
  * MAX_BRIEF_DECISIONS, still blocked on what they asked). Picked before the brief so it can count them.
  */
-async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<TicketAsk[]> {
+async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<{ picked: TicketAsk[]; more: number }> {
   const picked: TicketAsk[] = [];
-  for (const ask of openTicketAsks(deps.db, now)) {
+  const asks = openTicketAsks(deps.db, now);
+  let examined = 0;
+  for (const ask of asks) {
     if (picked.length >= MAX_BRIEF_DECISIONS) break;
+    examined += 1;
     if (await stillWaiting(deps, ask)) picked.push(ask);
   }
-  return picked;
+  // Asks past the cap are not checked one by one (no Workbench reads); they are counted as still open.
+  return { picked, more: asks.length - examined };
+}
+
+/** Tickets blocked on Kevin that Workbench says are no longer blocked (answered or moved there). Unreadable: kept. */
+async function resolvedKevinBlocks(deps: BriefRunnerDeps, now: Date): Promise<Set<string>> {
+  const resolved = new Set<string>();
+  const read = deps.ticketState;
+  if (read === undefined) return resolved;
+  const tickets = standingKevinBlocks(deps.db, now).slice(0, MAX_TITLE_LOOKUPS);
+  const results = await Promise.allSettled(tickets.map(async (id) => [id, (await read(id)).ticket.status] as const));
+  let logged = false;
+  for (const result of results) {
+    if (result.status === 'fulfilled') {
+      if (result.value[1] !== 'blocked') resolved.add(result.value[0]);
+    } else if (!logged) {
+      logged = true;
+      logSendFailure(deps, 'brief_kevin_blocks', result.reason);
+    }
+  }
+  return resolved;
 }
 
 /**
@@ -668,6 +725,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     // Asked before the held notices are taken, so a slow Keg or Workbench never delays a brief that already holds them.
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
     const decisions = await openDecisions(deps, now);
+    const resolved = await resolvedKevinBlocks(deps, now);
     const titles = await lookUpTitles(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
@@ -682,7 +740,9 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       held: held.notices,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,
-      decisions: decisions.length,
+      decisions: decisions.picked.length,
+      moreDecisions: decisions.more,
+      resolved,
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
     });
@@ -694,7 +754,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     }
     held.clear();
     await sendTriageQuestions(deps, since, now);
-    await sendTicketDecisions(deps, decisions);
+    await sendTicketDecisions(deps, decisions.picked);
     return 'ok';
   };
 }
@@ -712,6 +772,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       readings: latestReadings(deps.db, now),
       overflowUsd: overflowSpentSince(deps.db, since, now),
       titles: await lookUpTitles(deps, since, now),
+      resolved: await resolvedKevinBlocks(deps, now),
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
     });
     try {

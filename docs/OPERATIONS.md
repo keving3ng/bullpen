@@ -262,7 +262,9 @@ to read on a phone:
 1. **Opening line:** `Morning brief: <n> things need you.` or `Morning brief: nothing needs you.`
    (`Weekly digest: …`; the count is of things, so "Approve 2 deploys" counts 2), then one line per need:
    self-deploys waiting for a keg-stamper tap (from the parked runs), tickets blocked with cause
-   `user_input` grouped by project and kind (only the gated cause counts, never the reason text), ticket
+   `user_input` grouped by project and kind (only the gated cause counts, never the reason text; read from
+   each ticket's latest event over 30 days, so a block from before the window stays until a later run,
+   done or block supersedes it or Workbench reads the ticket as no longer blocked), ticket
    decisions and Tess questions sent below the brief (counted), Leon's other open questions, and
    projects skipped for a missing Keg token. Ticket codes appear only on these lines.
 2. **Done since <time>:** one line per project naming the work by ticket title (at most 3, then
@@ -272,7 +274,7 @@ to read on a phone:
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
 4. **Also:** only when something is off: rolled-back or failed self-deploys, usage at or above 90% of the
    5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held overnight
-   (one about a ticket the brief already names is counted; any other is quoted, at most 3); the digest adds overflow spend (when above $0) and the self-audit line.
+   (code-composed, quoted once each, at most 3); the digest adds overflow spend (when above $0) and the self-audit line.
 
 Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
 the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.

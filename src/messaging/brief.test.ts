@@ -462,15 +462,49 @@ test('the brief runner looks up titles in Workbench for tickets whose events car
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error' && event.payload['stage'] === 'brief_titles').length, 1);
 });
 
-test('held alerts about work the brief names are counted; other alerts are quoted', () => {
+test('held alerts are quoted once each, never collapsed away', () => {
   const held: Notice[] = [
     { kind: 'exception', ref: 'OVERPOUR-31', text: 'run for OVERPOUR-31 failed' },
     { kind: 'exception', ref: 'OVERPOUR-31', text: 'run for OVERPOUR-31 failed' },
     { kind: 'exception', ref: 'push:overpour:abc', text: 'Rollback needed: overpour abc1234' },
   ];
   const text = buildBrief({ ...BASE, db: seededDb(), held });
-  assert.ok(text.endsWith('Also:\n- Alert held overnight: Rollback needed: overpour abc1234\n- 1 more alert was held overnight about work named above.'), text);
-  assert.doesNotMatch(text, /OVERPOUR-31/);
+  assert.ok(text.endsWith('Also:\n- Alert held overnight: run for OVERPOUR-31 failed\n- Alert held overnight: Rollback needed: overpour abc1234'), text);
+});
+
+function kevinBlock(db: DatabaseSync, ts: string, ticket: string, title: string): void {
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'blocked', 'bullpen', ?, ?)").run(ts, ticket, JSON.stringify({ reason: 'pick one', cause: 'user_input', title }));
+}
+
+test('a ticket blocked on Kevin before the window still leads the brief and digest until it moves', () => {
+  const db = openDatabase(':memory:');
+  kevinBlock(db, '2026-11-20T06:00:00.000Z', 'BULLPEN-8', 'Pick a color');
+  const line = '- bullpen: Pick a color (BULLPEN-8) is waiting for your input (details in Workbench).';
+  assert.equal(buildBrief({ ...BASE, db }), `Morning brief: 1 thing needs you.\n${line}\nNothing ran since Mon 08:00. 9 tickets are Ready.`);
+  assert.ok(buildDigest({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }).startsWith(`Weekly digest: 1 thing needs you.\n${line}`));
+  // Read as no longer blocked in Workbench: dropped.
+  assert.match(buildBrief({ ...BASE, db, resolved: new Set(['BULLPEN-8']) }), /^Morning brief: nothing needs you\./);
+  // A new run supersedes the block.
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-11-21T06:00:00.000Z', 'bullpen', 'run_start', 'bullpen', 'BULLPEN-8', '{}')").run();
+  assert.match(buildBrief({ ...BASE, db }), /^Morning brief: nothing needs you\./);
+});
+
+test('the brief runner drops a Kevin block that Workbench reads as no longer blocked', async () => {
+  const h = runnerHarness();
+  kevinBlock(h.db, '2026-11-20T06:00:00.000Z', 'BULLPEN-8', 'Pick a color');
+  kevinBlock(h.db, '2026-11-20T07:00:00.000Z', 'BULLPEN-9', 'Pick a font');
+  h.deps.ticketState = async (id) => ({
+    ticket: { id, projectId: 'bullpen', title: id, description: '', acceptance: '', status: id === 'BULLPEN-8' ? 'ready' : 'blocked', version: 1, labels: [], priority: 2, createdBy: '' },
+    blocker: undefined,
+  });
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.match(h.sent[0] ?? '', /^Morning brief: 1 thing needs you\.\n- bullpen: Pick a font \(BULLPEN-9\)/);
+  assert.doesNotMatch(h.sent[0] ?? '', /BULLPEN-8/);
+});
+
+test('open ticket decisions beyond the cap are still counted', () => {
+  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), decisions: 8, moreDecisions: 2 });
+  assert.equal(text.split('\n').slice(0, 2).join('\n'), 'Morning brief: 10 things need you.\n- Answer 10 ticket decisions; the first 8 are sent below with buttons.');
 });
 
 test('a ticket blocked on Kevin without a run in the window does not read as a quiet night', () => {
