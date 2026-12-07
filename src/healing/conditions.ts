@@ -475,6 +475,8 @@ export interface RepeatFailureConditionDeps {
   /** Failed runs in a row, with the same failure, before retries stop. */
   failures: number;
   windowMs: number;
+  /** Epoch ms: runs that ended before this (before the self-check started) never count. */
+  since: number;
   /** Tickets with an active run are left alone. */
   activeTickets(): Set<string>;
   /** Marks the ticket blocked in Workbench with the cause (never moves it to Ready). Returns what it did. */
@@ -526,7 +528,7 @@ export function repeatFailureCondition(deps: RepeatFailureConditionDeps): Condit
     }],
     giveUpAdvice: 'Check the ticket in Workbench: Bullpen could not mark it blocked.',
     async detect() {
-      const since = new Date(deps.now() - deps.windowMs).toISOString();
+      const since = new Date(Math.max(deps.now() - deps.windowMs, deps.since)).toISOString();
       const rows = deps.db.prepare('SELECT id, project, ticket, outcome, ended_at FROM runs WHERE ended_at IS NOT NULL AND ended_at >= ? ORDER BY ended_at DESC').all(since) as unknown as EndedRun[];
       const byTicket = new Map<string, EndedRun[]>();
       for (const row of rows) {

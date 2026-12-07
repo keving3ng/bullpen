@@ -194,7 +194,10 @@ export class Healer {
     // A fix that did nothing does not wait out the cooldown: the next fix runs at the next check.
     episode.nextAt = result.ok ? this.deps.now() + condition.cooldownMs : this.deps.now();
     if (result.hold === true) episode.holding = true;
-    this.event(condition, finding, {
+    // The run a fix acted on names the event's project and ticket (the memory finding itself names none), so the
+    // "retry once" limit (conditions.ts healedRecently) can find it.
+    const subject = result.stoppedRun === undefined ? finding : { ...finding, ...result.stoppedRun };
+    this.event(condition, subject, {
       action: 'fix', fix: fix.name, attempt: episode.attempts, maxAttempts: condition.fixes.length, ok: result.ok, detail: result.detail,
       hold: episode.holding,
       ...(result.retried === true ? { retried: true } : {}),

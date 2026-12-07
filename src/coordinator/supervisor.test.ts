@@ -3575,18 +3575,24 @@ test('BULLPEN-73: a self-check hold refuses every dispatch before anything is re
 test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch before the worktree of a run that did not finish done is removed', async () => {
   const h = makeHarness({
     fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000, runId: 'abcdef0123456789',
-    gitResult: (args) => (args[0] === 'rev-list' ? { code: 0, stdout: '2\n' } : undefined),
+    gitResult: (args) => {
+      if (args[0] === 'rev-list') return { code: 0, stdout: '2\n' };
+      // The first saved name is taken (an earlier save): it is never overwritten, the next suffix is used.
+      if (args[0] === 'rev-parse' && args[3] === `refs/heads/bullpen-saved/${TICKET_ID}-abcdef0123456789-2`) return { code: 1, stdout: '' };
+      return undefined;
+    },
   });
   const runId = await dispatchRunning(h);
   h.sup.endForHealing(runId, 'memory', true);
   await h.sup.whenIdle(runId);
   const index = (predicate: (args: string[]) => boolean): number => h.gitCalls.findIndex((call) => predicate(call.args));
-  const saved = index((args) => args[0] === 'branch' && args[1] === '-f');
+  const saved = index((args) => args[0] === 'branch' && args[1]?.startsWith('bullpen-saved/') === true);
   assert.ok(saved >= 0, 'branch saved');
-  assert.deepEqual(h.gitCalls[saved]?.args, ['branch', '-f', `bullpen-saved/${TICKET_ID}-abcdef01`, `refs/heads/bullpen/${TICKET_ID}`]);
+  assert.deepEqual(h.gitCalls[saved]?.args, ['branch', `bullpen-saved/${TICKET_ID}-abcdef0123456789-2`, `refs/heads/bullpen/${TICKET_ID}`]);
+  assert.equal(h.gitCalls.some((call) => call.args[0] === 'branch' && call.args[1] === '-f'), false, 'never forced');
   assert.ok(saved < index((args) => args[0] === 'worktree' && args[1] === 'remove'), 'saved before the worktree is removed');
   const warn = h.events().find((event) => event.payload['stage'] === 'unpushed_saved');
-  assert.equal(warn?.payload['branch'], `bullpen-saved/${TICKET_ID}-abcdef01`);
+  assert.equal(warn?.payload['branch'], `bullpen-saved/${TICKET_ID}-abcdef0123456789-2`);
   assert.equal(warn?.payload['commits'], 2);
 });
 

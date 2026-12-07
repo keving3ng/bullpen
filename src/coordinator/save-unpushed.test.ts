@@ -48,10 +48,10 @@ async function fixture(): Promise<{ clone: string; worktree: string; commit: (na
 test('unpushed commits are kept on bullpen-saved/<ticket>-<run> and survive the worktree removal', async () => {
   const f = await fixture();
   const head = await f.commit('work.txt');
-  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run12345abcdef');
-  assert.deepEqual(outcome, { kind: 'saved', branch: savedBranchFor('VIVI-9', 'run12345abcdef'), commits: 1 });
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run12345abcdef', f.worktree);
+  assert.deepEqual(outcome, { kind: 'saved', branch: savedBranchFor('VIVI-9', 'run12345abcdef'), commits: 1, uncommitted: false });
   await removeWorktree(git, f.clone, f.worktree, 'VIVI-9', async () => undefined);
-  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run12345'], f.clone), head);
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run12345abcdef'], f.clone), head);
   assert.equal((await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branchName('VIVI-9')}`], f.clone)).code, 1, 'the ticket branch itself is gone');
 });
 
@@ -69,4 +69,36 @@ test('a failing count is reported as failed, so the caller keeps the worktree', 
   const f = await fixture();
   const outcome = await saveUnpushedBranch(failing, f.clone, 'VIVI-9', 'run1');
   assert.equal(outcome.kind, 'failed');
+});
+
+test('uncommitted changes (tracked and untracked) are saved as a snapshot commit on top, without touching the worktree', async () => {
+  const f = await fixture();
+  const head = await f.commit('work.txt');
+  writeFileSync(join(f.worktree, 'work.txt'), 'edited\n');
+  writeFileSync(join(f.worktree, 'new.txt'), 'new\n');
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run2', f.worktree);
+  assert.deepEqual(outcome, { kind: 'saved', branch: 'bullpen-saved/VIVI-9-run2', commits: 1, uncommitted: true });
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run2^'], f.clone), head);
+  assert.equal(await run(['show', 'bullpen-saved/VIVI-9-run2:new.txt'], f.clone), 'new');
+  assert.equal(await run(['show', 'bullpen-saved/VIVI-9-run2:work.txt'], f.clone), 'edited');
+  assert.equal(await run(['status', '--porcelain'], f.worktree), 'M work.txt\n?? new.txt', 'the worktree is unchanged (output trimmed)');
+});
+
+test('only uncommitted changes, no unpushed commit: still saved', async () => {
+  const f = await fixture();
+  writeFileSync(join(f.worktree, 'draft.txt'), 'draft\n');
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run3', f.worktree);
+  assert.equal(outcome.kind, 'saved');
+});
+
+test('a saved branch is never overwritten: a second save of the same name takes a suffix and both survive', async () => {
+  const f = await fixture();
+  const first = await f.commit('one.txt');
+  assert.equal((await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'leftover', f.worktree)).kind, 'saved');
+  await run(['reset', '--quiet', '--hard', 'origin/main'], f.worktree);
+  const second = await f.commit('two.txt');
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'leftover', f.worktree);
+  assert.deepEqual(outcome, { kind: 'saved', branch: 'bullpen-saved/VIVI-9-leftover-2', commits: 1, uncommitted: false });
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-leftover'], f.clone), first);
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-leftover-2'], f.clone), second);
 });

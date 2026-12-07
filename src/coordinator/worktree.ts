@@ -85,31 +85,76 @@ export async function pruneAndDeleteBranch(git: GitRunner, repoDir: string, tick
   await git(['branch', '-D', branchName(ticketId)], repoDir);
 }
 
-/** BULLPEN-73: where a run's unpushed commits are kept before its worktree and ticket branch are removed. */
+/** BULLPEN-73: where a run's unpushed work is kept before its worktree and ticket branch are removed (the full run id). */
 export function savedBranchFor(ticketId: string, runId: string): string {
-  return `bullpen-saved/${ticketId}-${runId.slice(0, 8)}`;
+  return `bullpen-saved/${ticketId}-${runId}`;
 }
 
-export type SaveUnpushedOutcome = { kind: 'none' } | { kind: 'saved'; branch: string; commits: number } | { kind: 'failed'; message: string };
+export type SaveUnpushedOutcome =
+  | { kind: 'none' }
+  | { kind: 'saved'; branch: string; commits: number; uncommitted: boolean }
+  | { kind: 'failed'; message: string };
+
+/** Never tried: a saved branch is never overwritten, so a clash takes the next free suffix, up to this many. */
+const MAX_SAVED_NAME_TRIES = 20;
+const SNAPSHOT_IDENTITY = { GIT_AUTHOR_NAME: 'Bullpen', GIT_AUTHOR_EMAIL: 'bullpen@localhost', GIT_COMMITTER_NAME: 'Bullpen', GIT_COMMITTER_EMAIL: 'bullpen@localhost' };
+
+function gitFailure(what: string, result: { code: number; stderr: string }): SaveUnpushedOutcome {
+  return { kind: 'failed', message: `git ${what} exited ${result.code}: ${result.stderr.slice(0, MAX_STDERR_CHARS)}` };
+}
 
 /**
- * BULLPEN-73: before the ticket branch is deleted, keeps its commits that no remote-tracking ref contains (unpushed)
- * on savedBranchFor(ticket, run). `none`: no repo, no branch, or nothing unpushed. `failed`: the caller must keep
- * the worktree (never delete unpushed work it could not save).
+ * The worktree's uncommitted changes (tracked and untracked, .gitignore respected) as a commit on top of HEAD, made
+ * through a temporary index so the worktree's own index and files are not touched. Undefined: nothing uncommitted.
  */
-export async function saveUnpushedBranch(git: GitRunner, repoDir: string, ticketId: string, runId: string): Promise<SaveUnpushedOutcome> {
+async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise<{ commit: string | undefined } | SaveUnpushedOutcome> {
+  if (!existsSync(worktreeDir)) return { commit: undefined };
+  const status = await git(['status', '--porcelain', '--untracked-files=all'], worktreeDir);
+  if (status.code !== 0) return gitFailure('status', status);
+  if (status.stdout.trim() === '') return { commit: undefined };
+  const gitDir = await git(['rev-parse', '--absolute-git-dir'], worktreeDir);
+  if (gitDir.code !== 0) return gitFailure('rev-parse', gitDir);
+  const env = { ...SNAPSHOT_IDENTITY, GIT_INDEX_FILE: join(gitDir.stdout.trim(), 'bullpen-snapshot-index') };
+  for (const [what, args] of [['read-tree', ['read-tree', 'HEAD']], ['add', ['add', '-A', '--', '.']]] as const) {
+    const step = await git([...args], worktreeDir, env);
+    if (step.code !== 0) return gitFailure(what, step);
+  }
+  const tree = await git(['write-tree'], worktreeDir, env);
+  if (tree.code !== 0) return gitFailure('write-tree', tree);
+  const commit = await git(['commit-tree', tree.stdout.trim(), '-p', 'HEAD', '-m', 'Bullpen: uncommitted changes saved before the worktree was removed'], worktreeDir, env);
+  if (commit.code !== 0) return gitFailure('commit-tree', commit);
+  return { commit: commit.stdout.trim() };
+}
+
+/**
+ * BULLPEN-73: before the ticket branch and worktree are deleted, keeps the unpushed work on savedBranchFor(ticket, run):
+ * commits no remote-tracking ref contains and, when `worktreeDir` has uncommitted changes, a snapshot commit of them on
+ * top. A saved branch is never overwritten (a clash takes a `-2`, `-3`... suffix). `none`: no repo, no branch, nothing
+ * unpushed. `failed`: the caller must keep the worktree (never delete unpushed work it could not save).
+ */
+export async function saveUnpushedBranch(git: GitRunner, repoDir: string, ticketId: string, runId: string, worktreeDir?: string): Promise<SaveUnpushedOutcome> {
   if (!existsSync(repoDir)) return { kind: 'none' };
   const ref = `refs/heads/${branchName(ticketId)}`;
   const exists = await git(['rev-parse', '--verify', '--quiet', ref], repoDir);
   if (exists.code !== 0) return { kind: 'none' };
   const counted = await git(['rev-list', '--count', ref, '--not', '--remotes'], repoDir);
   const commits = Number(counted.stdout.trim());
-  if (counted.code !== 0 || !Number.isSafeInteger(commits)) return { kind: 'failed', message: `git rev-list exited ${counted.code}: ${counted.stderr.slice(0, MAX_STDERR_CHARS)}` };
-  if (commits === 0) return { kind: 'none' };
-  const branch = savedBranchFor(ticketId, runId);
-  const saved = await git(['branch', '-f', branch, ref], repoDir);
-  if (saved.code !== 0) return { kind: 'failed', message: `git branch exited ${saved.code}: ${saved.stderr.slice(0, MAX_STDERR_CHARS)}` };
-  return { kind: 'saved', branch, commits };
+  if (counted.code !== 0 || !Number.isSafeInteger(commits)) return gitFailure('rev-list', counted);
+  const snapshot = worktreeDir === undefined ? { commit: undefined } : await snapshotUncommitted(git, worktreeDir);
+  if ('kind' in snapshot) return snapshot;
+  if (commits === 0 && snapshot.commit === undefined) return { kind: 'none' };
+  const target = snapshot.commit ?? ref;
+  const base = savedBranchFor(ticketId, runId);
+  for (let attempt = 1; attempt <= MAX_SAVED_NAME_TRIES; attempt += 1) {
+    const branch = attempt === 1 ? base : `${base}-${attempt}`;
+    const taken = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repoDir);
+    if (taken.code === 0) continue;
+    // Without -f: git itself refuses an existing name, so a saved branch is never overwritten.
+    const saved = await git(['branch', branch, target], repoDir);
+    if (saved.code !== 0) return gitFailure('branch', saved);
+    return { kind: 'saved', branch, commits, uncommitted: snapshot.commit !== undefined };
+  }
+  return { kind: 'failed', message: `every saved branch name from ${base} is taken` };
 }
 
 /**

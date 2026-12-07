@@ -766,6 +766,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
  */
 export class RestartableLoop {
   private controller: AbortController | undefined;
+  private current: Promise<void> | undefined;
+  private restarting = false;
   private readonly runs = new Set<Promise<void>>();
 
   constructor(private readonly run: (signal: AbortSignal) => Promise<void>, private readonly appSignal: AbortSignal) {}
@@ -778,12 +780,27 @@ export class RestartableLoop {
       .catch(() => undefined)
       .finally(() => this.runs.delete(running));
     this.runs.add(running);
+    this.current = running;
   }
 
-  /** Aborts the current run (it may take a moment to wind down) and starts a fresh one. */
+  /**
+   * Aborts the current run and starts a fresh one only once the old one has ended, so two runs never overlap (no
+   * duplicate update handling or job runs). A run that ignores the abort is never replaced: the loop then stays stalled
+   * and the self-check moves on to its next fix.
+   */
   restart(): void {
+    if (this.restarting) return;
+    const old = this.current;
     this.controller?.abort();
-    this.start();
+    if (old === undefined) {
+      this.start();
+      return;
+    }
+    this.restarting = true;
+    void old.finally(() => {
+      this.restarting = false;
+      this.start();
+    });
   }
 
   /** Resolves when every run started so far has ended. */

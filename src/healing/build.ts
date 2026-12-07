@@ -11,8 +11,9 @@ import { Healer, HEALING_KIND } from './healer.js';
 import type { Condition, ConditionId } from './healer.js';
 
 /**
- * BULLPEN-73: the self-check's thresholds. Chosen so healthy work is never touched: a long test run uses CPU, a Keg
- * deploy wait is at most 15 min (under the 30 min quiet window), and BULLPEN-70's limits (45 min per command, the
+ * BULLPEN-73: the self-check's thresholds. Chosen so healthy work is never touched: a long test run uses CPU, and a
+ * self-deploy (its tests, then up to 15 min of reviewer and up to 15 min of Keg wait, both nearly silent) fits well
+ * inside the 45 min quiet window, whose start then holds the tests' CPU; and BULLPEN-70's limits (45 min per command, the
  * memory cap) and the 2 h run limit still apply on their own. docs/OPERATIONS.md lists them.
  */
 export const HEALING_THRESHOLDS = {
@@ -20,8 +21,8 @@ export const HEALING_THRESHOLDS = {
   memoryRecoverPercent: 80,
   memorySustainChecks: 3,
   memoryCooldownMs: 2 * 60_000,
-  stallQuietMs: 30 * 60_000,
-  /** 1 s of CPU in 30 min. */
+  stallQuietMs: 45 * 60_000,
+  /** 1 s of CPU in 45 min. */
   stallMinCpuTicks: 100,
   stallCooldownMs: 5 * 60_000,
   leftoverProcessAgeMs: 10 * 60_000,
@@ -121,6 +122,8 @@ export function buildHealer(deps: HealingBuildDeps): Healer | undefined {
     }),
     repeatFailureCondition({
       db: deps.db,
+      // Runs that ended before the self-check was running (older history, tickets Kevin already looked at) never count.
+      since: deps.startedAt,
       now: deps.now,
       failures: t.repeatFailures,
       windowMs: t.repeatWindowMs,
@@ -140,12 +143,13 @@ function exitedRecently(db: DatabaseSync, sinceIso: string): boolean {
 }
 
 /**
- * Marks a repeatedly failing ticket blocked with the cause. A closed ticket is left alone; nothing is ever moved to
- * Ready. Workbench's version check makes a concurrent change win (the write then fails and is retried next check).
+ * Marks a repeatedly failing ticket blocked with the cause. A closed ticket, and one already blocked (its blocker, for
+ * example a question for Kevin or an approval wait, is kept as it is), is left alone; nothing is ever moved to Ready.
+ * Workbench's version check makes a concurrent change win (the write then fails and healing alerts Kevin).
  */
 export async function blockRepeatedTicket(workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>, ticket: string, reason: string): Promise<string> {
   const state = await workbench.getTicketState(ticket);
-  if (CLOSED_STATUSES.has(state.ticket.status)) return `left alone: the ticket is ${state.ticket.status}`;
+  if (CLOSED_STATUSES.has(state.ticket.status) || state.ticket.status === 'blocked') return `left alone: the ticket is ${state.ticket.status}`;
   const blocker = { cause: 'resource', reason: `Bullpen's self-check stopped retrying: ${reason}`, resolution: REPEAT_RESOLUTION };
   await workbench.updateTicket(ticket, state.ticket.version, { status: 'blocked', blocker });
   return `marked the ticket blocked with the cause (it was ${state.ticket.status})`;

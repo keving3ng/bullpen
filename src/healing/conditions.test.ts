@@ -14,7 +14,7 @@ import {
 import type { HealingGuard, HealingSupervisor, MemoryUsage } from './conditions.js';
 import { Healer } from './healer.js';
 import type { Condition } from './healer.js';
-import { blockRepeatedTicket } from './build.js';
+import { blockRepeatedTicket, HEALING_THRESHOLDS } from './build.js';
 
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
@@ -202,7 +202,10 @@ test('2026-12-06 replay: a coordinator command filling memory is stopped, then i
     await minutes(w, healer, 1);
     assert.equal(healer.holdReason(), undefined);
     assert.deepEqual(actions(w), ['detected', 'fix:stop_largest_command', 'fix:stop_run', 'recovered']);
-    assert.equal(w.events.find((event) => event.payload['fix'] === 'stop_run')?.payload['retried'], true);
+    const stopRun = w.events.find((event) => event.payload['fix'] === 'stop_run');
+    assert.equal(stopRun?.payload['retried'], true);
+    assert.equal(stopRun?.ticket, 'VIVI-82', 'the fix event names the ticket, so the 24 h retry limit can find it');
+    assert.equal(stopRun?.project, 'vivi');
     assert.ok(ticks > 0);
   } finally {
     clearInterval(ticker);
@@ -455,7 +458,7 @@ test('repeat failure: three runs failing the same way mark the ticket blocked wi
   const redactor = new Redactor();
   const healer = new Healer({
     conditions: [repeatFailureCondition({
-      db, now: () => Date.now(), failures: 3, windowMs: 7 * 24 * 3_600_000, activeTickets: () => new Set(),
+      db, now: () => Date.now(), failures: 3, windowMs: 7 * 24 * 3_600_000, since: 0, activeTickets: () => new Set(),
       block: async (_project, ticket, reason) => { blocks.push({ ticket, reason }); return 'marked blocked'; },
     })],
     record: (event) => appendEvent(db, redactor, event),
@@ -500,6 +503,8 @@ test('blockRepeatedTicket blocks with the cause and never touches a closed ticke
   });
   status = 'done';
   assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x'), /left alone: the ticket is done/);
+  status = 'blocked';
+  assert.match(await blockRepeatedTicket(workbench as never, 'VIVI-5', 'x'), /left alone: the ticket is blocked/, 'an existing blocker (a question, an approval wait) is kept');
   assert.equal(updates.length, 1);
 });
 
@@ -521,7 +526,7 @@ test('repeat failure: a Workbench write that fails is retried as a give-up alert
   const notices: string[] = [];
   const healer = new Healer({
     conditions: [repeatFailureCondition({
-      db, now: () => Date.now(), failures: 3, windowMs: 7 * 24 * 3_600_000, activeTickets: () => new Set(),
+      db, now: () => Date.now(), failures: 3, windowMs: 7 * 24 * 3_600_000, since: 0, activeTickets: () => new Set(),
       block: async () => { throw new Error('workbench unreachable'); },
     })],
     record: (event) => appendEvent(db, redactor, event),
@@ -550,4 +555,64 @@ test('buildHealer: off returns no healer; disabled conditions are left out', asy
   assert.ok(healer !== undefined);
   await healer.check();
   assert.deepEqual(events, [], 'a quiet, healthy container records nothing');
+});
+
+test('memory replay, second time: the retry limit reads the recorded fix event and blocks the ticket instead', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const w = world();
+  const supervisor = new FakeSupervisor(w);
+  let used = 99;
+  const healer = new Healer({
+    conditions: [memoryCondition({
+      usage: async () => ({ usedBytes: used, limitBytes: 100 }), guard: new FakeGuard(), supervisor,
+      retriedBefore: (ticket) => healedRecently(db, ticket, 'memory', new Date(Date.now() - 3_600_000).toISOString()),
+      thresholdPercent: 90, recoverPercent: 80, sustainChecks: 1, cooldownMs: 0,
+    })],
+    record: (event) => appendEvent(db, redactor, event),
+    notify: async () => undefined,
+    now: () => w.now,
+  });
+  supervisor.runs = [activity('run-1')];
+  await healer.check(); // no command big enough to stop
+  await healer.check(); // the run is stopped and its ticket returned to Ready
+  used = 50;
+  await healer.check(); // recovered
+  used = 99;
+  supervisor.runs = [activity('run-2')]; // the same ticket, dispatched again
+  await healer.check();
+  await healer.check();
+  assert.deepEqual(supervisor.ends.map((end) => [end.runId, end.requeue]), [['run-1', true], ['run-2', false]]);
+});
+
+test('stall, real thresholds: a whole self-deploy (tests, 15 min reviewer, 15 min Keg wait, all silent after the tests) is never touched', async () => {
+  const w = world();
+  const supervisor = new FakeSupervisor(w);
+  supervisor.runs = [activity('run-1', { lastOutputAtMs: w.now })];
+  const guard = new FakeGuard();
+  const t = HEALING_THRESHOLDS;
+  const healer = healerFor(w, stalledRunCondition({ supervisor, guard, now: () => w.now, quietMs: t.stallQuietMs, minCpuTicks: t.stallMinCpuTicks, cooldownMs: t.stallCooldownMs }));
+  let cpu = 0;
+  // Two minutes of tests (heavy CPU), then 30 min with almost none, twice in a row (a second self-deploy after a fix).
+  for (let deploy = 0; deploy < 2; deploy += 1) {
+    await minutes(w, healer, 2, () => { cpu += 6000; guard.progress.set('run-1', { commands: 1, cpuTicks: cpu, rssBytes: 0 }); });
+    await minutes(w, healer, 30, () => { cpu += 1; guard.progress.set('run-1', { commands: 1, cpuTicks: cpu, rssBytes: 0 }); });
+    const run = supervisor.runs[0];
+    if (run !== undefined) run.lastOutputAtMs = w.now;
+  }
+  assert.deepEqual(actions(w), []);
+  assert.deepEqual(guard.stoppedRuns, []);
+});
+
+test('repeat failure: runs that ended before the self-check started never count', async () => {
+  const db = openDatabase(':memory:');
+  const now = Date.now();
+  for (const [index, id] of ['p1', 'p2', 'p3'].entries()) insertRun(db, id, 'VIVI-8', 'blocked', new Date(now - (4 - index) * 3_600_000), 'same failure');
+  const blocks: string[] = [];
+  const condition = repeatFailureCondition({
+    db, now: () => Date.now(), failures: 3, windowMs: 7 * 24 * 3_600_000, since: now - 30 * 60_000, activeTickets: () => new Set(),
+    block: async (_project, ticket) => { blocks.push(ticket); return 'blocked'; },
+  });
+  assert.deepEqual(await condition.detect(), []);
+  assert.equal(blocks.length, 0);
 });

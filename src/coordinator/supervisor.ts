@@ -255,6 +255,8 @@ const SUPERVISOR_ACTOR = 'bullpen';
 const LEON_ACTOR = 'leon';
 const FROM_LEON_LABEL = 'From Leon (not Kevin):';
 const LEON_NOTES_HEADING = '## Messages from Leon (not Kevin) since your last attempt';
+const HOLD_REFUSAL_LOG_MS = 30 * 60_000;
+const HOLD_REFUSAL_KEYS_MAX = 500;
 const RESTART_HEADING = '## Bullpen restarted this run';
 const RESTART_PREAMBLE =
   'Bullpen\'s self-check stopped your previous attempt because it showed no output and no progress. Your worktree, its files and commits are kept: check `git status` and `git log`, then continue. Avoid commands that wait without output for a long time.';
@@ -497,7 +499,7 @@ export class Supervisor {
     // BULLPEN-73: the self-check holds every dispatch (Kevin's, Leon's and the heartbeat's) while the container is in trouble.
     const hold = this.deps.dispatchHold?.();
     if (hold !== undefined) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'healing_hold', detail: hold, ...request } });
+      this.logHoldRefusal(input, hold, request);
       return { ok: false, reason: 'healing_hold' };
     }
     const refusal = await this.pacerRefusal(input);
@@ -864,6 +866,20 @@ export class Supervisor {
     }));
   }
 
+  /** BULLPEN-73: the last `healing_hold` refusal written per ticket and hold, so a long hold does not flood the events. */
+  private readonly holdRefusalsLogged = new Map<string, number>();
+
+  /** One `refused` event per ticket and hold reason every HOLD_REFUSAL_LOG_MS. */
+  private logHoldRefusal(input: DispatchRequest, hold: string, request: Record<string, unknown>): void {
+    const key = `${input.project}:${input.ticket}:${hold}`;
+    const now = this.deps.now().getTime();
+    const last = this.holdRefusalsLogged.get(key);
+    if (last !== undefined && now - last < HOLD_REFUSAL_LOG_MS) return;
+    if (this.holdRefusalsLogged.size > HOLD_REFUSAL_KEYS_MAX) this.holdRefusalsLogged.clear();
+    this.holdRefusalsLogged.set(key, now);
+    this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'healing_hold', detail: hold, ...request } });
+  }
+
   /** BULLPEN-73: every active run with its latest output time, for the self-check. */
   runActivity(): RunActivity[] {
     return [...this.active.values()].map((run) => ({
@@ -945,7 +961,7 @@ export class Supervisor {
   async cleanupLeftoverWorkDirs(): Promise<string[]> {
     const removed: string[] = [];
     for (const leftover of this.leftoverWorkDirs()) {
-      const kept = await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID().slice(0, 8)}`, true);
+      const kept = await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
       if (!kept) removed.push(leftover.workDir);
     }
     return removed;
@@ -2411,12 +2427,12 @@ export class Supervisor {
       }
     };
     if (saveUnpushed) {
-      const saved = await this.withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId));
+      const saved = await this.withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
       if (saved.kind === 'failed') {
         this.event('error', { ...context, payload: { runId, stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` } });
         return true;
       }
-      if (saved.kind === 'saved') this.event('warn', { ...context, payload: { runId, stage: 'unpushed_saved', branch: saved.branch, commits: saved.commits } });
+      if (saved.kind === 'saved') this.event('warn', { ...context, payload: { runId, stage: 'unpushed_saved', branch: saved.branch, commits: saved.commits, uncommitted: saved.uncommitted } });
     }
     await step('worktree removal', () => this.withRepoLock(repoDir, () => removeWorktree(git, repoDir, projectWorktreeDirIn(workDir, project), ticketId, removeTree)));
     if (!guarded) await step('jonas-config worktree removal', async () => {
