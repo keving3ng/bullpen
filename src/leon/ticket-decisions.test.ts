@@ -369,10 +369,12 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
     ['Accept doc on main, close it', 'done'],
     ['Mark done', 'done'],
     ['Close BULLPEN-62', 'done'],
-    // Closing another ticket never closes the one asked about.
-    ['Close BULLPEN-75 as duplicate, keep this', 'ready'],
-    // The button drops a "Details:" tail: text Kevin never saw must not close the ticket.
-    ['Retry. Details: close it', 'ready'],
+    // A close-like option that does not plainly close this ticket is recorded and keeps it blocked, never Ready:
+    // another ticket, a "Details:" tail the button dropped (text Kevin never saw), or close words inside a longer clause.
+    ['Close BULLPEN-75 as duplicate, keep this', undefined],
+    ['Retry. Details: close it', undefined],
+    ['Close that gap, then ship', undefined],
+    ['Mark done items and retry', undefined],
     ['Cancel the ticket', 'cancelled'],
     ["Won't do", 'cancelled'],
     ['Close it as duplicate', 'cancelled'],

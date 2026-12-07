@@ -434,9 +434,11 @@ cleared, a code-written `result`, Workbench's `retroactive_reason` route since a
 `keep_blocked` never close. The same guards as Ready apply (Kevin's own Telegram turn, managed project, not
 human-only, blocker owner agent or user, same blocker as asked, Workbench and kegclaude tickets refused).
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
-An option naming any other ticket id ("Close BULLPEN-75 as duplicate") never closes the ticket asked about, and
-an option the button showed only in part (the notifier's plainRefs dropped a "Details:" tail or a path) never
-closes either: code acts only on text Kevin saw. A cancel sends Workbench a `cancellation`
+Each clause of the option (split at , ; . :) is matched whole, so "Close that gap, then ship" or "Mark done items
+and retry" is no close order. An option that speaks of closing but does not plainly close the asked ticket (names
+another ticket id, close words inside a longer clause, or shown only in part because the notifier's plainRefs dropped
+a "Details:" tail or a path: code acts only on text Kevin saw) is recorded and keeps the ticket blocked; it never
+moves it to Ready, and Leon asks again. A cancel sends Workbench a `cancellation`
 (`resolution: cancelled`), as triage's "Cancel it" tap does.
 Answers recorded before this change are not replayed: a ticket an earlier answer already moved to Ready (BULLPEN-76,
 "Accept doc on main, close it") is closed by Kevin in Workbench, or blocks on its next run and Leon asks again

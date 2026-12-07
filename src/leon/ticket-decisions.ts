@@ -60,10 +60,27 @@ function isHoldOption(label: string): boolean {
 
 /** BULLPEN-78: how Kevin's answer may end a ticket instead of moving it to Ready. */
 export type ClosingStatus = 'done' | 'cancelled';
-/** Ends the ticket as cancelled: checked before CLOSE_DONE_PATTERN, so "close it as won't do" cancels. */
-const CLOSE_CANCELLED_PATTERN = /\bcancel\s+(?:the\s+|this\s+)?ticket\b|\bdrop\s+(?:the\s+|this\s+)ticket\b|\bwon'?t\s*(?:do|fix)\b|\bwontfix\b|\bclose\s+(?:(?:it|this|the\s+ticket|this\s+ticket|[a-z][a-z0-9]*-\d+)\s+)?as\s+(?:cancell?ed|duplicate|obsolete)\b/i;
-/** Ends the ticket as done: "close it", "accept ..., close it", "mark done", a bare "close" or "done". */
-const CLOSE_DONE_PATTERN = /\bclose\s+(?:it|this|that|out|the\s+ticket|this\s+ticket|[a-z][a-z0-9]*-\d+)\b|^close$|\bmark\s+(?:it\s+|this\s+|the\s+ticket\s+)?(?:as\s+)?(?:done|complete|completed|finished)\b|^done$/i;
+/**
+ * Each clause of an option (split at , ; . : and a leading "and"/"then") is matched whole, so only a clause that is
+ * nothing but a close order counts: "Accept doc on main, close it" closes; "Close that gap, then ship" does not.
+ */
+const CLOSE_TARGET = String.raw`(?:it|this|this\s+ticket|the\s+ticket|TICKET_ID)`;
+const CLOSE_CANCELLED_CLAUSE = new RegExp(String.raw`^(?:cancel\s+(?:it|the\s+ticket|this\s+ticket|TICKET_ID)|drop\s+(?:the|this)\s+ticket|won'?t\s*(?:do|fix)|wontfix|close\s+(?:${CLOSE_TARGET}\s+)?as\s+(?:cancell?ed|duplicate|obsolete|won'?t\s*do))$`, 'i');
+const CLOSE_DONE_CLAUSE = new RegExp(String.raw`^(?:close(?:\s+${CLOSE_TARGET})?(?:\s+as\s+done)?|done|mark\s+(?:${CLOSE_TARGET}\s+)?(?:as\s+)?(?:done|complete|completed|finished))$`, 'i');
+/** An option that speaks of closing at all: one that does not plainly close the asked ticket then resolves nothing. */
+const MENTIONS_CLOSING = /\b(?:close|cancel|wontfix|won'?t\s*(?:do|fix))\b|\bmark\b.*\b(?:done|complete|completed|finished)\b/i;
+
+function clauses(text: string): string[] {
+  return text.split(/[,;.:]+/).map((part) => part.trim().replace(/^(?:and|then|and\s+then)\s+/i, '').trim()).filter((part) => part !== '');
+}
+
+function clauseStatus(clause: string, ticket: string): ClosingStatus | undefined {
+  const own = clause.replace(new RegExp(String.raw`\b${escapeRegExp(ticket)}\b`, 'gi'), 'TICKET_ID');
+  if (CLOSE_CANCELLED_CLAUSE.test(own)) return 'cancelled';
+  if (CLOSE_DONE_CLAUSE.test(own)) return 'done';
+  return undefined;
+}
+
 /** A close word under a negation or deferral never closes ("don't close it", "close it later"). */
 const NOT_CLOSING_FIRST_WORDS: readonly string[] = ['no', 'nope', 'not', 'never', "don't", 'dont', 'keep', 'leave', 'hold', 'wait', 'maybe', 'unsure', 'undecided', 'reopen'];
 const NEGATED_CLOSE_PATTERN = /\b(?:not|don'?t|never|do\s+not)\s+(?:close|cancel|drop|mark)\b/i;
@@ -78,11 +95,11 @@ export function closingStatus(label: string, ticket: string): ClosingStatus | un
   if (named.some((id) => id.toUpperCase() !== ticket.toUpperCase())) return undefined;
   const first = firstWord(text);
   // "won't do" leads with a negation but is itself the cancel answer.
-  if (/^won'?t\s*(?:do|fix)$/i.test(text) || /^wontfix$/i.test(text)) return 'cancelled';
+  if (/^(?:won'?t\s*(?:do|fix)|wontfix)$/i.test(text)) return 'cancelled';
   if (NOT_CLOSING_FIRST_WORDS.includes(first) || NEGATED_CLOSE_PATTERN.test(text) || HOLD_PHRASE_PATTERN.test(text)) return undefined;
-  if (CLOSE_CANCELLED_PATTERN.test(text)) return 'cancelled';
-  if (CLOSE_DONE_PATTERN.test(text)) return 'done';
-  return undefined;
+  const found = new Set(clauses(text).flatMap((clause) => clauseStatus(clause, ticket) ?? []));
+  // A clause saying done and another saying cancelled is no plain answer.
+  return found.size === 1 ? [...found][0] : undefined;
 }
 /** The question text folded into a ticket's acceptance is cut to this many characters. */
 const MAX_FOLDED_QUESTION = 200;
@@ -137,7 +154,9 @@ export function resolvingOptions(options: readonly string[], ticket: string, kee
   const kept = new Set(keepBlocked.map((label) => label.trim().toLowerCase()));
   return options.flatMap((label, index) => {
     if (kept.has(label.trim().toLowerCase())) return [];
-    return closingStatus(label, ticket) !== undefined || !isHoldOption(label) ? [index] : [];
+    if (closingStatus(label, ticket) !== undefined) return [index];
+    // Speaks of closing but does not plainly close this ticket: never read as "go ahead" (Ready).
+    return MENTIONS_CLOSING.test(label) || isHoldOption(label) ? [] : [index];
   });
 }
 
@@ -149,6 +168,8 @@ export function resolvingOptions(options: readonly string[], ticket: string, kee
 function optionAnswer(ask: TicketAsk, source: TicketAnswer['source'], option: string, resolves: boolean): TicketAnswer {
   const shownWhole = plainRefs(option).trim() === option.trim();
   const closes = resolves && shownWhole ? closingStatus(option, ask.ticket) : undefined;
+  // A close-like option that cannot close (shown in part, or not plainly this ticket) keeps the ticket blocked.
+  if (closes === undefined && MENTIONS_CLOSING.test(option)) return { ask, source, answer: option, resolves: false };
   return closes === undefined ? { ask, source, answer: option, resolves } : { ask, source, answer: option, resolves, closes };
 }
 
