@@ -106,10 +106,15 @@ export const SNAPSHOT_MAX_FILES = 500;
 export const SNAPSHOT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const SNAPSHOT_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 /** Uncommitted files that look like credentials are never copied into the shared clone (the work dir is kept instead). */
-const SECRET_PATH_PATTERNS = [/(^|\/)\.env(\.|$)/i, /\.(pem|key|p12|pfx|keystore|jks)$/i, /(^|\/)id_(rsa|dsa|ecdsa|ed25519)/i, /credential/i, /secret/i, /token/i, /(^|\/)\.netrc$/i, /(^|\/)\.npmrc$/i, /(^|\/)\.git-credentials$/i];
+const SECRET_NAME_PATTERNS = [
+  /^\.env(\..+)?$/i, /\.(pem|key|p12|pfx|keystore|jks)$/i, /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  /^\.(netrc|npmrc|pypirc|git-credentials)$/i, /^credentials(\.[a-z]+)?$/i, /^secrets?(\.[a-z]+)?$/i, /\.(token|secret)$/i, /^token(\.[a-z]+)?$/i,
+];
 
+/** By file name only (an ordinary `tokenizer.ts` or `secrets-manager.ts` source file is not a credential). */
 export function looksLikeSecret(path: string): boolean {
-  return SECRET_PATH_PATTERNS.some((pattern) => pattern.test(path));
+  const name = path.split('/').at(-1) ?? path;
+  return SECRET_NAME_PATTERNS.some((pattern) => pattern.test(name));
 }
 
 const SNAPSHOT_IDENTITY = { GIT_AUTHOR_NAME: 'Bullpen', GIT_AUTHOR_EMAIL: 'bullpen@localhost', GIT_COMMITTER_NAME: 'Bullpen', GIT_COMMITTER_EMAIL: 'bullpen@localhost' };
@@ -165,8 +170,10 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
 }
 
 /**
- * BULLPEN-73: before the ticket branch and worktree are deleted, keeps the unpushed work on savedBranchFor(ticket, run):
- * commits no remote-tracking ref contains and, when `worktreeDir` has uncommitted changes, a snapshot commit of them on
+ * BULLPEN-73: before the ticket branch and worktree are deleted, keeps the unpushed work. `git` is the supervisor's
+ * runner for that clone: the coordinator user (or the guarded user) under isolation, never root, so nothing a
+ * coordinator planted in the worktree or clone config runs with more rights than the coordinator already has. Kept
+ * on savedBranchFor(ticket, run): commits no remote-tracking ref contains and, when `worktreeDir` has uncommitted changes, a snapshot commit of them on
  * top. A saved branch is never overwritten (a clash takes a `-2`, `-3`... suffix). `none`: no repo, no branch, nothing
  * unpushed. `failed`: the caller must keep the worktree (never delete unpushed work it could not save).
  */

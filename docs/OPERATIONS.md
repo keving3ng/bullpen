@@ -1422,11 +1422,13 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   blocks, startup reconcile, leftover cleanup), commits on `bullpen/<ticket>` that no remote-tracking ref contains,
   plus a snapshot commit of uncommitted changes (tracked and untracked, `.gitignore` respected, made through a temporary
   index; at most 500 files, 2 MiB per file and 10 MiB in total, staged files included, and none whose path looks like
-  a credential (`.env`, `*.pem`, `*.key`, `id_rsa`, `.netrc`, `.npmrc`, or a name containing credential, secret or
-  token); otherwise the work dir is kept instead) on top, are kept on branch `bullpen-saved/<ticket>-<run id>` in the project's clone (`warn` event, stage
+  a credential by file name (`.env*`, `*.pem`, `*.key`, `id_rsa`, `.netrc`, `.npmrc`, `credentials*`, `secret(s)*`,
+  `token*`, `*.token`); otherwise the work dir is kept instead) on top, are kept on branch `bullpen-saved/<ticket>-<run id>` in the project's clone (`warn` event, stage
   `unpushed_saved`; leftover cleanup uses `leftover-<uuid>` as the run id). A saved branch is never overwritten: a name
   clash takes a `-2`, `-3`... suffix. If the work cannot be counted or saved, the work dir is kept (`error` event, stage
-  `unpushed_save`). A restart keeps the worktree as it is. While a leftover work dir is being removed, a dispatch of
+  `unpushed_save`). A kept work dir blocks its ticket: every dispatch of it is refused (`repo_busy`) until a person
+  has saved or removed the work dir, so no new run resets its branch (the leftovers check alerts Kevin). The save's
+  git runs as the coordinator (or guarded) user, never as root. A restart keeps the worktree as it is. While a leftover work dir is being removed, a dispatch of
   its ticket is refused (`repo_busy`). To recover saved work: `git -C /data/repos/<project> log
   bullpen-saved/<ticket>-<run>` (`/data/guarded-repos/<project>` for a `denied_paths` project), then push or
   cherry-pick it. Saved branches are not pruned automatically: delete one with `git branch -D` once it is recovered.

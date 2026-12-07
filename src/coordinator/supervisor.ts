@@ -554,9 +554,15 @@ export class Supervisor {
     if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
     // R9: no await between checkDispatch and the runs INSERT in startRun.
     const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
-    // BULLPEN-73: the self-check is removing this ticket's leftover work dir; the next dispatch can start it.
-    if (this.cleaningWorkDirs.has(runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, hasGuardedPush(target.project)).workDir)) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
+    // BULLPEN-73: the ticket's work dir must not exist when its run starts. Either the self-check is removing it as a
+    // leftover (the next dispatch can start), or it was kept because its unpushed work could not be saved: then no new
+    // run may reuse it or reset its branch until a person has looked (the leftovers check alerts Kevin).
+    const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, hasGuardedPush(target.project)).workDir;
+    const busy = this.cleaningWorkDirs.has(workDir)
+      ? 'the self-check is removing a leftover work dir of this ticket'
+      : this.fs.kind(workDir) !== 'missing' ? `a work dir of this ticket was kept (unsaved work): ${workDir}` : undefined;
+    if (busy !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: busy, ...request } });
       await this.revokeUnused(input, runId, credential);
       return { ok: false, reason: 'repo_busy' };
     }
@@ -918,6 +924,8 @@ export class Supervisor {
     run.lastOutputAtMs = this.deps.now().getTime();
     this.runEvent(run, 'warn', { runId, stage: 'healing_restart', reason });
     killProcessGroup(child, 'SIGTERM');
+    // Cleared when this attempt's child closes (runAttempt), so it never reaches the next attempt.
+    clearTimeout(run.killTimer);
     run.killTimer = setTimeout(() => killProcessGroup(child, 'SIGKILL'), this.killGraceMs);
     run.killTimer.unref();
     return true;
@@ -1528,8 +1536,9 @@ export class Supervisor {
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return run.termination;
-      if (run.restartReason !== undefined) {
-        // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS.
+      if (run.restartReason !== undefined && !(outcome.kind === 'ok' && existsSync(run.paths.resultFile))) {
+        // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS. (An attempt that finished with
+        // a result just as the restart landed keeps its result.)
         run.restartReason = undefined;
         attempt -= 1;
         continue;

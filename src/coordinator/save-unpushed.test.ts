@@ -128,5 +128,7 @@ test('an uncommitted file that looks like a credential is never copied into the 
   assert.equal(outcome.kind, 'failed');
   assert.match(outcome.kind === 'failed' ? outcome.message : '', /\.env\.local looks like a secret/);
   assert.equal(looksLikeSecret('src/app.ts'), false);
+  assert.equal(looksLikeSecret('src/tokenizer.ts'), false);
+  assert.equal(looksLikeSecret('src/secrets-manager.ts'), false);
   assert.equal(looksLikeSecret('keys/id_ed25519'), true);
 });

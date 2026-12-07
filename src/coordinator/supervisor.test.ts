@@ -3664,3 +3664,14 @@ test('BULLPEN-73: while a leftover work dir is being removed, a dispatch of its 
   await dispatchAndWait(h);
   assert.equal(h.spawns.length, 1, 'the next dispatch starts it');
 });
+
+test('BULLPEN-73: a ticket whose work dir was kept (unsaved work) is not started again until a person has looked', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const workDir = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`);
+  mkdirSync(join(workDir, 'overpour'), { recursive: true });
+  const refused = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(refused, { ok: false, reason: 'repo_busy' });
+  assert.match(String(h.events().find((event) => event.kind === 'refused')?.payload['detail']), /kept \(unsaved work\)/);
+  assert.equal(h.spawns.length, 0);
+  assert.ok(existsSync(join(workDir, 'overpour')), 'the kept work dir is untouched');
+});
