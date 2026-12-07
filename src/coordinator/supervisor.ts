@@ -58,6 +58,7 @@ import {
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
+import type { Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
 import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
@@ -141,6 +142,11 @@ export interface SupervisorDeps {
   onRunEnd?: (run: RunSummary) => void;
   /** Called once per local month, when the monthly overflow cap first refuses a dispatch (the same moment as the `overflow_cap` event). */
   onOverflowCap?: (info: OverflowCapInfo) => void;
+  /**
+   * BULLPEN-56: sends a notice to Kevin (the notifier): the one-tap notice when a bullpen self-deploy parks for his
+   * keg-stamper approval, and one line when it resolves. Deduped by self-deploy id in awaiting-deploy.ts. None: no notices.
+   */
+  notify?: (notice: Notice) => Promise<unknown>;
   /** Where each run's redacted stream lines are teed (`<run-id>.jsonl`, root-only) for the self-audit. None: no tee. */
   transcriptsDir?: string;
   /**
@@ -2294,6 +2300,8 @@ export class Supervisor {
       finish: (row, decision) => this.finishAwaiting(row, decision),
       park: (row, decision) => this.parkAwaiting(row, decision),
       renewClaim: (row) => this.renewAwaitingClaim(row),
+      ...(this.deps.notify === undefined ? {} : { notify: this.deps.notify }),
+      ticketTitle: async (row) => (await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket)).ticket.title,
       logError: (row, stage, message) => {
         const context = row === undefined ? {} : { project: row.project, ticket: row.ticket };
         this.event('error', { ...context, payload: { runId: row?.id ?? null, stage, message } });
@@ -2359,7 +2367,8 @@ export class Supervisor {
     if (!this.isSelfDeployProject(run.project.name)) return;
     const record = readSelfDeployRecord(run.paths.selfDeployFile, run.ticketId);
     if (record === undefined) return;
-    this.deps.db.prepare('UPDATE runs SET self_deploy_id = ?, self_deploy_commit = ? WHERE id = ?').run(record.selfDeployId, record.commitSha, run.runId);
+    const diff = record.diff === undefined ? null : JSON.stringify(record.diff);
+    this.deps.db.prepare('UPDATE runs SET self_deploy_id = ?, self_deploy_commit = ?, self_deploy_diff = ? WHERE id = ?').run(record.selfDeployId, record.commitSha, diff, run.runId);
   }
 
   /** The row's record: kept at shutdown, else the file the self-deploy script wrote in the run dir. */

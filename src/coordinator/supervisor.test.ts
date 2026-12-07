@@ -32,7 +32,7 @@ import { recordReadings } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { overflowCapHandler } from '../messaging/notice-text.js';
 import { createNotifier } from '../messaging/notifier.js';
-import type { Notifier } from '../messaging/notifier.js';
+import type { Notice, Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
 import { KEG_CREDENTIAL_TTL_SECONDS, kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, MAX_RUN_MS, Supervisor } from './supervisor.js';
@@ -177,6 +177,8 @@ interface FakeOptions {
   /** What the recorded kill-all returns (default: code 0, no output). */
   killResult?: Awaited<ReturnType<CoordExec>>;
   onOverflowCap?: SupervisorDeps['onOverflowCap'];
+  /** BULLPEN-56: the notifier send for self-deploy park/resolution notices. */
+  notify?: SupervisorDeps['notify'];
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
@@ -644,6 +646,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.onRunEnd === undefined ? {} : { onRunEnd: options.onRunEnd }),
     ...(options.onPushDeployDone === undefined ? {} : { onPushDeployDone: options.onPushDeployDone }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
+    ...(options.notify === undefined ? {} : { notify: options.notify }),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
     ...(options.selfDeployViews === undefined ? {} : { kegSelfDeploys }),
@@ -2503,6 +2506,25 @@ test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_in
   assert.ok(h.wbCalls.some((c) => c.method === 'getTicketState'), 'the parked ticket was re-read first');
   assert.equal(h.runRow(runId)?.['status'], 'done');
   assert.equal(h.runRow(runId)?.['self_deploy_since'], null, 'the in-progress clock stopped at the park');
+});
+
+test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once and one line when Keg resolves it', async () => {
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
+  const notices: Notice[] = [];
+  const record = { ...recordFor(TICKET_ID), diff: { files: 2, insertions: 30, deletions: 4 } };
+  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: blocked, selfDeployRecord: record, selfDeployViews: views, notify: async (notice) => { notices.push(notice); } });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
+  assert.deepEqual(notices.map((n) => n.ref), [`selfdeploy:${SELF_DEPLOY_ID}`]);
+  assert.match(notices[0]?.text ?? '', /Diff: 2 files, \+30 -4 lines/);
+  assert.match(notices[0]?.text ?? '', /@KegStampBot/);
+  await h.sup.recheckSelfDeploys();
+  assert.equal(notices.length, 1, 'still pending: no second notice');
+  await h.sup.recheckSelfDeploys();
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.deepEqual(notices.map((n) => n.ref), [`selfdeploy:${SELF_DEPLOY_ID}`, `selfdeploy:${SELF_DEPLOY_ID}:resolved`]);
+  assert.match(notices[1]?.text ?? '', /succeeded and is live \(release rel-77\)/);
 });
 
 test('M-d: a parked ticket someone moved on is not overwritten when Keg decides', async () => {

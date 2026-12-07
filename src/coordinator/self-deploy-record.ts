@@ -24,19 +24,41 @@ export function approvalWaitReason(selfDeployId: string): string {
 export interface SelfDeployRecord {
   selfDeployId: string;
   commitSha: string;
+  /** BULLPEN-56: the size of the diff the reviewer saw, for Kevin's approval notice; absent when unknown. */
+  diff?: SelfDeployDiffStat;
 }
+
+/** `git diff --shortstat` counts. Only numbers: the notice text never carries coordinator-written strings from here. */
+export interface SelfDeployDiffStat {
+  files: number;
+  insertions: number;
+  deletions: number;
+}
+
+const Count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+export const DiffStatSchema = z.object({ files: Count, insertions: Count, deletions: Count });
 
 const RecordFile = z.object({
   self_deploy_id: z.string().regex(SELF_DEPLOY_ID_PATTERN),
   ticket: z.string().min(1),
   commit_sha: z.string().regex(COMMIT_SHA_PATTERN),
+  diff: z.unknown().optional(),
 });
+
+/** A diff stat when `raw` is a valid one; undefined otherwise (a bad stat never invalidates the record). */
+export function parseDiffStat(raw: unknown): SelfDeployDiffStat | undefined {
+  const parsed = DiffStatSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
+}
 
 /** The record in `path` when it is valid and names this ticket; undefined otherwise. */
 export function readSelfDeployRecord(path: string, ticket: string): SelfDeployRecord | undefined {
   const parsed = RecordFile.safeParse(readCoordinatorJson(path));
   if (!parsed.success || parsed.data.ticket !== ticket) return undefined;
-  return { selfDeployId: parsed.data.self_deploy_id, commitSha: parsed.data.commit_sha };
+  const record: SelfDeployRecord = { selfDeployId: parsed.data.self_deploy_id, commitSha: parsed.data.commit_sha };
+  const diff = parseDiffStat(parsed.data.diff);
+  if (diff !== undefined) record.diff = diff;
+  return record;
 }
 
 /** What Bullpen knows about the run a self-deploy must belong to. */

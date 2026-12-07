@@ -1,7 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
-import { evaluateSelfDeploy } from './self-deploy-record.js';
+import type { Notice } from '../messaging/notifier.js';
+import { parkNotice, resolutionNotice } from '../messaging/self-deploy-notices.js';
+import type { SelfDeployResolution } from '../messaging/self-deploy-notices.js';
+import { evaluateSelfDeploy, parseDiffStat } from './self-deploy-record.js';
 import type { SelfDeployFacts, SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
 
 /**
@@ -16,7 +19,7 @@ export const SELF_DEPLOY_UNREACHABLE_LIMIT_MS = 60 * 60 * 1000;
 const FIRST_CHECK_DELAY_MS = 0;
 
 const AWAITING_COLUMNS = 'id, project, ticket, claim_token, worktree, started_at, keg_credential_id, '
-  + 'self_deploy_id, self_deploy_commit, self_deploy_since, self_deploy_unreachable_since, self_deploy_parked_at';
+  + 'self_deploy_id, self_deploy_commit, self_deploy_since, self_deploy_unreachable_since, self_deploy_parked_at, self_deploy_diff';
 
 export interface AwaitingRow {
   id: string;
@@ -33,6 +36,8 @@ export interface AwaitingRow {
   self_deploy_since: string | null;
   self_deploy_unreachable_since: string | null;
   self_deploy_parked_at: string | null;
+  /** BULLPEN-56: the recorded diff stat as JSON; NULL when the run recorded none. */
+  self_deploy_diff: string | null;
 }
 
 export type AwaitingDecision = Extract<Decision, { kind: 'done' | 'blocked' | 'lost_claim' }>;
@@ -52,6 +57,10 @@ export interface AwaitingDeployHost {
   /** Renews the ticket's claim; 'lost' on a 409. */
   renewClaim: (row: AwaitingRow) => Promise<'ok' | 'lost'>;
   logError: (row: AwaitingRow | undefined, stage: string, message: string) => void;
+  /** BULLPEN-56: sends a notice to Kevin (the notifier). Absent: no park or resolution notices. May reject. */
+  notify?: (notice: Notice) => Promise<unknown>;
+  /** BULLPEN-56: the ticket's title for the park notice; undefined when it cannot be read. May reject. */
+  ticketTitle?: (row: AwaitingRow) => Promise<string | undefined>;
 }
 
 function errorMessage(error: unknown): string {
@@ -63,6 +72,8 @@ export class AwaitingDeploys {
   private timer: NodeJS.Timeout | undefined;
   private firstCheck: NodeJS.Timeout | undefined;
   private inFlight: Promise<void> | undefined;
+  /** Refs of notices being sent now, so a check and an apply at a run's end cannot both pass the dedupe. */
+  private readonly sending = new Set<string>();
 
   constructor(host: AwaitingDeployHost) {
     this.host = host;
@@ -70,9 +81,10 @@ export class AwaitingDeploys {
 
   /** Moves a run row to awaiting_deploy with its record. A DB write only: no Keg call. */
   adopt(runId: string, record: SelfDeployRecord): void {
+    const diff = record.diff === undefined ? null : JSON.stringify(record.diff);
     this.host.db
-      .prepare('UPDATE runs SET status = ?, self_deploy_id = ?, self_deploy_commit = ?, self_deploy_since = ? WHERE id = ?')
-      .run(AWAITING_DEPLOY_STATUS, record.selfDeployId, record.commitSha, this.host.now().toISOString(), runId);
+      .prepare('UPDATE runs SET status = ?, self_deploy_id = ?, self_deploy_commit = ?, self_deploy_since = ?, self_deploy_diff = COALESCE(?, self_deploy_diff) WHERE id = ?')
+      .run(AWAITING_DEPLOY_STATUS, record.selfDeployId, record.commitSha, this.host.now().toISOString(), diff, runId);
   }
 
   /** Marks Keg unanswering from now (a run that ended before it could read Keg). */
@@ -117,7 +129,7 @@ export class AwaitingDeploys {
   /** Applies a step decided outside a check (at a live run's end). */
   async apply(row: AwaitingRow, step: SelfDeployStep): Promise<void> {
     if (step.kind === 'finish') {
-      await this.host.finish(row, step.decision);
+      await this.finishRow(row, step.decision);
       return;
     }
     if (step.kind === 'park') {
@@ -174,7 +186,7 @@ export class AwaitingDeploys {
       await this.keepClaim(row);
       return;
     }
-    await this.host.finish(row, { kind: 'blocked', reason: `could not read self-deploy ${row.self_deploy_id} from Keg for an hour: ${message}` });
+    await this.finishRow(row, { kind: 'blocked', reason: `could not read self-deploy ${row.self_deploy_id} from Keg for an hour: ${message}` });
   }
 
   /**
@@ -189,16 +201,83 @@ export class AwaitingDeploys {
     this.host.db
       .prepare('UPDATE runs SET self_deploy_parked_at = ?, self_deploy_since = NULL, claim_token = NULL WHERE id = ?')
       .run(this.host.now().toISOString(), row.id);
+    await this.notifyParked(row);
   }
 
   private async keepClaim(row: AwaitingRow): Promise<void> {
     if (row.claim_token === null) return;
-    if ((await this.host.renewClaim(row)) === 'lost') await this.host.finish(row, { kind: 'lost_claim' });
+    if ((await this.host.renewClaim(row)) === 'lost') await this.finishRow(row, { kind: 'lost_claim' });
+  }
+
+  /** Finishes the row; a self-deploy that was parked for Kevin then gets its one resolution line (BULLPEN-56). */
+  private async finishRow(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
+    await this.host.finish(row, decision);
+    if (row.self_deploy_parked_at === null) return;
+    await this.noticeOnce(row, () => Promise.resolve(resolutionNotice(row.ticket, row.self_deploy_id, resolutionOf(decision))));
+  }
+
+  /** BULLPEN-56: the one-tap notice for Kevin, sent right after the ticket was parked for his approval. */
+  private async notifyParked(row: AwaitingRow): Promise<void> {
+    await this.noticeOnce(row, async () => {
+      const title = await this.titleOf(row);
+      return parkNotice({ ticket: row.ticket, title, selfDeployId: row.self_deploy_id, diff: diffOf(row) });
+    });
+  }
+
+  private async titleOf(row: AwaitingRow): Promise<string | undefined> {
+    if (this.host.ticketTitle === undefined) return undefined;
+    try {
+      return await this.host.ticketTitle(row);
+    } catch (error) {
+      this.host.logError(row, 'self_deploy_notice', `could not read the ticket title: ${errorMessage(error)}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * Sends the notice unless one with its ref (the self-deploy id) was ever recorded: sent, queued for Telegram,
+   * or held. A failed send is logged, never rethrown: the notice is a courtesy, the lifecycle goes on.
+   */
+  private async noticeOnce(row: AwaitingRow, build: () => Promise<Notice>): Promise<void> {
+    const notify = this.host.notify;
+    if (notify === undefined) return;
+    let ref: string | undefined;
+    try {
+      const notice = await build();
+      ref = notice.ref;
+      if (ref === undefined || this.sending.has(ref) || noticeRecorded(this.host.db, ref)) return;
+      this.sending.add(ref);
+      await notify(notice);
+    } catch (error) {
+      this.host.logError(row, 'self_deploy_notice', errorMessage(error));
+    } finally {
+      if (ref !== undefined) this.sending.delete(ref);
+    }
   }
 
   private update(runId: string, column: 'self_deploy_since' | 'self_deploy_unreachable_since', value: string | null): void {
     this.host.db.prepare(`UPDATE runs SET ${column} = ? WHERE id = ?`).run(value, runId);
   }
+}
+
+/** Whether a notice with this ref was ever recorded (any kind, any time): the self-deploy id makes it unique. */
+function noticeRecorded(db: DatabaseSync, ref: string): boolean {
+  return db.prepare('SELECT 1 FROM notices WHERE ref = ? LIMIT 1').get(ref) !== undefined;
+}
+
+function diffOf(row: AwaitingRow): SelfDeployRecord['diff'] {
+  if (row.self_deploy_diff === null) return undefined;
+  try {
+    return parseDiffStat(JSON.parse(row.self_deploy_diff));
+  } catch {
+    return undefined;
+  }
+}
+
+function resolutionOf(decision: AwaitingDecision): SelfDeployResolution {
+  if (decision.kind === 'done') return { kind: 'done', releaseId: decision.result.evidence.release_id };
+  if (decision.kind === 'blocked') return { kind: 'blocked', reason: decision.reason };
+  return { kind: 'lost_claim' };
 }
 
 export function factsOf(row: AwaitingRow): SelfDeployFacts {

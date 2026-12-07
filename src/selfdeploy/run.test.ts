@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_OK, FALLBACK_DIFF_BASE, runSelfDeploy } from './run.js';
+import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 
 const TOKEN = 'minted-keg-token-value';
@@ -313,4 +313,31 @@ test('a failing git log falls back to HEAD~1 instead of aborting', async () => {
   };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
+});
+
+test('BULLPEN-56: the reviewed diff\'s size is recorded for Kevin\'s approval notice; an unreadable stat is left out', async () => {
+  const fake = makeFake();
+  const fakeGit = fake.deps.git;
+  const shortstats: string[][] = [];
+  fake.deps.git = async (args) => {
+    if (args[1] !== '--shortstat') return fakeGit(args);
+    shortstats.push(args);
+    return ' 3 files changed, 120 insertions(+), 14 deletions(-)\n';
+  };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  const record = JSON.parse(fake.writes[0]?.content ?? '{}') as Record<string, unknown>;
+  assert.deepEqual(record['diff'], { files: 3, insertions: 120, deletions: 14 });
+  assert.deepEqual(shortstats, [['diff', '--shortstat', `${LIVE}..HEAD`]], 'the same range the reviewer saw');
+  const failing = makeFake();
+  const failingGit = failing.deps.git;
+  failing.deps.git = async (args) => { if (args[1] === '--shortstat') throw new Error('git failed'); return failingGit(args); };
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_OK);
+  assert.equal((JSON.parse(failing.writes[0]?.content ?? '{}') as Record<string, unknown>)['diff'], undefined);
+});
+
+test('parseShortstat reads files, insertions and deletions', () => {
+  assert.deepEqual(parseShortstat(' 1 file changed, 2 insertions(+)'), { files: 1, insertions: 2, deletions: 0 });
+  assert.deepEqual(parseShortstat(' 2 files changed, 1 deletion(-)'), { files: 2, insertions: 0, deletions: 1 });
+  assert.deepEqual(parseShortstat(''), { files: 0, insertions: 0, deletions: 0 });
+  assert.equal(parseShortstat('+const x = 1;'), undefined);
 });

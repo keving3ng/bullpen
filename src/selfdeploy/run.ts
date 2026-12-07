@@ -217,17 +217,50 @@ async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewT
   return review;
 }
 
+/** `git diff --shortstat` counts of the reviewed diff (BULLPEN-56: the size shown in Kevin's approval notice). */
+export interface DiffStat {
+  files: number;
+  insertions: number;
+  deletions: number;
+}
+
+function countBefore(line: string, word: RegExp): number {
+  const match = word.exec(line);
+  return match === null ? 0 : Number(match[1]);
+}
+
+/** Parses `N files changed, I insertions(+), D deletions(-)`; an empty stat (no change) is all zeros. Undefined when unreadable. */
+export function parseShortstat(output: string): DiffStat | undefined {
+  const line = output.trim();
+  if (line === '') return { files: 0, insertions: 0, deletions: 0 };
+  if (!/^\d+ files? changed/.test(line)) return undefined;
+  return {
+    files: countBefore(line, /^(\d+) files? changed/),
+    insertions: countBefore(line, /(\d+) insertions?\(\+\)/),
+    deletions: countBefore(line, /(\d+) deletions?\(-\)/),
+  };
+}
+
+/** The diff size is only shown to Kevin: a failed or unreadable stat is left out, never a refusal. */
+async function diffStatOrUndefined(git: GitRunner, base: string): Promise<DiffStat | undefined> {
+  try {
+    return parseShortstat(await git(['diff', '--shortstat', `${base}..HEAD`]));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Records Keg's id where the supervisor finds it after a restart (the run dir is on the /data volume):
  * Keg's deploy replaces the container this script runs in, so the supervisor may finish the run.
  * A failed write is reported but does not stop the wait: Keg already has the self-deploy.
  */
-async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string): Promise<void> {
+async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, diff: DiffStat | undefined): Promise<void> {
   if (settings.recordFile === undefined) {
     deps.print('self-deploy: BULLPEN_SELF_DEPLOY_FILE is not set; not recording the self_deploy_id');
     return;
   }
-  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha };
+  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }) };
   try {
     await deps.writeTextFile(settings.recordFile, `${JSON.stringify(record)}\n`);
   } catch (error) {
@@ -253,12 +286,13 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
   const review = toKegReview(await testAndReview(deps, diff, settings.ticket));
+  const diffStat = await diffStatOrUndefined(deps.git, base);
   // Unreachable: testAndReview refuses a blocked review.
   if (review === undefined) throw new Refusal('the reviewer blocked the change');
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
-  await recordSelfDeploy(deps, settings, accepted, commitSha);
+  await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

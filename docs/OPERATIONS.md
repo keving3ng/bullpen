@@ -378,7 +378,12 @@ Other projects get neither the file nor the variable.
      `self-deploy waiting for Kevin's approval (keg-stamper): <id>` (blocking releases the claim;
      a failed block keeps renewing the claim and is retried), the in-progress clock is cleared,
      and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
-     The morning brief lists each parked self-deploy. After Kevin's tap the ticket is finished when
+     The morning brief lists each parked self-deploy. Right after the park Bullpen also sends one
+     `approval_request` notice (ref `selfdeploy:<id>`): the ticket title, the diff size (from
+     `git diff --shortstat` of the range the reviewer saw, recorded by `npm run self-deploy`) and a link
+     to @KegStampBot. When that parked self-deploy resolves (succeeded, rejected, rolled back, or given up)
+     one short `job_report` line follows (ref `selfdeploy:<id>:resolved`). Each ref is sent once ever
+     (BULLPEN-56; checked against the `notices` table). After Kevin's tap the ticket is finished when
      Keg decides. Before any write, Bullpen re-reads the ticket and writes only if it is still blocked
      with that exact `user_input` reason; otherwise it logs, writes nothing and ends the row
      `ticket_changed`. A blocked ticket cannot be claimed in Workbench, so a done is sent with
@@ -711,8 +716,8 @@ the Telegram client.
 | `conversation_reply` | Bullpen, for Leon's reply to Kevin's own Telegram message | always sent |
 | `command_reply` | Bullpen, for `/approve`, `/revoke`, `/urgent`, `/publish` and other owner commands | always sent |
 | `question` | `ask_kevin`; Bullpen when the monthly overflow cap first refuses | always sent |
-| `approval_request` | Bullpen, for a proposed standing rule or a blog draft | always sent |
-| `brief`, `digest`, `job_report` | scheduled jobs | always sent |
+| `approval_request` | Bullpen, for a proposed standing rule, a blog draft, or a self-deploy parked for keg-stamper | always sent |
+| `brief`, `digest`, `job_report` | scheduled jobs; Bullpen's line when a parked self-deploy resolves | always sent |
 | `exception` | Leon's `notify_kevin` (category `exception`) | deduped and capped |
 | `rule_fired` | Bullpen, code only; also accepted from `notify_kevin` | deduped and capped |
 

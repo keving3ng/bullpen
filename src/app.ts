@@ -398,6 +398,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     // BULLPEN-73: memory pressure, a full disk or an unreachable service holds every dispatch until it clears.
     dispatchHold: () => late.healer?.holdReason(),
+    // BULLPEN-56: the one-tap notice when a self-deploy parks for Kevin's keg-stamper approval, and its resolution line.
+    notify: async (notice) => {
+      if (late.notifier === undefined) throw new Error('notifier is not started');
+      return late.notifier.notify(notice);
+    },
     onOverflowCap: overflowCapHandler(
       async (notice) => {
         if (late.notifier === undefined) throw new Error('notifier is not started');
