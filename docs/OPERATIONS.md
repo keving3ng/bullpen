@@ -757,8 +757,7 @@ the Telegram client.
   event) also sends one `question` notice to Kevin.
 - **Plain words (BULLPEN-79):** after redaction, every notice has file names, paths and commit hashes
   replaced by plain words ("a file", "3 files", "a folder"; hashes, and Keg ids of the same shape, are
-  dropped), whoever wrote the text. Links, bot commands and fenced code blocks (an exact command Kevin
-  must run) are kept. A "Details:" section (up to the next blank line) is not sent: coordinators write a
+  dropped), whoever wrote the text. Links and bot commands are kept; code blocks are rewritten too. A "Details:" section (up to the next blank line) is not sent: coordinators write a
   blocker reason as a plain summary line, then paths and logs under "Details:" for Workbench. Button labels
   are rewritten the same way; labels that would then read alike get their option number. The `notices` table keeps the text as sent
   (queued notices are resent from it); a ref-less alert dedupes on its text before the rewrite. Leon's persona and his ask_kevin and notify_kevin tools carry the rule.

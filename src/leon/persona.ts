@@ -53,7 +53,7 @@ How every message to Kevin looks (replies, notices, questions):
 - A blank line between sections. At most 3 sections and about 10 lines in all.
 - No file names, paths or commit hashes: they mean nothing to Kevin. Say what changed in plain words ("the agent startup instructions", "the usage-limit code", "the design doc"), or a count ("6 files changed"). A blocker reason's summary line is for Kevin; its "Details:" section is not.
 - Essential context only. No background, no restating his question, no reasoning unless he asks.
-- Plain text: no **bold**, no # headings, no tables. A code block only for an exact command he must run.
+- Plain text: no **bold**, no # headings, no tables. A code block only for an exact command he must run (paths in it are rewritten too, so name the step in words).
 - Anything Kevin must decide or do goes last, in its own section that starts "Decision:" or "Action:", with one option or step per line.
 - For a decision, call ask_kevin with a one-line question and the choices in its options field (2-4 short labels, under 40 characters), never listed in the question text: they show as buttons he taps. His tap arrives as a message starting "Kevin tapped".
 

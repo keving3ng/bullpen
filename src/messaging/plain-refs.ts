@@ -81,7 +81,8 @@ function stripPart(part: string): string {
     .replace(ROOT_FOLDER, FOLDER_MARK)
     .replace(LINE_NUMBER, '')
     .replace(HASH, DROP_MARK)
-    .replace(/`([\u0001\u0002\s,]*)`/g, '$1')
+    // Inline code that held only files or a hash loses its backticks; a ``` fence is left alone.
+    .replace(/(?<!`)`([\u0001\u0002\u0003\s,]*)`(?!`)/g, '$1')
     .replace(MARK_RUN, describe);
 }
 
@@ -111,23 +112,12 @@ const INLINE_DETAILS = /(?<=[.!?])[ \t]+Details:.*$/;
 
 /**
  * Text with file names, paths and commit hashes replaced by plain words (see the file comment). "Details:"
- * sections are dropped. Fenced code blocks (an exact command Kevin must run) are left exactly as written.
+ * sections are dropped. Code blocks get no exception: a log a coordinator fenced must not carry paths either.
  */
 export function plainRefs(text: string): string {
   const out: string[] = [];
-  let inCode = false;
   let inDetails = false;
   for (const line of text.split('\n')) {
-    if (line.trimStart().startsWith('```')) {
-      inCode = !inCode;
-      inDetails = false;
-      out.push(line);
-      continue;
-    }
-    if (inCode) {
-      out.push(line);
-      continue;
-    }
     if (inDetails && !DETAILS_END.test(line)) continue;
     inDetails = DETAILS_START.test(line);
     if (inDetails) continue;

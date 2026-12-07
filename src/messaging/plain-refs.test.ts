@@ -19,8 +19,9 @@ const CASES: readonly [string, string][] = [
   // Only the word left hanging by a dropped hash goes; other sentence-final words stay.
   ['Please log in. Merged 3 commits at 771276d.', 'Please log in. Merged 3 commits.'],
   ['Keg cannot read /data (0711); reply /hold or /release.', 'Keg cannot read a folder (0711); reply /hold or /release.'],
-  // An exact command in a code block stays runnable.
-  ['Run this:\n```\nchmod 755 /data/keg/releases\n```', 'Run this:\n```\nchmod 755 /data/keg/releases\n```'],
+  // A fenced log gets no exception, inside a Details section or not.
+  ['Blocked.\nDetails:\n```\nsrc/a.ts:3 error\n```', 'Blocked.'],
+  ['Log:\n```\nsrc/a.ts:3 error at 771276d\n```', 'Log:\n```\na file error\n```'],
   ['Self-deploy b1ce6fe0d63d4bbeb4a6a3c4b881ad6e waits', 'Self-deploy waits'],
   // Kept: commands, links, dates, ranges in words, product and domain names, ids and plain numbers.
   ['Reply /approve 12 or /hold BULLPEN-3, and/or wait 24/7 until 12/07/2026.', 'Reply /approve 12 or /hold BULLPEN-3, and/or wait 24/7 until 12/07/2026.'],
