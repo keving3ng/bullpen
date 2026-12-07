@@ -7,7 +7,7 @@ import { onceInstant, parseSchedule, ScheduleError } from '../scheduler/schedule
 import { insertJob, isReservedJobName, listJobs, setJobActive } from '../store/jobs.js';
 import type { Job, JobDelivery } from '../store/jobs.js';
 import { fenceUntrusted } from '../untrusted.js';
-import { announceStandingRule } from './standing-proposal.js';
+import { announceStandingRule, hiddenRuleTextProblem } from './standing-proposal.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -73,6 +73,8 @@ function creationProblem(deps: LeonToolDeps, input: CreateJobInput, text: string
   }
   const promptProblem = promptFormProblem(input.prompt);
   if (promptProblem !== undefined) return promptProblem;
+  const hidden = hiddenRuleTextProblem(deps, text);
+  if (hidden !== undefined) return hidden;
   if (isReservedJobName(input.name)) return `${input.name} is a reserved built-in job name; choose another name`;
   if (listJobs(deps.db, false).some((job) => job.name === input.name)) return `a job named ${input.name} already exists`;
   return undefined;

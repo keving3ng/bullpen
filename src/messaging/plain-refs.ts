@@ -35,10 +35,10 @@ const HASH_RANGE = /(?<![\w./-])[0-9a-f]{7,40}\.{2,3}[0-9a-f]{7,40}(?![\w/-])/g;
 const HASH = /(?<![\w./-])(?<!(?:^|\s)\/[a-z]+ )(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-])/g;
 const EXTENSION = new RegExp(`\\.(?:${FILE_EXTENSIONS.join('|')})$`, 'i');
 
-/** 'file', 'folder', or undefined for "and/or", "24/7", "12/07/2026", "/hold" and "Keg/jonas-config". */
+/** 'file', 'folder', or undefined for "and/or", "24/7", "12/07/2026", "P0/P1/P2", "/hold" and "Keg/jonas-config". */
 function pathKind(token: string): 'file' | 'folder' | undefined {
   const segments = token.split('/').filter((segment) => segment !== '' && segment !== '~' && segment !== '.' && segment !== '..');
-  if (segments.length === 0 || segments.every((segment) => /^\d+$/.test(segment))) return undefined;
+  if (segments.length === 0 || segments.every((segment) => /^P?\d+$/.test(segment))) return undefined;
   const kind = token.endsWith('/') ? 'folder' : 'file';
   if (/^(?:~|\.{1,2})\//.test(token)) return kind;
   // A link written without its scheme ("kgeng.dev/web/login") is an address, not a file.
@@ -87,16 +87,18 @@ function stripPart(part: string): string {
 }
 
 /** Words left hanging when what followed them was dropped ("fixed at commit." becomes "fixed."). */
-const DANGLING = /\s+(?:(?:at|in|of|on|from|to|by|since)\s+)?(?:(?:commit|range)\s+)?(?:at|in|of|on|from|to|by|since)?\s*\u0003(?=\s*(?:[,.;:!?)]|$))/gi;
+const DANGLING = /(?<=\S)\s+(?:(?:at|in|of|on|from|to|by|since)\s+)?(?:(?:commit|range)\s+)?(?:at|in|of|on|from|to|by|since)?\s*\u0003(?=\s*(?:[,.;:!?)]|$))/gi;
 
 /** Tidies a line something was taken out of: empty brackets, dangling words, doubled spaces, a space before punctuation. */
 function tidy(line: string): string {
   return line
+    // Whitespace runs go first: the patterns below would take minutes on a very long one.
+    .replace(/(?<=\S)\s{2,}/g, ' ')
     .replace(DANGLING, '')
     .replace(/\u0003/g, '')
-    .replace(/\s*(?:\(\s*\)|\[\s*\])/g, '')
+    .replace(/\s?(?:\(\s*\)|\[\s*\])/g, '')
     .replace(/(?<=\S) {2,}/g, ' ')
-    .replace(/ +(?=[,.;:!?)])/g, '')
+    .replace(/ (?=[,.;:!?)])/g, '')
     .replace(/(?<=\S)\s+$/, '');
 }
 

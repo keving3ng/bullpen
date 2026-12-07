@@ -32,6 +32,9 @@ const CASES: readonly [string, string][] = [
   ['Open kgeng.dev/web/login now', 'Open kgeng.dev/web/login now'],
   ['Node.js 22 on kgeng.dev and t.me, e.g. deadbeef or 2026120.', 'Node.js 22 on kgeng.dev and t.me, e.g. deadbeef or 2026120.'],
   ['Run 3f2a1b4c-1d2e-4f5a-9b8c-0d1e2f3a4b5c on bullpen/BULLPEN-79 for Keg/jonas-config', 'Run 3f2a1b4c-1d2e-4f5a-9b8c-0d1e2f3a4b5c on bullpen/BULLPEN-79 for Keg/jonas-config'],
+  ['P0/P1/P2 wait', 'P0/P1/P2 wait'],
+  // A long run of spaces must not hang Bullpen (minutes before the fix).
+  [`${' '.repeat(20_000)}a${' '.repeat(20_000)}b 771276d`, `${' '.repeat(20_000)}a b`],
   ['  - indented line\n\nsecond', '  - indented line\n\nsecond'],
 ];
 
