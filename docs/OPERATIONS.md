@@ -662,6 +662,8 @@ otherwise the reason is `daytime_reserve`.
   | 2 days | 75% | 85% |
   | 17 hours | 88% | 91% |
 
+- **Usage sprint (BULLPEN-81):** from 2026-12-08 01:00 to 2026-12-11 00:00 Toronto the reserve per day is
+  zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
 - **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
   window, P0 and Kevin's override included.
 - **`allowed_warning`** on the five-hour window blocks new dispatch until its `resetsAt` (reason

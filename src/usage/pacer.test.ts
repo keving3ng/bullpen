@@ -11,6 +11,7 @@ import { decide, Pacer, predictedRunCost } from './pacer.js';
 import type { PacerInput } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
+import { weeklyPaceLine } from './weekly-pace.js';
 
 const TZ = 'America/Toronto';
 /** Toronto in December is UTC-5. */
@@ -397,6 +398,24 @@ test('a pace refusal says when the pace line catches up', () => {
   assert.equal(decision.allow === false && decision.reason, 'weekly_reserve');
   // 0.95 - 0.50 = 45 points of room, at 10 points a day: 4.5 days before the reset.
   assert.equal(decision.allow === false && decision.retryAt, nowSeconds(DAYTIME) + 12 * HOUR_S);
+});
+
+test('BULLPEN-81: the sprint drops the weekly reserve between its dates only, up to 95%', () => {
+  const weekReset = nowSeconds(new Date('2026-12-15T06:00:00Z'));
+  const cases: [string, number, boolean][] = [
+    ['2026-12-08T05:59:59Z', 0.6, false],
+    ['2026-12-08T06:00:00Z', 0.6, true],
+    ['2026-12-09T17:00:00Z', 0.6, true],
+    ['2026-12-09T17:00:00Z', 0.95, false],
+    ['2026-12-11T04:59:59Z', 0.6, true],
+    ['2026-12-11T05:00:00Z', 0.6, false],
+  ];
+  for (const [at, used, allowed] of cases) {
+    const now = new Date(at);
+    const readings = [reading('five_hour', 0.1, now), reading('seven_day', used, now, { resetsAt: weekReset })];
+    assert.equal(decide(input(now, { readings, predictedCost: 0.02 })).allow, allowed, `${at} at ${used}`);
+    assert.equal(weeklyPaceLine(readings, now)?.includes('Sprint mode is on'), at >= '2026-12-08T06' && at < '2026-12-11T05', at);
+  }
 });
 
 test('near 100% always stops, P0 and override included', () => {

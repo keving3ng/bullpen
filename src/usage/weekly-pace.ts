@@ -12,6 +12,12 @@ export const HARD_CEILING = 0.98;
 export const NORMAL_RESERVE_PER_DAY = 0.1;
 /** P1 holds back half as much, so it keeps starting after P2 and P3 stop. */
 export const HIGH_RESERVE_PER_DAY = 0.05;
+/**
+ * BULLPEN-81: Kevin's usage sprint. Nothing is held back per day from Dec 8 01:00 until Dec 11 00:00 Toronto
+ * (start included, end not), so P1 to P3 start up to PACE_TARGET. Every other limit still applies.
+ */
+const SPRINT_START = new Date('2026-12-08T06:00:00Z');
+const SPRINT_END = new Date('2026-12-11T05:00:00Z');
 /** One full five-hour window is about a tenth of the week, which converts a run's five-hour cost to weekly. */
 export const WEEK_PER_FIVE_HOUR = 0.1;
 /** A weekly reading with no reset time cannot be paced, so it keeps this fixed ceiling. */
@@ -25,6 +31,10 @@ const PERCENT = 100;
 
 export function reservePerDay(priority: number): number {
   return priority <= HIGH_PRIORITY ? HIGH_RESERVE_PER_DAY : NORMAL_RESERVE_PER_DAY;
+}
+
+function isSprint(now: Date): boolean {
+  return now >= SPRINT_START && now < SPRINT_END;
 }
 
 /** The all-models and Opus weekly windows, plus any other weekly window the API is warning about. */
@@ -41,6 +51,7 @@ function daysLeft(resetsAt: number, now: Date): number {
 /** Highest weekly utilization (run cost included) at which a run of this priority may still start. */
 export function paceCeiling(reading: WindowReading, now: Date, priority: number): number {
   if (reading.resetsAt === undefined) return UNPACED_CEILING;
+  if (isSprint(now)) return PACE_TARGET;
   return PACE_TARGET - reservePerDay(priority) * daysLeft(reading.resetsAt, now);
 }
 
@@ -82,7 +93,8 @@ export function weeklyPaceLine(readings: WindowReading[], now: Date): string | u
   if (week === undefined) return undefined;
   const resets = week.resetsAt === undefined || week.resetsAt <= nowSeconds(now) ? '' : `, resets in ${timeLeft(week.resetsAt, now)}`;
   const limit = paceCeiling(week, now, HIGH_PRIORITY + 1);
-  return `Week ${percent(week.utilization)}% used, ${percent(1 - week.utilization)}% left${resets}. Pace line for P2 and P3 is ${percent(limit)}%. ${verdict(week, now)}`;
+  const sprint = isSprint(now) ? ' Sprint mode is on until the end of Thursday.' : '';
+  return `Week ${percent(week.utilization)}% used, ${percent(1 - week.utilization)}% left${resets}. Pace line for P2 and P3 is ${percent(limit)}%. ${verdict(week, now)}${sprint}`;
 }
 
 /** True when the pace is holding back P2 and P3 work. */
