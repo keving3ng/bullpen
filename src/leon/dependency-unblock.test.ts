@@ -140,6 +140,15 @@ test('an open declared dependency holds the ticket even when the blocker task is
   assert.deepEqual(await h.run(), []);
 });
 
+test('a user-owned dependency blocker clears when its dependency is done', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
+  });
+  assert.deepEqual(await h.run(), ['BULLPEN-39 (BULLPEN-62 done)']);
+  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null }]]);
+});
+
 test('each auto-clear guard refuses: cause, managed project, human-step/human-only, owner, protected project', async () => {
   const projects: ProjectConfig[] = [
     ...PROJECTS,

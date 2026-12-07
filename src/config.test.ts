@@ -28,6 +28,7 @@ test('loads a full env', () => {
 });
 
 test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
+  // Loads the real config/projects.json, so it also fails if that file stops parsing (workbench_project is required, min 1).
   const expected: Record<string, 'keg' | 'push' | 'none'> = {
     overpour: 'keg',
     vivisualizer: 'keg',
@@ -340,7 +341,7 @@ test('kind defaults to code; a docs project must not deploy and may leave out te
   assert.throws(() => load({ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'push' } }), /deploy\.kind: a docs project never deploys/);
   assert.throws(() => load({ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'keg', keg_service: 's', command: ['d'] } }), /a docs project never deploys/);
   const { test_command: _omitted, ...noTests } = BASE_PROJECT;
-  assert.throws(() => load({ ...noTests, deploy: { kind: 'none' } }), /test_command: required for a code project/);
+  assert.throws(() => load({ ...noTests, deploy: { kind: 'none' } }), /test_command: required for a code project/, 'test_command is required for a code project');
   assert.throws(() => load({ ...BASE_PROJECT, kind: 'prose', deploy: { kind: 'none' } }), /kind/);
 });
 

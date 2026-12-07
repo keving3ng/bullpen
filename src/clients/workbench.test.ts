@@ -170,7 +170,7 @@ test('network failure maps to WorkbenchError status 0', async () => {
 test('ticket ids are URL-encoded in paths', async () => {
   const fake = makeFake(200, TASK_JSON);
   await clientWith(fake).getTicket('a/b');
-  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/a%2Fb');
+  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/a%2Fb', 'getTicket GETs /api/tasks/:id');
 });
 
 test('createDocument posts a proposal and returns id, version and revision; submitDocument submits that version', async () => {

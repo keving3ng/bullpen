@@ -142,7 +142,7 @@ test('a command being stopped is not stopped twice and does not get a second com
 test('a command past the time limit is stopped whatever its memory, and the message names the limit', async () => {
   const h = harness(tree(100, 57));
   await h.guard.check();
-  assert.match(h.notes[0]?.message ?? '', /ran 57 min, over Bullpen's limit of 40 min/);
+  assert.match(h.notes[0]?.message ?? '', /ran 57 min, over Bullpen's limit of 40 min/, 'breachMessage names the time in minutes');
   assert.equal(h.events[0]?.payload['reason'], 'time');
   assert.equal(h.events[0]?.payload['ageMin'], 57);
   assert.deepEqual(h.fake.signals.map(([pid]) => pid).sort(), [200, 201, 202]);
