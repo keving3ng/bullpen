@@ -692,8 +692,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
   // BULLPEN-73: each loop runs under its own controller too, so the self-check can restart one that stalled.
-  const polling = new RestartableLoop((signal) => telegram.run(signal), abort.signal);
-  const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal);
+  const loopCrash = (stage: string) => (error: unknown): void => {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: error instanceof Error ? error.message : String(error) } });
+  };
+  const polling = new RestartableLoop((signal) => telegram.run(signal), abort.signal, loopCrash('telegram_loop'));
+  const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal, loopCrash('scheduler_loop'));
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
     config,
@@ -770,14 +773,25 @@ export class RestartableLoop {
   private restarting = false;
   private readonly runs = new Set<Promise<void>>();
 
-  constructor(private readonly run: (signal: AbortSignal) => Promise<void>, private readonly appSignal: AbortSignal) {}
+  constructor(
+    private readonly run: (signal: AbortSignal) => Promise<void>,
+    private readonly appSignal: AbortSignal,
+    /** Called when a run rejects (a crashed loop), so the cause is recorded. */
+    private readonly onCrash: (error: unknown) => void = () => undefined,
+  ) {}
 
   start(): void {
     if (this.appSignal.aborted) return;
     const controller = new AbortController();
     this.controller = controller;
     const running: Promise<void> = this.run(AbortSignal.any([this.appSignal, controller.signal]))
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        try {
+          this.onCrash(error);
+        } catch {
+          // Recording the crash must not throw (the DB may be closed at shutdown).
+        }
+      })
       .finally(() => this.runs.delete(running));
     this.runs.add(running);
     this.current = running;

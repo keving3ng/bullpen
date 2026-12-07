@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitRunner } from './git.js';
-import { branchName, removeWorktree, saveUnpushedBranch, savedBranchFor } from './worktree.js';
+import { branchName, removeWorktree, saveUnpushedBranch, savedBranchFor, SNAPSHOT_MAX_FILE_BYTES } from './worktree.js';
 
 /** BULLPEN-73: unpushed work survives every self-check fix (real git repos in a temp dir). */
 
@@ -101,4 +101,13 @@ test('a saved branch is never overwritten: a second save of the same name takes 
   assert.deepEqual(outcome, { kind: 'saved', branch: 'bullpen-saved/VIVI-9-leftover-2', commits: 1, uncommitted: false });
   assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-leftover'], f.clone), first);
   assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-leftover-2'], f.clone), second);
+});
+
+test('uncommitted files over the snapshot limit are not copied into the clone: failed, so the worktree is kept', async () => {
+  const f = await fixture();
+  writeFileSync(join(f.worktree, 'dump.bin'), Buffer.alloc(SNAPSHOT_MAX_FILE_BYTES + 1));
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run4', f.worktree);
+  assert.equal(outcome.kind, 'failed');
+  assert.match(outcome.kind === 'failed' ? outcome.message : '', /dump\.bin is \d+ bytes, over the snapshot limit/);
+  assert.equal((await git(['rev-parse', '--verify', '--quiet', 'refs/heads/bullpen-saved/VIVI-9-run4'], f.clone)).code, 1);
 });

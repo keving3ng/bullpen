@@ -3630,3 +3630,33 @@ test('BULLPEN-73: leftover work dirs are those of configured projects that no ru
   assert.ok(existsSync(join(repos, 'overpour--POUR-4')), 'an awaiting run keeps its worktree');
   assert.ok(existsSync(join(repos, 'overpour')), 'the clone is never touched');
 });
+
+test('BULLPEN-73: while a leftover work dir is being removed, a dispatch of its ticket is refused (repo_busy), so a fresh run is never cleaned up', async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let gated = false;
+  let reached = false;
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT,
+    onGit: async (args) => {
+      if (gated && args[0] === 'rev-parse') {
+        reached = true;
+        await gate;
+      }
+    },
+  });
+  const workDir = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`);
+  mkdirSync(join(h.dataDir, 'repos', 'overpour'), { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  gated = true;
+  const cleaning = h.sup.cleanupLeftoverWorkDirs();
+  await waitFor(() => reached);
+  const refused = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(refused, { ok: false, reason: 'repo_busy' });
+  assert.equal(h.spawns.length, 0);
+  gated = false;
+  release();
+  assert.deepEqual(await cleaning, [workDir]);
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1, 'the next dispatch starts it');
+});

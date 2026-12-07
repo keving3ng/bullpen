@@ -554,6 +554,12 @@ export class Supervisor {
     if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
     // R9: no await between checkDispatch and the runs INSERT in startRun.
     const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
+    // BULLPEN-73: the self-check is removing this ticket's leftover work dir; the next dispatch can start it.
+    if (this.cleaningWorkDirs.has(runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, hasGuardedPush(target.project)).workDir)) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
+      await this.revokeUnused(input, runId, credential);
+      return { ok: false, reason: 'repo_busy' };
+    }
     const run = this.startRun(runId, target, input, overflowKey, credential);
     return { ...guard, runId: run.runId };
   }
@@ -960,12 +966,24 @@ export class Supervisor {
    */
   async cleanupLeftoverWorkDirs(): Promise<string[]> {
     const removed: string[] = [];
-    for (const leftover of this.leftoverWorkDirs()) {
-      const kept = await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
-      if (!kept) removed.push(leftover.workDir);
+    for (const candidate of this.leftoverWorkDirs()) {
+      // Re-checked right before, with no await between the check and the mark: a dispatch of the same ticket refuses
+      // (repo_busy) while its work dir is being cleaned, so a fresh run's work dir is never removed mid-setup.
+      const leftover = this.leftoverWorkDirs().find((entry) => entry.workDir === candidate.workDir);
+      if (leftover === undefined) continue;
+      this.cleaningWorkDirs.add(leftover.workDir);
+      try {
+        const kept = await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
+        if (!kept) removed.push(leftover.workDir);
+      } finally {
+        this.cleaningWorkDirs.delete(leftover.workDir);
+      }
     }
     return removed;
   }
+
+  /** BULLPEN-73: leftover work dirs being removed right now (cleanupLeftoverWorkDirs); their ticket cannot start meanwhile. */
+  private readonly cleaningWorkDirs = new Set<string>();
 
   /** Resolves when the run has fully finished (immediately for unknown or finished runs). For tests and shutdown. */
   async whenIdle(runId: string): Promise<void> {

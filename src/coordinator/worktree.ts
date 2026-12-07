@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** `env` is merged over the runner's base env (used for the GitHub credential helper). */
@@ -97,6 +97,14 @@ export type SaveUnpushedOutcome =
 
 /** Never tried: a saved branch is never overwritten, so a clash takes the next free suffix, up to this many. */
 const MAX_SAVED_NAME_TRIES = 20;
+/**
+ * The snapshot of uncommitted changes is bounded: more files, a bigger file or more in total than this and the work
+ * dir is kept instead (never deleted, never copied into the clone). Keeps a nearly full disk from growing and a stray
+ * dump or artifact out of the clone.
+ */
+export const SNAPSHOT_MAX_FILES = 500;
+export const SNAPSHOT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const SNAPSHOT_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 const SNAPSHOT_IDENTITY = { GIT_AUTHOR_NAME: 'Bullpen', GIT_AUTHOR_EMAIL: 'bullpen@localhost', GIT_COMMITTER_NAME: 'Bullpen', GIT_COMMITTER_EMAIL: 'bullpen@localhost' };
 
 function gitFailure(what: string, result: { code: number; stderr: string }): SaveUnpushedOutcome {
@@ -112,6 +120,23 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   const status = await git(['status', '--porcelain', '--untracked-files=all'], worktreeDir);
   if (status.code !== 0) return gitFailure('status', status);
   if (status.stdout.trim() === '') return { commit: undefined };
+  const changed = await git(['ls-files', '-z', '--modified', '--others', '--exclude-standard'], worktreeDir);
+  if (changed.code !== 0) return gitFailure('ls-files', changed);
+  const paths = [...new Set(changed.stdout.split('\0').filter((path) => path !== ''))];
+  if (paths.length > SNAPSHOT_MAX_FILES) return { kind: 'failed', message: `${paths.length} uncommitted files, over the snapshot limit of ${SNAPSHOT_MAX_FILES}` };
+  let total = 0;
+  for (const path of paths) {
+    let bytes = 0;
+    try {
+      // lstat: a symlink is measured (and saved) as the link itself, never followed.
+      bytes = lstatSync(join(worktreeDir, path)).size;
+    } catch {
+      continue; // deleted: nothing to measure
+    }
+    if (bytes > SNAPSHOT_MAX_FILE_BYTES) return { kind: 'failed', message: `uncommitted file ${path} is ${bytes} bytes, over the snapshot limit of ${SNAPSHOT_MAX_FILE_BYTES}` };
+    total += bytes;
+  }
+  if (total > SNAPSHOT_MAX_TOTAL_BYTES) return { kind: 'failed', message: `uncommitted files total ${total} bytes, over the snapshot limit of ${SNAPSHOT_MAX_TOTAL_BYTES}` };
   const gitDir = await git(['rev-parse', '--absolute-git-dir'], worktreeDir);
   if (gitDir.code !== 0) return gitFailure('rev-parse', gitDir);
   const env = { ...SNAPSHOT_IDENTITY, GIT_INDEX_FILE: join(gitDir.stdout.trim(), 'bullpen-snapshot-index') };
