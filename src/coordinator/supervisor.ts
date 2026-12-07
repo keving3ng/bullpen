@@ -560,7 +560,7 @@ export class Supervisor {
     const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, hasGuardedPush(target.project)).workDir;
     const busy = this.cleaningWorkDirs.has(workDir)
       ? 'the self-check is removing a leftover work dir of this ticket'
-      : this.fs.kind(workDir) !== 'missing' ? `a work dir of this ticket was kept (unsaved work): ${workDir}` : undefined;
+      : this.fs.kind(workDir) !== 'missing' ? `a work dir of this ticket is still there (kept unsaved work, or a failed removal): ${workDir}` : undefined;
     if (busy !== undefined) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: busy, ...request } });
       await this.revokeUnused(input, runId, credential);
@@ -948,7 +948,8 @@ export class Supervisor {
    * no active, running or awaiting-deploy run uses: left over from ended runs.
    */
   leftoverWorkDirs(): Array<{ project: string; ticket: string; workDir: string }> {
-    const used = new Set<string>([...this.active.values()].map((run) => run.paths.workDir));
+    // A work dir being removed right now is not offered again (two cleanups never race on one dir).
+    const used = new Set<string>([...[...this.active.values()].map((run) => run.paths.workDir), ...this.cleaningWorkDirs]);
     const rows = this.deps.db.prepare("SELECT worktree FROM runs WHERE status IN ('running', ?) AND worktree IS NOT NULL").all(AWAITING_DEPLOY_STATUS);
     for (const row of rows) used.add(String(row['worktree']));
     const dataDir = this.deps.config.dataDir;
@@ -2463,7 +2464,7 @@ export class Supervisor {
         this.event('error', { ...context, payload: { runId, stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` } });
         return true;
       }
-      if (saved.kind === 'saved') this.event('warn', { ...context, payload: { runId, stage: 'unpushed_saved', branch: saved.branch, commits: saved.commits, uncommitted: saved.uncommitted } });
+      if (saved.kind === 'saved') this.event('warn', { ...context, payload: { runId, stage: 'unpushed_saved', branches: saved.branches, commits: saved.commits, uncommitted: saved.uncommitted } });
     }
     await step('worktree removal', () => this.withRepoLock(repoDir, () => removeWorktree(git, repoDir, projectWorktreeDirIn(workDir, project), ticketId, removeTree)));
     if (!guarded) await step('jonas-config worktree removal', async () => {

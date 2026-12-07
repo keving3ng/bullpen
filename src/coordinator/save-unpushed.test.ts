@@ -49,7 +49,7 @@ test('unpushed commits are kept on bullpen-saved/<ticket>-<run> and survive the 
   const f = await fixture();
   const head = await f.commit('work.txt');
   const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run12345abcdef', f.worktree);
-  assert.deepEqual(outcome, { kind: 'saved', branch: savedBranchFor('VIVI-9', 'run12345abcdef'), commits: 1, uncommitted: false });
+  assert.deepEqual(outcome, { kind: 'saved', branches: [savedBranchFor('VIVI-9', 'run12345abcdef')], commits: 1, uncommitted: false });
   await removeWorktree(git, f.clone, f.worktree, 'VIVI-9', async () => undefined);
   assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run12345abcdef'], f.clone), head);
   assert.equal((await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branchName('VIVI-9')}`], f.clone)).code, 1, 'the ticket branch itself is gone');
@@ -77,7 +77,7 @@ test('uncommitted changes (tracked and untracked) are saved as a snapshot commit
   writeFileSync(join(f.worktree, 'work.txt'), 'edited\n');
   writeFileSync(join(f.worktree, 'new.txt'), 'new\n');
   const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run2', f.worktree);
-  assert.deepEqual(outcome, { kind: 'saved', branch: 'bullpen-saved/VIVI-9-run2', commits: 1, uncommitted: true });
+  assert.deepEqual(outcome, { kind: 'saved', branches: ['bullpen-saved/VIVI-9-run2'], commits: 2, uncommitted: true });
   assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run2^'], f.clone), head);
   assert.equal(await run(['show', 'bullpen-saved/VIVI-9-run2:new.txt'], f.clone), 'new');
   assert.equal(await run(['show', 'bullpen-saved/VIVI-9-run2:work.txt'], f.clone), 'edited');
@@ -98,7 +98,7 @@ test('a saved branch is never overwritten: a second save of the same name takes 
   await run(['reset', '--quiet', '--hard', 'origin/main'], f.worktree);
   const second = await f.commit('two.txt');
   const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'leftover', f.worktree);
-  assert.deepEqual(outcome, { kind: 'saved', branch: 'bullpen-saved/VIVI-9-leftover-2', commits: 1, uncommitted: false });
+  assert.deepEqual(outcome, { kind: 'saved', branches: ['bullpen-saved/VIVI-9-leftover-2'], commits: 1, uncommitted: false });
   assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-leftover'], f.clone), first);
   assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-leftover-2'], f.clone), second);
 });
@@ -131,4 +131,34 @@ test('an uncommitted file that looks like a credential is never copied into the 
   assert.equal(looksLikeSecret('src/tokenizer.ts'), false);
   assert.equal(looksLikeSecret('src/secrets-manager.ts'), false);
   assert.equal(looksLikeSecret('keys/id_ed25519'), true);
+});
+
+test('a worktree switched off the ticket branch: both its HEAD and the ticket branch are kept', async () => {
+  const f = await fixture();
+  const onTicket = await f.commit('ticket.txt');
+  await run(['checkout', '--quiet', '-b', 'experiment', 'origin/main'], f.worktree);
+  const onOther = await f.commit('other.txt');
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run7', f.worktree);
+  assert.deepEqual(outcome, { kind: 'saved', branches: ['bullpen-saved/VIVI-9-run7', 'bullpen-saved/VIVI-9-run7-2'], commits: 2, uncommitted: false });
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run7'], f.clone), onOther);
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run7-2'], f.clone), onTicket);
+});
+
+test('a detached HEAD with commits is kept; the ticket branch it already contains is not saved twice', async () => {
+  const f = await fixture();
+  await f.commit('one.txt');
+  await run(['checkout', '--quiet', '--detach'], f.worktree);
+  const detached = await f.commit('two.txt');
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run8', f.worktree);
+  assert.deepEqual(outcome, { kind: 'saved', branches: ['bullpen-saved/VIVI-9-run8'], commits: 2, uncommitted: false });
+  assert.equal(await run(['rev-parse', 'bullpen-saved/VIVI-9-run8'], f.clone), detached);
+});
+
+test('deleting a tracked secret-named file is saved (nothing secret is copied)', async () => {
+  const f = await fixture();
+  writeFileSync(join(f.worktree, '.npmrc'), 'registry=x\n');
+  await f.commit('setup.txt');
+  await run(['rm', '--quiet', '.npmrc'], f.worktree);
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run9', f.worktree);
+  assert.equal(outcome.kind, 'saved');
 });

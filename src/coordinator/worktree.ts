@@ -92,7 +92,8 @@ export function savedBranchFor(ticketId: string, runId: string): string {
 
 export type SaveUnpushedOutcome =
   | { kind: 'none' }
-  | { kind: 'saved'; branch: string; commits: number; uncommitted: boolean }
+  /** `commits`: commits kept that no remote-tracking ref contains (a snapshot of uncommitted changes counts as one). */
+  | { kind: 'saved'; branches: string[]; commits: number; uncommitted: boolean }
   | { kind: 'failed'; message: string };
 
 /** Never tried: a saved branch is never overwritten, so a clash takes the next free suffix, up to this many. */
@@ -133,14 +134,12 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   if (status.code !== 0) return gitFailure('status', status);
   if (status.stdout.trim() === '') return { commit: undefined };
   // Everything the snapshot will hold: tracked changes against HEAD, staged or not (new staged files included), and
-  // untracked files that are not ignored. The bounds and the secret check apply to all of them.
+  // untracked files that are not ignored. The bounds and the secret check apply to every one that exists.
   const tracked = await git(['diff', '--name-only', '-z', '--no-renames', 'HEAD'], worktreeDir);
   if (tracked.code !== 0) return gitFailure('diff', tracked);
   const untracked = await git(['ls-files', '-z', '--others', '--exclude-standard'], worktreeDir);
   if (untracked.code !== 0) return gitFailure('ls-files', untracked);
   const paths = [...new Set(`${tracked.stdout}\0${untracked.stdout}`.split('\0').filter((path) => path !== ''))];
-  const secretLike = paths.find(looksLikeSecret);
-  if (secretLike !== undefined) return { kind: 'failed', message: `uncommitted file ${secretLike} looks like a secret: not copied into the clone` };
   if (paths.length > SNAPSHOT_MAX_FILES) return { kind: 'failed', message: `${paths.length} uncommitted files, over the snapshot limit of ${SNAPSHOT_MAX_FILES}` };
   let total = 0;
   for (const path of paths) {
@@ -149,8 +148,9 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
       // lstat: a symlink is measured (and saved) as the link itself, never followed.
       bytes = lstatSync(join(worktreeDir, path)).size;
     } catch {
-      continue; // deleted: nothing to measure
+      continue; // deleted: nothing to measure, nothing copied
     }
+    if (looksLikeSecret(path)) return { kind: 'failed', message: `uncommitted file ${path} looks like a secret: not copied into the clone` };
     if (bytes > SNAPSHOT_MAX_FILE_BYTES) return { kind: 'failed', message: `uncommitted file ${path} is ${bytes} bytes, over the snapshot limit of ${SNAPSHOT_MAX_FILE_BYTES}` };
     total += bytes;
   }
@@ -172,34 +172,58 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
 /**
  * BULLPEN-73: before the ticket branch and worktree are deleted, keeps the unpushed work. `git` is the supervisor's
  * runner for that clone: the coordinator user (or the guarded user) under isolation, never root, so nothing a
- * coordinator planted in the worktree or clone config runs with more rights than the coordinator already has. Kept
- * on savedBranchFor(ticket, run): commits no remote-tracking ref contains and, when `worktreeDir` has uncommitted changes, a snapshot commit of them on
- * top. A saved branch is never overwritten (a clash takes a `-2`, `-3`... suffix). `none`: no repo, no branch, nothing
+ * coordinator planted in the worktree or clone config runs with more rights than the coordinator already has.
+ * Two tips are kept when they hold commits no remote-tracking ref contains: the worktree's own HEAD (whatever branch or
+ * detached HEAD the coordinator left it on), with a snapshot commit of its uncommitted changes on top, and the ticket
+ * branch `bullpen/<ticket>` when the worktree is not on it. Each goes to savedBranchFor(ticket, run) or, for the
+ * second or on a clash, the next free `-2`, `-3`... name: a saved branch is never overwritten. `none`: nothing
  * unpushed. `failed`: the caller must keep the worktree (never delete unpushed work it could not save).
  */
 export async function saveUnpushedBranch(git: GitRunner, repoDir: string, ticketId: string, runId: string, worktreeDir?: string): Promise<SaveUnpushedOutcome> {
   if (!existsSync(repoDir)) return { kind: 'none' };
-  const ref = `refs/heads/${branchName(ticketId)}`;
-  const exists = await git(['rev-parse', '--verify', '--quiet', ref], repoDir);
-  if (exists.code !== 0) return { kind: 'none' };
-  const counted = await git(['rev-list', '--count', ref, '--not', '--remotes'], repoDir);
-  const commits = Number(counted.stdout.trim());
-  if (counted.code !== 0 || !Number.isSafeInteger(commits)) return gitFailure('rev-list', counted);
-  const snapshot = worktreeDir === undefined ? { commit: undefined } : await snapshotUncommitted(git, worktreeDir);
-  if ('kind' in snapshot) return snapshot;
-  if (commits === 0 && snapshot.commit === undefined) return { kind: 'none' };
-  const target = snapshot.commit ?? ref;
-  const base = savedBranchFor(ticketId, runId);
-  for (let attempt = 1; attempt <= MAX_SAVED_NAME_TRIES; attempt += 1) {
-    const branch = attempt === 1 ? base : `${base}-${attempt}`;
-    const taken = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repoDir);
-    if (taken.code === 0) continue;
-    // Without -f: git itself refuses an existing name, so a saved branch is never overwritten.
-    const saved = await git(['branch', branch, target], repoDir);
-    if (saved.code !== 0) return gitFailure('branch', saved);
-    return { kind: 'saved', branch, commits, uncommitted: snapshot.commit !== undefined };
+  const tips: string[] = [];
+  let uncommitted = false;
+  if (worktreeDir !== undefined && existsSync(join(worktreeDir, '.git'))) {
+    const head = await git(['rev-parse', '--verify', '--quiet', 'HEAD'], worktreeDir);
+    if (head.code !== 0) return gitFailure('rev-parse HEAD', head);
+    const snapshot = await snapshotUncommitted(git, worktreeDir);
+    if ('kind' in snapshot) return snapshot;
+    uncommitted = snapshot.commit !== undefined;
+    tips.push(snapshot.commit ?? head.stdout.trim());
   }
-  return { kind: 'failed', message: `every saved branch name from ${base} is taken` };
+  const ticketRef = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branchName(ticketId)}`], repoDir);
+  if (ticketRef.code === 0) tips.push(ticketRef.stdout.trim());
+  // A tip is kept when it holds commits that neither a remote-tracking ref nor an already kept tip contains.
+  const keep: string[] = [];
+  let commits = 0;
+  for (const tip of tips) {
+    const counted = await git(['rev-list', '--count', tip, '--not', '--remotes', ...keep], repoDir);
+    const count = Number(counted.stdout.trim());
+    if (counted.code !== 0 || !Number.isSafeInteger(count)) return gitFailure('rev-list', counted);
+    if (count === 0) continue;
+    keep.push(tip);
+    commits += count;
+  }
+  if (keep.length === 0) return { kind: 'none' };
+  const base = savedBranchFor(ticketId, runId);
+  const branches: string[] = [];
+  let suffix = 1;
+  for (const tip of keep) {
+    let saved = false;
+    while (!saved && suffix <= MAX_SAVED_NAME_TRIES) {
+      const branch = suffix === 1 ? base : `${base}-${suffix}`;
+      suffix += 1;
+      const taken = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repoDir);
+      if (taken.code === 0) continue;
+      // Without -f: git itself refuses an existing name, so a saved branch is never overwritten.
+      const created = await git(['branch', branch, tip], repoDir);
+      if (created.code !== 0) return gitFailure('branch', created);
+      branches.push(branch);
+      saved = true;
+    }
+    if (!saved) return { kind: 'failed', message: `every saved branch name from ${base} is taken` };
+  }
+  return { kind: 'saved', branches, commits, uncommitted };
 }
 
 /**

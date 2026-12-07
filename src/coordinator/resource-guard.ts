@@ -491,6 +491,8 @@ export class ResourceGuard {
 
   private async stopCommand(command: Command, reason: BreachReason, totalRss: number, limits: ResourceLimits, why?: string): Promise<void> {
     const key = keyOf(command.root);
+    // The guard's own pass and a self-check request may pick the same command: it is stopped (and recorded) once.
+    if (this.stopping.has(key)) return;
     this.pending.set(key, { key, members: command.pids });
     for (const member of command.pids) this.stopping.add(keyOf(member));
     const owner = command.owner;

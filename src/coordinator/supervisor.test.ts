@@ -3581,6 +3581,7 @@ test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch be
     fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000, runId: 'abcdef0123456789',
     gitResult: (args) => {
       if (args[0] === 'rev-list') return { code: 0, stdout: '2\n' };
+      if (args[0] === 'rev-parse' && args[3] === `refs/heads/bullpen/${TICKET_ID}`) return { code: 0, stdout: 'c0ffee1234\n' };
       // The first saved name is taken (an earlier save): it is never overwritten, the next suffix is used.
       if (args[0] === 'rev-parse' && args[3] === `refs/heads/bullpen-saved/${TICKET_ID}-abcdef0123456789-2`) return { code: 1, stdout: '' };
       return undefined;
@@ -3592,11 +3593,11 @@ test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch be
   const index = (predicate: (args: string[]) => boolean): number => h.gitCalls.findIndex((call) => predicate(call.args));
   const saved = index((args) => args[0] === 'branch' && args[1]?.startsWith('bullpen-saved/') === true);
   assert.ok(saved >= 0, 'branch saved');
-  assert.deepEqual(h.gitCalls[saved]?.args, ['branch', `bullpen-saved/${TICKET_ID}-abcdef0123456789-2`, `refs/heads/bullpen/${TICKET_ID}`]);
+  assert.deepEqual(h.gitCalls[saved]?.args, ['branch', `bullpen-saved/${TICKET_ID}-abcdef0123456789-2`, 'c0ffee1234']);
   assert.equal(h.gitCalls.some((call) => call.args[0] === 'branch' && call.args[1] === '-f'), false, 'never forced');
   assert.ok(saved < index((args) => args[0] === 'worktree' && args[1] === 'remove'), 'saved before the worktree is removed');
   const warn = h.events().find((event) => event.payload['stage'] === 'unpushed_saved');
-  assert.equal(warn?.payload['branch'], `bullpen-saved/${TICKET_ID}-abcdef0123456789-2`);
+  assert.deepEqual(warn?.payload['branches'], [`bullpen-saved/${TICKET_ID}-abcdef0123456789-2`]);
   assert.equal(warn?.payload['commits'], 2);
 });
 
@@ -3671,7 +3672,7 @@ test('BULLPEN-73: a ticket whose work dir was kept (unsaved work) is not started
   mkdirSync(join(workDir, 'overpour'), { recursive: true });
   const refused = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.deepEqual(refused, { ok: false, reason: 'repo_busy' });
-  assert.match(String(h.events().find((event) => event.kind === 'refused')?.payload['detail']), /kept \(unsaved work\)/);
+  assert.match(String(h.events().find((event) => event.kind === 'refused')?.payload['detail']), /still there \(kept unsaved work, or a failed removal\)/);
   assert.equal(h.spawns.length, 0);
   assert.ok(existsSync(join(workDir, 'overpour')), 'the kept work dir is untouched');
 });
