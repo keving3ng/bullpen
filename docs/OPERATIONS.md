@@ -249,10 +249,34 @@ or a network error) make the deploy unhealthy: Bullpen files one P1 Ready ticket
 `exception` notice. It never reverts anything. The result is logged as a `health` event
 (`source: push_deploy`). A watch in progress is lost if Bullpen restarts.
 
-The morning brief lists Bullpen's self-deploys of the last 24 h, read with the minter token from Keg's
-`GET /api/services/bullpen/self-deploys`: `Self-deploys (24 h): <n> routine, <n> approved, <n> rolled back`, then one
-line each, `<ticket> <files>f/<lines>l <release short> <watch result>` (`?` where Keg did not report a count).
-The lines are omitted when there were none or Keg could not be asked. Revert buttons stay in keg-approver.
+The morning brief reads Bullpen's self-deploys of the last 24 h with the minter token from Keg's
+`GET /api/services/bullpen/self-deploys`. Routine ones are not mentioned (BULLPEN-50); one line under "Also:"
+says how many were rolled back or did not go out. Nothing is said when all went fine or Keg could not be asked.
+Revert buttons stay in keg-approver.
+
+### Morning brief and weekly digest (BULLPEN-50)
+
+Both are built in code (`src/messaging/brief.ts`, phrases in `src/messaging/plain-words.ts`), short enough
+to read on a phone:
+
+1. **Opening line:** `Morning brief: <n> things need you.` or `Morning brief: nothing needs you.`
+   (`Weekly digest: …`), then one line per need: self-deploys waiting for a keg-stamper tap, tickets
+   blocked on Kevin (cause `user_input`, or an approval wait) grouped by project and kind, ticket
+   decisions and Tess questions sent below the brief (counted), Leon's other open questions, and
+   projects skipped for a missing Keg token. Ticket codes appear only on these lines.
+2. **Done since <time>:** one line per project naming the work by ticket title (at most 3, then
+   "and N more"); a ticket done in several runs is named once.
+3. **Stuck, nothing for you to do:** blocked tickets grouped by project and kind of blocker, in plain
+   words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
+   sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
+4. **Also:** only when something is off: rolled-back or failed self-deploys, usage at or above 90% of the
+   5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), held overnight alerts
+   (deduplicated, at most 3); the digest adds overflow spend (when above $0) and the self-audit line.
+
+Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
+the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.
+Triage totals, routine self-deploy counts, the Ready count (except on a day nothing ran) and usage
+below the thresholds are left out.
 
 ## Self-deploy
 
@@ -772,7 +796,7 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   run is inserted, so a hold set while a dispatch is in flight still stops it, whatever the caller. Tess skips held `needs_spec` tickets (not counted as stuck). Expired
   holds are ignored everywhere; when one expires the ticket reappears as admissible and wakes Leon.
 - **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
-  and the morning brief ("On hold:"). When Leon dispatches a ticket that was held since its last dispatch
+  and the morning brief (counted under "Also:"). When Leon dispatches a ticket that was held since its last dispatch
   (the hold has expired or was released), the dispatch result tells him to say so in his reply (once per hold).
 - **Storage:** reasons are redacted before they are stored.
 - **Events:** `hold` and `hold_released`, actor `kevin` or `leon`, with the ticket, reason and `until`
@@ -1036,9 +1060,9 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   skipped ticket logs `triage_skipped` with a reason (`no_decision`, `invalid_decision`,
   `version_conflict`, `workbench_error`, `query_failed`) and the ticket version. Listing, comment and
   doc failures log `error` events (`stage: triage_*`).
-- **Morning brief:** `Triage: <n> to Ready · <n> cancelled as duplicate · <n> blocked with a question`
-  (plus `· <n> stuck` when any are) since the previous brief, then `- Tess asks (<ticket>): <question>`
-  per blocked ticket. Omitted when triage did nothing and nothing is stuck.
+- **Morning brief:** since BULLPEN-50 only what needs Kevin: `Answer Tess's <n> questions about new
+  tickets; they are sent below.` under the opening line, and `Triage is stuck on <n> tickets.` under
+  "Also:" when any are. Triage totals are not shown.
 - **Tap to answer:** after the brief, each question goes out as its own message (a tap removes every
   button of its message) with one button per option, labelled `<ticket>: <option>`, callback data
   `triage:<triage event id>:<option index>`. Only Kevin's taps are accepted (the Telegram owner gate).

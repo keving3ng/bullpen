@@ -174,7 +174,7 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
 /** The event that records the decision in the log, if any. */
 export function outcomeEventFor(decision: Decision): { kind: EventKind; payload: Record<string, unknown> } | undefined {
   if (decision.kind === 'done') return { kind: 'done', payload: { summary: decision.result.summary, evidence: decision.result.evidence } };
-  if (decision.kind === 'blocked') return { kind: 'blocked', payload: { reason: decision.reason } };
+  if (decision.kind === 'blocked') return { kind: 'blocked', payload: decision.cause === undefined ? { reason: decision.reason } : { reason: decision.reason, cause: decision.cause } };
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };
   if (decision.kind === 'healing_blocked') return { kind: 'blocked', payload: { reason: healingBlockReason(decision.reason) } };

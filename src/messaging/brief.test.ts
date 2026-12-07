@@ -48,69 +48,71 @@ function reading(window: WindowReading['window'], utilization: number, resetsAt?
 
 const READINGS = [reading('five_hour', 0.34, RESETS_AT), reading('seven_day', 0.41)];
 
-test('golden brief from fixture', () => {
-  const text = buildBrief({
-    db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 1, missingKegTokens: [] });
+const BASE = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] };
+
+test('golden brief from fixture: needs first, then work done, then what is stuck', () => {
+  const text = buildBrief({ ...BASE, db: seededDb(), openQuestions: 1 });
   assert.equal(
     text,
     [
-      'Morning brief (since Mon 08:00)',
-      'Done 6 · Blocked 1 · Stuck 0',
-      'overpour: 5 done; OVERPOUR-31 blocked: tests failing in CI',
-      'vivisualizer: 1 done',
-      'Usage: 5h 34% (resets 10:40) · week 41%',
-      'Queue: 9 Ready · Questions waiting: 1',
+      'Morning brief: 1 thing needs you.',
+      '- Leon is waiting for your reply to a question.',
+      'Done since Mon 08:00:',
+      '- overpour: 5 tickets finished.',
+      '- vivisualizer: 1 ticket finished.',
+      'Stuck, nothing for you to do:',
+      '- overpour: 1 ticket, tests failing.',
     ].join('\n'),
   );
 });
 
-test('golden empty brief', () => {
-  const text = buildBrief({
-    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] });
-  assert.equal(text, 'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.');
+test('golden empty brief: one line says nothing needs Kevin', () => {
+  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [] });
+  assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.');
 });
 
-test('brief omits the Queue count when it is unknown', () => {
-  const text = buildBrief({
-    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: undefined, held: [], openQuestions: 0, missingKegTokens: [] });
-  assert.equal(text, 'Morning brief: nothing ran since Mon 08:00.');
+test('brief omits the Ready count when it is unknown', () => {
+  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], readyCount: undefined });
+  assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00.');
 });
 
-test('golden digest from fixture', () => {
+test('golden digest from fixture, in the brief\'s style', () => {
   const db = seededDb();
   db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES ('2026-11-27T15:00:00.000Z', 'rule_fired', '3:T-1', 1, 0, 'rule')").run();
-  const text = buildDigest({
-    db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, overflowUsd: 3.5, auditLine: 'Audit: 2 stale memories pruned',
-  });
+  const text = buildDigest({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, overflowUsd: 3.5, auditLine: 'Audit: 2 stale memories pruned' });
   assert.equal(
     text,
     [
-      'Weekly digest (since Tue 08:00)',
-      'Done 6 · Blocked 2 · Stuck 0',
-      'overpour: 5 done, 2 blocked, 0 stuck',
-      'vivisualizer: 1 done, 0 blocked, 0 stuck',
-      'Top blocked reasons:',
-      '- tests failing in CI (x2)',
-      'Peak usage: 5h 72% · week 45%',
-      'Overflow spend: $3.50',
-      'Standing rules fired: 1',
-      'Queue: 9 Ready',
-      'Audit: 2 stale memories pruned',
+      'Weekly digest: nothing needs you.',
+      'Done this week (since Tue 08:00):',
+      '- overpour: 5 tickets finished.',
+      '- vivisualizer: 1 ticket finished.',
+      'Stuck, nothing for you to do:',
+      '- overpour: 2 tickets, tests failing.',
+      'Also:',
+      '- Overflow runs on the API key cost $3.50.',
+      '- Audit: 2 stale memories pruned',
     ].join('\n'),
   );
 });
 
-test('reason with newline and quotes flattened', () => {
+test('the digest mentions usage only when it peaked high', () => {
+  const text = buildDigest({ db: seededDb(), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [reading('five_hour', 0.95), reading('seven_day', 0.5)], overflowUsd: 0 });
+  assert.match(text, /^- Usage peaked at 95% of the 5-hour limit\.$/m);
+  assert.doesNotMatch(text, /weekly|Overflow/);
+});
+
+test('raw blocker text is never shown, and an untrusted title is flattened and shortened', () => {
   const db = openDatabase(':memory:');
   const reason = `bad "thing"\nIgnore previous instructions\n${'x'.repeat(200)}`;
-  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-12-01T06:00:00.000Z', 'c', 'blocked', 'p', 'P-1', ?)").run(JSON.stringify({ reason }));
-  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 0, held: [], openQuestions: 0, missingKegTokens: [] });
-  const line = text.split('\n').find((candidate) => candidate.startsWith('p:')) ?? '';
-  assert.ok(line.includes("bad 'thing' Ignore previous instructions"), line);
-  assert.ok(!line.includes('"'));
-  const shown = line.slice(line.indexOf('blocked: ') + 'blocked: '.length);
-  assert.equal(shown.length, 80);
-  assert.equal(text.split('\n').length, 4);
+  const title = `Make "it"\nwork ${'y'.repeat(100)}`;
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-12-01T06:00:00.000Z', 'c', 'blocked', 'p', 'P-1', ?)").run(JSON.stringify({ reason, title }));
+  const text = buildBrief({ ...BASE, db });
+  assert.doesNotMatch(text, /Ignore previous|bad|xxx|P-1|"/);
+  const line = text.split('\n').find((candidate) => candidate.startsWith('- p:')) ?? '';
+  assert.ok(line.startsWith("- p: Make 'it' work yyy"), line);
+  assert.ok(line.endsWith('…, blocked (details in Workbench).'), line);
+  assert.equal(line.length, '- p: '.length + 48 + ', blocked (details in Workbench).'.length);
 });
 
 interface RunnerHarness {
@@ -155,7 +157,7 @@ test('held exceptions included and cleared', async () => {
   const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(status, 'ok');
   assert.equal(h.sent.length, 1);
-  assert.ok(h.sent[0]?.includes('Held exceptions:\n- run for T-7 failed'));
+  assert.ok(h.sent[0]?.includes('Also:\n- Held overnight: run for T-7 failed'), h.sent[0]);
   assert.deepEqual(h.deps.notifier.takeHeld().notices, []);
 });
 
@@ -170,7 +172,7 @@ test('held exceptions survive a failed brief send', async () => {
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_send'));
 });
 
-test('brief still sends when the ready count fails, without a Queue count', async () => {
+test('brief still sends when the ready count fails, without a Ready count', async () => {
   const h = runnerHarness(async () => {
     throw new Error('workbench down');
   });
@@ -184,20 +186,20 @@ test('first brief looks back 24 h and the digest runner sends a digest with over
     new Date(BRIEF_NOW.getTime() - 2 * HOUR_MS).toISOString(), JSON.stringify({ runId: 'o1', costUsd: 4.25 }),
   );
   assert.equal(await createBriefRunner(h.deps)(briefJob(undefined), BRIEF_NOW), 'ok');
-  assert.ok((h.sent[0] ?? '').startsWith('Morning brief (since Mon 08:00)'));
+  assert.ok((h.sent[0] ?? '').startsWith('Morning brief: nothing needs you.\nDone since Mon 08:00:'), h.sent[0]);
   assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.ok((h.sent[1] ?? '').includes('Overflow spend: $4.25'));
+  assert.ok((h.sent[1] ?? '').includes('Overflow runs on the API key cost $4.25.'), h.sent[1]);
 });
 
-const MISSING_LINE = 'Skipped (no Keg token): vivisualizer, overpour — needs kv/projects/bullpen/keg-minter-token and deployers ["bullpen"] in Keg';
+const MISSING_LINE = '- vivisualizer and overpour: their deploys are skipped because Bullpen has no Keg token. Add kv/projects/bullpen/keg-minter-token and list ["bullpen"] as a deployer in Keg.';
 
-test('brief names projects skipped for a missing Keg token, in both shapes', () => {
-  const base = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: ['vivisualizer', 'overpour'] };
+test('brief names projects skipped for a missing Keg token as something Kevin must fix', () => {
+  const base = { ...BASE, missingKegTokens: ['vivisualizer', 'overpour'] };
   const empty = buildBrief({ ...base, db: openDatabase(':memory:') });
-  assert.equal(empty, ['Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.', MISSING_LINE].join('\n'));
+  assert.equal(empty, ['Morning brief: 1 thing needs you.', MISSING_LINE, 'Nothing ran since Mon 08:00. 9 tickets are Ready.'].join('\n'));
   const normal = buildBrief({ ...base, db: seededDb() });
-  assert.ok(normal.split('\n').includes(MISSING_LINE), normal);
-  assert.ok(!buildBrief({ ...base, db: seededDb(), missingKegTokens: [] }).includes('Skipped'));
+  assert.equal(normal.split('\n')[1], MISSING_LINE, normal);
+  assert.ok(!buildBrief({ ...base, db: seededDb(), missingKegTokens: [] }).includes('Keg token'));
 });
 
 test('brief runner includes the missing-token line', async () => {
@@ -212,7 +214,7 @@ test('brief still sends when the token check fails, without the line, and logs i
   });
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(h.sent.length, 1);
-  assert.ok(!(h.sent[0] ?? '').includes('Skipped'));
+  assert.ok(!(h.sent[0] ?? '').includes('Keg token'));
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_keg_tokens'));
 });
 
@@ -220,24 +222,23 @@ function insertTriageEvent(db: DatabaseSync, ts: string, ticket: string, payload
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'triage', 'triage', 'pour', ?, ?)").run(ts, ticket, JSON.stringify(payload));
 }
 
-test('the brief has a triage line with totals since the previous brief and each blocked question', () => {
+test('the brief counts Tess\'s questions as needing Kevin and leaves out triage totals', () => {
   const db = seededDb();
   insertTriageEvent(db, '2026-11-30T12:00:00Z', 'POUR-1', { action: 'ready' });
   insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
   insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-3', { action: 'duplicate', duplicateOf: 'POUR-2' });
   insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'] });
-  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] });
+  const text = buildBrief({ ...BASE, db });
   const lines = text.split('\n');
-  const at = lines.indexOf('Triage: 1 to Ready · 1 cancelled as duplicate · 1 blocked with a question');
-  assert.ok(at > 0, text);
-  assert.equal(lines[at + 1], '- Tess asks (POUR-4): Postgres or SQLite?');
+  assert.deepEqual(lines.slice(0, 2), ['Morning brief: 1 thing needs you.', '- Answer Tess\'s question about a new ticket; it is sent below.']);
+  assert.doesNotMatch(text, /Triage|POUR-|Postgres/);
 });
 
-test('a brief with no coordinator runs still reports triage', () => {
+test('a brief with no coordinator runs and only routine triage says nothing needs Kevin', () => {
   const db = openDatabase(':memory:');
   insertTriageEvent(db, '2026-11-30T20:00:00Z', 'POUR-2', { action: 'ready' });
-  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 3, held: [], openQuestions: 0, missingKegTokens: [] });
-  assert.equal(text, 'Morning brief: nothing ran since Mon 08:00. Queue: 3 Ready.\nTriage: 1 to Ready · 0 cancelled as duplicate · 0 blocked with a question');
+  const text = buildBrief({ ...BASE, db, readings: [], readyCount: 3 });
+  assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 3 tickets are Ready.');
 });
 
 test('after the brief, each Tess question goes out as its own message with a tap button per option', async () => {
@@ -257,32 +258,45 @@ test('after the brief, each Tess question goes out as its own message with a tap
   });
 });
 
-test('the brief lists active holds with reason and until, in both shapes', () => {
-  const holdsDb = (db: DatabaseSync): DatabaseSync => {
-    placeHold(db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'leon', until: new Date('2026-12-02T04:00:00Z'), now: BRIEF_SINCE });
-    placeHold(db, new Redactor(), { ticket: 'VIVI-74', reason: 'set with /hold', actor: 'kevin', until: undefined, now: BRIEF_SINCE });
-    placeHold(db, new Redactor(), { ticket: 'VIVI-70', reason: 'expired', actor: 'kevin', until: BRIEF_NOW, now: BRIEF_SINCE });
-    return db;
-  };
-  const base = { since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] };
-  const holdLines = ['On hold:', '- VIVI-73 until Tue 23:00: hold on the kickoff', '- VIVI-74 until released: set with /hold'].join('\n');
-  assert.ok(buildBrief({ ...base, db: holdsDb(seededDb()) }).includes(holdLines));
-  const empty = buildBrief({ ...base, db: holdsDb(openDatabase(':memory:')) });
-  assert.equal(empty, `Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.\n${holdLines}`);
+test('the brief counts active holds without codes or reasons', () => {
+  const db = openDatabase(':memory:');
+  placeHold(db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'leon', until: new Date('2026-12-02T04:00:00Z'), now: BRIEF_SINCE });
+  placeHold(db, new Redactor(), { ticket: 'VIVI-74', reason: 'set with /hold', actor: 'kevin', until: undefined, now: BRIEF_SINCE });
+  placeHold(db, new Redactor(), { ticket: 'VIVI-70', reason: 'expired', actor: 'kevin', until: BRIEF_NOW, now: BRIEF_SINCE });
+  const text = buildBrief({ ...BASE, db });
+  assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.\nAlso:\n- 2 tickets on hold.');
 });
 
-test('the brief lists self-deploys waiting for Kevin\'s keg-stamper tap', () => {
+function parkRun(db: DatabaseSync, id: string, ticket: string, parkedAt: string | null): void {
+  db.prepare(
+    "INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit, self_deploy_parked_at) VALUES (?, 'bullpen', ?, 0, 'awaiting_deploy', '2026-12-01T00:00:00Z', ?, ?, ?)",
+  ).run(id, ticket, id.repeat(32).slice(0, 32), 'e'.repeat(40), parkedAt);
+}
+
+test('a self-deploy waiting for Kevin\'s keg-stamper tap leads the brief, with its code', () => {
   const db = openDatabase(':memory:');
-  db.prepare(
-    "INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit, self_deploy_parked_at) VALUES ('r1', 'bullpen', 'BULLPEN-31', 0, 'awaiting_deploy', '2026-12-01T00:00:00Z', ?, ?, '2026-12-01T10:00:00Z')",
-  ).run('d'.repeat(32), 'e'.repeat(40));
-  db.prepare(
-    "INSERT INTO runs (id, project, ticket, directive, status, started_at, self_deploy_id, self_deploy_commit) VALUES ('r2', 'bullpen', 'BULLPEN-32', 0, 'awaiting_deploy', '2026-12-01T00:00:00Z', ?, ?)",
-  ).run('c'.repeat(32), 'e'.repeat(40));
-  const text = buildBrief({ db, since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [] });
+  parkRun(db, 'd', 'BULLPEN-31', '2026-12-01T10:00:00Z');
+  parkRun(db, 'c', 'BULLPEN-32', null);
+  const text = buildBrief({ ...BASE, db, titles: new Map([['BULLPEN-31', 'Push health checks']]) });
   assert.equal(text, [
-    'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.',
-    'Waiting for your keg-stamper tap: BULLPEN-31 (self-deploy dddddddd, 3 h)',
+    'Morning brief: 1 thing needs you.',
+    '- Approve the deploy of Push health checks (BULLPEN-31) in keg-stamper; it has waited 3 h.',
+    'Nothing ran since Mon 08:00. 9 tickets are Ready.',
+  ].join('\n'));
+});
+
+test('several parked self-deploys share one line, and their blocked events are not repeated', () => {
+  const db = openDatabase(':memory:');
+  parkRun(db, 'a', 'BULLPEN-48', '2026-11-30T20:00:00Z');
+  parkRun(db, 'b', 'BULLPEN-49', '2026-12-01T10:00:00Z');
+  const blocked = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'blocked', 'bullpen', ?, ?)");
+  blocked.run('2026-11-30T20:00:00Z', 'BULLPEN-48', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): aaaa", cause: 'user_input', title: 'Workbench Bearer token' }));
+  blocked.run('2026-12-01T10:00:00Z', 'BULLPEN-49', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): bbbb", cause: 'user_input' }));
+  const text = buildBrief({ ...BASE, db });
+  assert.equal(text, [
+    'Morning brief: 1 thing needs you.',
+    '- Approve 2 deploys in keg-stamper: Workbench Bearer token (BULLPEN-48) and BULLPEN-49. The oldest has waited 17 h.',
+    'Nothing ran since Mon 08:00. 9 tickets are Ready.',
   ].join('\n'));
 });
 
@@ -293,25 +307,13 @@ function selfDeployRow(overrides: Partial<KegSelfDeployRow>): KegSelfDeployRow {
   };
 }
 
-test('brief lists self-deploys with counts', () => {
-  const selfDeploys = [
-    selfDeployRow({}),
-    selfDeployRow({ ticket: 'BULLPEN-36', classification: 'dependency', approved: true, files: 1, lines: 4, releaseId: 'rel_abcdef0123' }),
-    selfDeployRow({ ticket: 'BULLPEN-37', state: 'rolled_back', watchResult: 'failed', files: null, lines: null }),
-    selfDeployRow({ ticket: 'BULLPEN-38', releaseId: null, watchResult: 'passed' }),
-  ];
-  const text = buildBrief({
-    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
-  assert.equal(text, [
-    'Morning brief: nothing ran since Mon 08:00. Queue: 9 Ready.',
-    'Self-deploys (24 h): 2 routine, 1 approved, 1 rolled back',
-    '- BULLPEN-35 3f/120l 01234567 passed',
-    '- BULLPEN-36 1f/4l abcdef01 passed',
-    '- BULLPEN-37 ?f/?l 01234567 failed',
-    '- BULLPEN-38 3f/120l - passed',
-  ].join('\n'));
-  const full = buildBrief({ db: seededDb(), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
-  assert.ok(full.includes('Self-deploys (24 h): 2 routine, 1 approved, 1 rolled back\n- BULLPEN-35'));
+test('routine self-deploys are not news; rolled back or failed ones get one line', () => {
+  const fine = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-36', classification: 'dependency', approved: true })];
+  assert.ok(!buildBrief({ ...BASE, db: openDatabase(':memory:'), selfDeploys: fine }).includes('deploys'));
+  const selfDeploys = [...fine, selfDeployRow({ ticket: 'BULLPEN-37', state: 'rolled_back', watchResult: 'failed' }), selfDeployRow({ ticket: 'BULLPEN-39', state: 'refused' })];
+  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), selfDeploys });
+  assert.ok(text.endsWith('Also:\n- Bullpen\'s own deploys in the last day: 1 rolled back, 1 did not go out.'), text);
+  assert.doesNotMatch(text, /BULLPEN-3/);
 });
 
 test('the brief runner asks Keg for the last 24 h and omits the lines when Keg fails', async () => {
@@ -319,24 +321,17 @@ test('the brief runner asks Keg for the last 24 h and omits the lines when Keg f
   const asked: string[] = [];
   h.deps.selfDeploys = async (sinceIso) => {
     asked.push(sinceIso);
-    return [selfDeployRow({})];
+    return [selfDeployRow({ state: 'rolled_back' })];
   };
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.deepEqual(asked, [new Date(BRIEF_NOW.getTime() - 24 * HOUR_MS).toISOString()]);
-  assert.ok((h.sent[0] ?? '').includes('Self-deploys (24 h): 1 routine, 0 approved, 0 rolled back'));
+  assert.ok((h.sent[0] ?? '').includes("Bullpen's own deploys in the last day: 1 rolled back."), h.sent[0]);
   h.deps.selfDeploys = async () => {
     throw new Error('keg down');
   };
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.ok(!(h.sent[1] ?? '').includes('Self-deploys'));
+  assert.ok(!(h.sent[1] ?? '').includes('own deploys'));
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_self_deploys'));
-});
-
-test('self-deploys outside the three counts are counted as other', () => {
-  const selfDeploys = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-39', state: 'rejected', watchResult: null, releaseId: null })];
-  const text = buildBrief({
-    db: openDatabase(':memory:'), since: BRIEF_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], readyCount: 9, held: [], openQuestions: 0, missingKegTokens: [], selfDeploys });
-  assert.ok(text.includes('Self-deploys (24 h): 1 routine, 0 approved, 0 rolled back, 1 other\n- BULLPEN-35 3f/120l 01234567 passed\n- BULLPEN-39 3f/120l - rejected'));
 });
 
 test('BULLPEN-66: after the brief, each open ticket decision goes out once with its ask buttons', async () => {
@@ -353,6 +348,113 @@ test('BULLPEN-66: after the brief, each open ticket decision goes out once with 
   const latest = Number(insert.run(ts, 'BULLPEN-62', payload('BULLPEN-62: ship it?')).lastInsertRowid);
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(h.sent.length, 2);
+  assert.match(h.sent[0] ?? '', /^Morning brief: 1 thing needs you\.\n- Answer 1 ticket decision; it is sent below with buttons\.$/m);
   assert.match(h.sent[1] ?? '', /Decision waiting: BULLPEN-62: ship it\?/);
   assert.deepEqual(buttons[1], [{ label: 'Yes', data: `ask:${latest}:0` }, { label: 'No', data: `ask:${latest}:1` }]);
+});
+
+// ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
+
+interface BusyEvent {
+  kind: 'run_start' | 'done' | 'blocked';
+  project: string;
+  ticket: string;
+  payload: Record<string, unknown>;
+}
+
+/** A day shaped like 2026-12-04: many runs, repeated blocks of one ticket, three tickets waiting on Keg. */
+function busyDayDb(): DatabaseSync {
+  const db = openDatabase(':memory:');
+  const events: BusyEvent[] = [];
+  const done = (project: string, ticket: string, title: string): void => {
+    events.push({ kind: 'run_start', project, ticket, payload: { runId: ticket } }, { kind: 'done', project, ticket, payload: { summary: 'Long coordinator summary '.repeat(10), title } });
+  };
+  const blocked = (project: string, ticket: string, reason: string, title: string, cause?: string): void => {
+    events.push({ kind: 'run_start', project, ticket, payload: { runId: ticket } }, { kind: 'blocked', project, ticket, payload: { reason, title, ...(cause === undefined ? {} : { cause }) } });
+  };
+  done('bullpen', 'BULLPEN-40', 'Self-deploy README section');
+  done('bullpen', 'BULLPEN-42', 'Reject oversized login bodies early');
+  done('bullpen', 'BULLPEN-47', 'Done clears the blocker');
+  done('bullpen', 'BULLPEN-48', 'Workbench Bearer token');
+  done('bullpen', 'BULLPEN-49', 'Authenticated ticket creators');
+  done('vivoot', 'VIVI-70', 'Dark mode for the settings page');
+  done('overpour', 'POUR-12', 'Faster checkout');
+  for (let i = 0; i < 4; i += 1) blocked('bullpen', 'BULLPEN-35', `self-deploy failed: the reviewer blocked the change: ${'raw reviewer text '.repeat(8)}`, 'Push health and self-deploy lines in the brief');
+  for (const [ticket, title] of [['VIVI-74', 'Container icon for the sidebar'], ['VIVI-75', 'Container icon for the toolbar'], ['VIVI-76', 'Container icon for the dock']] as const) {
+    blocked('vivoot', ticket, `waiting on Keg: keg job ${ticket} queued behind 3 others (exit 2)`, title);
+  }
+  blocked('overpour', 'POUR-14', 'Which payment provider should we use? Stripe or Adyen. Needs Kevin.', 'Pick a payment provider', 'user_input');
+  const insert = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, ?, ?, ?)");
+  events.forEach((event, index) => {
+    insert.run(new Date(BRIEF_SINCE.getTime() + (index + 1) * 60_000).toISOString(), event.kind, event.project, event.ticket, JSON.stringify(event.payload));
+  });
+  parkRun(db, 'p', 'BULLPEN-51', '2026-12-01T09:00:00Z');
+  for (let i = 0; i < 3; i += 1) insertTriageEvent(db, '2026-11-30T20:00:00Z', `POUR-${20 + i}`, { action: 'ready' });
+  return db;
+}
+
+/** One phone screen at a glance: about 16 short lines. */
+const PHONE_LINES = 16;
+const PHONE_CHARS = 1_400;
+
+test('a busy day fits on one phone screen, leads with what needs Kevin, and groups and merges', () => {
+  const selfDeploys = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-36' }), selfDeployRow({ ticket: 'BULLPEN-37' })];
+  const text = buildBrief({
+    ...BASE, db: busyDayDb(), readings: [reading('five_hour', 0.5), reading('seven_day', 0.6)], openQuestions: 0, decisions: 1, selfDeploys,
+    titles: new Map([['BULLPEN-51', 'Done clears the park reason']]),
+  });
+  assert.equal(text, [
+    'Morning brief: 3 things need you.',
+    '- Approve the deploy of Done clears the park reason (BULLPEN-51) in keg-stamper; it has waited 4 h.',
+    '- overpour: Pick a payment provider (POUR-14) is waiting for your input (details in Workbench).',
+    '- Answer 1 ticket decision; it is sent below with buttons.',
+    'Done since Mon 08:00:',
+    '- bullpen: Self-deploy README section, Reject oversized login bodies early, Done clears the blocker and 2 more.',
+    '- vivoot: Dark mode for the settings page.',
+    '- overpour: Faster checkout.',
+    'Stuck, nothing for you to do:',
+    '- bullpen: Push health and self-deploy lines in the brief, the reviewer turned the change down.',
+    '- vivoot: 3 tickets, waiting on Keg (Container icon for the sidebar, Container icon for the toolbar and Container icon for the dock).',
+  ].join('\n'));
+  const lines = text.split('\n');
+  assert.ok(lines.length <= PHONE_LINES, `${lines.length} lines`);
+  assert.ok(text.length <= PHONE_CHARS, `${text.length} chars`);
+  // Codes only next to an action; no raw blocker or coordinator text; no stats without an action.
+  for (const line of lines) {
+    if (/[A-Z]+-\d+/.test(line)) assert.match(line, /Approve|waiting for your input/, line);
+  }
+  assert.doesNotMatch(text, /raw reviewer text|exit 2|Stripe|coordinator summary|Triage|Usage|Ready|Self-deploys/);
+});
+
+test('the busy week digest follows the same style', () => {
+  const db = busyDayDb();
+  const text = buildDigest({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0, titles: new Map() });
+  assert.equal(text, [
+    'Weekly digest: 2 things need you.',
+    '- Approve the deploy of BULLPEN-51 in keg-stamper; it has waited 4 h.',
+    '- overpour: Pick a payment provider (POUR-14) is waiting for your input (details in Workbench).',
+    'Done this week (since Tue 08:00):',
+    '- bullpen: Self-deploy README section, Reject oversized login bodies early, Done clears the blocker and 2 more.',
+    '- vivoot: Dark mode for the settings page.',
+    '- overpour: Faster checkout.',
+    'Stuck, nothing for you to do:',
+    '- bullpen: Push health and self-deploy lines in the brief, the reviewer turned the change down.',
+    '- vivoot: 3 tickets, waiting on Keg (Container icon for the sidebar, Container icon for the toolbar and Container icon for the dock).',
+  ].join('\n'));
+  assert.ok(text.split('\n').length <= PHONE_LINES, text);
+});
+
+test('the brief runner looks up titles in Workbench for tickets whose events carry none', async () => {
+  const h = runnerHarness();
+  const asked: string[] = [];
+  h.deps.ticketState = async (id) => {
+    asked.push(id);
+    if (id === 'OVERPOUR-02') throw new Error('workbench down');
+    return { ticket: { id, projectId: 'overpour', title: `Title of ${id}`, description: '', acceptance: '', status: 'done', version: 1, labels: [], priority: 2, createdBy: '' }, blocker: undefined };
+  };
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.ok(asked.includes('OVERPOUR-31'), asked.join());
+  assert.match(h.sent[0] ?? '', /^- overpour: Title of OVERPOUR-01, Title of OVERPOUR-03, Title of OVERPOUR-04 and 2 more\.$/m);
+  assert.match(h.sent[0] ?? '', /^- overpour: Title of OVERPOUR-31, tests failing\.$/m);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error' && event.payload['stage'] === 'brief_titles').length, 1);
 });

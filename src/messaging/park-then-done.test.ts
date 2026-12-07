@@ -57,12 +57,13 @@ test('a run that parked for approval and then finished done has no park reason i
 test('a run that parked for approval and then finished done is counted done only in the brief and digest', () => {
   const db = dbWithParkedThenDone();
   const text = brief(db);
-  assert.match(text, /Done 2 · Blocked 0 · Stuck 0/);
-  assert.match(text, /bullpen: 2 done$/m);
-  assert.doesNotMatch(text, /approval|keg-stamper|blocked:/);
-  const digest = buildDigest({ db, since: SINCE, now: NOW, tz: TZ, readings: [], readyCount: undefined, overflowUsd: 0 });
-  assert.match(digest, /bullpen: 2 done, 0 blocked, 0 stuck/);
-  assert.doesNotMatch(digest, /Top blocked reasons/);
+  assert.match(text, /^Morning brief: nothing needs you\.$/m);
+  assert.match(text, /^- bullpen: 2 tickets finished\.$/m);
+  assert.doesNotMatch(text, /approval|keg-stamper|Stuck/);
+  const digest = buildDigest({ db, since: SINCE, now: NOW, tz: TZ, readings: [], overflowUsd: 0 });
+  assert.match(digest, /^Weekly digest: nothing needs you\.$/m);
+  assert.match(digest, /^- bullpen: 2 tickets finished\.$/m);
+  assert.doesNotMatch(digest, /approval|keg-stamper|Stuck/);
 });
 
 test('a done run whose done event was lost still shows no reason, since its outcome is done', () => {
@@ -81,32 +82,36 @@ test('a reason logged after the done event (a later finalize error) is still sho
   assert.equal(listRecentRuns(db, { limit: 1 })[0]?.reason, 'workbench finalize failed: down');
 });
 
-test('the brief lists a ticket blocked twice once, with its newest reason', () => {
+test('the brief lists a ticket blocked twice once, by its newest reason in plain words', () => {
   const db = openDatabase(':memory:');
   event(db, 'run_start', 'BULLPEN-40', { runId: 'a' }, '2026-12-04T14:00:00Z');
-  event(db, 'blocked', 'BULLPEN-40', { runId: 'a', reason: 'the reviewer blocked the change' }, '2026-12-04T14:30:00Z');
+  event(db, 'blocked', 'BULLPEN-40', { runId: 'a', reason: 'the reviewer blocked the change', title: 'README section' }, '2026-12-04T14:30:00Z');
   event(db, 'run_start', 'BULLPEN-40', { runId: 'b' }, '2026-12-04T15:00:00Z');
-  event(db, 'blocked', 'BULLPEN-40', { runId: 'b', reason: 'stale_base' }, '2026-12-04T15:30:00Z');
+  event(db, 'blocked', 'BULLPEN-40', { runId: 'b', reason: 'self-deploy failed: Keg refused (stale_base)' }, '2026-12-04T15:30:00Z');
   const text = brief(db);
-  assert.match(text, /Done 0 · Blocked 1 · Stuck 0/);
-  assert.match(text, /^bullpen: BULLPEN-40 blocked: stale_base$/m);
+  assert.equal(text, [
+    'Morning brief: nothing needs you.',
+    'Stuck, nothing for you to do:',
+    '- bullpen: README section, main moved on before it could deploy.',
+  ].join('\n'));
 });
 
-test('a ticket done in two runs counts as two done in the brief', () => {
+test('a ticket done in two runs is listed once', () => {
   const db = openDatabase(':memory:');
   event(db, 'run_start', 'BULLPEN-45', { runId: 'a' }, '2026-12-04T14:00:00Z');
-  event(db, 'done', 'BULLPEN-45', { runId: 'a', summary: 'first' }, '2026-12-04T14:30:00Z');
+  event(db, 'done', 'BULLPEN-45', { runId: 'a', summary: 'first', title: 'Fix login' }, '2026-12-04T14:30:00Z');
   event(db, 'run_start', 'BULLPEN-45', { runId: 'b' }, '2026-12-04T15:00:00Z');
-  event(db, 'done', 'BULLPEN-45', { runId: 'b', summary: 'second' }, '2026-12-04T15:30:00Z');
-  assert.match(brief(db), /Done 2 · Blocked 0 · Stuck 0/);
+  event(db, 'done', 'BULLPEN-45', { runId: 'b', summary: 'second', title: 'Fix login' }, '2026-12-04T15:30:00Z');
+  assert.match(brief(db), /^- bullpen: Fix login\.$/m);
 });
 
-test('a ticket blocked again after a done is listed blocked, and its done still counts', () => {
+test('a ticket blocked again after a done is listed done and stuck', () => {
   const db = openDatabase(':memory:');
   event(db, 'run_start', 'BULLPEN-46', { runId: 'a' }, '2026-12-04T14:00:00Z');
-  event(db, 'done', 'BULLPEN-46', { runId: 'a', summary: 'ok' }, '2026-12-04T14:30:00Z');
+  event(db, 'done', 'BULLPEN-46', { runId: 'a', summary: 'ok', title: 'Dark mode' }, '2026-12-04T14:30:00Z');
   event(db, 'blocked', 'BULLPEN-46', { runId: 'b', reason: 'tests fail' }, '2026-12-04T15:30:00Z');
   const text = brief(db);
-  assert.match(text, /Done 1 · Blocked 1 · Stuck 0/);
-  assert.match(text, /^bullpen: 1 done; BULLPEN-46 blocked: tests fail$/m);
+  assert.match(text, /^- bullpen: Dark mode\.$/m);
+  assert.match(text, /^- bullpen: Dark mode, tests failing\.$/m);
+  assert.doesNotMatch(text, /BULLPEN-46|tests fail$/m);
 });

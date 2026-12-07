@@ -178,6 +178,20 @@ export function pendingAskQuestions(db: DatabaseSync): string[] {
 }
 
 /**
+ * BULLPEN-50: Leon's questions since Kevin's last message that are not ticket decisions. Ticket decisions
+ * (asks naming a ticket) go out after the morning brief with their buttons, so the brief counts them apart.
+ */
+export function pendingGeneralAskCount(db: DatabaseSync): number {
+  const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
+  const afterId = Number(lastKevin?.['id'] ?? 0);
+  const rows = db.prepare("SELECT payload FROM events WHERE kind = 'ask' AND id > ? ORDER BY id ASC").all(afterId);
+  return rows.filter((row) => {
+    const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
+    return String(payload['question'] ?? '') !== '' && (typeof payload['ticket'] !== 'string' || payload['ticket'] === '');
+  }).length;
+}
+
+/**
  * Lists the questions Leon asked Kevin (ask events) since Kevin's last message, fenced as `leon` text,
  * so his answer to a question asked in a heartbeat turn has its context. Undefined when there are none.
  * `now` is unused: the preface has no age limit.

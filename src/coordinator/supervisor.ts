@@ -2123,7 +2123,10 @@ export class Supervisor {
     try {
       const failure = await this.writeWorkbench(run, decision);
       const outcome = outcomeEventFor(decision);
-      if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...outcome.payload });
+      // BULLPEN-50: the title lets the brief name the work instead of the ticket code.
+      const title = run.ticket?.title;
+      const named = title === undefined || title.trim() === '' ? {} : { title };
+      if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
       // Logged after the outcome so the run's latest error-ish event is the finalize failure.
       if (failure !== undefined) {
         finalizeFailed = true;

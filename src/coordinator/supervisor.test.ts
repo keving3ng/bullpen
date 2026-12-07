@@ -692,6 +692,8 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
   for (const kind of ['test', 'commit', 'push', 'deploy', 'subagent_start', 'subagent_stop']) assert.ok(k.includes(kind), kind);
   assert.equal(k.at(-2), 'done');
   assert.equal(k.at(-1), 'run_end');
+  // BULLPEN-50: the done event carries the ticket title, so the brief names the work, not the code.
+  assert.equal(h.events().at(-2)?.payload['title'], 'Add pour timer');
   const update = h.wbCalls.find((c) => c.method === 'updateTicket');
   assert.ok(update);
   const [id, version, patch, token] = update.args as [string, number, Record<string, unknown>, string];
@@ -791,6 +793,10 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   await dispatchAndWait(waiting);
   const waitingPatch = waiting.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((waitingPatch['blocker'] as Record<string, unknown>)['cause'], 'user_input');
+  // BULLPEN-50: the blocked event keeps the cause, so the brief knows the ticket waits on Kevin.
+  const waitingEvent = waiting.events().find((e) => e.kind === 'blocked');
+  assert.equal(waitingEvent?.payload['cause'], 'user_input');
+  assert.equal(waitingEvent?.payload['title'], 'Add pour timer');
   for (const cause of ['user_input', 'resource']) {
     const other = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', blocker_cause: cause } });
     await dispatchAndWait(other);

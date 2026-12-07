@@ -2,10 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { KEG_MINTER_NAME } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
+import type { ParkedSelfDeploy } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { holdUntilText } from '../holds.js';
 import { KEG_MINTER_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
-import { pendingAskQuestions } from '../leon/agent.js';
+import { pendingGeneralAskCount } from '../leon/agent.js';
 import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
 import type { TicketState } from '../clients/workbench.js';
@@ -15,30 +15,45 @@ import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
-import { blockedQuestionsSince, latestStuckCount, triageTotalsSince } from '../triage/events.js';
+import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import type { Notice, Notifier } from './notifier.js';
-import { SELF_DEPLOY_WINDOW_MS, selfDeployBriefLines } from './self-deploy-lines.js';
+import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
+import type { PlainBlocker } from './plain-words.js';
+import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-lines.js';
 import { triageButtons } from './triage-buttons.js';
-import { tessAsksLine, triageBriefLines } from './triage-lines.js';
+import { tessAsksLine } from './triage-lines.js';
 
-/** Untrusted reasons (coordinator or Workbench text) are shown on one line, at most this long. */
+/**
+ * BULLPEN-50: the morning brief and weekly digest are short and conversational. They open with what needs
+ * Kevin (or one line saying nothing does), then say in plain words what got done per project, then what is
+ * stuck but not on him, then anything else worth knowing. Ticket codes appear only next to an action Kevin
+ * must take; raw blocker and coordinator text is never shown (plain-words.ts sorts it into a phrase).
+ */
+
+/** Ids, project names and code-composed notices are shown on one line, at most this long. */
 export const MAX_REASON_LENGTH = 80;
 /** Held notices were composed by code, so they get a longer cap. */
-const MAX_HELD_LINE_LENGTH = 160;
-/** Blocked tickets named per project in the brief; the rest are counted. */
-const MAX_BLOCKED_PER_PROJECT = 3;
-const TOP_BLOCKED_REASONS = 3;
+const MAX_HELD_LINE_LENGTH = 120;
+/** Held notices named in the brief; the rest are counted. */
+const MAX_HELD_SHOWN = 3;
+/** Projects named in the done section; the rest are counted. */
+const MAX_DONE_PROJECTS = 5;
+/** Stuck groups (project + kind of blocker) named; the rest are counted. */
+const MAX_STUCK_GROUPS = 4;
+/** Usage is mentioned only at or above these levels. */
+const HIGH_FIVE_HOUR = 0.9;
+const HIGH_WEEK = 0.8;
+/** Titles looked up in Workbench per brief, for tickets whose events carry none. */
+export const MAX_TITLE_LOOKUPS = 20;
 const FIRST_BRIEF_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 const FIRST_DIGEST_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
+const MS_PER_HOUR = 60 * 60 * 1000;
 const PERCENT = 100;
 const MS_PER_SECOND = 1_000;
-const SEPARATOR = ' · ';
-const ELLIPSIS = '…';
 const UNKNOWN_PROJECT = 'unknown';
-const NO_REASON = 'no reason given';
 const BRIEF_ACTOR = 'bullpen';
 
 export interface BriefInput {
@@ -47,14 +62,19 @@ export interface BriefInput {
   now: Date;
   tz: string;
   readings: WindowReading[];
-  /** Ready tickets across projects; undefined when Workbench could not be asked (the Queue count is omitted). */
+  /** Ready tickets across projects; undefined when Workbench could not be asked. Mentioned only on a day nothing ran. */
   readyCount: number | undefined;
   held: Notice[];
+  /** Leon's open questions that are not ticket decisions. */
   openQuestions: number;
   /** Keg services whose token is not in the vault; their projects are skipped. */
   missingKegTokens: string[];
-  /** Keg's self-deploys of the last 24 h; undefined when Keg could not be asked (no lines). */
+  /** Keg's self-deploys of the last 24 h; undefined when Keg could not be asked (no line). */
   selfDeploys?: KegSelfDeployRow[];
+  /** Ticket decisions sent right after the brief (BULLPEN-66). */
+  decisions?: number;
+  /** Ticket titles by id, for tickets whose events carry none (looked up in Workbench by the runner). */
+  titles?: ReadonlyMap<string, string>;
 }
 
 export interface DigestInput {
@@ -63,30 +83,28 @@ export interface DigestInput {
   now: Date;
   tz: string;
   readings: WindowReading[];
-  readyCount: number | undefined;
   overflowUsd: number;
   auditLine?: string;
+  titles?: ReadonlyMap<string, string>;
 }
 
 interface BlockedItem {
   ticket: string;
-  reason: string;
+  blocker: PlainBlocker;
 }
 
 interface ProjectStats {
-  done: number;
+  /** Tickets done in the window, each once, in the order they were first done. */
+  done: string[];
   blocked: BlockedItem[];
-  stuck: string[];
 }
 
 interface WindowStats {
   ran: boolean;
-  done: number;
-  blocked: number;
-  stuck: number;
   projects: Map<string, ProjectStats>;
-  blockedReasons: string[];
   usageReadings: WindowReading[];
+  /** Titles carried by the window's own events (newest wins). */
+  titles: Map<string, string>;
 }
 
 interface EventRow {
@@ -99,9 +117,7 @@ interface EventRow {
 
 /** One line, quotes turned single, capped. */
 function flatten(text: string, max: number): string {
-  const flat = flattenDirectiveText(text);
-  if (flat.length <= max) return flat;
-  return `${flat.slice(0, max - ELLIPSIS.length)}${ELLIPSIS}`;
+  return flattenDirectiveText(text, max);
 }
 
 function twoDigits(value: number): string {
@@ -128,25 +144,24 @@ function payloadOf(row: EventRow): Record<string, unknown> {
   return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 }
 
+function stringField(payload: Record<string, unknown>, key: string): string | undefined {
+  const value = payload[key];
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
 function projectStats(stats: WindowStats, project: string): ProjectStats {
   const existing = stats.projects.get(project);
   if (existing !== undefined) return existing;
-  const created: ProjectStats = { done: 0, blocked: [], stuck: [] };
+  const created: ProjectStats = { done: [], blocked: [] };
   stats.projects.set(project, created);
   return created;
 }
 
-function reasonOf(payload: Record<string, unknown>): string {
-  const reason = payload['reason'];
-  return flatten(typeof reason === 'string' && reason.trim() !== '' ? reason : NO_REASON, MAX_REASON_LENGTH);
-}
-
 /** A blocked or stuck event, listed only when it is still its ticket's latest state in the window. */
 interface PendingState {
-  kind: 'blocked' | 'stuck';
   project: string;
   ticket: string;
-  reason: string;
+  blocker: PlainBlocker;
 }
 
 /** Events naming no ticket cannot supersede each other, so each keeps its own key. */
@@ -154,30 +169,18 @@ function stateKey(row: EventRow, index: number): string {
   return row.ticket === null ? `#${index}` : JSON.stringify([row.project ?? '', row.ticket]);
 }
 
-function addDone(stats: WindowStats, project: string): void {
-  stats.done += 1;
-  projectStats(stats, project).done += 1;
-}
-
-function addPending(stats: WindowStats, state: PendingState): void {
-  const project = projectStats(stats, state.project);
-  if (state.kind === 'blocked') {
-    stats.blocked += 1;
-    stats.blockedReasons.push(state.reason);
-    project.blocked.push({ ticket: state.ticket, reason: state.reason });
-  } else {
-    stats.stuck += 1;
-    project.stuck.push(state.ticket);
-  }
+function blockerOf(row: EventRow, payload: Record<string, unknown>): PlainBlocker {
+  if (row.kind === 'stuck') return STUCK_BLOCKER;
+  return plainBlocker(stringField(payload, 'reason') ?? '', stringField(payload, 'cause'));
 }
 
 /**
- * Every done event counts (a ticket done in two runs is two done). A blocked or stuck event counts only
- * while it is its ticket's latest done/blocked/stuck event in the window: a ticket that parked (blocked)
- * and later finished done is done only, and a ticket blocked twice is listed once with its newest reason.
+ * Each ticket done in the window is listed once, however many runs finished it. A blocked or stuck event
+ * counts only while it is its ticket's latest done/blocked/stuck event in the window: a ticket that parked
+ * (blocked) and later finished done is done only, and a ticket blocked twice is listed once, by its newest reason.
  */
 function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
-  const stats: WindowStats = { ran: false, done: 0, blocked: 0, stuck: 0, projects: new Map(), blockedReasons: [], usageReadings: [] };
+  const stats: WindowStats = { ran: false, projects: new Map(), usageReadings: [], titles: new Map() };
   const rows = db
     .prepare(
       "SELECT ts, kind, project, ticket, payload FROM events WHERE ts > ? AND ts <= ? AND kind IN ('run_start', 'done', 'blocked', 'stuck', 'usage') ORDER BY id",
@@ -186,180 +189,307 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
   const pending = new Map<string, PendingState>();
   rows.forEach((row, index) => {
     if (row.kind === 'run_start') stats.ran = true;
-    if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payloadOf(row), 'coordinator', row.ts));
+    const payload = payloadOf(row);
+    if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payload, 'coordinator', row.ts));
     const project = flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
+    const ticket = flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
+    const title = stringField(payload, 'title');
+    if (title !== undefined && row.ticket !== null) stats.titles.set(ticket, title);
     const key = stateKey(row, index);
     if (row.kind === 'done') {
       pending.delete(key);
-      addDone(stats, project);
+      const done = projectStats(stats, project).done;
+      if (!done.includes(ticket)) done.push(ticket);
     }
     if (row.kind === 'blocked' || row.kind === 'stuck') {
       // Re-inserted so the map keeps the order in which tickets last changed state.
       pending.delete(key);
-      const ticket = flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
-      pending.set(key, { kind: row.kind, project, ticket, reason: row.kind === 'blocked' ? reasonOf(payloadOf(row)) : '' });
+      pending.set(key, { project, ticket, blocker: blockerOf(row, payload) });
     }
   });
-  for (const state of pending.values()) addPending(stats, state);
+  for (const state of pending.values()) projectStats(stats, state.project).blocked.push({ ticket: state.ticket, blocker: state.blocker });
   return stats;
 }
+
+/** Looks a ticket's title up: the window's events first, then the runner's Workbench lookups. */
+type TitleOf = (ticket: string) => string | undefined;
+
+function titleSource(stats: WindowStats, extra: ReadonlyMap<string, string> | undefined): TitleOf {
+  return (ticket) => {
+    const title = stats.titles.get(ticket) ?? extra?.get(ticket);
+    return title === undefined ? undefined : workName(title);
+  };
+}
+
+/** "fix login (OVERPOUR-31)": the code is shown because Kevin acts on it. */
+function actionName(ticket: string, titleOf: TitleOf): string {
+  const title = titleOf(ticket);
+  return title === undefined ? ticket : `${title} (${ticket})`;
+}
+
+function bullet(text: string): string {
+  return `- ${text}`;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return count === 1 ? one : many;
+}
+
+// ---- needs Kevin -------------------------------------------------------------------------------
+
+function hoursSince(iso: string, now: Date): number {
+  return Math.max(0, Math.floor((now.getTime() - Date.parse(iso)) / MS_PER_HOUR));
+}
+
+/** One line for every self-deploy waiting for Kevin's keg-stamper tap. */
+function parkedLine(parked: readonly ParkedSelfDeploy[], now: Date, titleOf: TitleOf): string | undefined {
+  const oldest = parked[0];
+  if (oldest === undefined) return undefined;
+  const waited = hoursSince(oldest.parkedAt, now);
+  const names = parked.map((row) => actionName(flatten(row.ticket, MAX_REASON_LENGTH), titleOf));
+  if (parked.length === 1) return bullet(`Approve the deploy of ${names[0] ?? ''} in keg-stamper; it has waited ${waited} h.`);
+  return bullet(`Approve ${parked.length} deploys in keg-stamper: ${namedList(names, 0, parked.length)}. The oldest has waited ${waited} h.`);
+}
+
+interface BlockedGroup {
+  project: string;
+  blocker: PlainBlocker;
+  tickets: string[];
+}
+
+/** Groups blocked tickets by project and kind of blocker, in the order the groups first appear. */
+function groupBlocked(stats: WindowStats, wantKevin: boolean, skip: ReadonlySet<string>): BlockedGroup[] {
+  const groups = new Map<string, BlockedGroup>();
+  for (const [project, data] of stats.projects) {
+    for (const item of data.blocked) {
+      if (item.blocker.needsKevin !== wantKevin || skip.has(item.ticket)) continue;
+      const key = JSON.stringify([project, item.blocker.phrase]);
+      const group = groups.get(key) ?? { project, blocker: item.blocker, tickets: [] };
+      group.tickets.push(item.ticket);
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()];
+}
+
+/** "overpour: fix login (OVERPOUR-31) is waiting for your input (details in Workbench)." */
+function kevinBlockedLine(group: BlockedGroup, titleOf: TitleOf): string {
+  const names = group.tickets.map((ticket) => actionName(ticket, titleOf));
+  if (names.length === 1) return bullet(`${group.project}: ${names[0] ?? ''} is ${group.blocker.phrase}.`);
+  return bullet(`${group.project}: ${names.length} tickets are ${group.blocker.phrase}: ${namedList(names, 0, names.length)}.`);
+}
+
+function missingTokenLine(services: string[]): string | undefined {
+  if (services.length === 0) return undefined;
+  const named = namedList(services.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, services.length);
+  const deploys = plural(services.length, 'its deploys are', 'their deploys are');
+  return bullet(`${named}: ${deploys} skipped because Bullpen has no Keg token. Add ${KEG_MINTER_TOKEN_VAULT_PATH} and list ${JSON.stringify([KEG_MINTER_NAME])} as a deployer in Keg.`);
+}
+
+function countLine(count: number, one: string, many: (n: number) => string): string | undefined {
+  if (count <= 0) return undefined;
+  return bullet(count === 1 ? one : many(count));
+}
+
+/** The opening line: how many things need Kevin, or that nothing does. */
+function opening(name: string, needs: readonly string[]): string {
+  if (needs.length === 0) return `${name}: nothing needs you.`;
+  return `${name}: ${needs.length} ${plural(needs.length, 'thing needs', 'things need')} you.`;
+}
+
+// ---- done and stuck ----------------------------------------------------------------------------
+
+/** "overpour: fix login, dark mode and 3 more." */
+function doneLine(project: string, done: readonly string[], titleOf: TitleOf): string {
+  const names = done.map(titleOf).filter((title): title is string => title !== undefined);
+  const unnamed = done.length - names.length;
+  if (names.length === 0) return bullet(`${project}: ${tickets(done.length)} finished.`);
+  return bullet(`${project}: ${namedList(names, unnamed)}.`);
+}
+
+function doneSection(heading: string, stats: WindowStats, titleOf: TitleOf): string[] {
+  const projects = [...stats.projects.entries()].filter(([, data]) => data.done.length > 0);
+  if (projects.length === 0) return [];
+  const lines = projects.slice(0, MAX_DONE_PROJECTS).map(([project, data]) => doneLine(project, data.done, titleOf));
+  const more = projects.length - MAX_DONE_PROJECTS;
+  if (more > 0) lines.push(bullet(`and work in ${more} more ${plural(more, 'project', 'projects')}.`));
+  return [heading, ...lines];
+}
+
+/** "overpour: 3 tickets, waiting on Keg (fix login, dark mode and 1 more)." */
+function stuckLine(group: BlockedGroup, titleOf: TitleOf): string {
+  const names = group.tickets.map(titleOf).filter((title): title is string => title !== undefined);
+  const unnamed = group.tickets.length - names.length;
+  if (group.tickets.length === 1) return bullet(`${group.project}: ${names[0] ?? '1 ticket'}, ${group.blocker.phrase}.`);
+  const which = names.length === 0 ? '' : ` (${namedList(names, unnamed)})`;
+  return bullet(`${group.project}: ${tickets(group.tickets.length)}, ${group.blocker.phrase}${which}.`);
+}
+
+function stuckSection(stats: WindowStats, skip: ReadonlySet<string>, titleOf: TitleOf): string[] {
+  const groups = groupBlocked(stats, false, skip);
+  if (groups.length === 0) return [];
+  const lines = groups.slice(0, MAX_STUCK_GROUPS).map((group) => stuckLine(group, titleOf));
+  const rest = groups.slice(MAX_STUCK_GROUPS).reduce((sum, group) => sum + group.tickets.length, 0);
+  if (rest > 0) lines.push(bullet(`and ${tickets(rest)} more; Workbench has the details.`));
+  return ['Stuck, nothing for you to do:', ...lines];
+}
+
+// ---- worth knowing -----------------------------------------------------------------------------
 
 function readingFor(readings: WindowReading[], window: WindowReading['window']): WindowReading | undefined {
   return readings.find((reading) => reading.window === window);
 }
 
-function fiveHourText(reading: WindowReading, tz: string): string {
-  const resets = reading.resetsAt === undefined ? '' : ` (resets ${clockTime(new Date(reading.resetsAt * MS_PER_SECOND), tz)})`;
-  return `5h ${percent(reading.utilization)}%${resets}`;
-}
-
-function usageLine(readings: WindowReading[], tz: string): string | undefined {
+/** Usage is news only when it is high. */
+function highUsageLine(readings: WindowReading[], tz: string): string | undefined {
   const fiveHour = readingFor(readings, 'five_hour');
   const week = readingFor(readings, 'seven_day');
   const parts: string[] = [];
-  if (fiveHour !== undefined) parts.push(fiveHourText(fiveHour, tz));
-  if (week !== undefined) parts.push(`week ${percent(week.utilization)}%`);
-  return parts.length === 0 ? undefined : `Usage: ${parts.join(SEPARATOR)}`;
+  if (fiveHour !== undefined && fiveHour.utilization >= HIGH_FIVE_HOUR) {
+    const resets = fiveHour.resetsAt === undefined ? '' : `, resets ${clockTime(new Date(fiveHour.resetsAt * MS_PER_SECOND), tz)}`;
+    parts.push(`${percent(fiveHour.utilization)}% of the 5-hour limit${resets}`);
+  }
+  if (week !== undefined && week.utilization >= HIGH_WEEK) parts.push(`${percent(week.utilization)}% of the weekly limit`);
+  return parts.length === 0 ? undefined : bullet(`Usage is high: ${parts.join(' and ')}.`);
 }
 
-function queueLine(readyCount: number | undefined, openQuestions: number): string | undefined {
-  const parts: string[] = [];
-  if (readyCount !== undefined) parts.push(`${readyCount} Ready`);
-  if (openQuestions > 0) parts.push(`Questions waiting: ${openQuestions}`);
-  return parts.length === 0 ? undefined : `Queue: ${parts.join(SEPARATOR)}`;
-}
-
+/** Held notices were composed by code; identical ones are shown once. */
 function heldLines(held: Notice[]): string[] {
-  if (held.length === 0) return [];
-  return ['Held exceptions:', ...held.map((notice) => `- ${flatten(notice.text, MAX_HELD_LINE_LENGTH)}`)];
+  const texts = [...new Set(held.map((notice) => flatten(notice.text, MAX_HELD_LINE_LENGTH)))];
+  if (texts.length === 0) return [];
+  const lines = texts.slice(0, MAX_HELD_SHOWN).map((text) => bullet(`Held overnight: ${text}`));
+  const more = texts.length - MAX_HELD_SHOWN;
+  if (more > 0) lines.push(bullet(`and ${more} more held ${plural(more, 'alert', 'alerts')}.`));
+  return lines;
 }
 
-/** Kevin's holds in force at brief time; no lines when there are none. */
-function holdLines(input: BriefInput): string[] {
-  const holds = listActiveHolds(input.db, input.now);
-  if (holds.length === 0) return [];
-  const lines = holds.map((hold) => `- ${hold.ticket} ${holdUntilText(hold, input.tz)}: ${flatten(hold.reason, MAX_REASON_LENGTH)}`);
-  return ['On hold:', ...lines];
+/** Kevin's (or Leon's) holds in force at brief time, counted. */
+function holdLine(db: DatabaseSync, now: Date): string | undefined {
+  const count = listActiveHolds(db, now).length;
+  return count === 0 ? undefined : bullet(`${tickets(count)} on hold.`);
 }
 
-function briefProjectLine(project: string, stats: ProjectStats): string {
-  const parts: string[] = [];
-  if (stats.done > 0) parts.push(`${stats.done} done`);
-  for (const item of stats.blocked.slice(0, MAX_BLOCKED_PER_PROJECT)) parts.push(`${item.ticket} blocked: ${item.reason}`);
-  const unlisted = stats.blocked.length - MAX_BLOCKED_PER_PROJECT;
-  if (unlisted > 0) parts.push(`${unlisted} more blocked`);
-  for (const ticket of stats.stuck) parts.push(`${ticket} stuck`);
-  return `${project}: ${parts.join('; ')}`;
+function triageStuckLine(db: DatabaseSync, now: Date): string | undefined {
+  const stuck = latestStuckCount(db, now);
+  return stuck === 0 ? undefined : bullet(`Triage is stuck on ${tickets(stuck)}.`);
 }
 
-function missingTokenLines(services: string[]): string[] {
-  if (services.length === 0) return [];
-  const named = services.map((service) => flatten(service, MAX_REASON_LENGTH)).join(', ');
-  return [`Skipped (no Keg token): ${named} — needs ${KEG_MINTER_TOKEN_VAULT_PATH} and deployers ${JSON.stringify([KEG_MINTER_NAME])} in Keg`];
-}
-
-const MS_PER_HOUR = 60 * 60 * 1000;
-/** Enough of a self_deploy_id to find it in keg-stamper. */
-const SHORT_ID_LENGTH = 8;
-
-/** One line per self-deploy whose ticket waits for Kevin's keg-stamper tap. */
-function parkedSelfDeployLines(input: BriefInput): string[] {
-  return parkedSelfDeploys(input.db).map((parked) => {
-    const hours = Math.max(0, Math.floor((input.now.getTime() - Date.parse(parked.parkedAt)) / MS_PER_HOUR));
-    return `Waiting for your keg-stamper tap: ${flatten(parked.ticket, MAX_REASON_LENGTH)} (self-deploy ${parked.selfDeployId.slice(0, SHORT_ID_LENGTH)}, ${hours} h)`;
-  });
+function selfDeployTrouble(rows: readonly KegSelfDeployRow[]): string | undefined {
+  const line = selfDeployTroubleLine(rows);
+  return line === undefined ? undefined : bullet(line);
 }
 
 function compact(lines: Array<string | undefined>): string[] {
   return lines.filter((line): line is string => line !== undefined);
 }
 
-/** What Tess did since the previous brief; no lines when she did nothing. */
-function triageLines(input: BriefInput): string[] {
-  const totals = triageTotalsSince(input.db, input.since, input.now);
-  return triageBriefLines(totals, blockedQuestionsSince(input.db, input.since, input.now), latestStuckCount(input.db, input.now));
+function fyiSection(lines: Array<string | undefined>): string[] {
+  const shown = compact(lines);
+  return shown.length === 0 ? [] : ['Also:', ...shown];
 }
 
-function emptyBrief(input: BriefInput): string {
-  const queue = input.readyCount === undefined ? '' : ` Queue: ${input.readyCount} Ready.`;
-  const head = `Morning brief: nothing ran since ${dayTime(input.since, input.tz)}.${queue}`;
-  const questions = input.openQuestions > 0 ? [`Questions waiting: ${input.openQuestions}`] : [];
-  return [head, ...triageLines(input), ...questions, ...holdLines(input), ...selfDeployBriefLines(input.selfDeploys ?? []), ...parkedSelfDeployLines(input), ...missingTokenLines(input.missingKegTokens), ...heldLines(input.held)].join('\n');
+/** Tickets whose deploy waits in keg-stamper: named once, in the parked line, never again as blocked. */
+function parkedTickets(parked: readonly ParkedSelfDeploy[]): Set<string> {
+  return new Set(parked.map((row) => flatten(row.ticket, MAX_REASON_LENGTH)));
 }
+
+/** Ticket-level needs: parked deploys, then tickets blocked on Kevin, grouped. */
+function ticketNeeds(stats: WindowStats, parked: readonly ParkedSelfDeploy[], now: Date, titleOf: TitleOf): string[] {
+  const skip = parkedTickets(parked);
+  const blocked = groupBlocked(stats, true, skip).map((group) => kevinBlockedLine(group, titleOf));
+  return compact([parkedLine(parked, now, titleOf), ...blocked]);
+}
+
+// ---- the brief ---------------------------------------------------------------------------------
 
 /** The morning brief, built from the event log in code (no model call). */
 export function buildBrief(input: BriefInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
-  if (!stats.ran && stats.done + stats.blocked + stats.stuck === 0) return emptyBrief(input);
-  const projectLines = [...stats.projects.entries()].map(([project, projectData]) => briefProjectLine(project, projectData));
+  const titleOf = titleSource(stats, input.titles);
+  const parked = parkedSelfDeploys(input.db);
+  const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
+  const needs = compact([
+    ...ticketNeeds(stats, parked, input.now, titleOf),
+    countLine(input.decisions ?? 0, 'Answer 1 ticket decision; it is sent below with buttons.', (n) => `Answer ${n} ticket decisions; they are sent below with buttons.`),
+    countLine(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
+    countLine(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
+    missingTokenLine(input.missingKegTokens),
+  ]);
+  const since = dayTime(input.since, input.tz);
+  const done = doneSection(`Done since ${since}:`, stats, titleOf);
+  const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
+  const ready = input.readyCount === undefined || input.readyCount === 0 ? '' : ` ${tickets(input.readyCount)} ${plural(input.readyCount, 'is', 'are')} Ready.`;
+  const quiet = !stats.ran && done.length === 0 && stuck.length === 0 ? `Nothing ran since ${since}.${ready}` : undefined;
   return compact([
-    `Morning brief (since ${dayTime(input.since, input.tz)})`,
-    `Done ${stats.done}${SEPARATOR}Blocked ${stats.blocked}${SEPARATOR}Stuck ${stats.stuck}`,
-    ...projectLines,
-    ...triageLines(input),
-    usageLine(input.readings, input.tz),
-    queueLine(input.readyCount, input.openQuestions),
-    ...holdLines(input),
-    ...selfDeployBriefLines(input.selfDeploys ?? []),
-    ...parkedSelfDeployLines(input),
-    ...missingTokenLines(input.missingKegTokens),
-    ...heldLines(input.held),
+    opening('Morning brief', needs),
+    ...needs,
+    quiet,
+    ...done,
+    ...stuck,
+    ...fyiSection([
+      selfDeployTrouble(input.selfDeploys ?? []),
+      highUsageLine(input.readings, input.tz),
+      triageStuckLine(input.db, input.now),
+      holdLine(input.db, input.now),
+      ...heldLines(input.held),
+    ]),
   ]).join('\n');
 }
 
-function topBlockedReasons(reasons: string[]): string[] {
-  const counts = new Map<string, number>();
-  for (const reason of reasons) counts.set(reason, (counts.get(reason) ?? 0) + 1);
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-  return ranked.slice(0, TOP_BLOCKED_REASONS).map(([reason, count]) => `- ${reason} (x${count})`);
+// ---- the digest --------------------------------------------------------------------------------
+
+function peakReading(readings: WindowReading[], window: WindowReading['window']): WindowReading | undefined {
+  const values = readings.filter((reading) => reading.window === window);
+  if (values.length === 0) return undefined;
+  return values.reduce((top, reading) => (reading.utilization > top.utilization ? reading : top));
 }
 
-function digestProjectLine(project: string, stats: ProjectStats): string {
-  return `${project}: ${stats.done} done, ${stats.blocked.length} blocked, ${stats.stuck.length} stuck`;
+/** The week's peak usage, only when it was high; no reset time (it has passed). */
+function highPeakLine(readings: WindowReading[]): string | undefined {
+  const peaks = compact([peakReading(readings, 'five_hour'), peakReading(readings, 'seven_day')].map((reading) => {
+    if (reading === undefined) return undefined;
+    const high = reading.window === 'five_hour' ? HIGH_FIVE_HOUR : HIGH_WEEK;
+    if (reading.utilization < high) return undefined;
+    return `${percent(reading.utilization)}% of the ${reading.window === 'five_hour' ? '5-hour' : 'weekly'} limit`;
+  }));
+  return peaks.length === 0 ? undefined : bullet(`Usage peaked at ${peaks.join(' and ')}.`);
 }
 
-function peakUtilization(readings: WindowReading[], window: WindowReading['window']): number | undefined {
-  const values = readings.filter((reading) => reading.window === window).map((reading) => reading.utilization);
-  return values.length === 0 ? undefined : Math.max(...values);
+function overflowLine(usd: number): string | undefined {
+  return usd > 0 ? bullet(`Overflow runs on the API key cost $${usd.toFixed(2)}.`) : undefined;
 }
 
-function peakLine(readings: WindowReading[]): string | undefined {
-  const fiveHour = peakUtilization(readings, 'five_hour');
-  const week = peakUtilization(readings, 'seven_day');
-  const parts: string[] = [];
-  if (fiveHour !== undefined) parts.push(`5h ${percent(fiveHour)}%`);
-  if (week !== undefined) parts.push(`week ${percent(week)}%`);
-  return parts.length === 0 ? undefined : `Peak usage: ${parts.join(SEPARATOR)}`;
-}
-
-function rulesFired(db: DatabaseSync, since: Date, now: Date): number {
-  const row = db
-    .prepare("SELECT COUNT(*) AS n FROM notices WHERE kind = 'rule_fired' AND ts > ? AND ts <= ?")
-    .get(since.toISOString(), now.toISOString());
-  return Number(row?.['n'] ?? 0);
-}
-
-function digestQueueLine(readyCount: number | undefined): string | undefined {
-  return readyCount === undefined ? undefined : `Queue: ${readyCount} Ready`;
-}
-
-/** The weekly digest, built from the event log in code (no model call). */
+/** The weekly digest, built from the event log in code (no model call), in the brief's style. */
 export function buildDigest(input: DigestInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
-  const projectLines = [...stats.projects.entries()].map(([project, projectData]) => digestProjectLine(project, projectData));
-  const topBlocked = topBlockedReasons(stats.blockedReasons);
-  const auditLine = input.auditLine === undefined ? undefined : flatten(input.auditLine, MAX_HELD_LINE_LENGTH);
+  const titleOf = titleSource(stats, input.titles);
+  const parked = parkedSelfDeploys(input.db);
+  const needs = ticketNeeds(stats, parked, input.now, titleOf);
+  const since = dayTime(input.since, input.tz);
+  const done = doneSection(`Done this week (since ${since}):`, stats, titleOf);
+  const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
+  const quiet = done.length === 0 && stuck.length === 0 ? `Nothing ran since ${since}.` : undefined;
+  const auditLine = input.auditLine === undefined ? undefined : bullet(flatten(input.auditLine, MAX_HELD_LINE_LENGTH));
   return compact([
-    `Weekly digest (since ${dayTime(input.since, input.tz)})`,
-    `Done ${stats.done}${SEPARATOR}Blocked ${stats.blocked}${SEPARATOR}Stuck ${stats.stuck}`,
-    ...projectLines,
-    ...(topBlocked.length === 0 ? [] : ['Top blocked reasons:', ...topBlocked]),
-    peakLine([...stats.usageReadings, ...input.readings]),
-    `Overflow spend: $${input.overflowUsd.toFixed(2)}`,
-    `Standing rules fired: ${rulesFired(input.db, input.since, input.now)}`,
-    digestQueueLine(input.readyCount),
-    auditLine,
+    opening('Weekly digest', needs),
+    ...needs,
+    quiet,
+    ...done,
+    ...stuck,
+    ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), auditLine]),
   ]).join('\n');
+}
+
+/** Tickets the window names (done, blocked, parked) whose events carry no title: the runner looks these up. */
+export function ticketsWithoutTitles(db: DatabaseSync, since: Date, now: Date): string[] {
+  const stats = gatherStats(db, since, now);
+  const named = new Set<string>();
+  for (const data of stats.projects.values()) {
+    for (const ticket of data.done) named.add(ticket);
+    for (const item of data.blocked) named.add(item.ticket);
+  }
+  for (const row of parkedSelfDeploys(db)) named.add(flatten(row.ticket, MAX_REASON_LENGTH));
+  return [...named].filter((ticket) => ticket !== UNKNOWN_PROJECT && !stats.titles.has(ticket)).slice(0, MAX_TITLE_LOOKUPS);
 }
 
 export interface BriefRunnerDeps {
@@ -376,7 +506,10 @@ export interface BriefRunnerDeps {
   auditLine?: () => string | undefined;
   /** Keg's bullpen self-deploys since an ISO time. A failure only omits the Self-deploys lines; none: never listed. */
   selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
-  /** BULLPEN-66: reads a ticket and its blocker, so a decision whose ticket is no longer blocked on it is not resent. Absent: all are sent. */
+  /**
+   * BULLPEN-66: reads a ticket and its blocker, so a decision whose ticket is no longer blocked on it is not resent. Absent: all are sent.
+   * BULLPEN-50: also names tickets whose events carry no title. Absent: those are counted, not named.
+   */
   ticketState?: (id: string) => Promise<TicketState>;
 }
 
@@ -447,16 +580,24 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
 }
 
 /**
- * BULLPEN-66: the morning digest of open decisions. After the brief, one message per open ticket question
- * (unanswered, the latest per ticket, at most MAX_BRIEF_DECISIONS), with its original ask buttons, so a tap
- * unblocks the ticket in code. Questions Leon deferred to the brief go out here for the first time.
+ * BULLPEN-66: the open ticket decisions to send after the brief (unanswered, the latest per ticket, at most
+ * MAX_BRIEF_DECISIONS, still blocked on what they asked). Picked before the brief so it can count them.
  */
-async function sendTicketDecisions(deps: BriefRunnerDeps, now: Date): Promise<void> {
-  let sent = 0;
+async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<TicketAsk[]> {
+  const picked: TicketAsk[] = [];
   for (const ask of openTicketAsks(deps.db, now)) {
-    if (sent >= MAX_BRIEF_DECISIONS) return;
-    if (!(await stillWaiting(deps, ask))) continue;
-    sent += 1;
+    if (picked.length >= MAX_BRIEF_DECISIONS) break;
+    if (await stillWaiting(deps, ask)) picked.push(ask);
+  }
+  return picked;
+}
+
+/**
+ * After the brief, one message per open ticket decision with its original ask buttons, so a tap unblocks the
+ * ticket in code. Questions Leon deferred to the brief go out here for the first time.
+ */
+async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketAsk[]): Promise<void> {
+  for (const ask of asks) {
     const text = `Decision waiting: ${ask.question}`;
     // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
     const ref = askNoticeRef(ask.eventId);
@@ -469,13 +610,38 @@ async function sendTicketDecisions(deps: BriefRunnerDeps, now: Date): Promise<vo
   }
 }
 
+/**
+ * BULLPEN-50: titles for the window's tickets whose events carry none, read from Workbench so the report can
+ * name the work. A failed lookup only leaves that ticket unnamed (counted); the first failure is logged.
+ */
+async function lookUpTitles(deps: BriefRunnerDeps, since: Date, now: Date): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  const read = deps.ticketState;
+  if (read === undefined) return titles;
+  const results = await Promise.allSettled(ticketsWithoutTitles(deps.db, since, now).map(async (id) => [id, (await read(id)).ticket.title] as const));
+  let logged = false;
+  for (const result of results) {
+    if (result.status === 'fulfilled') {
+      if (result.value[1].trim() !== '') titles.set(result.value[0], result.value[1]);
+    } else if (!logged) {
+      logged = true;
+      logSendFailure(deps, 'brief_titles', result.reason);
+    }
+  }
+  return titles;
+}
+
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS);
-    // Asked before the held notices are taken, so a slow Keg never delays a brief that already holds them.
+    // Asked before the held notices are taken, so a slow Keg or Workbench never delays a brief that already holds them.
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
+    const decisions = await openDecisions(deps, now);
+    const titles = await lookUpTitles(deps, since, now);
+    const readyCount = await readyCountOrUndefined(deps);
+    const missingKegTokens = await missingKegTokensOrEmpty(deps);
     const held = deps.notifier.takeHeld();
     const text = buildBrief({
       db: deps.db,
@@ -483,10 +649,12 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       now,
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
-      readyCount: await readyCountOrUndefined(deps),
+      readyCount,
       held: held.notices,
-      openQuestions: pendingAskQuestions(deps.db).length,
-      missingKegTokens: await missingKegTokensOrEmpty(deps),
+      openQuestions: pendingGeneralAskCount(deps.db),
+      missingKegTokens,
+      decisions: decisions.length,
+      titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
     });
     try {
@@ -497,7 +665,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     }
     held.clear();
     await sendTriageQuestions(deps, since, now);
-    await sendTicketDecisions(deps, now);
+    await sendTicketDecisions(deps, decisions);
     return 'ok';
   };
 }
@@ -513,8 +681,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       now,
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
-      readyCount: await readyCountOrUndefined(deps),
       overflowUsd: overflowSpentSince(deps.db, since, now),
+      titles: await lookUpTitles(deps, since, now),
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
     });
     try {
