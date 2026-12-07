@@ -57,6 +57,7 @@ const MS_PER_HOUR = 60 * 60 * 1000;
 const PERCENT = 100;
 const MS_PER_SECOND = 1_000;
 const UNKNOWN_PROJECT = 'unknown';
+const NO_TICKET_PREFIX = '#';
 const BRIEF_ACTOR = 'bullpen';
 
 export interface BriefInput {
@@ -200,7 +201,8 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
     const payload = payloadOf(row);
     if (row.kind === 'usage') stats.usageReadings.push(...readingsFromRateLimitInfo(payload, 'coordinator', row.ts));
     const project = flatten(row.project ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
-    const ticket = flatten(row.ticket ?? UNKNOWN_PROJECT, MAX_REASON_LENGTH);
+    // An event naming no ticket stays its own item (`#<index>`): never merged with another, never looked up.
+    const ticket = row.ticket === null ? `${NO_TICKET_PREFIX}${index}` : flatten(row.ticket, MAX_REASON_LENGTH);
     const title = stringField(payload, 'title');
     if (title !== undefined && row.ticket !== null) stats.titles.set(ticket, title);
     const key = stateKey(row, index);
@@ -383,12 +385,24 @@ const MAX_HELD_LINE_LENGTH = 160;
 /** Held alerts quoted in the brief; the rest are counted. */
 const MAX_HELD_SHOWN = 3;
 
+/** A ticket code inside code-composed alert text ("run for OVERPOUR-31 failed"). */
+const TICKET_CODE = /\b[A-Z][A-Z0-9]*-\d+\b/g;
+
+/** Alert text with each ticket code replaced by the work's title, or "a ticket" when the title is unknown. */
+function alertText(text: string, titleOf: TitleOf): string {
+  return text.replace(TICKET_CODE, (code) => {
+    const title = titleOf(code);
+    return title === undefined ? 'a ticket' : `'${title}'`;
+  });
+}
+
 /**
- * Alerts held during quiet hours (identical ones once), quoted: they are composed by code (never blocker or
- * coordinator text), and the brief is the only place Kevin will see them, since held notices are cleared after it.
+ * Alerts held during quiet hours (identical ones once), quoted because the brief is the only place Kevin will
+ * see them (held notices are cleared after it). They are composed by code, never blocker or coordinator text;
+ * ticket codes in them name no action, so each becomes the work's title.
  */
-function heldLines(held: Notice[]): string[] {
-  const texts = [...new Set(held.map((notice) => flatten(notice.text, MAX_HELD_LINE_LENGTH)))];
+function heldLines(held: Notice[], titleOf: TitleOf): string[] {
+  const texts = [...new Set(held.map((notice) => flatten(alertText(notice.text, titleOf), MAX_HELD_LINE_LENGTH)))];
   const lines = texts.slice(0, MAX_HELD_SHOWN).map((text) => bullet(`Alert held overnight: ${text}`));
   const more = texts.length - MAX_HELD_SHOWN;
   if (more > 0) lines.push(bullet(`and ${more} more held ${plural(more, 'alert', 'alerts')}; ask Leon for them.`));
@@ -496,7 +510,7 @@ export function buildBrief(input: BriefInput): string {
       highUsageLine(input.readings, input.tz),
       triageStuckLine(input.db, input.now),
       holdLine(input.db, input.now),
-      ...heldLines(input.held),
+      ...heldLines(input.held, titleOf),
     ]),
   ]).join('\n');
 }
@@ -546,13 +560,18 @@ export function buildDigest(input: DigestInput): string {
   ]).join('\n');
 }
 
-/** Tickets the window names (done, blocked, parked) whose events carry no title: the runner looks these up. */
-export function ticketsWithoutTitles(db: DatabaseSync, since: Date, now: Date): string[] {
+/**
+ * Tickets the report names whose events carry no title: the runner looks these up. Action lines come first
+ * (parked deploys, then tickets blocked on Kevin), so the cap never costs the lines that show codes their title.
+ */
+export function ticketsWithoutTitles(db: DatabaseSync, since: Date, now: Date, kevinBlocks: readonly string[]): string[] {
   const stats = gatherStats(db, since, now);
   const standing = standingStats(db, now);
-  const named = namedTickets(stats, parkedSelfDeploys(db));
-  for (const ticket of standingKevinBlocks(db, now)) named.add(ticket);
-  return [...named].filter((ticket) => ticket !== UNKNOWN_PROJECT && !stats.titles.has(ticket) && !standing.titles.has(ticket)).slice(0, MAX_TITLE_LOOKUPS);
+  const parked = parkedSelfDeploys(db);
+  const named = new Set<string>([...parkedTickets(parked), ...kevinBlocks, ...namedTickets(stats, parked)]);
+  return [...named]
+    .filter((ticket) => !ticket.startsWith(NO_TICKET_PREFIX) && !stats.titles.has(ticket) && !standing.titles.has(ticket))
+    .slice(0, MAX_TITLE_LOOKUPS);
 }
 
 export interface BriefRunnerDeps {
@@ -660,11 +679,11 @@ async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<{ picked
 }
 
 /** Tickets blocked on Kevin that Workbench says are no longer blocked (answered or moved there). Unreadable: kept. */
-async function resolvedKevinBlocks(deps: BriefRunnerDeps, now: Date): Promise<Set<string>> {
+async function resolvedKevinBlocks(deps: BriefRunnerDeps, kevinBlocks: readonly string[]): Promise<Set<string>> {
   const resolved = new Set<string>();
   const read = deps.ticketState;
   if (read === undefined) return resolved;
-  const tickets = standingKevinBlocks(deps.db, now).slice(0, MAX_TITLE_LOOKUPS);
+  const tickets = kevinBlocks.slice(0, MAX_TITLE_LOOKUPS);
   const results = await Promise.allSettled(tickets.map(async (id) => [id, (await read(id)).ticket.status] as const));
   let logged = false;
   for (const result of results) {
@@ -700,11 +719,11 @@ async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketA
  * BULLPEN-50: titles for the window's tickets whose events carry none, read from Workbench so the report can
  * name the work. A failed lookup only leaves that ticket unnamed (counted); the first failure is logged.
  */
-async function lookUpTitles(deps: BriefRunnerDeps, since: Date, now: Date): Promise<Map<string, string>> {
+async function lookUpTitles(deps: BriefRunnerDeps, since: Date, now: Date, kevinBlocks: readonly string[]): Promise<Map<string, string>> {
   const titles = new Map<string, string>();
   const read = deps.ticketState;
   if (read === undefined) return titles;
-  const results = await Promise.allSettled(ticketsWithoutTitles(deps.db, since, now).map(async (id) => [id, (await read(id)).ticket.title] as const));
+  const results = await Promise.allSettled(ticketsWithoutTitles(deps.db, since, now, kevinBlocks).map(async (id) => [id, (await read(id)).ticket.title] as const));
   let logged = false;
   for (const result of results) {
     if (result.status === 'fulfilled') {
@@ -725,8 +744,9 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     // Asked before the held notices are taken, so a slow Keg or Workbench never delays a brief that already holds them.
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
     const decisions = await openDecisions(deps, now);
-    const resolved = await resolvedKevinBlocks(deps, now);
-    const titles = await lookUpTitles(deps, since, now);
+    const kevinBlocks = standingKevinBlocks(deps.db, now);
+    const resolved = await resolvedKevinBlocks(deps, kevinBlocks);
+    const titles = await lookUpTitles(deps, since, now, kevinBlocks);
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
     const held = deps.notifier.takeHeld();
@@ -764,6 +784,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_DIGEST_LOOKBACK_MS);
+    const kevinBlocks = standingKevinBlocks(deps.db, now);
     const text = buildDigest({
       db: deps.db,
       since,
@@ -771,8 +792,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
       overflowUsd: overflowSpentSince(deps.db, since, now),
-      titles: await lookUpTitles(deps, since, now),
-      resolved: await resolvedKevinBlocks(deps, now),
+      titles: await lookUpTitles(deps, since, now, kevinBlocks),
+      resolved: await resolvedKevinBlocks(deps, kevinBlocks),
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
     });
     try {

@@ -272,9 +272,10 @@ to read on a phone:
 3. **Stuck:** other blocked tickets grouped by project and kind of blocker, in plain
    words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
-4. **Also:** only when something is off: rolled-back or failed self-deploys, usage at or above 90% of the
-   5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held overnight
-   (code-composed, quoted once each, at most 3); the digest adds overflow spend (when above $0) and the self-audit line.
+4. **Also:** only when something is off. The brief: rolled-back or failed self-deploys, usage at or above
+   90% of the 5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held
+   overnight (code-composed, quoted once each with ticket codes replaced by the work's title, at most 3).
+   The digest: peak usage at or above those levels, overflow spend (when above $0) and the self-audit line.
 
 Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
 the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.

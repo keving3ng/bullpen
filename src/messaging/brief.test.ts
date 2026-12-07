@@ -157,7 +157,7 @@ test('held exceptions included and cleared', async () => {
   const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(status, 'ok');
   assert.equal(h.sent.length, 1);
-  assert.ok(h.sent[0]?.includes('Also:\n- Alert held overnight: run for T-7 failed'), h.sent[0]);
+  assert.ok(h.sent[0]?.includes('Also:\n- Alert held overnight: run for a ticket failed'), h.sent[0]);
   assert.deepEqual(h.deps.notifier.takeHeld().notices, []);
 });
 
@@ -402,6 +402,7 @@ test('a busy day fits on one phone screen, leads with what needs Kevin, and grou
   const selfDeploys = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-36' }), selfDeployRow({ ticket: 'BULLPEN-37' })];
   const text = buildBrief({
     ...BASE, db: busyDayDb(), readings: [reading('five_hour', 0.5), reading('seven_day', 0.6)], openQuestions: 0, decisions: 1, selfDeploys,
+    held: [{ kind: 'exception', ref: 'BULLPEN-35', text: 'run for BULLPEN-35 failed' }],
     titles: new Map([['BULLPEN-51', 'Done clears the park reason']]),
   });
   assert.equal(text, [
@@ -417,6 +418,8 @@ test('a busy day fits on one phone screen, leads with what needs Kevin, and grou
     '- bullpen: Push health and self-deploy lines in the brief, the reviewer turned the change down.',
     '- vivoot: 3 tickets, waiting on Keg (Container icon for the sidebar, Container icon for the toolbar and Container icon for the dock).',
     '- overpour: Pick a payment provider, waiting for an approval (details in Workbench).',
+    'Also:',
+    "- Alert held overnight: run for 'Push health and self-deploy lines in the brief' failed",
   ].join('\n'));
   const lines = text.split('\n');
   assert.ok(lines.length <= PHONE_LINES, `${lines.length} lines`);
@@ -462,14 +465,30 @@ test('the brief runner looks up titles in Workbench for tickets whose events car
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error' && event.payload['stage'] === 'brief_titles').length, 1);
 });
 
-test('held alerts are quoted once each, never collapsed away', () => {
+test('held alerts are quoted once each, with ticket codes replaced by the work\'s title', () => {
   const held: Notice[] = [
     { kind: 'exception', ref: 'OVERPOUR-31', text: 'run for OVERPOUR-31 failed' },
     { kind: 'exception', ref: 'OVERPOUR-31', text: 'run for OVERPOUR-31 failed' },
+    { kind: 'exception', ref: 'OVERPOUR-99', text: 'run for OVERPOUR-99 failed' },
     { kind: 'exception', ref: 'push:overpour:abc', text: 'Rollback needed: overpour abc1234' },
   ];
-  const text = buildBrief({ ...BASE, db: seededDb(), held });
-  assert.ok(text.endsWith('Also:\n- Alert held overnight: run for OVERPOUR-31 failed\n- Alert held overnight: Rollback needed: overpour abc1234'), text);
+  const text = buildBrief({ ...BASE, db: seededDb(), held, titles: new Map([['OVERPOUR-31', 'Fix checkout']]) });
+  assert.ok(text.endsWith([
+    'Also:',
+    "- Alert held overnight: run for 'Fix checkout' failed",
+    '- Alert held overnight: run for a ticket failed',
+    '- Alert held overnight: Rollback needed: overpour abc1234',
+  ].join('\n')), text);
+  assert.doesNotMatch(text, /OVERPOUR-/);
+});
+
+test('done events that name no ticket are each counted, not merged', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, 'p', NULL, '{}')");
+  insert.run('2026-12-01T01:00:00.000Z', 'run_start');
+  insert.run('2026-12-01T02:00:00.000Z', 'done');
+  insert.run('2026-12-01T03:00:00.000Z', 'done');
+  assert.match(buildBrief({ ...BASE, db }), /^- p: 2 tickets finished\.$/m);
 });
 
 function kevinBlock(db: DatabaseSync, ts: string, ticket: string, title: string): void {
