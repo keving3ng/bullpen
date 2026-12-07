@@ -213,10 +213,11 @@ Write access to the template reaches every future prototype, so it is bounded on
 - **Drop:** Kevin's typed "drop <name>" in his own turn (button taps and system turns never qualify, like the usage
   override rule). Bullpen asks Keg to retire the service: Keg stops and removes the container, archives the repo
   through the App, tars the data folder and keeps it 30 days, removes the egress proxy and deletes any vault secret
-  slot for that prototype at once (a restore asks for the key again), frees the slot. Bullpen archives the Workbench project
+  slot for that prototype at once (a restore asks for the key again; this is the one part of a drop that is not reversible, on purpose: losing a key
+  costs Kevin one paste, keeping one for a dead prototype is a standing risk), frees the slot. Bullpen archives the Workbench project
   and the prototype disappears from its project list because the catalog entry is now `state: "archived"`.
-  Keg cannot verify that Kevin typed the message, so it treats a drop request as Bullpen's word: everything stays
-  reversible for 30 days (Kevin can say "restore" in keg-stamper), the data tarball is deleted only after keg-stamper
+  Keg cannot verify that Kevin typed the message, so it treats a drop request as Bullpen's word: everything except
+  a secret stays reversible for 30 days (Kevin can say "restore" in keg-stamper), the data tarball is deleted only after keg-stamper
   has posted "gut-check data will be deleted on <date> [Keep data]" at least 7 days ahead, and every drop is listed in
   keg-stamper as it happens. With those, no tap is needed to drop.
 
@@ -313,13 +314,15 @@ holds a secret without Kevin's tap, or reach Kevin's existing repos.
 The smallest version that works end to end is tickets 1 to 7. 8 to 10 make it pleasant and safe to leave running.
 Ticket 7 is a minimal drop so the 5-slot cap never fills for good before the full lifecycle lands.
 
-1. **INFRA (human-step):** create `keg-protos`, the GitHub App and its vault key (Kevin runs the reviewed script).
+1. **INFRA (human-step):** create `keg-protos`, the GitHub App and its vault key, point `*.proto.keglab.dev` at
+   Jonas's tailnet address and add the tailnet ACL rule (Kevin runs the reviewed script; one-time steps 1, 2 and 5).
 2. **INFRA:** Keg prototype profile: IPv4-only isolated network with the egress blocks listed above (including every
-   Jonas address), the wildcard name, certificate and tailnet ACL, limits, data folder, private address, cap, `keg.json` cannot
+   Jonas address), the wildcard certificate and the proxy-side source check, limits, data folder, private address, cap, `keg.json` cannot
    loosen it. Shares the mechanism with the botkit profile.
 3. **INFRA (human-step, laptop session):** `keg-protos/proto-template` repo following deploy-to-jonas, pushed with
    Kevin's own credentials; Keg pins its SHA and refuses to mint for it.
-4. **INFRA:** Keg prototype request API + keg-stamper "Build it" tap: create an empty repo seeded from the pinned template SHA
+4. **INFRA:** Keg prototype request API (brief validation: exactly the four fields, 300 characters each, unknown
+   fields refused; 3 requests a day; the 5-prototype cap) + keg-stamper "Build it" tap: create an empty repo seeded from the pinned template SHA
    with a ruleset blocking force pushes on main, catalog entry, data
    folder, proxy route with the source check; rollback on failure; the tap shows Keg's copy of the brief and its id; per-run one-repo token minting
    for `deployers: ["bullpen"]`, re-mintable only with the run's own per-service credential while the run is live.
@@ -330,9 +333,11 @@ Ticket 7 is a minimal drop so the 5-slot cap never fills for good before the ful
    (questions, brief, effort estimate), Workbench project and first three tickets after Keg's confirmation, and the
    link message with "what to try" when the smoke-test ticket is done.
 7. **INFRA + BULLPEN:** minimal drop: Kevin's typed "drop <name>" makes Keg stop the service, archive the repo and keep
-   the data (no deletion yet), freeing the slot.
-8. **BULLPEN:** P3 pacing for prototypes, one building at a time, run budgets with the brief question.
-9. **INFRA + BULLPEN:** keep, restore, data deletion after 30 days with the 7-day notice, and the 14/30-day stale rules.
+   the data (no deletion yet), freeing the slot. Because Keg cannot verify the typed message, this ticket already
+   includes the safeguards the no-tap drop relies on: keg-stamper posts every drop as it happens, and "restore" in
+   keg-stamper unarchives the repo and restarts the service. Only data deletion waits for ticket 9.
+8. **BULLPEN:** P3 pacing for prototypes, one building at a time, run budgets with the morning-brief question.
+9. **INFRA + BULLPEN:** keep, data deletion after 30 days with the 7-day notice, and the 14/30-day stale rules.
 10. **INFRA:** per-prototype secret request with the single-use tailnet form, the key-holding egress proxy (one host,
     echo stripping, no redirects), and gated deploys for prototypes that hold a secret.
 
