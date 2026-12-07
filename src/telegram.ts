@@ -49,6 +49,8 @@ export interface TelegramSendOptions {
   noLinkPreview?: boolean;
   /** BULLPEN-55: skip this many leading bubbles (already delivered by an earlier, partly failed send). */
   skipChunks?: number;
+  /** BULLPEN-55: one try per bubble, no backoff (the notifier's resend of a queued notice). */
+  noRetry?: boolean;
 }
 
 export interface Telegram {
@@ -332,7 +334,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
    * BULLPEN-55: a retryable failure is tried again after each of `sendRetryDelaysMs` (longer when a 429 asks for it,
    * up to MAX_RETRY_AFTER_MS). Each retry is logged. Throws the last failure (message only, never the URL).
    */
-  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean): Promise<void> {
+  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean, retryDelaysMs: readonly number[]): Promise<void> {
     const body: Record<string, unknown> = { chat_id: opts.ownerId, text: chunk, disable_notification: silent };
     if (noLinkPreview) body['link_preview_options'] = { is_disabled: true };
     if (buttons !== undefined && buttons.length > 0) {
@@ -345,11 +347,11 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       } catch (cause) {
         const message = describeFailure('sendMessage', cause);
         const retryable = isRetryable(cause);
-        const delay = sendRetryDelaysMs[attempt];
+        const delay = retryDelaysMs[attempt];
         const retryAfterMs = cause instanceof TelegramApiError && cause.retryAfterS !== undefined ? cause.retryAfterS * 1000 : 0;
         if (!retryable || delay === undefined || retryAfterMs > MAX_RETRY_AFTER_MS) throw new SendChunkError(message, retryable);
         const waitMs = Math.max(delay, retryAfterMs);
-        logError(`${message}; retry ${attempt + 1} of ${sendRetryDelaysMs.length} in ${waitMs} ms`);
+        logError(`${message}; retry ${attempt + 1} of ${retryDelaysMs.length} in ${waitMs} ms`);
         await sleep(waitMs);
       }
     }
@@ -369,7 +371,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       for (let index = skip; index < chunks.length; index += 1) {
         const chunk = chunks[index] ?? '';
         try {
-          await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true);
+          await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs);
         } catch (cause) {
           // Bubbles before `index` were delivered: a resend skips them.
           if (cause instanceof SendChunkError) throw new SendFailure(cause.message, cause.retryable, index);

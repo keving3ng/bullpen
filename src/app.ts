@@ -433,6 +433,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (opts.buttons !== undefined) sendOptions.buttons = opts.buttons;
       if (opts.noLinkPreview === true) sendOptions.noLinkPreview = true;
       if (opts.skipChunks !== undefined) sendOptions.skipChunks = opts.skipChunks;
+      if (opts.noRetry === true) sendOptions.noRetry = true;
       await late.telegram.send(text, sendOptions);
     },
   });

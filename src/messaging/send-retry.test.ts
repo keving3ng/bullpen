@@ -44,7 +44,7 @@ function notifierOver(telegram: Telegram) {
     redactor: new Redactor(),
     tz: 'America/Toronto',
     now: () => new Date('2026-12-02T15:00:00Z'),
-    send: (text, opts) => telegram.send(text, { silent: opts.silent, layout: opts.layout === true, ...(opts.skipChunks === undefined ? {} : { skipChunks: opts.skipChunks }), ...(opts.buttons === undefined ? {} : { buttons: opts.buttons }) }),
+    send: (text, opts) => telegram.send(text, { silent: opts.silent, layout: opts.layout === true, noRetry: opts.noRetry === true, ...(opts.skipChunks === undefined ? {} : { skipChunks: opts.skipChunks }), ...(opts.buttons === undefined ? {} : { buttons: opts.buttons }) }),
   });
   return { db, notifier };
 }
@@ -185,4 +185,29 @@ test('queued capped notices respect the daily cap when resent: the excess is hel
   assert.equal(t.state.delivered.length, MAX_ALERTS_PER_LOCAL_DAY);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notices WHERE held = 1').get()?.['n'], 2);
   assert.deepEqual(notifier.takeHeld().notices.map((n) => n.text), [`broke ${total - 2}`, `broke ${total - 1}`]);
+});
+
+test('resends are one try without backoff, so a new notice waits one try behind the queue', async () => {
+  const t = fakeTelegram();
+  const { notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  await notifier.notify({ kind: 'conversation_reply', text: 'first' });
+  assert.equal(t.state.attempts, 4);
+  await notifier.notify({ kind: 'conversation_reply', text: 'second' });
+  assert.equal(t.state.attempts, 5);
+  await notifier.resendPending();
+  assert.equal(t.state.attempts, 6);
+});
+
+test('a notice dropped on a permanent resend failure leaves no row, so its ref dedupes nothing later', async () => {
+  const t = fakeTelegram();
+  const { db, notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  await notifier.notify({ kind: 'exception', ref: 'disk', text: 'disk full' });
+  t.state.down = false;
+  t.state.failNext.push(() => new Response('bad', { status: 400 }));
+  await notifier.resendPending();
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notices').get()?.['n'], 0);
+  assert.equal(await notifier.notify({ kind: 'exception', ref: 'disk', text: 'disk full' }), 'sent');
+  assert.deepEqual(t.state.delivered, ['disk full']);
 });

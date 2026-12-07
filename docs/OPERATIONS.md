@@ -727,8 +727,9 @@ the Telegram client.
   each retry as an `error` event. If every try fails, the notifier keeps the notice (`notices.pending_send`, with
   its buttons, layout and how many bubbles were already delivered) and `notify` returns `queued`. Queued notices
   are resent oldest first every minute and before any new notice (which waits behind them), so Kevin reads them
-  in order and never gets a delivered bubble twice. A resend refused for good (4xx) drops the notice with an
-  `error` event (stage `notice_resend`). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
+  in order and never gets a delivered bubble twice. A resend is one try without backoff (the next resend is the
+  retry), so a new notice waits at most one try behind the queue. A resend refused for good (4xx) deletes the
+  notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
   stored text differs from the sent text (the `/web` link) is never queued. A send that timed out after Telegram
   accepted it may still arrive twice: Telegram has no idempotency key.

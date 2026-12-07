@@ -39,6 +39,8 @@ export interface SendOptions {
   noLinkPreview?: boolean;
   /** Leading bubbles already delivered by an earlier, partly failed send of the same text: not sent again. */
   skipChunks?: number;
+  /** One try, no backoff (resends of queued notices: the next resend is the retry). */
+  noRetry?: boolean;
 }
 
 /** Notice kinds whose text Leon writes. Only these get the phone layout. */
@@ -172,8 +174,9 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   return 'sent';
 }
 
-function sendOptionsFor(pending: PendingSend, silent: boolean): SendOptions {
+function sendOptionsFor(pending: PendingSend, silent: boolean, noRetry = false): SendOptions {
   const options: SendOptions = { silent, layout: pending.layout };
+  if (noRetry) options.noRetry = true;
   if (pending.buttons !== undefined) options.buttons = pending.buttons;
   if (pending.noLinkPreview === true) options.noLinkPreview = true;
   if (pending.deliveredChunks > 0) options.skipChunks = pending.deliveredChunks;
@@ -212,12 +215,16 @@ function parsePending(raw: unknown): PendingSend | undefined {
   }
 }
 
+/** Deleted, as a permanent failure of a fresh send records nothing: the row must not dedupe a later notice with its ref. */
 function dropPending(deps: NotifierDeps, id: number, notice: Notice, message: string): void {
-  deps.db.prepare('UPDATE notices SET pending_send = NULL WHERE id = ?').run(id);
+  deps.db.prepare('DELETE FROM notices WHERE id = ?').run(id);
   appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_resend', kind: notice.kind, ref: notice.ref ?? null, message } });
 }
 
-/** Oldest first; stops at the first retryable failure so order is kept. A permanent failure drops that notice. */
+/**
+ * Oldest first, one try each without backoff (so a new notice waiting behind them is held up by one try at most);
+ * stops at the first retryable failure so order is kept. A permanent failure drops that notice.
+ */
 async function resendPendingNow(deps: NotifierDeps): Promise<number> {
   const rows = deps.db.prepare('SELECT id, kind, ref, text, pending_send FROM notices WHERE pending_send IS NOT NULL ORDER BY id').all();
   for (const row of rows) {
@@ -236,7 +243,7 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
     }
     const silent = bandAt(deps.now(), deps.tz) === 'overnight';
     try {
-      await deps.send(notice.text, sendOptionsFor(pending, silent));
+      await deps.send(notice.text, sendOptionsFor(pending, silent, true));
     } catch (cause) {
       if (isSendFailure(cause) && cause.retryable) {
         const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, cause.deliveredChunks) };
