@@ -91,7 +91,7 @@ test('the brief lists a ticket blocked twice once, by its newest reason in plain
   const text = brief(db);
   assert.equal(text, [
     'Morning brief: nothing needs you.',
-    'Stuck, nothing for you to do:',
+    'Stuck:',
     '- bullpen: README section, main moved on before it could deploy.',
   ].join('\n'));
 });

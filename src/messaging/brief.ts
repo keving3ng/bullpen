@@ -35,10 +35,8 @@ import { tessAsksLine } from './triage-lines.js';
 
 /** Ids, project names and code-composed notices are shown on one line, at most this long. */
 export const MAX_REASON_LENGTH = 80;
-/** Held notices were composed by code, so they get a longer cap. */
-const MAX_HELD_LINE_LENGTH = 120;
-/** Held notices named in the brief; the rest are counted. */
-const MAX_HELD_SHOWN = 3;
+/** The digest's audit line was composed by code, so it gets a longer cap. */
+const MAX_AUDIT_LINE_LENGTH = 160;
 /** Projects named in the done section; the rest are counted. */
 const MAX_DONE_PROJECTS = 5;
 /** Stuck groups (project + kind of blocker) named; the rest are counted. */
@@ -243,9 +241,9 @@ function hoursSince(iso: string, now: Date): number {
 
 /** One line for every self-deploy waiting for Kevin's keg-stamper tap. */
 function parkedLine(parked: readonly ParkedSelfDeploy[], now: Date, titleOf: TitleOf): string | undefined {
-  const oldest = parked[0];
-  if (oldest === undefined) return undefined;
-  const waited = hoursSince(oldest.parkedAt, now);
+  if (parked.length === 0) return undefined;
+  const oldestMs = Math.min(...parked.map((row) => Date.parse(row.parkedAt)));
+  const waited = hoursSince(new Date(oldestMs).toISOString(), now);
   const names = parked.map((row) => actionName(flatten(row.ticket, MAX_REASON_LENGTH), titleOf));
   if (parked.length === 1) return bullet(`Approve the deploy of ${names[0] ?? ''} in keg-stamper; it has waited ${waited} h.`);
   return bullet(`Approve ${parked.length} deploys in keg-stamper: ${namedList(names, 0, parked.length)}. The oldest has waited ${waited} h.`);
@@ -286,15 +284,30 @@ function missingTokenLine(services: string[]): string | undefined {
   return bullet(`${named}: ${deploys} skipped because Bullpen has no Keg token. Add ${KEG_MINTER_TOKEN_VAULT_PATH} and list ${JSON.stringify([KEG_MINTER_NAME])} as a deployer in Keg.`);
 }
 
-function countLine(count: number, one: string, many: (n: number) => string): string | undefined {
+function countNeed(count: number, one: string, many: (n: number) => string): Need | undefined {
   if (count <= 0) return undefined;
-  return bullet(count === 1 ? one : many(count));
+  return { line: bullet(count === 1 ? one : many(count)), items: count };
+}
+
+/** One line of the needs section and how many things on it wait for Kevin ("Approve 2 deploys" is 2). */
+interface Need {
+  line: string;
+  items: number;
+}
+
+function need(line: string | undefined, items = 1): Need | undefined {
+  return line === undefined ? undefined : { line, items };
+}
+
+function needs(list: Array<Need | undefined>): Need[] {
+  return list.filter((item): item is Need => item !== undefined);
 }
 
 /** The opening line: how many things need Kevin, or that nothing does. */
-function opening(name: string, needs: readonly string[]): string {
-  if (needs.length === 0) return `${name}: nothing needs you.`;
-  return `${name}: ${needs.length} ${plural(needs.length, 'thing needs', 'things need')} you.`;
+function opening(name: string, list: readonly Need[]): string {
+  const count = list.reduce((sum, item) => sum + item.items, 0);
+  if (count === 0) return `${name}: nothing needs you.`;
+  return `${name}: ${count} ${plural(count, 'thing needs', 'things need')} you.`;
 }
 
 // ---- done and stuck ----------------------------------------------------------------------------
@@ -331,7 +344,7 @@ function stuckSection(stats: WindowStats, skip: ReadonlySet<string>, titleOf: Ti
   const lines = groups.slice(0, MAX_STUCK_GROUPS).map((group) => stuckLine(group, titleOf));
   const rest = groups.slice(MAX_STUCK_GROUPS).reduce((sum, group) => sum + group.tickets.length, 0);
   if (rest > 0) lines.push(bullet(`and ${tickets(rest)} more; Workbench has the details.`));
-  return ['Stuck, nothing for you to do:', ...lines];
+  return ['Stuck:', ...lines];
 }
 
 // ---- worth knowing -----------------------------------------------------------------------------
@@ -353,14 +366,14 @@ function highUsageLine(readings: WindowReading[], tz: string): string | undefine
   return parts.length === 0 ? undefined : bullet(`Usage is high: ${parts.join(' and ')}.`);
 }
 
-/** Held notices were composed by code; identical ones are shown once. */
-function heldLines(held: Notice[]): string[] {
-  const texts = [...new Set(held.map((notice) => flatten(notice.text, MAX_HELD_LINE_LENGTH)))];
-  if (texts.length === 0) return [];
-  const lines = texts.slice(0, MAX_HELD_SHOWN).map((text) => bullet(`Held overnight: ${text}`));
-  const more = texts.length - MAX_HELD_SHOWN;
-  if (more > 0) lines.push(bullet(`and ${more} more held ${plural(more, 'alert', 'alerts')}.`));
-  return lines;
+/**
+ * Alerts held during quiet hours, counted (identical ones once). Their text names tickets by code and is not
+ * an action, so it is not repeated here; the failed runs they were about show up in the sections above.
+ */
+function heldLine(held: Notice[]): string | undefined {
+  const count = new Set(held.map((notice) => notice.text)).size;
+  if (count === 0) return undefined;
+  return bullet(count === 1 ? '1 alert was held overnight; the work it was about is above.' : `${count} alerts were held overnight; the work they were about is above.`);
 }
 
 /** Kevin's (or Leon's) holds in force at brief time, counted. */
@@ -394,10 +407,10 @@ function parkedTickets(parked: readonly ParkedSelfDeploy[]): Set<string> {
 }
 
 /** Ticket-level needs: parked deploys, then tickets blocked on Kevin, grouped. */
-function ticketNeeds(stats: WindowStats, parked: readonly ParkedSelfDeploy[], now: Date, titleOf: TitleOf): string[] {
+function ticketNeeds(stats: WindowStats, parked: readonly ParkedSelfDeploy[], now: Date, titleOf: TitleOf): Need[] {
   const skip = parkedTickets(parked);
-  const blocked = groupBlocked(stats, true, skip).map((group) => kevinBlockedLine(group, titleOf));
-  return compact([parkedLine(parked, now, titleOf), ...blocked]);
+  const blocked = groupBlocked(stats, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length));
+  return needs([need(parkedLine(parked, now, titleOf), parked.length), ...blocked]);
 }
 
 // ---- the brief ---------------------------------------------------------------------------------
@@ -408,12 +421,12 @@ export function buildBrief(input: BriefInput): string {
   const titleOf = titleSource(stats, input.titles);
   const parked = parkedSelfDeploys(input.db);
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
-  const needs = compact([
+  const wanted = needs([
     ...ticketNeeds(stats, parked, input.now, titleOf),
-    countLine(input.decisions ?? 0, 'Answer 1 ticket decision; it is sent below with buttons.', (n) => `Answer ${n} ticket decisions; they are sent below with buttons.`),
-    countLine(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
-    countLine(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
-    missingTokenLine(input.missingKegTokens),
+    countNeed(input.decisions ?? 0, 'Answer 1 ticket decision; it is sent below with buttons.', (n) => `Answer ${n} ticket decisions; they are sent below with buttons.`),
+    countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
+    countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
+    need(missingTokenLine(input.missingKegTokens)),
   ]);
   const since = dayTime(input.since, input.tz);
   const done = doneSection(`Done since ${since}:`, stats, titleOf);
@@ -421,8 +434,8 @@ export function buildBrief(input: BriefInput): string {
   const ready = input.readyCount === undefined || input.readyCount === 0 ? '' : ` ${tickets(input.readyCount)} ${plural(input.readyCount, 'is', 'are')} Ready.`;
   const quiet = !stats.ran && done.length === 0 && stuck.length === 0 ? `Nothing ran since ${since}.${ready}` : undefined;
   return compact([
-    opening('Morning brief', needs),
-    ...needs,
+    opening('Morning brief', wanted),
+    ...wanted.map((item) => item.line),
     quiet,
     ...done,
     ...stuck,
@@ -431,7 +444,7 @@ export function buildBrief(input: BriefInput): string {
       highUsageLine(input.readings, input.tz),
       triageStuckLine(input.db, input.now),
       holdLine(input.db, input.now),
-      ...heldLines(input.held),
+      heldLine(input.held),
     ]),
   ]).join('\n');
 }
@@ -464,15 +477,15 @@ export function buildDigest(input: DigestInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
   const titleOf = titleSource(stats, input.titles);
   const parked = parkedSelfDeploys(input.db);
-  const needs = ticketNeeds(stats, parked, input.now, titleOf);
+  const wanted = ticketNeeds(stats, parked, input.now, titleOf);
   const since = dayTime(input.since, input.tz);
   const done = doneSection(`Done this week (since ${since}):`, stats, titleOf);
   const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
   const quiet = done.length === 0 && stuck.length === 0 ? `Nothing ran since ${since}.` : undefined;
-  const auditLine = input.auditLine === undefined ? undefined : bullet(flatten(input.auditLine, MAX_HELD_LINE_LENGTH));
+  const auditLine = input.auditLine === undefined ? undefined : bullet(flatten(input.auditLine, MAX_AUDIT_LINE_LENGTH));
   return compact([
-    opening('Weekly digest', needs),
-    ...needs,
+    opening('Weekly digest', wanted),
+    ...wanted.map((item) => item.line),
     quiet,
     ...done,
     ...stuck,

@@ -60,7 +60,7 @@ test('golden brief from fixture: needs first, then work done, then what is stuck
       'Done since Mon 08:00:',
       '- overpour: 5 tickets finished.',
       '- vivisualizer: 1 ticket finished.',
-      'Stuck, nothing for you to do:',
+      'Stuck:',
       '- overpour: 1 ticket, tests failing.',
     ].join('\n'),
   );
@@ -87,7 +87,7 @@ test('golden digest from fixture, in the brief\'s style', () => {
       'Done this week (since Tue 08:00):',
       '- overpour: 5 tickets finished.',
       '- vivisualizer: 1 ticket finished.',
-      'Stuck, nothing for you to do:',
+      'Stuck:',
       '- overpour: 2 tickets, tests failing.',
       'Also:',
       '- Overflow runs on the API key cost $3.50.',
@@ -157,7 +157,8 @@ test('held exceptions included and cleared', async () => {
   const status = await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
   assert.equal(status, 'ok');
   assert.equal(h.sent.length, 1);
-  assert.ok(h.sent[0]?.includes('Also:\n- Held overnight: run for T-7 failed'), h.sent[0]);
+  assert.ok(h.sent[0]?.includes('Also:\n- 1 alert was held overnight; the work it was about is above.'), h.sent[0]);
+  assert.ok(!h.sent[0]?.includes('T-7'), h.sent[0]);
   assert.deepEqual(h.deps.notifier.takeHeld().notices, []);
 });
 
@@ -294,7 +295,7 @@ test('several parked self-deploys share one line, and their blocked events are n
   blocked.run('2026-12-01T10:00:00Z', 'BULLPEN-49', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): bbbb", cause: 'user_input' }));
   const text = buildBrief({ ...BASE, db });
   assert.equal(text, [
-    'Morning brief: 1 thing needs you.',
+    'Morning brief: 2 things need you.',
     '- Approve 2 deploys in keg-stamper: Workbench Bearer token (BULLPEN-48) and BULLPEN-49. The oldest has waited 17 h.',
     'Nothing ran since Mon 08:00. 9 tickets are Ready.',
   ].join('\n'));
@@ -383,7 +384,9 @@ function busyDayDb(): DatabaseSync {
   for (const [ticket, title] of [['VIVI-74', 'Container icon for the sidebar'], ['VIVI-75', 'Container icon for the toolbar'], ['VIVI-76', 'Container icon for the dock']] as const) {
     blocked('vivoot', ticket, `waiting on Keg: keg job ${ticket} queued behind 3 others (exit 2)`, title);
   }
-  blocked('overpour', 'POUR-14', 'Which payment provider should we use? Stripe or Adyen. Needs Kevin.', 'Pick a payment provider', 'user_input');
+  // A cause on a blocked event is the gated one: only the self-deploy project (bullpen) keeps a coordinator's cause.
+  blocked('bullpen', 'BULLPEN-55', 'Which schedule should the brief use? Stripe or Adyen. Needs Kevin.', 'Pick the brief schedule', 'user_input');
+  blocked('overpour', 'POUR-14', 'Needs Kevin: which payment provider, or approval from finance?', 'Pick a payment provider');
   const insert = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, ?, ?, ?)");
   events.forEach((event, index) => {
     insert.run(new Date(BRIEF_SINCE.getTime() + (index + 1) * 60_000).toISOString(), event.kind, event.project, event.ticket, JSON.stringify(event.payload));
@@ -406,15 +409,16 @@ test('a busy day fits on one phone screen, leads with what needs Kevin, and grou
   assert.equal(text, [
     'Morning brief: 3 things need you.',
     '- Approve the deploy of Done clears the park reason (BULLPEN-51) in keg-stamper; it has waited 4 h.',
-    '- overpour: Pick a payment provider (POUR-14) is waiting for your input (details in Workbench).',
+    '- bullpen: Pick the brief schedule (BULLPEN-55) is waiting for your input (details in Workbench).',
     '- Answer 1 ticket decision; it is sent below with buttons.',
     'Done since Mon 08:00:',
     '- bullpen: Self-deploy README section, Reject oversized login bodies early, Done clears the blocker and 2 more.',
     '- vivoot: Dark mode for the settings page.',
     '- overpour: Faster checkout.',
-    'Stuck, nothing for you to do:',
+    'Stuck:',
     '- bullpen: Push health and self-deploy lines in the brief, the reviewer turned the change down.',
     '- vivoot: 3 tickets, waiting on Keg (Container icon for the sidebar, Container icon for the toolbar and Container icon for the dock).',
+    '- overpour: Pick a payment provider, waiting for an approval (details in Workbench).',
   ].join('\n'));
   const lines = text.split('\n');
   assert.ok(lines.length <= PHONE_LINES, `${lines.length} lines`);
@@ -432,14 +436,15 @@ test('the busy week digest follows the same style', () => {
   assert.equal(text, [
     'Weekly digest: 2 things need you.',
     '- Approve the deploy of BULLPEN-51 in keg-stamper; it has waited 4 h.',
-    '- overpour: Pick a payment provider (POUR-14) is waiting for your input (details in Workbench).',
+    '- bullpen: Pick the brief schedule (BULLPEN-55) is waiting for your input (details in Workbench).',
     'Done this week (since Tue 08:00):',
     '- bullpen: Self-deploy README section, Reject oversized login bodies early, Done clears the blocker and 2 more.',
     '- vivoot: Dark mode for the settings page.',
     '- overpour: Faster checkout.',
-    'Stuck, nothing for you to do:',
+    'Stuck:',
     '- bullpen: Push health and self-deploy lines in the brief, the reviewer turned the change down.',
     '- vivoot: 3 tickets, waiting on Keg (Container icon for the sidebar, Container icon for the toolbar and Container icon for the dock).',
+    '- overpour: Pick a payment provider, waiting for an approval (details in Workbench).',
   ].join('\n'));
   assert.ok(text.split('\n').length <= PHONE_LINES, text);
 });

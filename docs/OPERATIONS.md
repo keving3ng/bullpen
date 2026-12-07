@@ -260,18 +260,19 @@ Both are built in code (`src/messaging/brief.ts`, phrases in `src/messaging/plai
 to read on a phone:
 
 1. **Opening line:** `Morning brief: <n> things need you.` or `Morning brief: nothing needs you.`
-   (`Weekly digest: …`), then one line per need: self-deploys waiting for a keg-stamper tap, tickets
-   blocked on Kevin (cause `user_input`, or an approval wait) grouped by project and kind, ticket
+   (`Weekly digest: …`; the count is of things, so "Approve 2 deploys" counts 2), then one line per need:
+   self-deploys waiting for a keg-stamper tap (from the parked runs), tickets blocked with cause
+   `user_input` grouped by project and kind (only the gated cause counts, never the reason text), ticket
    decisions and Tess questions sent below the brief (counted), Leon's other open questions, and
    projects skipped for a missing Keg token. Ticket codes appear only on these lines.
 2. **Done since <time>:** one line per project naming the work by ticket title (at most 3, then
    "and N more"); a ticket done in several runs is named once.
-3. **Stuck, nothing for you to do:** blocked tickets grouped by project and kind of blocker, in plain
+3. **Stuck:** other blocked tickets grouped by project and kind of blocker, in plain
    words ("3 tickets, waiting on Keg (…)"). Raw blocker or coordinator text is never shown: each reason is
    sorted into a fixed phrase. A ticket blocked several times is listed once, by its newest reason.
 4. **Also:** only when something is off: rolled-back or failed self-deploys, usage at or above 90% of the
-   5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), held overnight alerts
-   (deduplicated, at most 3); the digest adds overflow spend (when above $0) and the self-audit line.
+   5-hour or 80% of the weekly limit, triage stuck, holds in force (counted), alerts held overnight
+   (counted, not quoted: their text names tickets by code); the digest adds overflow spend (when above $0) and the self-audit line.
 
 Titles come from the `title` field of `done`/`blocked` events (written since BULLPEN-50); for older events
 the runner reads up to 20 titles from Workbench. A ticket with no readable title is counted, not named.
