@@ -133,6 +133,8 @@ const MINUTE_MS = 60_000;
 const MAX_COMMAND_CHARS = 300;
 const GUARD_ACTOR = 'bullpen';
 export const MESSAGE_PREFIX = '[bullpen]';
+/** The coordinator CLI's process name (/proc/<pid>/comm). */
+const CLAUDE_COMM = 'claude';
 export const RESOURCE_LIMIT_KIND = 'resource_limit';
 
 function mib(bytes: number): number {
@@ -223,16 +225,23 @@ export class ResourceGuard {
     const byPid = new Map(entries.map((entry) => [entry.pid, entry]));
     const children = childrenOf(entries);
     const roots = this.pinRoots(this.deps.roots(), byPid);
+    const treeRoots: Array<{ entry: ProcEntry; owner: GuardRoot | undefined }> = [];
+    for (const root of roots) {
+      const entry = byPid.get(root.pid);
+      if (entry !== undefined) treeRoots.push({ entry, owner: root });
+    }
+    // A `claude` Bullpen spawned that no active run lists (the spawn window, or after its run left the active set) is
+    // still a coordinator: it is a root too (its commands are limited, it never is), never an orphan command.
+    const listed = new Set(roots.map((root) => root.pid));
+    for (const entry of this.unlistedCoordinators(entries, listed)) treeRoots.push({ entry, owner: undefined });
     const inTrees = new Set<number>();
     const commands: Command[] = [];
     let totalRss = 0;
-    for (const root of roots) {
-      const rootEntry = byPid.get(root.pid);
-      if (rootEntry === undefined) continue;
-      inTrees.add(root.pid);
+    for (const { entry: rootEntry, owner } of treeRoots) {
+      inTrees.add(rootEntry.pid);
       totalRss += rootEntry.rssBytes;
-      for (const child of children.get(root.pid) ?? []) {
-        const command = subtree(child, children, root);
+      for (const child of children.get(rootEntry.pid) ?? []) {
+        const command = subtree(child, children, owner);
         for (const member of command.pids) inTrees.add(member.pid);
         totalRss += command.rssBytes;
         commands.push(command);
@@ -242,7 +251,7 @@ export class ResourceGuard {
       totalRss += orphan.rssBytes;
       commands.push(orphan);
     }
-    await this.adjustOomScores(roots, commands, byPid);
+    await this.adjustOomScores(treeRoots.map((root) => root.entry), commands);
     const limits = await this.deps.limits();
     this.recordLimitsIfChanged(limits);
     const present = new Set(entries.map(keyOf));
@@ -309,25 +318,36 @@ export class ResourceGuard {
     return orphans;
   }
 
-  /** The runs whose `claude` is listed with the start time first seen for that run (pinned now if new). */
+  /**
+   * The listed roots whose process still has the start time first seen for that run and pid. Pinned per run AND pid:
+   * a run's next attempt (a new `claude`, a new pid) is pinned afresh; only a reused pid (same pid, other start time)
+   * is refused.
+   */
   private pinRoots(roots: GuardRoot[], byPid: Map<number, ProcEntry>): GuardRoot[] {
     const pinned: GuardRoot[] = [];
-    const runs = new Set<string>();
+    const listed = new Set<string>();
     for (const root of roots) {
-      runs.add(root.runId);
+      const pinKey = `${root.runId}:${root.pid}`;
+      listed.add(pinKey);
       const entry = byPid.get(root.pid);
       if (entry === undefined) continue;
-      const known = this.rootKeys.get(root.runId);
-      if (known === undefined) this.rootKeys.set(root.runId, keyOf(entry));
+      const known = this.rootKeys.get(pinKey);
+      if (known === undefined) this.rootKeys.set(pinKey, keyOf(entry));
       else if (known !== keyOf(entry)) continue;
       pinned.push(root);
     }
-    for (const runId of this.rootKeys.keys()) if (!runs.has(runId)) this.rootKeys.delete(runId);
+    for (const pinKey of this.rootKeys.keys()) if (!listed.has(pinKey)) this.rootKeys.delete(pinKey);
     return pinned;
   }
 
+  /** Coordinator-uid processes named `claude` that Bullpen itself started (its direct children) and no run lists. */
+  private unlistedCoordinators(entries: ProcEntry[], listed: Set<number>): ProcEntry[] {
+    const uids = new Set(this.deps.coordUids);
+    return entries.filter((entry) => uids.has(entry.uid) && entry.ppid === this.deps.selfPid && entry.comm === CLAUDE_COMM && !listed.has(entry.pid));
+  }
+
   /** Each `claude` once at 500, each command root once at 1000 (inherited by what it starts later). */
-  private async adjustOomScores(roots: GuardRoot[], commands: Command[], byPid: Map<number, ProcEntry>): Promise<void> {
+  private async adjustOomScores(roots: ProcEntry[], commands: Command[]): Promise<void> {
     const live = new Set<string>();
     const writes: Array<Promise<void>> = [];
     const adjust = (entry: ProcEntry, value: number): void => {
@@ -337,10 +357,7 @@ export class ResourceGuard {
       this.oomAdjusted.add(key);
       writes.push(this.deps.proc.setOomScoreAdj(entry.pid, value).catch(() => undefined));
     };
-    for (const root of roots) {
-      const entry = byPid.get(root.pid);
-      if (entry !== undefined) adjust(entry, OOM_SCORE_ADJ_CLAUDE);
-    }
+    for (const root of roots) adjust(root, OOM_SCORE_ADJ_CLAUDE);
     for (const command of commands) adjust(command.root, OOM_SCORE_ADJ_COMMAND);
     for (const key of this.oomAdjusted) if (!live.has(key)) this.oomAdjusted.delete(key);
     await withTimeout(Promise.all(writes).then(() => undefined), CMDLINE_WAIT_MS, undefined);

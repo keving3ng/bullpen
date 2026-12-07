@@ -723,7 +723,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (event: NewEvent) => void): ResourceGuard {
   const users = [config.coordUser, config.guardedCoordUser].filter((user): user is CoordUser => user !== undefined);
   const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
-  const ownExec = config.coordUser === undefined ? createCoordExec(undefined) : undefined;
+  // Unisolated local dev only, and never as root: then the line is skipped (notified=false).
+  const ownExec = config.coordUser === undefined && process.getuid?.() !== 0 ? createCoordExec(undefined) : undefined;
   return new ResourceGuard({
     proc: realProcSource,
     limits: async () => {

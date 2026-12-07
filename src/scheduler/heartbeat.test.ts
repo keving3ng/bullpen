@@ -950,4 +950,9 @@ test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced a
   h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
   const third = await runHeartbeat(h.deps);
   assert.deepEqual(third.changes.filter((change) => change.kind === 'resource_limit').map((change) => change.ref.replace(/^#\d+ /, '')), ['orphaned coordinator process time: sleep 9999']);
+  // Over the cap with nothing big enough to stop is reported too (too many coordinators for the container).
+  insert(new Date(h.world.now.getTime() + 60_000), null, null, { reason: 'memory', action: 'none', runs: 5, totalRssMiB: 1600, capMiB: 1536 });
+  h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
+  const fourth = await runHeartbeat(h.deps);
+  assert.match(fourth.changes.find((change) => change.kind === 'resource_limit')?.ref ?? '', /no command big enough to stop: 5 runs, 1600 MiB of a 1536 MiB cap/);
 });

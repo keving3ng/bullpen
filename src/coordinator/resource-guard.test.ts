@@ -240,6 +240,27 @@ test('a run\'s claude is pinned by start time: a reused pid after claude exited 
   assert.deepEqual(h.fake.signals, []);
 });
 
+test('a run\'s next attempt (a new claude, a new pid) is pinned afresh: never treated as an orphan or stopped', async () => {
+  let roots: GuardRoot[] = [ROOT];
+  const h = harness(tree(100), { roots: () => roots });
+  await h.guard.check();
+  // Attempt 2: claude 150, old and big, with an old big command; attempt 1's claude is gone.
+  roots = [{ ...ROOT, pid: 150 }];
+  h.fake.entries = [proc(SELF_PID, 1, 150, 100, 0), proc(150, SELF_PID, 400, 90, COORD_UID, 1500, 'claude'), proc(160, 150, 1000, 90)];
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals.filter(([, signal]) => signal === 'SIGTERM').map(([pid]) => pid), [160]);
+  assert.equal(h.events[0]?.payload['runId'], 'run-1');
+});
+
+test('a claude Bullpen spawned that no run lists yet is a root, never a command: oom 500, only its commands are limited', async () => {
+  const entries = [proc(SELF_PID, 1, 150, 100, 0), proc(110, SELF_PID, 300, 90, COORD_UID, 1100, 'claude'), proc(210, 110, 10, 90)];
+  const h = harness(entries, { roots: () => [] });
+  await h.guard.check();
+  assert.deepEqual(h.fake.signals.filter(([, signal]) => signal === 'SIGTERM').map(([pid]) => pid), [210]);
+  assert.deepEqual(h.fake.oom, [[110, 500], [210, 1000]]);
+  assert.equal(h.events[0]?.payload['orphan'], true);
+});
+
 test('a process that exited and had its pid reused while notify ran is not sent SIGTERM', async () => {
   const h = harness(tree(100, 57));
   const fake = h.fake;

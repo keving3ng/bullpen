@@ -47,7 +47,7 @@ export interface HeartbeatSnapshot {
   docsGaps?: string[];
   /**
    * BULLPEN-70: coordinator commands the resource guard stopped since the last full heartbeat, one
-   * `#<event id> <project>:<ticket> <reason>: <command>` each. Absent in older stored state.
+   * `#<event id> <project>:<ticket> <reason>: <command>` each, plus over-cap episodes with nothing to stop. Absent in older stored state.
    */
   resourceBreaches?: string[];
 }
@@ -289,13 +289,16 @@ function endedBadRuns(db: DatabaseSync, since: string): HeartbeatSnapshot['ended
   });
 }
 
-/** BULLPEN-70: the resource guard's stops (`resource_limit` events with action sigterm) recorded after `since`. */
+/** BULLPEN-70: the resource guard's stops (action sigterm) and over-cap episodes it could not act on (action none) after `since`. */
 function resourceBreaches(db: DatabaseSync, since: string): string[] {
   const rows = db
-    .prepare("SELECT id, project, ticket, payload FROM events WHERE kind = 'resource_limit' AND ts > ? AND json_extract(payload, '$.action') = 'sigterm' ORDER BY id ASC")
+    .prepare("SELECT id, project, ticket, payload FROM events WHERE kind = 'resource_limit' AND ts > ? AND json_extract(payload, '$.action') IN ('sigterm', 'none') ORDER BY id ASC")
     .all(since);
   return rows.map((row) => {
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
+    if (payload['action'] === 'none') {
+      return `#${String(row['id'])} coordinators over the memory cap with no command big enough to stop: ${String(payload['runs'])} runs, ${String(payload['totalRssMiB'])} MiB of a ${String(payload['capMiB'])} MiB cap (too many at once for this container)`;
+    }
     const where = row['project'] === null ? 'orphaned coordinator process' : `${String(row['project'])}:${String(row['ticket'])}`;
     const command = typeof payload['command'] === 'string' ? payload['command'].slice(0, MAX_BREACH_COMMAND_CHARS) : '';
     return `#${String(row['id'])} ${where} ${String(payload['reason'])}: ${command}`;
