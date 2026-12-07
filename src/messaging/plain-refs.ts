@@ -10,6 +10,8 @@
 const LINK = /(\bhttps?:\/\/\S+)/;
 const FILE_MARK = '\u0001';
 const FOLDER_MARK = '\u0002';
+/** Where a hash was dropped, until `tidy` takes out the word it leaves hanging. */
+const DROP_MARK = '\u0003';
 
 /** Extensions that make a bare word a file name ("README.md"). Kept to file types, so "kgeng.dev" or "t.me" stay. */
 const FILE_EXTENSIONS = [
@@ -66,7 +68,7 @@ const MARK_RUN = /[\u0001\u0002](?:(?:\s*,\s*|\s+(?:and|or|&)\s+|\s+)[\u0001\u00
 
 function stripPart(part: string): string {
   return part
-    .replace(HASH_RANGE, '')
+    .replace(HASH_RANGE, DROP_MARK)
     .replace(SLASHED, (match) => {
       // A sentence's full stop is not part of the path.
       const token = match.replace(/\.+$/, '');
@@ -78,20 +80,20 @@ function stripPart(part: string): string {
     .replace(NAMED_FILE, FILE_MARK)
     .replace(ROOT_FOLDER, FOLDER_MARK)
     .replace(LINE_NUMBER, '')
-    .replace(HASH, '')
+    .replace(HASH, DROP_MARK)
     .replace(/`([\u0001\u0002\s,]*)`/g, '$1')
     .replace(MARK_RUN, describe);
 }
 
 /** Words left hanging when what followed them was dropped ("fixed at commit." becomes "fixed."). */
-const DANGLING = /\s+(?:at|in|of|on|from|to|by|since|commits?|range)(?=\s*(?:[,.;:!?)]|$))/gi;
+const DANGLING = /\s+(?:(?:at|in|of|on|from|to|by|since)\s+)?(?:(?:commit|range)\s+)?(?:at|in|of|on|from|to|by|since)?\s*\u0003(?=\s*(?:[,.;:!?)]|$))/gi;
 
 /** Tidies a line something was taken out of: empty brackets, dangling words, doubled spaces, a space before punctuation. */
 function tidy(line: string): string {
   return line
-    .replace(/\(\s*\)|\[\s*\]/g, '')
     .replace(DANGLING, '')
-    .replace(DANGLING, '')
+    .replace(/\u0003/g, '')
+    .replace(/\s*(?:\(\s*\)|\[\s*\])/g, '')
     .replace(/(?<=\S) {2,}/g, ' ')
     .replace(/ +(?=[,.;:!?)])/g, '')
     .replace(/(?<=\S)\s+$/, '');
@@ -99,6 +101,8 @@ function tidy(line: string): string {
 
 /** A blocker reason's "Details:" section (up to the next blank line) is for Workbench, not Kevin (see the coordinator prompt). */
 const DETAILS_SECTION = /^[ \t]*details[ \t]*:.*(?:\n(?![ \t]*$).*)*\n?/gim;
+/** A reason flattened to one line keeps its "Details:" too: from there to the end of the line is dropped. */
+const INLINE_DETAILS = /(?<=\S)[ \t]+details[ \t]*:.*$/gim;
 
 /**
  * Text with file names, paths and commit hashes replaced by plain words (see the file comment). "Details:"
@@ -106,7 +110,7 @@ const DETAILS_SECTION = /^[ \t]*details[ \t]*:.*(?:\n(?![ \t]*$).*)*\n?/gim;
  * are left exactly as written.
  */
 export function plainRefs(text: string): string {
-  const summary = text.replace(DETAILS_SECTION, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+  const summary = text.replace(DETAILS_SECTION, '').replace(INLINE_DETAILS, '').replace(/\n{3,}/g, '\n\n').trimEnd();
   let inCode = false;
   return summary
     .split('\n')

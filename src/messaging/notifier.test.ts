@@ -194,6 +194,6 @@ test('BULLPEN-79: no notice kind or button label reaches Telegram with a file pa
   }
   assert.match(calls[0]?.text ?? '', /tests fail in a file\.\nReviewer: 2 files\.$/);
   // Buttons that would read the same in plain words are numbered, so Kevin can tell them apart.
-  await notifier.notify({ kind: 'question', text: 'Which?', buttons: [{ label: 'Revert 771276d', data: 'ask:2:0' }, { label: 'Revert abc1234', data: 'ask:2:1' }] });
-  assert.deepEqual(calls.at(-1)?.opts.buttons?.map((button) => button.label), ['Revert (option 1)', 'Revert (option 2)']);
+  await notifier.notify({ kind: 'question', text: 'Which?', buttons: [{ label: 'Revert 771276d', data: 'ask:2:0' }, { label: 'Revert abc1234', data: 'ask:2:1' }, { label: '771276d', data: 'ask:2:2' }] });
+  assert.deepEqual(calls.at(-1)?.opts.buttons?.map((button) => button.label), ['Revert (option 1)', 'Revert (option 2)', 'Option 3']);
 });

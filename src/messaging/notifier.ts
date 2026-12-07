@@ -135,13 +135,14 @@ function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, sil
 
 /**
  * BULLPEN-79: labels in plain words too. When two would then read the same ("Revert" twice), each label
- * gets its option number, so Kevin can still tell them apart. A tap carries the button's data, not its label.
+ * gets its option number, so Kevin can still tell them apart (an empty one is just "Option N"). A tap carries the button's data, not its label.
  */
 function plainLabels(buttons: NoticeButton[] | undefined): NoticeButton[] | undefined {
   if (buttons === undefined) return undefined;
-  const plain = buttons.map((button) => ({ ...button, label: plainRefs(button.label) }));
-  if (new Set(plain.map((button) => button.label)).size === plain.length) return plain;
-  return plain.map((button, index) => ({ ...button, label: `${button.label} (option ${index + 1})` }));
+  const plain = buttons.map((button) => ({ ...button, label: plainRefs(button.label).trim() }));
+  if (plain.every((button) => button.label !== '') && new Set(plain.map((button) => button.label)).size === plain.length) return plain;
+  // A label that was only a hash is empty now, and Telegram refuses an empty button.
+  return plain.map((button, index) => ({ ...button, label: button.label === '' ? `Option ${index + 1}` : `${button.label} (option ${index + 1})` }));
 }
 
 async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {

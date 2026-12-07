@@ -13,6 +13,9 @@ const CASES: readonly [string, string][] = [
   // The "Details:" section of a blocker reason is for Workbench only.
   ['Tests fail in the usage-limit code.\nDetails:\nsrc/usage/pacer.ts:40 expected 3', 'Tests fail in the usage-limit code.'],
   ['Blocked.\nDetails: log\n\nDecision:\n- Retry', 'Blocked.\n\nDecision:\n- Retry'],
+  ['Tests fail. Details: npm ERR at line 3', 'Tests fail.'],
+  // Only the word left hanging by a dropped hash goes; other sentence-final words stay.
+  ['Please log in. Merged 3 commits at 771276d.', 'Please log in. Merged 3 commits.'],
   ['Keg cannot read /data (0711); reply /hold or /release.', 'Keg cannot read a folder (0711); reply /hold or /release.'],
   // An exact command in a code block stays runnable.
   ['Run this:\n```\nchmod 755 /data/keg/releases\n```', 'Run this:\n```\nchmod 755 /data/keg/releases\n```'],
