@@ -1,6 +1,44 @@
 # Bullpen: from a project idea in Telegram to a working prototype on Jonas (BULLPEN-76)
 
-Status: proposal for Kevin's review. Nothing is built, and no build ticket is filed until Kevin approves.
+Status: approved by Kevin on 2026-12-07 with the changes below. Where the rest of this document differs, this section wins.
+
+## Kevin's decisions (2026-12-07)
+
+1. **Address:** `<name>.protos.keglab.dev`, private like every other `keglab.dev` service. No new domain to buy and no
+   public link. The wildcard name already resolves to Jonas; Caddy needs a `*.protos.keglab.dev` certificate.
+   This drops the separate-domain protection: prototype pages are same-site with Keg, keg-stamper's forms, Workbench
+   and Bullpen. So before the first prototype goes live (builder's call, part of ticket 2):
+   - those services refuse state-changing browser requests and WebSockets whose `Origin` is not their own;
+   - their login cookies are host-only with the `__Host-` prefix, so a prototype page cannot plant or replace them;
+   - none of them allows `*.keglab.dev` through CORS.
+   The proxy-side source check and the container's network limits stay.
+2. **No limit on the number of prototypes.** The cap of 5 goes away. Builder's call: Keg refuses to start another one
+   only when Jonas is short of memory or disk, and says so. Instead of 3 requests a day, at most 3 requests may wait
+   for Kevin's tap at once. Stale prototypes are still asked about after 14 days and stopped after 30.
+3. **Run budgets apply to automation only.** The 6 runs cover what Bullpen starts by itself for a first version, and the
+   4 per round cover its own follow-ups. Changes Kevin asks for have no run limit. The account's usage limits
+   still apply to both.
+4. **Each prototype gets its own semi-temporary Telegram bot**, made through the botkit manager (@kegfatherbot). Showing
+   the prototype in stages, asking for feedback and iterating all happen there, not in Leon's chat.
+
+How the prototype bot works (builder's calls, following botkit's existing flow):
+
+- After "Build it", the manager offers a bot freed by a dropped prototype, or sends the link that creates a new one.
+  Telegram needs Kevin to confirm a new bot, so that is one extra tap. The build does not wait for it: until a bot is
+  connected, updates go to Leon's chat.
+- Botkit holds the bot's token and limits the bot to Kevin. The prototype's container, coordinators and Bullpen never
+  see it.
+- Stages: the plan in a few lines, then the first clickable version, then the checked version, then each round of changes. Each
+  message says in plain words what is new, what to try and one question at most, with the link. No ticket codes, file
+  names or release numbers.
+- Bullpen hands botkit the stage messages; botkit hands Bullpen Kevin's replies over an authenticated internal
+  endpoint. A reply counts as Kevin's request for **that prototype only**: it can file and start change tickets there,
+  and say keep or drop. It can never approve anything in keg-stamper, start work in another project, or use the usage
+  override. Bullpen enforces this from the bot's identity, not from the message text.
+- On drop, botkit disconnects the bot and keeps it for the next prototype, renamed. Deleting a bot for good is Kevin's
+  step in Telegram.
+
+Added build ticket, after 6: **BOTKIT + BULLPEN:** the prototype bot above. It is part of the smallest working version.
 
 ## Summary (the short version for Workbench)
 
@@ -344,10 +382,3 @@ Ticket 7 is a minimal drop so the 5-slot cap never fills for good before the ful
 9. **INFRA + BULLPEN:** keep, data deletion after 30 days with the 7-day notice, and the 14/30-day stale rules.
 10. **INFRA:** per-prototype secret request with the single-use tailnet form, the key-holding egress proxy (one host,
     echo stripping, no redirects), and gated deploys for prototypes that hold a secret.
-
-## Open questions for Kevin
-
-- Org name (`keg-protos` is a placeholder), the prototype domain (`kegprotos.dev`) and the cap (5 active).
-- Is a tailnet-only address enough to "play around" from the phone, or do some prototypes need a public link
-  (that would be a per-prototype extra tap)?
-- Run budget numbers (6 first version, 4 per round) and whether prototypes may ever start above P3.
