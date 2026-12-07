@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
-import { applyDecision, cleanAcceptance, cleanDecision, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
+import { applyDecision, cleanAcceptance, cleanDecision, READING_LIST_MARKER, TRIAGE_ACCEPTANCE_MARKER, triageComment, triagePatch } from './apply.js';
 import type { TriageWorkbench } from './apply.js';
 import type { TriageDecision } from './decision.js';
 
@@ -128,4 +128,15 @@ test('acceptance is redacted and capped at 4000 characters', () => {
   assert.ok(clean.startsWith('token [redacted]\ny'));
   assert.equal(clean.length, 4000);
   assert.ok(clean.endsWith('…'));
+});
+
+test('BULLPEN-72: the reading list goes at the end of the description, redacted, and replaces an earlier one', () => {
+  const decision: TriageDecision = { action: 'ready', fields: { ...READY.fields, readingList: { startHere: ['src/app.ts', 'key sk-SECRET'], skip: ['dist/'] } } };
+  const redact = (text: string): string => text.replace('sk-SECRET', '[redacted]');
+  const list = `${READING_LIST_MARKER}\nStart here:\n- src/app.ts\n- key [redacted]\nSkip:\n- dist/`;
+  for (const description of ['Kevin text', `Kevin text\n\n${READING_LIST_MARKER}\nStart here:\n- old.ts`]) {
+    assert.equal(triagePatch(task({ description }), decision, redact)['description'], `Kevin text\n\n${list}`, description);
+  }
+  assert.match(triageComment(decision, redact), /added a reading list to the description/);
+  assert.equal('description' in triagePatch(task(), READY, IDENTITY), false, 'no list, no description change');
 });

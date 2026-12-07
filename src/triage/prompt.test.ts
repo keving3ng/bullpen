@@ -80,3 +80,10 @@ test('Kevin\'s answers: code-built choice lines outside the fence, the question 
   const fenced = /<untrusted source="leon">([^]*?)<\/untrusted>/.exec(prompt)?.[1] ?? '';
   assert.ok(fenced.includes(question), 'and only inside the leon fence');
 });
+
+test('BULLPEN-72: only a reading-list trial project is asked for start_here and skip', () => {
+  for (const readingList of [true, false, undefined]) {
+    const prompt = buildTriagePrompt({ cutover: {}, ticket: task('VIVI-1', 't'), openTickets: [], comments: [], kevinAnswers: [], docs: [], readingList });
+    assert.equal(prompt.includes('start_here'), readingList === true, String(readingList));
+  }
+});

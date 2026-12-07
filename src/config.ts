@@ -75,6 +75,11 @@ export interface ProjectConfig {
    * (src/coordinator/guarded-push.ts). Unset or empty: the coordinator pushes as before.
    */
   deniedPaths?: string[];
+  /**
+   * `reading_list` (BULLPEN-72 trial): triage adds a "Start here" / "Skip" list to the ticket and the coordinator
+   * prompt says to begin with it and keep command output small. Unset: no list, no extra prompt text.
+   */
+  readingList?: boolean;
 }
 
 /** The project's denied-path globs; empty when it has none (its coordinators push as before). */
@@ -360,6 +365,7 @@ const projectSchema = z
       const problem = deniedPatternProblem(pattern);
       if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
     })).optional(),
+    reading_list: z.boolean().optional(),
   })
   .superRefine((project, ctx) => {
     if ((project.denied_paths?.length ?? 0) > 0 && project.deploy.kind === 'keg') {
@@ -442,6 +448,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
   if (project.health_url !== undefined) config.healthUrl = project.health_url;
   if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
   if (project.denied_paths !== undefined && project.denied_paths.length > 0) config.deniedPaths = [...project.denied_paths];
+  if (project.reading_list === true) config.readingList = true;
   return config;
 }
 

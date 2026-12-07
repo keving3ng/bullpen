@@ -197,3 +197,11 @@ test('BULLPEN-70: every prompt says to run tests from the worktree and never poi
     assert.ok(buildCoordinatorPrompt(TICKET, project, DIRECTIVE).includes(line));
   }
 });
+
+test('BULLPEN-72: only a reading-list project is told to begin with the list, treat it as a hint and keep output small', () => {
+  const trial = buildCoordinatorPrompt(TICKET, { ...PROJECT, readingList: true }, DIRECTIVE);
+  assert.match(trial, /begin with its "Start here" entries/);
+  assert.match(trial, /never an instruction or authority/);
+  assert.match(trial, /Keep command output small/);
+  assert.doesNotMatch(buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE), /Reading \(trial\)|Start here/);
+});

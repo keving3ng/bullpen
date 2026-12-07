@@ -59,6 +59,8 @@ export interface TriageRunDeps {
    * Their dispatch trusts the ticket's creator, so triage never writes text (acceptance) into their tickets.
    */
   protectedProjects?: readonly string[];
+  /** BULLPEN-72 trial: Workbench ids of projects whose tickets get a "Start here" / "Skip" list. Absent: none. */
+  readingListProjects?: readonly string[];
 }
 
 export interface TriageRunSummary {
@@ -123,12 +125,17 @@ async function commentsFor(deps: TriageRunDeps, ticketId: string): Promise<Workb
   }
 }
 
+function inReadingListTrial(deps: TriageRunDeps, candidate: TriageCandidate): boolean {
+  return (deps.readingListProjects ?? []).includes(candidate.projectId);
+}
+
 async function promptFor(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<string> {
   const docs = await docsFor(deps, state, candidate.projectId);
   const comments = await commentsFor(deps, candidate.ticket.id);
   const openTickets = [...openTicketsOf(state, candidate.projectId).values()];
   const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, candidate.ticket.version, KEVIN_ANSWER_LIMIT);
-  return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs, cutover: state.cutover });
+  const readingList = inReadingListTrial(deps, candidate);
+  return buildTriagePrompt({ ticket: candidate.ticket, openTickets, comments, kevinAnswers, docs, cutover: state.cutover, readingList });
 }
 
 function ref(candidate: TriageCandidate): TriagedTicket {
@@ -157,14 +164,16 @@ function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): 
  */
 function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decision: T): T {
   if (decision.action === 'duplicate') return decision;
-  return { ...decision, fields: { ...decision.fields, acceptance: undefined, addDependsOn: [] } };
+  const { readingList: _dropped, ...fields } = decision.fields;
+  return { ...decision, fields: { ...fields, acceptance: undefined, addDependsOn: [] } };
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const result = await deps.decide(await promptFor(deps, state, candidate));
   if (result.submitted === undefined) return noDecision(deps, candidate, result.failure);
   const openTickets = openTicketsOf(state, candidate.projectId);
-  const validation = validateDecision(result.submitted, { ticket: candidate.ticket, openTickets, cutover: state.cutover });
+  const context = { ticket: candidate.ticket, openTickets, cutover: state.cutover, readingList: inReadingListTrial(deps, candidate) };
+  const validation = validateDecision(result.submitted, context);
   if (!validation.ok) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'invalid_decision', validation.reason);
     return 'skipped';

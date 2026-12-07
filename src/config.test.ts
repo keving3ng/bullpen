@@ -57,6 +57,8 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
     assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
+  // BULLPEN-72: the reading-list trial is limited to vivisualizer by configuration.
+  assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['vivisualizer']);
   // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
   const workbench = projects.find((project) => project.name === 'workbench');
   assert.equal(workbench?.workbenchProject, 'bench');

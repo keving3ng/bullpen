@@ -1,8 +1,8 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { MAX_ACCEPTANCE_CHARS } from './decision.js';
-import type { DecisionFields, TriageDecision } from './decision.js';
+import { MAX_ACCEPTANCE_CHARS, MAX_READING_ENTRY_CHARS } from './decision.js';
+import type { DecisionFields, ReadingList, TriageDecision } from './decision.js';
 
 /**
  * Applies a validated triage decision to Workbench: one PATCH under the ticket's version, then exactly one
@@ -11,6 +11,8 @@ import type { DecisionFields, TriageDecision } from './decision.js';
 
 /** First line of acceptance criteria that triage wrote, so Kevin and coordinators can tell them apart. */
 export const TRIAGE_ACCEPTANCE_MARKER = 'Added by triage (Tess):';
+/** BULLPEN-72: heads the reading list triage appends to the description; a later triage replaces it. */
+export const READING_LIST_MARKER = 'Reading list (added by triage (Tess); hints only):';
 const BLOCKER_ACTION = 'Answer the triage question';
 const COMMENT_PREFIX = 'Triage (Tess):';
 const OPTION_SEPARATOR = ' / ';
@@ -20,7 +22,7 @@ const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_req
 export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
 
 /** Workbench field names this triage changed (for the event; never their values). */
-export type ChangedField = 'status' | 'acceptance' | 'work_type' | 'depends_on' | 'blocker' | 'cancellation';
+export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'depends_on' | 'blocker' | 'cancellation';
 
 export type ApplyOutcome =
   /** `version` is the ticket's Workbench version right after triage's PATCH (a comment does not change it). */
@@ -44,11 +46,30 @@ export function cleanAcceptance(text: string, redact: (text: string) => string):
   return `${clean.slice(0, MAX_ACCEPTANCE_CHARS - ELLIPSIS.length)}${ELLIPSIS}`;
 }
 
+function cleanReadingList(list: ReadingList | undefined, redact: (text: string) => string): ReadingList | undefined {
+  if (list === undefined) return undefined;
+  const clean = (entries: string[]): string[] => entries.map((entry) => cleanModelText(entry, redact, MAX_READING_ENTRY_CHARS));
+  return { startHere: clean(list.startHere), skip: clean(list.skip) };
+}
+
+function listLines(title: string, entries: readonly string[]): string[] {
+  return entries.length === 0 ? [] : [title, ...entries.map((entry) => `- ${entry}`)];
+}
+
+/** The description with the reading list at its end, replacing one an earlier triage appended. */
+export function withReadingList(description: string, list: ReadingList): string {
+  const earlier = description.indexOf(`\n\n${READING_LIST_MARKER}`);
+  const own = (earlier === -1 ? description : description.slice(0, earlier)).trimEnd();
+  const section = [READING_LIST_MARKER, ...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)].join('\n');
+  return own === '' ? section : `${own}\n\n${section}`;
+}
+
 /** The decision with its model text cleaned as it will be written (so events and the brief match Workbench). */
 export function cleanDecision(decision: TriageDecision, redact: (text: string) => string): TriageDecision {
   if (decision.action === 'duplicate') return decision;
   const acceptance = decision.fields.acceptance === undefined ? undefined : cleanAcceptance(decision.fields.acceptance, redact);
-  const fields = { ...decision.fields, acceptance };
+  const readingList = cleanReadingList(decision.fields.readingList, redact);
+  const fields = { ...decision.fields, acceptance, ...(readingList === undefined ? {} : { readingList }) };
   if (decision.action === 'ready') return { ...decision, fields };
   return {
     ...decision,
@@ -60,6 +81,8 @@ export function cleanDecision(decision: TriageDecision, redact: (text: string) =
 
 function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact: (text: string) => string): Patch {
   const patch: Patch = {};
+  const readingList = cleanReadingList(fields.readingList, redact);
+  if (readingList !== undefined) patch['description'] = withReadingList(ticket.description, readingList);
   if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanAcceptance(fields.acceptance, redact)}`;
   if (fields.workType !== undefined) patch['work_type'] = fields.workType;
   // Workbench replaces the whole dependency list, so the ticket's own dependencies are always kept.
@@ -87,6 +110,7 @@ export function triagePatch(ticket: WorkbenchTaskDetail, decision: TriageDecisio
 
 function fieldNotes(fields: DecisionFields): string[] {
   const notes: string[] = [];
+  if (fields.readingList !== undefined) notes.push('added a reading list to the description (hints only)');
   if (fields.acceptance !== undefined) notes.push('added acceptance criteria (marked as added by triage)');
   if (fields.workType !== undefined) notes.push(`set work type ${fields.workType}`);
   if (fields.addDependsOn.length > 0) notes.push(`added dependencies ${fields.addDependsOn.join(', ')}`);
@@ -107,7 +131,7 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
 }
 
 function changedFields(patch: Patch): ChangedField[] {
-  const order: ChangedField[] = ['status', 'acceptance', 'work_type', 'depends_on', 'blocker', 'cancellation'];
+  const order: ChangedField[] = ['status', 'description', 'acceptance', 'work_type', 'depends_on', 'blocker', 'cancellation'];
   return order.filter((field) => field in patch && patch[field] !== null);
 }
 

@@ -34,6 +34,20 @@ test('a ready decision keeps the model acceptance only when the ticket has none'
   assert.equal(blank.action === 'ready' ? blank.fields.acceptance : 'x', undefined);
 });
 
+test('BULLPEN-72: a reading list is kept only for a trial project, trimmed and deduped, and dropped when empty', () => {
+  const raw = { action: 'ready', start_here: [' src/a.ts ', 'src/a.ts', ''], skip: [] };
+  const fieldsFor = (decision: TriageDecision): unknown => (decision.action === 'ready' ? decision.fields.readingList : 'x');
+  const cases: Array<[unknown, boolean, unknown]> = [
+    [raw, true, { startHere: ['src/a.ts'], skip: [] }],
+    [raw, false, undefined],
+    [{ action: 'ready', start_here: ['  '] }, true, undefined],
+  ];
+  for (const [submitted, trial, expected] of cases) {
+    const decision = decisionOf(validateDecision(submitted, { ...context(), readingList: trial }));
+    assert.deepEqual(fieldsFor(decision), expected, JSON.stringify({ submitted, trial }));
+  }
+});
+
 test('priority is never applied: Workbench always has one, so a submitted priority is ignored', () => {
   const decision = decisionOf(validateDecision({ action: 'ready', priority: 3 }, context({ priority: 0 })));
   assert.deepEqual(decision, { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } });

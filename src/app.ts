@@ -598,6 +598,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       authCutover,
       lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
+      readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
       decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
       repoDocs: createRepoDocsReader({

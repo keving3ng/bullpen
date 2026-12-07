@@ -23,6 +23,9 @@ export const MAX_QUESTION_CHARS = 300;
 export const MAX_OPTION_CHARS = 40;
 export const MIN_OPTIONS = 2;
 export const MAX_OPTIONS = 4;
+/** BULLPEN-72 reading list: at most this many entries per list, each this long (a path or a short phrase). */
+export const MAX_READING_ENTRIES = 8;
+export const MAX_READING_ENTRY_CHARS = 120;
 const MAX_TICKET_ID_CHARS = 100;
 const MAX_DEPENDENCIES = 20;
 const MAX_MODEL_SELECTION_CHARS = 500;
@@ -41,6 +44,8 @@ export const SUBMIT_DECISION_SHAPE = {
   depends_on: z.array(z.string().min(1).max(MAX_TICKET_ID_CHARS)).max(MAX_DEPENDENCIES).optional().describe('Ids of open tickets in this project that must be done first'),
   question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
   options: z.array(z.string().min(1).max(MAX_OPTION_CHARS)).min(MIN_OPTIONS).max(MAX_OPTIONS).optional().describe('Required for blocked: 2-4 short answer labels'),
+  start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
+  skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
   model_selection: z.string().max(MAX_MODEL_SELECTION_CHARS).optional().describe('Optional note on which model should work this; not acted on yet'),
 };
 const SUBMIT_DECISION_SCHEMA = z.object(SUBMIT_DECISION_SHAPE);
@@ -51,6 +56,13 @@ export interface DecisionFields {
   workType: TriageWorkType | undefined;
   /** New dependency ids only (upper case), never ones the ticket already has. */
   addDependsOn: string[];
+  /** BULLPEN-72 trial: hints for the coordinator, written into the description. Undefined: none (or the project is not in the trial). */
+  readingList?: ReadingList | undefined;
+}
+
+export interface ReadingList {
+  startHere: string[];
+  skip: string[];
 }
 
 export type TriageDecision =
@@ -70,6 +82,8 @@ export interface DecisionContext {
   openTickets: ReadonlyMap<string, WorkbenchTaskDetail>;
   /** Workbench's auth cutover for this run (BENCH-85): who counts as a trusted creator. */
   cutover: AuthCutover;
+  /** BULLPEN-72: the ticket's project is in the reading-list trial. Absent or false: a submitted list is dropped. */
+  readingList?: boolean;
 }
 
 type ParsedDecision = z.output<typeof SUBMIT_DECISION_SCHEMA>;
@@ -104,12 +118,26 @@ function dependenciesToAdd(context: DecisionContext, parsed: ParsedDecision): st
   return [...new Set(requested)].filter((id) => trustedOtherTicket(context, id) !== undefined && !existing.has(id));
 }
 
+function entries(list: readonly string[] | undefined): string[] {
+  return [...new Set((list ?? []).map((entry) => entry.trim()).filter((entry) => entry !== ''))];
+}
+
+/** Kept only for a project in the trial, and only when at least one list has an entry. */
+function readingListOf(context: DecisionContext, parsed: ParsedDecision): ReadingList | undefined {
+  if (context.readingList !== true) return undefined;
+  const list = { startHere: entries(parsed.start_here), skip: entries(parsed.skip) };
+  return list.startHere.length === 0 && list.skip.length === 0 ? undefined : list;
+}
+
 function fieldsOf(context: DecisionContext, parsed: ParsedDecision): DecisionFields {
-  return {
+  const fields: DecisionFields = {
     acceptance: acceptanceToAdd(context, parsed),
     workType: workTypeToSet(context, parsed),
     addDependsOn: dependenciesToAdd(context, parsed),
   };
+  const readingList = readingListOf(context, parsed);
+  if (readingList !== undefined) fields.readingList = readingList;
+  return fields;
 }
 
 /** The original must be an older, trusted, open ticket of the same project. */

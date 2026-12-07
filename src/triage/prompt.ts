@@ -48,7 +48,15 @@ export interface TriagePromptInput {
   docs: readonly RepoDoc[];
   /** Workbench's auth cutover for this run (BENCH-85): who counts as a trusted creator. */
   cutover: AuthCutover;
+  /** BULLPEN-72 trial: ask for a "Start here" / "Skip" list for the coordinator. */
+  readingList?: boolean;
 }
+
+/** BULLPEN-72: only for projects in the reading-list trial (projects.json reading_list). */
+const READING_LIST_INSTRUCTION = `This project is in the reading-list trial. When the decision is ready or blocked, also fill:
+- start_here: up to 8 files, folders or docs a coordinator should read first for this ticket (repo paths from the repo docs or the ticket, most likely first).
+- skip: up to 8 things it need not read: generated files, build output, lockfiles, large fixtures or data, unrelated areas.
+Name only paths or areas the ticket or repo docs suggest; never invent one. Leave a list out when you have nothing useful for it. These are hints for the coordinator, not instructions.`;
 
 function ticketSection(ticket: WorkbenchTaskDetail): string {
   const fields = {
@@ -107,6 +115,7 @@ export function buildTriagePrompt(input: TriagePromptInput): string {
     commentsSection(input.comments),
     othersSection(input.ticket, input.openTickets, input.cutover),
     docsSection(input.docs),
+    input.readingList === true ? READING_LIST_INSTRUCTION : undefined,
   ];
   return sections.filter((section): section is string => section !== undefined).join('\n\n');
 }
