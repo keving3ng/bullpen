@@ -31,8 +31,8 @@ const LINE_NUMBER = /(?<=[\u0001\u0002])(?::\d+)+/g;
 /** A single-segment absolute path ("/data") is told from a bot command ("/hold") by the usual filesystem roots. */
 const ROOT_FOLDER = /(?<![\w/.~@-])\/(?:data|tmp|etc|usr|var|home|root|opt|srv|mnt|proc|sys|dev|run|bin|lib|app|workspace)(?![\w/-])/g;
 const HASH_RANGE = /(?<![\w./-])[0-9a-f]{7,40}\.{2,3}[0-9a-f]{7,40}(?![\w/-])/g;
-/** 7 to 40 lower-case hex characters with at least one digit and one letter ("deadbeef" or "2026120" stay). */
-const HASH = /(?<![\w./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-])/g;
+/** 7 to 40 lower-case hex characters with at least one digit and one letter ("deadbeef" or "2026120" stay); not a bot command's argument. */
+const HASH = /(?<![\w./-])(?<!(?:^|\s)\/[a-z]+ )(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-])/g;
 const EXTENSION = new RegExp(`\\.(?:${FILE_EXTENSIONS.join('|')})$`, 'i');
 
 /** 'file', 'folder', or undefined for "and/or", "24/7", "12/07/2026", "/hold" and "Keg/jonas-config". */
@@ -99,29 +99,41 @@ function tidy(line: string): string {
     .replace(/(?<=\S)\s+$/, '');
 }
 
-/** A blocker reason's "Details:" section (up to the next blank line) is for Workbench, not Kevin (see the coordinator prompt). */
-const DETAILS_SECTION = /^[ \t]*details[ \t]*:.*(?:\n(?![ \t]*$).*)*\n?/gim;
-/** A reason flattened to one line keeps its "Details:" too: from there to the end of the line is dropped. */
-const INLINE_DETAILS = /(?<=\S)[ \t]+details[ \t]*:.*$/gim;
+/**
+ * A blocker reason's "Details:" section is for Workbench, not Kevin (see the coordinator prompt). It starts at a
+ * line beginning "Details:" (capital D, as the prompt asks) and ends at a blank line or a "Decision:" or
+ * "Action:" line, which Kevin must still see.
+ */
+const DETAILS_START = /^[ \t]*Details:/;
+const DETAILS_END = /^[ \t]*(?:$|Decision:|Action:)/;
+/** A reason flattened to one line: "Details:" after a full sentence, to the end of the line. */
+const INLINE_DETAILS = /(?<=[.!?])[ \t]+Details:.*$/;
 
 /**
  * Text with file names, paths and commit hashes replaced by plain words (see the file comment). "Details:"
- * sections are dropped; the sections after them stay. Fenced code blocks (an exact command Kevin must run)
- * are left exactly as written.
+ * sections are dropped. Fenced code blocks (an exact command Kevin must run) are left exactly as written.
  */
 export function plainRefs(text: string): string {
-  const summary = text.replace(DETAILS_SECTION, '').replace(INLINE_DETAILS, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+  const out: string[] = [];
   let inCode = false;
-  return summary
-    .split('\n')
-    .map((line) => {
-      if (line.trimStart().startsWith('```')) {
-        inCode = !inCode;
-        return line;
-      }
-      if (inCode) return line;
-      const stripped = line.split(LINK).map((part, index) => (index % 2 === 1 ? part : stripPart(part))).join('');
-      return stripped === line ? line : tidy(stripped);
-    })
-    .join('\n');
+  let inDetails = false;
+  for (const line of text.split('\n')) {
+    if (line.trimStart().startsWith('```')) {
+      inCode = !inCode;
+      inDetails = false;
+      out.push(line);
+      continue;
+    }
+    if (inCode) {
+      out.push(line);
+      continue;
+    }
+    if (inDetails && !DETAILS_END.test(line)) continue;
+    inDetails = DETAILS_START.test(line);
+    if (inDetails) continue;
+    const summary = line.replace(INLINE_DETAILS, '');
+    const stripped = summary.split(LINK).map((part, index) => (index % 2 === 1 ? part : stripPart(part))).join('');
+    out.push(stripped === line ? line : tidy(stripped));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
 }

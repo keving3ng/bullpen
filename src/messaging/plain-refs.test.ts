@@ -14,6 +14,8 @@ const CASES: readonly [string, string][] = [
   ['Tests fail in the usage-limit code.\nDetails:\nsrc/usage/pacer.ts:40 expected 3', 'Tests fail in the usage-limit code.'],
   ['Blocked.\nDetails: log\n\nDecision:\n- Retry', 'Blocked.\n\nDecision:\n- Retry'],
   ['Tests fail. Details: npm ERR at line 3', 'Tests fail.'],
+  ['Blocked.\nDetails:\nsrc/a.ts:3\nDecision:\n- Retry', 'Blocked.\nDecision:\n- Retry'],
+  ['Contact details: Kevin; reply /approve b1ce6fe', 'Contact details: Kevin; reply /approve b1ce6fe'],
   // Only the word left hanging by a dropped hash goes; other sentence-final words stay.
   ['Please log in. Merged 3 commits at 771276d.', 'Please log in. Merged 3 commits.'],
   ['Keg cannot read /data (0711); reply /hold or /release.', 'Keg cannot read a folder (0711); reply /hold or /release.'],

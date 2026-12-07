@@ -135,7 +135,8 @@ function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, sil
 
 /**
  * BULLPEN-79: labels in plain words too. When two would then read the same ("Revert" twice), each label
- * gets its option number, so Kevin can still tell them apart (an empty one is just "Option N"). A tap carries the button's data, not its label.
+ * gets its option number, so Kevin can still tell them apart (an empty one is just "Option N"). A tap carries the
+ * button's data (the option's index), and Leon gets the stored option text from it, so labels never need to match.
  */
 function plainLabels(buttons: NoticeButton[] | undefined): NoticeButton[] | undefined {
   if (buttons === undefined) return undefined;
