@@ -67,6 +67,8 @@ export type ClosingStatus = 'done' | 'cancelled';
 const CLOSE_TARGET = String.raw`(?:it|this|this\s+ticket|the\s+ticket|TICKET_ID)`;
 const CLOSE_CANCELLED_CLAUSE = new RegExp(String.raw`^(?:cancel\s+(?:it|the\s+ticket|this\s+ticket|TICKET_ID)|drop\s+(?:the|this)\s+ticket|won'?t\s*(?:do|fix)|wontfix|close\s+(?:${CLOSE_TARGET}\s+)?as\s+(?:cancell?ed|duplicate|obsolete|won'?t\s*do))$`, 'i');
 const CLOSE_DONE_CLAUSE = new RegExp(String.raw`^(?:close(?:\s+${CLOSE_TARGET})?(?:\s+as\s+done)?|done|mark\s+(?:${CLOSE_TARGET}\s+)?(?:as\s+)?(?:done|complete|completed|finished))$`, 'i');
+/** The only other clause a closing option may have: it accepts what is already there. */
+const ACCEPTANCE_CLAUSE = /^accept(?:\s+(?:it|this|as\s+is|(?:the\s+)?(?:doc|design|result|change|work)(?:\s+on\s+main|\s+as\s+is)?))?$/i;
 /** An option that speaks of closing at all: one that does not plainly close the asked ticket then resolves nothing. */
 const MENTIONS_CLOSING = /\b(?:close|cancel|wontfix|won'?t\s*(?:do|fix))\b|\bmark\b.*\b(?:done|complete|completed|finished)\b/i;
 
@@ -97,7 +99,10 @@ export function closingStatus(label: string, ticket: string): ClosingStatus | un
   // "won't do" leads with a negation but is itself the cancel answer.
   if (/^(?:won'?t\s*(?:do|fix)|wontfix)$/i.test(text)) return 'cancelled';
   if (NOT_CLOSING_FIRST_WORDS.includes(first) || NEGATED_CLOSE_PATTERN.test(text) || HOLD_PHRASE_PATTERN.test(text)) return undefined;
-  const found = new Set(clauses(text).flatMap((clause) => clauseStatus(clause, ticket) ?? []));
+  const orders = clauses(text).filter((clause) => !ACCEPTANCE_CLAUSE.test(clause)).map((clause) => clauseStatus(clause, ticket));
+  // Any other clause is work or a condition ("Deploy, then close it", "If tests pass, close it"): closing now would skip it.
+  if (orders.includes(undefined)) return undefined;
+  const found = new Set(orders);
   // A clause saying done and another saying cancelled is no plain answer.
   return found.size === 1 ? [...found][0] : undefined;
 }
@@ -512,7 +517,7 @@ export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: Kev
 // ---- asking --------------------------------------------------------------------------------------------
 
 export interface TicketAskPlan {
-  /** The question as sent: it always names the ticket. */
+  /** The question as sent: it always starts with the ticket id. */
   question: string;
   ticket: string;
   project: string;
@@ -554,7 +559,8 @@ export async function planTicketAsk(
     return { ok: false, reason: `not sent: Kevin already has an open question about ${ticket} (ask ${waiting.eventId}); his answer unblocks it in code, and the morning brief repeats it` };
   }
   const deferred = !inConversation && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
-  const named = new RegExp(`\\b${escapeRegExp(ticket)}\\b`, 'i').test(question) ? question : `${ticket}: ${question}`;
+  // First, always: an id further on can be dropped by plainRefs or stand behind another ticket's.
+  const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,

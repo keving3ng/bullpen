@@ -258,6 +258,9 @@ test('planTicketAsk names the ticket, defers P2/P3 outside Kevin\'s conversation
   assert.ok(later.ok);
   assert.equal(later.plan.deferred, true);
   assert.equal(later.plan.question, 'BULLPEN-62 which?');
+  // BULLPEN-78: the id comes first even when the question names it further on, where it could be dropped or misread.
+  const buried = await planTicketAsk(p2, 'BULLPEN-62', 'VIVI-3 is fixed. Details: BULLPEN-62', ['A', 'B'], undefined, KEVIN);
+  assert.equal(buried.ok && buried.plan.question, 'BULLPEN-62: VIVI-3 is fixed. Details: BULLPEN-62');
   // P1 outside the conversation: the urgent path sends now.
   const urgent = await planTicketAsk(deps, 'BULLPEN-62', 'Which?', ['A', 'B'], undefined, { kind: 'heartbeat' });
   assert.ok(urgent.ok);
@@ -374,6 +377,10 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
     ['Close BULLPEN-75 as duplicate, keep this', undefined],
     ['Retry. Details: close it', undefined],
     ['Close that gap, then ship', undefined],
+    // Work or a condition before the close order: closing now would skip it.
+    ['Retry the deploy, then close it', undefined],
+    ['If tests pass, close it', undefined],
+    ['Reject, close it', undefined],
     ['Mark done items and retry', undefined],
     ['Cancel the ticket', 'cancelled'],
     ["Won't do", 'cancelled'],
