@@ -827,8 +827,10 @@ candidates of each idle project (Workbench, with the directive and pacer verdict
   - holds: a held ticket is skipped and the repo's next admissible #0 ticket is taken (holds are
     read again just before the dispatch, with the same fall-through);
   - the autonomous cap (3 in 24 h per ticket, `dispatch` events with `payload.auto`), also re-read. Runs that ended
-    `claim_failed` or `setup_failed` never count, and the count starts again when the ticket's Workbench version
-    moved past the one the last counted run left it at (`run_end` and `dispatch` payloads carry `version`; BULLPEN-54);
+    `claim_failed` or `setup_failed` never count, and the count starts again when someone other than Bullpen changed
+    the ticket: its Workbench version is past the highest one Bullpen's own writes left it at (table
+    `ticket_own_versions`, kept by every Workbench client). A dispatch that saw such a change logs `reset: true` and the
+    count starts there; Bullpen's own writes (runs, Leon, Tess) never reset it (BULLPEN-54);
   - a stop sticks: a ticket whose run ended without `done` in the last 24 h (stopped with
     `stop_coordinator`, blocked, failed, timed out) is never auto-started again in that window, so
     stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry;

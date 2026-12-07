@@ -10,6 +10,7 @@ import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient } from './clients/keg.js';
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader } from './clients/github-pulls.js';
+import { recordingOwnVersions } from './store/ticket-versions.js';
 import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
@@ -285,8 +286,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const workbenchToken = await loadWorkbenchToken(getSecret, (payload) => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
   });
+  // BULLPEN-54: every client notes the version Bullpen's own writes leave a ticket at (the autonomous cap's reset).
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
-    createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken });
+    recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }), db, () => new Date());
   // BENCH-85 / BULLPEN-49: Workbench's auth cutover, shared by Tess's provenance and the self-ticket dispatch gate.
   const authCutover = createAuthCutoverSource({
     store: sqliteAuthCutoverStore(db),

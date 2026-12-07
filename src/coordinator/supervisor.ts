@@ -17,6 +17,7 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
+import { ownVersion } from '../store/ticket-versions.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
@@ -1077,8 +1078,11 @@ export class Supervisor {
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key;
-    // `version` the ticket's Workbench version just before (BULLPEN-54: a change since the last run resets the cap).
-    const version = ticketVersion === undefined ? {} : { version: ticketVersion };
+    // BULLPEN-54: `version` is the ticket's Workbench version just before; `reset` that someone other than Bullpen
+    // changed the ticket since Bullpen's own last write, so the autonomous cap counts from this dispatch.
+    const ownLast = ownVersion(this.deps.db, ticketId);
+    const reset = ticketVersion !== undefined && ownLast !== undefined && ticketVersion > ownLast;
+    const version = ticketVersion === undefined ? {} : { version: ticketVersion, reset };
     this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, overflow: overflowKey !== undefined, ...version });
     this.runEvent(run, 'run_start', { runId });
     // Durable before any spend: if Bullpen dies mid-run, the monthly sum still counts the full run budget.
@@ -1171,7 +1175,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after wrong project failed: ${errorMessage(error)}` });
     }
     this.endRow(run.runId, WRONG_PROJECT_STATUS, WRONG_PROJECT_STATUS);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: WRONG_PROJECT_STATUS, outcome: WRONG_PROJECT_STATUS, ...(await this.endVersion(run.wb, run.ticketId)) });
+    this.runEvent(run, 'run_end', { runId: run.runId, status: WRONG_PROJECT_STATUS, outcome: WRONG_PROJECT_STATUS });
   }
 
   /** The claim races a human-only label: release at once, before any worktree or coordinator exists. */
@@ -1183,7 +1187,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after human-only label failed: ${errorMessage(error)}` });
     }
     this.endRow(run.runId, 'ended', HUMAN_ONLY_OUTCOME);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME, ...(await this.endVersion(run.wb, run.ticketId)) });
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME });
   }
 
   /** BULLPEN-74: the claim races an edit of the approved text: release at once, so Kevin is asked about the new text. */
@@ -1195,7 +1199,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after changed text failed: ${errorMessage(error)}` });
     }
     this.endRow(run.runId, 'ended', START_TEXT_CHANGED_OUTCOME);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: START_TEXT_CHANGED_OUTCOME, ...(await this.endVersion(run.wb, run.ticketId)) });
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: START_TEXT_CHANGED_OUTCOME });
   }
 
   private async workClaimed(run: ActiveRun): Promise<void> {
@@ -2207,7 +2211,7 @@ export class Supervisor {
     if (decision.kind === 'shutdown') return;
     const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
     const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
-    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome, ...(await this.endVersion(run.wb, run.ticketId)) });
+    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done');
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
@@ -2440,8 +2444,7 @@ export class Supervisor {
     await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
     this.endRow(row.id, status, outcome);
-    const version = await this.endVersion(this.deps.workbench(coordinatorAgent(row.project, row.ticket)), row.ticket);
-    this.event('run_end', { ...context, payload: { runId: row.id, status, outcome, ...version } });
+    this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
     if (row.keg_credential_id !== null) await this.revokeMintedCredential(runContext, row.keg_credential_id);
     const directive = this.deps.db.prepare('SELECT directive FROM runs WHERE id = ?').get(row.id);
     const summary = { runId: row.id, project: row.project, ticket: row.ticket, directiveId: Number(directive?.['directive'] ?? 0), status, startedAt: row.started_at };
@@ -2622,19 +2625,6 @@ export class Supervisor {
     const value = await this.deps.getSecret(name);
     this.deps.redactor.register(value);
     return value;
-  }
-
-  /**
-   * BULLPEN-54: the ticket's Workbench version as the run leaves it, for its `run_end` event. A later, higher version
-   * means someone changed the ticket after the run, which resets the autonomous dispatch cap. Best effort: a failed
-   * read records nothing (the run then always counts).
-   */
-  private async endVersion(wb: WorkbenchClient, ticketId: string): Promise<{ version?: number }> {
-    try {
-      return { version: (await wb.getTicket(ticketId)).version };
-    } catch {
-      return {};
-    }
   }
 
   private endRow(runId: string, status: string, outcome: string): void {

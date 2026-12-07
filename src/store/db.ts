@@ -141,6 +141,11 @@ CREATE TABLE IF NOT EXISTS web_sessions (
   expires_at TEXT NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS ticket_own_versions (
+  ticket TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  at TEXT NOT NULL
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

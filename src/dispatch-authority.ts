@@ -4,6 +4,7 @@ import type { ProjectConfig } from './config.js';
 import { creatorNameBelievable } from './creator-auth.js';
 import type { AuthCutover } from './creator-auth.js';
 import { getTicketDirective } from './directives.js';
+import { ownVersion } from './store/ticket-versions.js';
 import { fenceUntrusted } from './untrusted.js';
 
 /** Spec §5.3: directive #0 is "Work the Ready queue", so a Ready ticket is covered by it. */
@@ -120,41 +121,24 @@ export const UNSTARTED_RUN_OUTCOMES = ['claim_failed', 'setup_failed'] as const;
  * True once the ticket has had AUTO_DISPATCH_CAP autonomous dispatches (`dispatch` events with `payload.auto`) in
  * the last 24 h that count (BULLPEN-54):
  * - a dispatch whose run ended claim_failed or setup_failed never started work, so it never counts;
- * - the count starts again when the ticket changed after a counted run: its Workbench version at the next dispatch
- *   (the dispatch payload's `version`), or `version` now, is past the version that run left it at (its `run_end`
- *   payload's `version`). Bullpen's own writes during a run are inside that run, so they never reset anything.
- * `version` is the ticket's current Workbench version. A missing version on either side (still running, older events,
- * a failed read) resets nothing.
+ * - the count starts again when someone other than Bullpen changed the ticket: its Workbench version is past the
+ *   highest one Bullpen's own writes left it at (store/ticket-versions.ts). Seen at a dispatch, that dispatch is
+ *   marked `reset` and only it and later ones count; seen now (`version`), nothing counts yet.
+ * Bullpen's own writes (claims, finalize, releases, Leon's or Tess's edits and comments) never reset the count.
+ * `version` is the ticket's current Workbench version; undefined (unknown) resets nothing.
  */
 export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date, version: number | undefined): boolean {
+  const ownLast = ownVersion(db, ticket);
+  if (version !== undefined && ownLast !== undefined && version > ownLast) return false;
   const since = new Date(now.getTime() - AUTO_DISPATCH_WINDOW_MS).toISOString();
-  const rows = db
-    .prepare(`SELECT json_extract(d.payload, '$.version') AS dispatched_at,
-        (SELECT MAX(json_extract(e.payload, '$.version')) FROM events e WHERE e.kind = 'run_end' AND e.ticket = d.ticket
-          AND json_extract(e.payload, '$.runId') = json_extract(d.payload, '$.runId')) AS ended_at
-      FROM events d LEFT JOIN runs r ON r.id = json_extract(d.payload, '$.runId')
+  const row = db
+    .prepare(`SELECT COUNT(*) AS n FROM events d LEFT JOIN runs r ON r.id = json_extract(d.payload, '$.runId')
       WHERE d.kind = 'dispatch' AND d.ticket = ? AND d.ts >= ? AND json_extract(d.payload, '$.auto') = 1
         AND COALESCE(r.outcome, '') NOT IN (${UNSTARTED_RUN_OUTCOMES.map(() => '?').join(', ')})
-      ORDER BY d.id`)
-    .all(ticket, since, ...UNSTARTED_RUN_OUTCOMES);
-  let count = 0;
-  let leftAt: number | undefined;
-  for (const row of rows) {
-    if (changedSince(leftAt, versionOf(row['dispatched_at']))) count = 0;
-    count += 1;
-    leftAt = versionOf(row['ended_at']);
-  }
-  if (changedSince(leftAt, version)) count = 0;
-  return count >= AUTO_DISPATCH_CAP;
-}
-
-function versionOf(value: unknown): number | undefined {
-  return typeof value === 'number' ? value : undefined;
-}
-
-/** Whether the ticket's version moved past the one a run left it at; unknown on either side is no change. */
-function changedSince(leftAt: number | undefined, later: number | undefined): boolean {
-  return leftAt !== undefined && later !== undefined && later > leftAt;
+        AND d.id >= (SELECT COALESCE(MAX(id), 0) FROM events WHERE kind = 'dispatch' AND ticket = ? AND ts >= ?
+          AND json_extract(payload, '$.reset') = 1)`)
+    .get(ticket, since, ...UNSTARTED_RUN_OUTCOMES, ticket, since);
+  return Number(row?.['n'] ?? 0) >= AUTO_DISPATCH_CAP;
 }
 
 /**
