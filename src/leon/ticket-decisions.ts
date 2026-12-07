@@ -474,7 +474,10 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
-  return option === undefined ? undefined : optionAnswer(ask, 'typed', option, true);
+  if (option === undefined) return undefined;
+  const mapped = optionAnswer(ask, 'typed', option, true);
+  // BULLPEN-78: a generic "yes" never closes a ticket: Kevin must tap or type the close option itself.
+  return mapped.closes === undefined ? mapped : undefined;
 }
 
 /** One of Kevin's messages as the router sees it: his text, and the ask button he tapped, if any. */

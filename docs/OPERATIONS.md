@@ -431,7 +431,7 @@ closes it: "close it", "close <ticket id>", "mark done", a bare "close" or "done
 cleared, a code-written `result`, Workbench's `retroactive_reason` route since a blocked ticket has no claim);
 "cancel the ticket", "drop the ticket", "won't do", "wontfix", "close it as cancelled/duplicate/obsolete" end it
 `cancelled`. Negated or deferred forms ("don't close it", "close it later") and options Leon marked
-`keep_blocked` never close. The same guards as Ready apply (Kevin's own Telegram turn, managed project, not
+`keep_blocked` never close. A generic typed approval ("yes BULLPEN-62") never closes: Kevin taps or types the close option itself. The same guards as Ready apply (Kevin's own Telegram turn, managed project, not
 human-only, blocker owner agent or user, same blocker as asked, Workbench and kegclaude tickets refused).
 A bare "Cancel" stays a hold answer: it may mean "don't do the proposed thing", not "cancel the ticket".
 Each clause of the option (split at , ; . :) is matched whole, so "Close that gap, then ship" or "Mark done items

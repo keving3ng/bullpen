@@ -402,6 +402,11 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
       assert.equal(decisions(db)[0]?.payload['result'], expected, option);
     }
   }
+  // A generic approval never closes: "yes BULLPEN-62" maps to nothing when the only resolving option closes.
+  const generic = openDatabase(':memory:');
+  storeAsk(generic, { options: ['Close it', 'Not yet'], resolving: [0] });
+  assert.equal(answerFromTyped(generic, 'yes BULLPEN-62', NOW), undefined);
+  assert.equal(answerFromTyped(generic, 'BULLPEN-62 close it', NOW)?.closes, 'done');
   // Leon's keep_blocked still wins: a close option he marked keep_blocked does not close.
   assert.deepEqual(resolvingOptions(['Close it', 'Cancel the ticket'], 'BULLPEN-62', ['close it']), [1]);
   // The same guards as Ready: a human-only ticket is not closed.
