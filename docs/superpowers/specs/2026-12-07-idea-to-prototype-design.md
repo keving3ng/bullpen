@@ -11,6 +11,9 @@ Status: approved by Kevin on 2026-12-07 with the changes below. Where the rest o
    - those services refuse state-changing browser requests and WebSockets whose `Origin` is not their own;
    - their login cookies are host-only with the `__Host-` prefix, so a prototype page cannot plant or replace them;
    - none of them allows `*.keglab.dev` through CORS.
+   - the proxy adds a Content-Security-Policy to every prototype page that limits scripts, requests, forms, frames and
+     images to the prototype's own address. Prototype code runs in Kevin's browser, which can reach the LAN and tailnet
+     even though the container cannot.
    The proxy-side source check and the container's network limits stay.
 2. **No limit on the number of prototypes.** The cap of 5 goes away. Builder's call: Keg refuses to start another one
    only when Jonas is short of memory or disk, and says so. Instead of 3 requests a day, at most 3 requests may wait
