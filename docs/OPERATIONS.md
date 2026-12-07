@@ -1421,7 +1421,9 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
 - **Unpushed work.** Before the work dir of any run that did not end `done` is removed (healing ends, stops, timeouts,
   blocks, startup reconcile, leftover cleanup), commits on `bullpen/<ticket>` that no remote-tracking ref contains,
   plus a snapshot commit of uncommitted changes (tracked and untracked, `.gitignore` respected, made through a temporary
-  index; at most 500 files, 2 MiB per file and 10 MiB in total, otherwise the work dir is kept instead) on top, are kept on branch `bullpen-saved/<ticket>-<run id>` in the project's clone (`warn` event, stage
+  index; at most 500 files, 2 MiB per file and 10 MiB in total, staged files included, and none whose path looks like
+  a credential (`.env`, `*.pem`, `*.key`, `id_rsa`, `.netrc`, `.npmrc`, or a name containing credential, secret or
+  token); otherwise the work dir is kept instead) on top, are kept on branch `bullpen-saved/<ticket>-<run id>` in the project's clone (`warn` event, stage
   `unpushed_saved`; leftover cleanup uses `leftover-<uuid>` as the run id). A saved branch is never overwritten: a name
   clash takes a `-2`, `-3`... suffix. If the work cannot be counted or saved, the work dir is kept (`error` event, stage
   `unpushed_save`). A restart keeps the worktree as it is. While a leftover work dir is being removed, a dispatch of
@@ -1430,7 +1432,7 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   cherry-pick it. Saved branches are not pruned automatically: delete one with `git branch -D` once it is recovered.
 - **Dispatch hold.** While memory, disk or an unreachable service holds dispatch, every dispatch (Kevin's, Leon's and
   the heartbeat's) is refused with reason `healing_hold` (a `refused` event naming the condition, at most once per
-  ticket and hold every 30 min). The hold lifts by
+  ticket and holding condition every 30 min). The hold lifts by
   itself when the condition clears.
 
 | Condition (`BULLPEN_HEALING_DISABLE` name) | Detected when | Fixes, in order (attempt limit) | Then |

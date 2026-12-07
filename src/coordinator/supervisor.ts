@@ -875,9 +875,13 @@ export class Supervisor {
   /** BULLPEN-73: the last `healing_hold` refusal written per ticket and hold, so a long hold does not flood the events. */
   private readonly holdRefusalsLogged = new Map<string, number>();
 
-  /** One `refused` event per ticket and hold reason every HOLD_REFUSAL_LOG_MS. */
+  /**
+   * One `refused` event per ticket and holding condition every HOLD_REFUSAL_LOG_MS. The key is the condition id (the
+   * text before the first `:`), never the full reason, whose live figures change at every check.
+   */
   private logHoldRefusal(input: DispatchRequest, hold: string, request: Record<string, unknown>): void {
-    const key = `${input.project}:${input.ticket}:${hold}`;
+    const condition = hold.split(':', 1)[0] ?? hold;
+    const key = `${input.project}:${input.ticket}:${condition}`;
     const now = this.deps.now().getTime();
     const last = this.holdRefusalsLogged.get(key);
     if (last !== undefined && now - last < HOLD_REFUSAL_LOG_MS) return;

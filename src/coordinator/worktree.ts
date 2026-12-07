@@ -105,6 +105,13 @@ const MAX_SAVED_NAME_TRIES = 20;
 export const SNAPSHOT_MAX_FILES = 500;
 export const SNAPSHOT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const SNAPSHOT_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+/** Uncommitted files that look like credentials are never copied into the shared clone (the work dir is kept instead). */
+const SECRET_PATH_PATTERNS = [/(^|\/)\.env(\.|$)/i, /\.(pem|key|p12|pfx|keystore|jks)$/i, /(^|\/)id_(rsa|dsa|ecdsa|ed25519)/i, /credential/i, /secret/i, /token/i, /(^|\/)\.netrc$/i, /(^|\/)\.npmrc$/i, /(^|\/)\.git-credentials$/i];
+
+export function looksLikeSecret(path: string): boolean {
+  return SECRET_PATH_PATTERNS.some((pattern) => pattern.test(path));
+}
+
 const SNAPSHOT_IDENTITY = { GIT_AUTHOR_NAME: 'Bullpen', GIT_AUTHOR_EMAIL: 'bullpen@localhost', GIT_COMMITTER_NAME: 'Bullpen', GIT_COMMITTER_EMAIL: 'bullpen@localhost' };
 
 function gitFailure(what: string, result: { code: number; stderr: string }): SaveUnpushedOutcome {
@@ -120,9 +127,15 @@ async function snapshotUncommitted(git: GitRunner, worktreeDir: string): Promise
   const status = await git(['status', '--porcelain', '--untracked-files=all'], worktreeDir);
   if (status.code !== 0) return gitFailure('status', status);
   if (status.stdout.trim() === '') return { commit: undefined };
-  const changed = await git(['ls-files', '-z', '--modified', '--others', '--exclude-standard'], worktreeDir);
-  if (changed.code !== 0) return gitFailure('ls-files', changed);
-  const paths = [...new Set(changed.stdout.split('\0').filter((path) => path !== ''))];
+  // Everything the snapshot will hold: tracked changes against HEAD, staged or not (new staged files included), and
+  // untracked files that are not ignored. The bounds and the secret check apply to all of them.
+  const tracked = await git(['diff', '--name-only', '-z', '--no-renames', 'HEAD'], worktreeDir);
+  if (tracked.code !== 0) return gitFailure('diff', tracked);
+  const untracked = await git(['ls-files', '-z', '--others', '--exclude-standard'], worktreeDir);
+  if (untracked.code !== 0) return gitFailure('ls-files', untracked);
+  const paths = [...new Set(`${tracked.stdout}\0${untracked.stdout}`.split('\0').filter((path) => path !== ''))];
+  const secretLike = paths.find(looksLikeSecret);
+  if (secretLike !== undefined) return { kind: 'failed', message: `uncommitted file ${secretLike} looks like a secret: not copied into the clone` };
   if (paths.length > SNAPSHOT_MAX_FILES) return { kind: 'failed', message: `${paths.length} uncommitted files, over the snapshot limit of ${SNAPSHOT_MAX_FILES}` };
   let total = 0;
   for (const path of paths) {

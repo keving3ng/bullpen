@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGitRunner } from './git.js';
-import { branchName, removeWorktree, saveUnpushedBranch, savedBranchFor, SNAPSHOT_MAX_FILE_BYTES } from './worktree.js';
+import { branchName, removeWorktree, saveUnpushedBranch, savedBranchFor, SNAPSHOT_MAX_FILE_BYTES, looksLikeSecret } from './worktree.js';
 
 /** BULLPEN-73: unpushed work survives every self-check fix (real git repos in a temp dir). */
 
@@ -110,4 +110,23 @@ test('uncommitted files over the snapshot limit are not copied into the clone: f
   assert.equal(outcome.kind, 'failed');
   assert.match(outcome.kind === 'failed' ? outcome.message : '', /dump\.bin is \d+ bytes, over the snapshot limit/);
   assert.equal((await git(['rev-parse', '--verify', '--quiet', 'refs/heads/bullpen-saved/VIVI-9-run4'], f.clone)).code, 1);
+});
+
+test('staged files count against the snapshot limits too', async () => {
+  const f = await fixture();
+  writeFileSync(join(f.worktree, 'big.bin'), Buffer.alloc(SNAPSHOT_MAX_FILE_BYTES + 1));
+  await run(['add', 'big.bin'], f.worktree);
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run5', f.worktree);
+  assert.equal(outcome.kind, 'failed');
+  assert.match(outcome.kind === 'failed' ? outcome.message : '', /big\.bin is \d+ bytes/);
+});
+
+test('an uncommitted file that looks like a credential is never copied into the clone: the worktree is kept', async () => {
+  const f = await fixture();
+  writeFileSync(join(f.worktree, '.env.local'), 'API_KEY=x\n');
+  const outcome = await saveUnpushedBranch(git, f.clone, 'VIVI-9', 'run6', f.worktree);
+  assert.equal(outcome.kind, 'failed');
+  assert.match(outcome.kind === 'failed' ? outcome.message : '', /\.env\.local looks like a secret/);
+  assert.equal(looksLikeSecret('src/app.ts'), false);
+  assert.equal(looksLikeSecret('keys/id_ed25519'), true);
 });

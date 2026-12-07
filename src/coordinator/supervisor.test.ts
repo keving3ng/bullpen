@@ -3567,6 +3567,10 @@ test('BULLPEN-73: a self-check hold refuses every dispatch before anything is re
   const event = h.events().find((candidate) => candidate.kind === 'refused');
   assert.equal(event?.payload['reason'], 'healing_hold');
   assert.equal(event?.payload['detail'], hold);
+  // The figures in the reason change at every check: still one event per ticket and condition.
+  hold = 'memory: container memory at 98% of 6144 MiB';
+  await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: false });
+  assert.equal(h.events().filter((candidate) => candidate.kind === 'refused').length, 1);
   hold = undefined;
   await dispatchAndWait(h);
   assert.equal(h.spawns.length, 1);
