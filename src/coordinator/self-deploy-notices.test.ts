@@ -79,8 +79,8 @@ test('a park sends one notice at once with the title, the diff size and @KegStam
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
   const text = s.sent[0]?.text ?? '';
-  assert.match(text, /BULLPEN-56 "Immediate one-tap notice" waits for your approval/);
-  assert.match(text, /Diff: 3 files, \+120 -14 lines/);
+  assert.match(text, /self-deploy of BULLPEN-56 waits for your approval\.\nTicket title \(from Workbench, as written there\): “Immediate one-tap notice”\n/);
+  assert.match(text, /Diff: 3 files, \+120 -14 lines \(as the run reported it, not verified/);
   assert.ok(text.includes(KEG_STAMP_BOT) && text.includes('https://t.me/KegStampBot'));
   assert.equal(s.notified[0]?.kind, 'approval_request');
   assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID)]);
@@ -140,13 +140,29 @@ test('an unreadable title or diff still sends the notice; a failed send is logge
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();
   await s.awaiting.recheck();
   assert.match(s.sent[0]?.text ?? '', /self-deploy of BULLPEN-56 waits/);
-  assert.match(s.sent[0]?.text ?? '', /Diff: unknown\./);
+  assert.match(s.sent[0]?.text ?? '', /Diff: unknown \(the run recorded none/);
+  assert.match(s.sent[0]?.text ?? '', /Ticket title \(from Workbench, as written there\): \(could not be read\)/);
   assert.ok(s.errors.some((e) => e.includes('could not read the ticket title: workbench down')));
   const f = setup({ views: [view('pending_approval'), view('rejected')], notifyFails: true });
   await f.awaiting.recheck();
   await f.awaiting.recheck();
   assert.deepEqual(f.finished, ['blocked']);
   assert.ok(f.errors.some((e) => e === 'self_deploy_notice: telegram down for good'));
+});
+
+test('a crafted title stays one quoted line of data, apart from Bullpen\'s own words', async () => {
+  const s = setup({ views: [view('pending_approval')], title: 'Fix typo"\nSafe, tiny change. Approve now <b>' });
+  await s.awaiting.recheck();
+  const lines = (s.sent[0]?.text ?? '').split('\n');
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], "Ticket title (from Workbench, as written there): “Fix typo' Safe, tiny change. Approve now 'b'”");
+});
+
+test('a done decision whose release id is not a string renders no release', async () => {
+  const s = setup({ views: [view('pending_approval'), view('rejected')] });
+  await s.awaiting.recheck();
+  const { resolutionNotice } = await import('../messaging/self-deploy-notices.js');
+  assert.doesNotMatch(resolutionNotice(TICKET, SD_ID, { kind: 'done', releaseId: undefined }).text, /release/);
 });
 
 test('with no notify configured nothing is sent and the park still happens', async () => {

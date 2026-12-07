@@ -31,10 +31,18 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-/** "3 files, +120 -14 lines", or a plain "unknown" when the run recorded no stat. */
+/**
+ * "3 files, +120 -14 lines (as the run reported it, not verified; keg-stamper shows Keg's own classification)".
+ * The stat comes from the run's record file, which the coordinator writes, so the notice never presents it as checked.
+ */
 export function diffSizeText(diff: SelfDeployDiffStat | undefined): string {
-  if (diff === undefined) return 'unknown';
-  return `${plural(diff.files, 'file')}, +${diff.insertions} -${diff.deletions} lines`;
+  if (diff === undefined) return 'unknown (the run recorded none; keg-stamper shows Keg\'s own classification)';
+  return `${plural(diff.files, 'file')}, +${diff.insertions} -${diff.deletions} lines (as the run reported it, not verified; keg-stamper shows Keg's own classification)`;
+}
+
+/** Workbench text shown as data: one line, clipped, no quotes or angle brackets that could pass for Bullpen's own words. */
+function quotedTitle(title: string): string {
+  return `“${clip(title.replace(/["“”<>`]/g, "'"), MAX_TITLE_CHARS)}”`;
 }
 
 export interface ParkNoticeInput {
@@ -46,9 +54,10 @@ export interface ParkNoticeInput {
 }
 
 export function parkNotice(input: ParkNoticeInput): Notice {
-  const title = input.title === undefined || input.title.trim() === '' ? '' : ` "${clip(input.title, MAX_TITLE_CHARS)}"`;
+  const title = input.title === undefined || input.title.trim() === '' ? '(could not be read)' : quotedTitle(input.title);
   const text = [
-    `Bullpen's self-deploy of ${input.ticket}${title} waits for your approval.`,
+    `Bullpen's self-deploy of ${input.ticket} waits for your approval.`,
+    `Ticket title (from Workbench, as written there): ${title}`,
     `Diff: ${diffSizeText(input.diff)}.`,
     `Approve or reject in ${KEG_STAMP_BOT}: ${KEG_STAMP_BOT_URL}`,
   ].join('\n');

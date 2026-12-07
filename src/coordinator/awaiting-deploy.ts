@@ -235,7 +235,7 @@ export class AwaitingDeploys {
   }
 
   /**
-   * Sends the notice unless one with its ref (the self-deploy id) was ever recorded: sent, queued for Telegram,
+   * Sends the notice unless one of its kind with its ref (the self-deploy id) was ever recorded: sent, queued for Telegram,
    * or held. A failed send is logged, never rethrown: the notice is a courtesy, the lifecycle goes on.
    */
   private async noticeOnce(row: AwaitingRow, build: () => Promise<Notice>): Promise<void> {
@@ -245,7 +245,7 @@ export class AwaitingDeploys {
     try {
       const notice = await build();
       ref = notice.ref;
-      if (ref === undefined || this.sending.has(ref) || noticeRecorded(this.host.db, ref)) return;
+      if (ref === undefined || this.sending.has(ref) || noticeRecorded(this.host.db, notice.kind, ref)) return;
       this.sending.add(ref);
       await notify(notice);
     } catch (error) {
@@ -260,9 +260,9 @@ export class AwaitingDeploys {
   }
 }
 
-/** Whether a notice with this ref was ever recorded (any kind, any time): the self-deploy id makes it unique. */
-function noticeRecorded(db: DatabaseSync, ref: string): boolean {
-  return db.prepare('SELECT 1 FROM notices WHERE ref = ? LIMIT 1').get(ref) !== undefined;
+/** Whether this notice (kind and ref) was ever recorded, at any time: the self-deploy id makes the ref unique. Uses the notices (kind, ref) index. */
+function noticeRecorded(db: DatabaseSync, kind: Notice['kind'], ref: string): boolean {
+  return db.prepare('SELECT 1 FROM notices WHERE kind = ? AND ref = ? LIMIT 1').get(kind, ref) !== undefined;
 }
 
 function diffOf(row: AwaitingRow): SelfDeployRecord['diff'] {
@@ -275,7 +275,10 @@ function diffOf(row: AwaitingRow): SelfDeployRecord['diff'] {
 }
 
 function resolutionOf(decision: AwaitingDecision): SelfDeployResolution {
-  if (decision.kind === 'done') return { kind: 'done', releaseId: decision.result.evidence.release_id };
+  if (decision.kind === 'done') {
+    const releaseId: unknown = decision.result.evidence.release_id;
+    return { kind: 'done', releaseId: typeof releaseId === 'string' && releaseId !== '' ? releaseId : undefined };
+  }
   if (decision.kind === 'blocked') return { kind: 'blocked', reason: decision.reason };
   return { kind: 'lost_claim' };
 }
