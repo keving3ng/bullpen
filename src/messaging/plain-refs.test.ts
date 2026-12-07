@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { plainRefs } from './plain-refs.js';
+import { plainMessage } from './plain-refs.js';
 
 // BULLPEN-79: file names, paths and commit hashes become plain words; everything else Kevin needs stays.
 const CASES: readonly [string, string][] = [
@@ -14,6 +14,9 @@ const CASES: readonly [string, string][] = [
   ['Tests fail in the usage-limit code.\nDetails:\nsrc/usage/pacer.ts:40 expected 3', 'Tests fail in the usage-limit code.'],
   ['Blocked.\nDetails: log\n\nDecision:\n- Retry', 'Blocked.\n\nDecision:\n- Retry'],
   ['Tests fail. Details: npm ERR at line 3', 'Tests fail.'],
+  // Never empty: Telegram refuses an empty message.
+  ['Details:\nsrc/a.ts:3', 'Bullpen has an update with only technical details; they are in Workbench.'],
+  ['d3ff2f6..6d17680', 'Bullpen has an update with only technical details; they are in Workbench.'],
   ['Blocked.\nDetails:\nsrc/a.ts:3\nDecision:\n- Retry', 'Blocked.\nDecision:\n- Retry'],
   ['Contact details: Kevin; reply /approve b1ce6fe', 'Contact details: Kevin; reply /approve b1ce6fe'],
   // Only the word left hanging by a dropped hash goes; other sentence-final words stay.
@@ -32,6 +35,6 @@ const CASES: readonly [string, string][] = [
   ['  - indented line\n\nsecond', '  - indented line\n\nsecond'],
 ];
 
-test('BULLPEN-79: plainRefs rewrites file names, paths and hashes and keeps the rest', () => {
-  for (const [input, expected] of CASES) assert.equal(plainRefs(input), expected, input);
+test('BULLPEN-79: plainMessage rewrites file names, paths and hashes and keeps the rest', () => {
+  for (const [input, expected] of CASES) assert.equal(plainMessage(input), expected, input);
 });

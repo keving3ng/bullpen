@@ -3,7 +3,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { bandAt, localParts } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { plainRefs } from './plain-refs.js';
+import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 
 export type NoticeKind =
@@ -149,7 +149,7 @@ function plainLabels(buttons: NoticeButton[] | undefined): NoticeButton[] | unde
 async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {
   // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
   const redacted = deps.redactor.redact(original.text);
-  const text = plainRefs(redacted);
+  const text = plainMessage(redacted);
   const silent = bandAt(deps.now(), deps.tz) === 'overnight';
   // Deduped kinds always carry a ref: the caller's, else the redacted text before plainRefs, so notices that differ only in a file still differ.
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: original.ref ?? redacted } : original;

@@ -105,6 +105,8 @@ function tidy(line: string): string {
  * line beginning "Details:" (capital D, as the prompt asks) and ends at a blank line or a "Decision:" or
  * "Action:" line, which Kevin must still see.
  */
+/** What is sent when nothing plain is left. */
+const NOTHING_LEFT = 'Bullpen has an update with only technical details; they are in Workbench.';
 const DETAILS_START = /^[ \t]*Details:/;
 const DETAILS_END = /^[ \t]*(?:$|Decision:|Action:)/;
 /** A reason flattened to one line: "Details:" after a full sentence, to the end of the line. */
@@ -126,4 +128,10 @@ export function plainRefs(text: string): string {
     out.push(stripped === line ? line : tidy(stripped));
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
+}
+
+/** plainRefs for a whole message. Telegram refuses an empty one: text that was all details, paths or hashes still says something. */
+export function plainMessage(text: string): string {
+  const plain = plainRefs(text);
+  return plain.trim() === '' && text.trim() !== '' ? NOTHING_LEFT : plain;
 }
