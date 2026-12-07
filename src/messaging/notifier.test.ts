@@ -175,3 +175,22 @@ test('phone layout only for Leon-written kinds; button labels are redacted', asy
   assert.doesNotMatch(JSON.stringify(calls[0]?.opts.buttons), /SECRETVALUE/);
   assert.equal(calls[0]?.opts.buttons?.[1]?.data, 'ask:1:1');
 });
+
+test('BULLPEN-79: no notice kind or button label reaches Telegram with a file path, file name or commit hash', async () => {
+  const db = openDatabase(':memory:');
+  const calls: { text: string; opts: SendOptions }[] = [];
+  const notifier = createNotifier({ db, redactor: new Redactor(), tz: TZ, now: () => DAYTIME, send: async (text, opts) => { calls.push({ text, opts }); } });
+  const kinds: Notice['kind'][] = ['conversation_reply', 'command_reply', 'brief', 'digest', 'exception', 'rule_fired', 'question', 'approval_request', 'job_report'];
+  // Coordinator and reviewer text as it arrives: a blocker reason and a review line, with paths and hashes.
+  const text = 'Blocked: tests fail in src/coordinator/supervisor.ts.\nReviewer: README.md and startup-context-audit.md (d3ff2f6..6d17680) at 771276d.';
+  for (const kind of kinds) {
+    await notifier.notify({ kind, ref: kind, text, buttons: [{ label: 'Revert 771276d in src/app.ts', data: 'ask:1:0' }] });
+  }
+  const stored = db.prepare('SELECT text FROM notices').all().map((row) => String(row['text']));
+  const shown = [...calls.flatMap((call) => [call.text, ...(call.opts.buttons ?? []).map((button) => button.label)]), ...stored];
+  assert.equal(calls.length, kinds.length);
+  for (const message of shown) {
+    assert.doesNotMatch(message, /\w\/\w|\.(?:ts|md)\b|\b[0-9a-f]{7,}\b/, message);
+  }
+  assert.match(calls[0]?.text ?? '', /tests fail in a file\.\nReviewer: 2 files at\.$/);
+});

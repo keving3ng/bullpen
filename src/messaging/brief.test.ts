@@ -191,7 +191,7 @@ test('first brief looks back 24 h and the digest runner sends a digest with over
   assert.ok((h.sent[1] ?? '').includes('Overflow runs on the API key cost $4.25.'), h.sent[1]);
 });
 
-const MISSING_LINE = '- vivisualizer and overpour: their deploys are skipped because Bullpen has no Keg token. Add kv/projects/bullpen/keg-minter-token and list ["bullpen"] as a deployer in Keg.';
+const MISSING_LINE = '- vivisualizer and overpour: their deploys are skipped because Bullpen has no Keg token. Add Bullpen\'s Keg minter token to the vault and list ["bullpen"] as a deployer in Keg.';
 
 test('brief names projects skipped for a missing Keg token as something Kevin must fix', () => {
   const base = { ...BASE, missingKegTokens: ['vivisualizer', 'overpour'] };

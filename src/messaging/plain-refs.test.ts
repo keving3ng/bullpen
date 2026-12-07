@@ -1,0 +1,23 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { plainRefs } from './plain-refs.js';
+
+// BULLPEN-79: file names, paths and commit hashes become plain words; everything else Kevin needs stays.
+const CASES: readonly [string, string][] = [
+  ['Changed: README.md, startup-context-audit.md (d3ff2f6..6d17680)', 'Changed: 2 files'],
+  ['Tests fail in src/coordinator/supervisor.ts:120 and src/app.ts.', 'Tests fail in 2 files.'],
+  ['Reviewer: `src/leon/persona.ts` drops the rule at 771276d.', 'Reviewer: a file drops the rule at.'],
+  ['See /data/repos/bullpen/docs/ first', 'See a folder first'],
+  ['Edit ~/.claude/settings.json, .claude/** and Dockerfile', 'Edit 3 files'],
+  ['Self-deploy b1ce6fe0d63d4bbeb4a6a3c4b881ad6e waits', 'Self-deploy waits'],
+  // Kept: commands, links, dates, ranges in words, product and domain names, ids and plain numbers.
+  ['Reply /approve 12 or /hold BULLPEN-3, and/or wait 24/7 until 12/07/2026.', 'Reply /approve 12 or /hold BULLPEN-3, and/or wait 24/7 until 12/07/2026.'],
+  ['Open https://bullpen.example/web/login?t=abc123def456 now', 'Open https://bullpen.example/web/login?t=abc123def456 now'],
+  ['Node.js 22 on kgeng.dev and t.me, e.g. deadbeef or 2026120.', 'Node.js 22 on kgeng.dev and t.me, e.g. deadbeef or 2026120.'],
+  ['Run 3f2a1b4c-1d2e-4f5a-9b8c-0d1e2f3a4b5c on bullpen/BULLPEN-79 for Keg/jonas-config', 'Run 3f2a1b4c-1d2e-4f5a-9b8c-0d1e2f3a4b5c on bullpen/BULLPEN-79 for Keg/jonas-config'],
+  ['  - indented line\n\nsecond', '  - indented line\n\nsecond'],
+];
+
+test('BULLPEN-79: plainRefs rewrites file names, paths and hashes and keeps the rest', () => {
+  for (const [input, expected] of CASES) assert.equal(plainRefs(input), expected, input);
+});

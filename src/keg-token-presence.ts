@@ -3,13 +3,10 @@ import type { KegServiceCatalog } from './clients/keg.js';
 import { SecretError } from './secrets.js';
 import type { SecretName } from './secrets.js';
 
-const VAULT_PREFIX = 'kv/projects/bullpen/';
 const MINTER_SECRET: SecretName = 'keg-minter-token';
 
 export type HasKegToken = (service: string) => Promise<boolean>;
 
-/** Where the mint-only Keg credential lives (see SecretName 'keg-minter-token'). */
-export const KEG_MINTER_TOKEN_VAULT_PATH = `${VAULT_PREFIX}${MINTER_SECRET}`;
 /** The longest a fetched Keg service catalog is trusted for dispatch presence. */
 export const KEG_CATALOG_CACHE_MS = 60_000;
 

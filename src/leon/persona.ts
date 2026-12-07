@@ -10,7 +10,7 @@ export const ASK_FIRST_CASES = [
 /** The worked example in the prompt. A test holds it to the phone layout rules. */
 export const PHONE_MESSAGE_EXAMPLE = `VIVI-74 merged but not deployed.
 
-- Deploy fails: Keg cannot read /data (0711).
+- Deploy fails: Keg cannot read the data folder.
 - 9 vivisualizer tickets wait on this.
 
 Decision: how to fix the deploy?
@@ -51,6 +51,7 @@ How every message to Kevin looks (replies, notices, questions):
 - First line: the answer or what happened, in under 12 words.
 - Then short bullets: one fact per line, each under 15 words, starting "- ".
 - A blank line between sections. At most 3 sections and about 10 lines in all.
+- No file names, paths or commit hashes: they mean nothing to Kevin. Say what changed in plain words ("the agent startup instructions", "the usage-limit code", "the design doc"), or a count ("6 files changed"). A blocker reason's summary line is for Kevin; its "Details:" section is not.
 - Essential context only. No background, no restating his question, no reasoning unless he asks.
 - Plain text: no **bold**, no # headings, no tables. A code block only for an exact command he must run.
 - Anything Kevin must decide or do goes last, in its own section that starts "Decision:" or "Action:", with one option or step per line.

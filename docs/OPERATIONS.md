@@ -755,6 +755,10 @@ the Telegram client.
   capped), deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
 - **Overflow cap:** the first refusal by the monthly overflow cap in a local month (the `overflow_cap`
   event) also sends one `question` notice to Kevin.
+- **Plain words (BULLPEN-79):** after redaction, every notice and button label has file names, paths and
+  commit hashes replaced by plain words ("a file", "3 files", "a folder"; hashes are dropped), whoever wrote
+  the text. Links and bot commands are kept. Coordinators put paths only in a "Details:" section of a
+  blocker reason, and Leon's persona carries the same rule.
 - **Record:** the `notices` table (`id, ts, kind, ref, sent, held, text`) keeps every notice sent or
   held, with the text redacted; every outcome (`sent`, `deduped`, `held`) also logs a `notice` event.
   The table is created with `CREATE TABLE IF NOT EXISTS`, so an existing volume gets it on start.

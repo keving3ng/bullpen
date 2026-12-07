@@ -4,7 +4,6 @@ import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
 import type { ParkedSelfDeploy } from '../coordinator/awaiting-deploy.js';
 import { flattenDirectiveText } from '../directive-notice.js';
-import { KEG_MINTER_TOKEN_VAULT_PATH } from '../keg-token-presence.js';
 import { pendingGeneralAskCount } from '../leon/agent.js';
 import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
@@ -296,7 +295,7 @@ function missingTokenLine(services: string[]): string | undefined {
   if (services.length === 0) return undefined;
   const named = namedList(services.map((service) => flatten(service, MAX_REASON_LENGTH)), 0, services.length);
   const deploys = plural(services.length, 'its deploys are', 'their deploys are');
-  return bullet(`${named}: ${deploys} skipped because Bullpen has no Keg token. Add ${KEG_MINTER_TOKEN_VAULT_PATH} and list ${JSON.stringify([KEG_MINTER_NAME])} as a deployer in Keg.`);
+  return bullet(`${named}: ${deploys} skipped because Bullpen has no Keg token. Add Bullpen's Keg minter token to the vault and list ${JSON.stringify([KEG_MINTER_NAME])} as a deployer in Keg.`);
 }
 
 function countNeed(count: number, one: string, many: (n: number) => string): Need | undefined {

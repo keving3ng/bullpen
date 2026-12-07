@@ -3,6 +3,7 @@ import type { TurnOrigin } from '../leon/turn-context.js';
 import { bandAt, localParts } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 
 export type NoticeKind =
@@ -133,7 +134,8 @@ function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, sil
 }
 
 async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {
-  const text = deps.redactor.redact(original.text);
+  // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
+  const text = plainRefs(deps.redactor.redact(original.text));
   const silent = bandAt(deps.now(), deps.tz) === 'overnight';
   // Deduped kinds always carry a ref: the caller's, else the (redacted) text.
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: original.ref ?? text } : original;
@@ -149,7 +151,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
     }
   }
   // Labels are redacted like the text, so they match the stored (redacted) ask options.
-  const buttons = original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }));
+  const buttons = original.buttons?.map((button) => ({ label: plainRefs(deps.redactor.redact(button.label)), data: button.data }));
   const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
   if (buttons !== undefined) pending.buttons = buttons;
   if (original.noLinkPreview === true) pending.noLinkPreview = true;
@@ -279,7 +281,8 @@ function takeHeldNotices(deps: NotifierDeps): HeldNotices {
 }
 
 /**
- * The only door to Telegram. Every message passes through `notify`: text is redacted, `exception`
+ * The only door to Telegram. Every message passes through `notify`: text is redacted and stripped of file names,
+ * paths and commit hashes (plainRefs), `exception`
  * and `rule_fired` notices are deduped and capped, and anything sent 23:00-07:00 (BULLPEN_TZ) is silent.
  * Calls are serialised, so two notices with one ref cannot both pass the duplicate check.
  */

@@ -19,7 +19,7 @@ const RESULT_SCHEMA = `{
     "url": "<live URL checked>",
     "health": "<health check result, e.g. HTTP 200>"
   },
-  "blocker_reason": "<only when status is blocked: what stopped you and what a human must do>"
+  "blocker_reason": "<only when status is blocked: first line, a plain summary of what stopped you and what a human must do; then, only if needed, a line \"Details:\" followed by file paths, commit hashes and log lines>"
 }`;
 
 /**
@@ -58,8 +58,8 @@ function selfDeploySteps(deployCommand: string): string {
    Never run \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command yourself, and never call Keg's API directly.
 6. Report by its exit code and its last line:
    - Exit 0: the last line is \`{"self_deploy_id", "state": "succeeded", "release_id", "watch"}\`. Write a "done" result with evidence.commit set to the main commit, evidence.release_id set to that release_id, and evidence.health set to "watch <watch>" (for example "watch passed").
-   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with the last line as blocker_reason and an extra field "blocker_cause": "user_input".
-   - Any other non-zero exit: write a "blocked" result with the last line as blocker_reason (it names Keg's state and code, for example self_deploy_frozen or stale_base, or the tests or reviewer that failed).
+   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with a plain summary line, then "Details:" and the last line, as blocker_reason, and an extra field "blocker_cause": "user_input".
+   - Any other non-zero exit: write a "blocked" result with a plain summary line, then "Details:" and the last line, as blocker_reason (it names Keg's state and code, for example self_deploy_frozen or stale_base, or the tests or reviewer that failed).
    Never report "done" for a self-deploy that has not succeeded.`;
 }
 
@@ -208,6 +208,7 @@ ${fenceSafe(ticket.acceptance)}
 ${lifecycle}
 ${protectedProjectSection(project)}
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
+Kevin reads blocker reasons and summaries on his phone: start the blocker_reason with one plain line in everyday words ("the usage-limit code fails its tests", "6 files changed"), with no file names, paths or commit hashes. Put paths, hashes and logs only after a "Details:" line; that section is never sent to Kevin.
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.
 
 ## Result file schema ($BULLPEN_RESULT_FILE)

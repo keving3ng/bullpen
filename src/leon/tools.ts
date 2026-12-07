@@ -126,7 +126,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'ask_kevin',
-    'Ask Kevin a question on Telegram. The question is one short line. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
+    'Ask Kevin a question on Telegram. The question is one short line in plain words, with no file names, paths or commit hashes. When the answer is a choice, pass the choices in `options` (they become buttons he taps) and do not list them in the question. Does not wait: his answer arrives later as a message in this conversation; hold that line of work until then.',
     ASK_KEVIN_SHAPE,
     async (input) => {
       const resolved = resolveAskOptions(input.question, input.options);
@@ -157,7 +157,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'notify_kevin',
-    'Send Kevin a short notice on Telegram. Only for an exception (something broke or needs him) or a standing rule that acted. Repeats of the same ref within 24 h are dropped and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
+    'Send Kevin a short notice on Telegram, in plain words with no file names, paths or commit hashes (Bullpen strips them). Only for an exception (something broke or needs him) or a standing rule that acted. Repeats of the same ref within 24 h are dropped and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
       const result = await deps.notify({ kind: input.category, ref: input.ref, text: input.text });
