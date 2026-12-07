@@ -37,6 +37,8 @@ Leon:   Brief, "gut-check":
         Approve in keg-stamper ↓
 keg-stamper: New prototype "gut-check" (profile: prototype; 3 of 5 slots in use).
         Repo keg-protos/gut-check (private), Keg service proto-gut-check, private address only.
+        Brief (as sent to Keg): Does: log meals…, next-day guess from simple rules, history.
+        Leaves out: login, AI, notifications, export. Brief id 7f3a.
         [Build it]  [No]
 Kevin:  (taps Build it)
 Leon:   Setting it up: repo ✓, Keg service ✓, Workbench project GUT ✓. Research and plan first.
@@ -88,7 +90,7 @@ in the vault at a Keg-only path (`kv/infra/keg-protos-app/*`), which Bullpen's A
   project's `github_token_secret` equivalent (BULLPEN-61), so nothing new runs with a long-lived token.
 - A leaked token, or even the App key, reaches only prototype repos. Kevin's own repos are not in the org and the App
   is not installed on them.
-- Cost: a one-time org and App setup (below), about 15 minutes on the laptop.
+- Cost: a one-time org and App setup (below), part of the 30 minutes of one-time steps.
 
 **Recommendation: C.** It is the only option where the new GitHub power cannot reach Kevin's existing repos at all,
 and Keg already has the pattern (vault-held root credential, per-run minted narrow credential, Kevin's tap through
@@ -103,7 +105,7 @@ field that would loosen it**.
 
 | Limit | Value |
 |---|---|
-| Network | own Docker network per prototype, no route to other containers or the Docker host; LAN ranges blocked; internet egress allowed (npm, public APIs) |
+| Network | own Docker network per prototype, no route to other containers or the Docker host. Blocked by Keg's egress rules: LAN ranges (10/8, 172.16/12, 192.168/16), the tailnet (100.64.0.0/10 and fd7a:115c:a1e0::/48), link-local and metadata (169.254/16), and Keg's, the vault's, Workbench's and Bullpen's addresses whatever they resolve to. Public internet egress allowed (npm, public APIs) while the prototype holds no secret |
 | Address | private only: `<name>.proto.keglab.internal`, reachable over the tailnet; no public ingress, no Cloudflare route |
 | Memory / CPU | 256 MiB, 0.5 CPU, no swap |
 | Data | its own folder `/mnt/user/appdata/protos/<name>` (1 GiB quota), mounted at `/data`; no other host mounts |
@@ -111,7 +113,7 @@ field that would loosen it**.
 | Privileges | non-root user, no privileged mode, no extra capabilities, no Docker socket |
 | Count | at most 5 active prototypes; a 6th request is refused with "drop one first" |
 | Request rate | at most 3 prototype requests per day from Bullpen (a misbehaving Leon cannot flood Kevin with taps) |
-| Deploys | `deployers: ["bullpen"]`, routine (no per-deploy tap): there is nothing protected inside the box |
+| Deploys | `deployers: ["bullpen"]`, routine (no per-deploy tap) **only while the prototype holds no secret**: there is then nothing protected inside the box. A prototype with a secret switches to gated deploys (see "API keys and logins") |
 
 Anything beyond the profile (a public URL, a secret, more memory, access to another service, a login callback)
 is a separate keg-stamper request that names exactly what it adds. That request never rides on the "Build it" tap.
@@ -135,7 +137,9 @@ source: **Keg's catalog**, which Bullpen reads but cannot write.
 ## Setup after the tap (no laptop)
 
 1. Leon's new `propose_prototype` tool sends Keg a prototype request: name, brief text, template. Keg stores it as
-   `pending_approval` and keg-stamper posts it to Kevin. Bullpen cannot approve it.
+   `pending_approval` and keg-stamper posts it to Kevin **with the brief's "does" and "leaves out" lines as Keg
+   received them** and a short brief id (a hash of the brief text). Bullpen cannot approve it, and a Leon that showed
+   Kevin a different brief in chat is caught because the tap shows Keg's copy.
 2. Kevin taps **Build it**. Keg, in order: creates `keg-protos/<name>` from `keg-protos/proto-template` (private);
    adds the catalog entry with the prototype profile and `deployers: ["bullpen"]`; creates the data folder and the
    private DNS name. Any failed step rolls back the earlier ones and keg-stamper says which step failed.
@@ -145,7 +149,9 @@ source: **Keg's catalog**, which Bullpen reads but cannot write.
    - `<P>-2 Build the prototype` (depends on 1; implements `PLAN.md`, tests, deploys; P3);
    - `<P>-3 Smoke test and link` (depends on 2; checks the health URL and the "what to try" steps, then reports).
    They are Ready and created by Bullpen from Kevin's own turn, so dispatch treats them as Kevin-authored for this
-   project only. The approval is bound to the brief text, like BULLPEN-69's `Work it` fingerprint.
+   project only. The approval is bound to the brief text, like BULLPEN-69's `Work it` fingerprint: Bullpen takes the
+   brief from Keg's approved catalog entry (not from its own memory of the chat), and the ticket descriptions carry
+   the same brief id Kevin saw on the tap.
 4. Coordinators work them as normal Bullpen tickets; deploys go through Keg with a minted credential.
 5. When `<P>-3` is done, Leon sends the link and "what to try" from `PLAN.md`.
 
@@ -165,7 +171,10 @@ the fields the profile allows. A Python variant can come later; the profile does
   override rule). Bullpen asks Keg to retire the service: Keg stops and removes the container, archives the repo
   through the App, tars the data folder and keeps it 30 days, frees the slot. Bullpen archives the Workbench project
   and the prototype disappears from its project list because the catalog entry is now `state: "archived"`.
-  Everything is reversible for 30 days, so no tap is needed.
+  Keg cannot verify that Kevin typed the message, so it treats a drop request as Bullpen's word: everything stays
+  reversible for 30 days (Kevin can say "restore" in keg-stamper), the data tarball is deleted only after keg-stamper
+  has posted "gut-check data will be deleted on <date> [Keep data]" at least 7 days ahead, and every drop is listed in
+  keg-stamper as it happens. With those, no tap is needed to drop.
 
 ## API keys and logins
 
@@ -175,7 +184,12 @@ The profile has no secrets, so the brief always says when an idea needs one, and
 2. **Kevin adds a key:** a separate keg-stamper request "give proto-<name> secret `<label>`". Keg creates an empty
    vault slot scoped to that one service, and keg-stamper replies with a single-use, tailnet-only link to a form where
    Kevin pastes the value from his phone. The key never passes through Telegram, Leon, Bullpen or a coordinator. It
-   is injected only into that prototype's container.
+   is injected only into that prototype's container. A secret changes the box, because coordinator-written code could
+   send the key anywhere:
+   - the request names the one API host the key is for, and Keg narrows the prototype's egress to that host (plus
+     nothing else) from then on;
+   - every later deploy of that prototype is **gated**: it waits for Kevin's keg-stamper tap, which shows the diff
+     stat. Kevin should use a key with the smallest scope and spend limit the provider offers.
 3. **Login with a third party (OAuth):** needs a callback URL and usually a public address, so it is outside the
    profile. Leon says so in the brief and leaves it out; Kevin can ask for a "graduate" later.
 
@@ -198,16 +212,19 @@ Prototypes themselves need no login: they are reachable only over Kevin's tailne
 | New power | Who holds it | Boundary | What a misbehaving coordinator could reach |
 |---|---|---|---|
 | Create and archive repos | Keg only (App key in a Keg-only vault path) | App installed only on `keg-protos`; acts only after Kevin's tap or Kevin's typed "drop" | nothing: coordinators never see the key |
-| Push to a prototype repo | coordinator, per run | minted installation token, one repo, `contents:write`, 1 hour | its own prototype repo only; not Kevin's repos, not other prototypes |
+| Push to a prototype repo | coordinator, per run | minted installation token, one repo, `contents:write`, 1 hour. A run longer than that gets a fresh token through Bullpen's git credential helper, which asks Keg again for the same repo; Keg mints only while the run's claim is live | its own prototype repo only; not Kevin's repos, not other prototypes |
 | Create a Keg service | Keg, after the tap | prototype profile, cap 5, 3 requests a day | nothing directly; it can only ask Leon to ask Kevin |
-| Deploy a prototype | coordinator via Keg minted credential | profile enforced by Keg, repo-side `keg.json` cannot loosen it | arbitrary code inside a 256 MiB container with no secrets, no LAN, no other containers; it could use internet egress (abuse, scraping) until Kevin drops it |
+| Deploy a prototype | coordinator via Keg minted credential | profile enforced by Keg, repo-side `keg.json` cannot loosen it; gated once the prototype holds a secret | arbitrary code inside a 256 MiB container with no secrets, no LAN, no tailnet, no other containers, no Keg/vault/Workbench/Bullpen; it could use public internet egress (abuse, scraping) until Kevin drops it |
 | Register a Bullpen project | Keg's catalog, read by Bullpen | fixed shape; repo must be in `keg-protos`; never protected | nothing: Bullpen does not write the catalog |
 | Create Workbench projects and tickets | Bullpen (not coordinators) | only for a catalog entry Keg created after a tap | coordinators still never call Workbench |
-| Secret for one prototype | Kevin through keg-stamper's form | one vault slot per service, injected only there | that one key, from inside that prototype |
+| Secret for one prototype | Kevin through keg-stamper's form | one vault slot per service, injected only there; egress narrowed to the key's API host; deploys gated | code Kevin tapped through could use that one key against that one API |
+| Retire a prototype | Keg, on Bullpen's request | reversible 30 days, data deletion announced 7 days ahead in keg-stamper | nothing (coordinators cannot ask); see compromised Bullpen below |
 
-A compromised Bullpen (Leon) can at most: send prototype requests (rate-limited, each needs Kevin's tap), file and
-dispatch tickets in prototype projects, and burn usage (P3 pacing and run budgets). It cannot create repos, approve its
-own request, widen the profile, or reach Kevin's existing repos.
+A compromised Bullpen (Leon) can at most: send prototype requests (rate-limited, each needs Kevin's tap, which shows
+Keg's copy of the brief), file and dispatch tickets in prototype projects, burn usage (P3 pacing and run budgets), and
+retire any prototype (stop it and archive its repo; reversible for 30 days, and the data deletion is announced in
+keg-stamper first). It cannot create repos, approve its own request, widen the profile, deploy to a prototype that
+holds a secret without Kevin's tap, or reach Kevin's existing repos.
 
 ## Every step Kevin still does
 
@@ -239,23 +256,27 @@ own request, widen the profile, or reach Kevin's existing repos.
 
 ## Build tickets, in order (none filed until Kevin approves)
 
-The smallest version that works end to end is tickets 1 to 6. 7 to 9 make it pleasant and safe to leave running.
+The smallest version that works end to end is tickets 1 to 7. 8 to 10 make it pleasant and safe to leave running.
+Ticket 7 is a minimal drop so the 5-slot cap never fills for good before the full lifecycle lands.
 
 1. **INFRA (human-step):** create `keg-protos`, the GitHub App and its vault key (Kevin runs the reviewed script).
-2. **INFRA:** Keg prototype profile: isolated network, limits, data folder, private address, cap, `keg.json` cannot
+2. **INFRA:** Keg prototype profile: isolated network with the egress blocks listed above, limits, data folder, private address, cap, `keg.json` cannot
    loosen it. Shares the mechanism with the botkit profile.
 3. **INFRA:** `keg-protos/proto-template` repo (agent-built once the App exists) following deploy-to-jonas.
 4. **INFRA:** Keg prototype request API + keg-stamper "Build it" tap: create repo from template, catalog entry, data
-   folder, DNS; rollback on failure; per-run one-repo token minting for `deployers: ["bullpen"]`.
+   folder, DNS; rollback on failure; the tap shows Keg's copy of the brief and its id; per-run one-repo token minting
+   for `deployers: ["bullpen"]`, re-mintable while the run's claim is live.
 5. **BULLPEN:** read prototype projects from Keg's catalog at runtime (fixed shape, refusals as above), and pass the
-   minted repo token to coordinators.
+   minted repo token to coordinators through a credential helper that refreshes it for runs over an hour.
 6. **BULLPEN (+ BENCH if Workbench has no project-create API for Bullpen's token):** Leon's `propose_prototype` tool
    (questions, brief, effort estimate), Workbench project and first three tickets after Keg's confirmation, and the
    link message with "what to try" when the smoke-test ticket is done.
-7. **BULLPEN:** P3 pacing for prototypes, one building at a time, run budgets with the brief question.
-8. **INFRA + BULLPEN:** keep / drop (Kevin's typed message, Keg retires: stop, archive repo, tar data 30 days) and the
-   14/30-day stale rules.
-9. **INFRA:** per-prototype secret request with the single-use tailnet form.
+7. **INFRA + BULLPEN:** minimal drop: Kevin's typed "drop <name>" makes Keg stop the service, archive the repo and keep
+   the data (no deletion yet), freeing the slot.
+8. **BULLPEN:** P3 pacing for prototypes, one building at a time, run budgets with the brief question.
+9. **INFRA + BULLPEN:** keep, restore, data deletion after 30 days with the 7-day notice, and the 14/30-day stale rules.
+10. **INFRA:** per-prototype secret request with the single-use tailnet form, egress narrowed to the key's host, and
+    gated deploys for prototypes that hold a secret.
 
 ## Open questions for Kevin
 
