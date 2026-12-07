@@ -454,17 +454,19 @@ test('a lasting failure is one error event, not one per pass', async () => {
   assert.equal(h.events.filter((event) => event.kind === 'error').length, 1);
 });
 
-test('the worker /proc source: a call that blocks times out, the worker is replaced, and after three stuck workers it gives up', async () => {
+test('the worker /proc source: calls that block time out; one stalled worker is one strike; stalls of cmdline never touch the poll', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-procworker-'));
   const script = join(dir, 'stuck-worker.mjs');
-  // Answers nothing: every call times out like a read blocked in the kernel.
-  writeFileSync(script, "import { parentPort } from 'node:worker_threads'; parentPort.on('message', () => {});\n");
+  // Answers list at once, never anything else: like a cmdline read blocked on a process's mmap lock.
+  writeFileSync(script, "import { parentPort } from 'node:worker_threads'; parentPort.on('message', (m) => { if (m.op === 'list') parentPort.postMessage({ id: m.id, ok: true, result: [] }); });\n");
   const source = createWorkerProcSource(pathToFileURL(script));
   const started = Date.now();
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await assert.rejects(source.cmdline(1), /timed out/);
-  }
-  await assert.rejects(source.list(), /stuck 3 times/);
+  // Several calls stalled on the same worker together: abandoned once, so the next calls still get a fresh worker.
+  const together = await Promise.allSettled([source.setOomScoreAdj(1, 1, 1000), source.setOomScoreAdj(2, 2, 1000), source.setOomScoreAdj(3, 3, 1000), source.cmdline(4)]);
+  assert.ok(together.every((result) => result.status === 'rejected'));
+  await assert.rejects(source.cmdline(5), /timed out/);
+  // The poll has its own worker: unaffected by the stalled aux calls.
+  assert.deepEqual(await source.list(), []);
   assert.ok(Date.now() - started < 10_000);
 });
 

@@ -955,4 +955,10 @@ test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced a
   h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
   const fourth = await runHeartbeat(h.deps);
   assert.match(fourth.changes.find((change) => change.kind === 'resource_limit')?.ref ?? '', /no command big enough to stop: 5 runs, 1600 MiB of a 1536 MiB cap/);
+  // The guard's own failures reach Leon too.
+  h.db.prepare('INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(new Date(h.world.now.getTime() + 60_000).toISOString(), 'bullpen', 'error', null, null, null, JSON.stringify({ stage: 'resource_limit', message: 'poll /proc worker: list timed out after 5000 ms' }));
+  h.world.now = new Date(h.world.now.getTime() + 30 * 60_000);
+  const fifth = await runHeartbeat(h.deps);
+  assert.match(fifth.changes.find((change) => change.kind === 'resource_limit')?.ref ?? '', /the resource guard failed a pass .*list timed out/);
 });

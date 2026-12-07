@@ -289,13 +289,17 @@ function endedBadRuns(db: DatabaseSync, since: string): HeartbeatSnapshot['ended
   });
 }
 
-/** BULLPEN-70: the resource guard's stops (action sigterm) and over-cap episodes it could not act on (action none) after `since`. */
+/** BULLPEN-70: the resource guard's stops (action sigterm), over-cap episodes it could not act on (action none) and its own failures after `since`. */
 function resourceBreaches(db: DatabaseSync, since: string): string[] {
   const rows = db
-    .prepare("SELECT id, project, ticket, payload FROM events WHERE kind = 'resource_limit' AND ts > ? AND json_extract(payload, '$.action') IN ('sigterm', 'none') ORDER BY id ASC")
+    .prepare(
+      "SELECT id, kind, project, ticket, payload FROM events WHERE ts > ? AND ((kind = 'resource_limit' AND json_extract(payload, '$.action') IN ('sigterm', 'none')) "
+        + "OR (kind = 'error' AND json_extract(payload, '$.stage') = 'resource_limit')) ORDER BY id ASC",
+    )
     .all(since);
   return rows.map((row) => {
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
+    if (row['kind'] === 'error') return `#${String(row['id'])} the resource guard failed a pass (it retries every 2 s): ${String(payload['message']).slice(0, MAX_BREACH_COMMAND_CHARS)}`;
     if (payload['action'] === 'none') {
       return `#${String(row['id'])} coordinators over the memory cap with no command big enough to stop: ${String(payload['runs'])} runs, ${String(payload['totalRssMiB'])} MiB of a ${String(payload['capMiB'])} MiB cap (too many at once for this container)`;
     }

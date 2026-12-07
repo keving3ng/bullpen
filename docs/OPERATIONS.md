@@ -1323,12 +1323,17 @@ so one command cannot starve the container.
 
 - **Mechanism.** The container's cgroup is mounted read-only, so Bullpen cannot give coordinators their own cgroup.
   `RLIMIT_AS` would break Node/V8, which reserves far more address space than it uses. Instead Bullpen itself (root)
-  reads `/proc` every 2 s (`src/coordinator/resource-guard.ts`). Every `/proc` access runs in a worker thread that reads
-  synchronously on its own thread (`src/coordinator/proc-worker.ts`). It never runs on the event loop or in libuv's
-  shared thread pool, so a blocked read cannot stall Bullpen's own file I/O. Each call has a timeout: 5 s for the poll,
-  1 s for a `cmdline` or an `oom_score_adj` write. On a timeout the worker is abandoned and replaced. After 3 stuck
-  workers the guard stops and records one `error` event (`stage: resource_limit`) until Bullpen restarts, so stuck
-  threads cannot pile up. The poll reads only `status` and `stat`, which do not take the process's memory lock.
+  reads `/proc` every 2 s (`src/coordinator/resource-guard.ts`). Every `/proc` access runs in worker threads that read
+  synchronously on their own threads (`src/coordinator/proc-worker.ts`). They never run on the event loop or in
+  libuv's shared thread pool, so a blocked read cannot stall Bullpen's own file I/O. The poll has its own worker. A
+  stopped command's `cmdline` (which takes the target's memory lock, so a hog in reclaim can stall it) and the
+  `oom_score_adj` writes use a second one, so their stalls never hold up the poll. Each call has a timeout: 5 s for the
+  poll, 1 s for the others. On a timeout the worker is abandoned once, however many of its calls timed out, and the next
+  call starts a fresh worker. While 3 abandoned threads of one kind are still blocked in the kernel, its calls fail at
+  once instead of starting more threads. They work again as soon as one of those threads exits, so the guard is never
+  switched off for good. Each failure is one `error` event (`stage: resource_limit`), and the heartbeat reports it to
+  Leon.
+  The poll reads only `status` and `stat`, which do not take the process's memory lock.
   Processes are identified by pid plus start time, so a reused pid is never taken for a run's `claude`. A *command* is one child subtree of a run's `claude` process. That covers each Bash
   tool call, background ones included, and the CLI's own helpers such as a search. A process of a coordinator uid
   (coord or coordg) outside every run's tree also counts as a command: an orphan, or one of Bullpen's own short

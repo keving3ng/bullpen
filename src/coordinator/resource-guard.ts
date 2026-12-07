@@ -26,8 +26,9 @@ import type { NewEvent } from '../store/events.js';
  * - defence in depth for spikes between polls: each command root gets oom_score_adj 1000 and each `claude` 500, so the
  *   kernel's OOM killer picks a coordinator command, then a coordinator, before Bullpen (0);
  * - every /proc access runs in a worker thread with its own synchronous reads (createWorkerProcSource), bounded by a
- *   timeout, never on the event loop or in libuv's shared pool; the poll reads status and stat only (no mmap lock),
- *   a stopped command's cmdline is bounded to 1 s, so a struggling process cannot block Bullpen or its SIGTERM;
+ *   timeout, never on the event loop or in libuv's shared pool; the poll reads status and stat only (no mmap lock) in its
+ *   own worker, a stopped command's cmdline (1 s bound) and oom writes in another, so a struggling process can block
+ *   neither Bullpen, its SIGTERM, nor the next poll;
  * - processes are identified by pid + start time: a run's `claude` is pinned at first sight, and SIGTERM/SIGKILL go
  *   only to processes re-listed with the same start time, so a reused pid is never signalled.
  * `claude` is spawned directly with the coordinator uid (attempt.ts claudeSpawnOptions, no forking wrapper), so the
@@ -48,8 +49,8 @@ export interface ProcEntry {
 }
 
 /**
- * /proc access; replaced in tests. Every method is best effort and never throws for a process that is gone. Reads are
- * asynchronous (libuv thread pool), so a /proc read that blocks on a struggling process never blocks Bullpen's event loop.
+ * /proc access; replaced in tests. Every method is best effort and never throws for a process that is gone. The real
+ * source (createWorkerProcSource) reads in worker threads with bounded calls, never on the event loop or libuv's pool.
  */
 export interface ProcSource {
   list(): Promise<ProcEntry[]>;
@@ -558,80 +559,102 @@ export { parseProcEntry } from './proc-ops.js';
 /** Bounds on one worker call: a /proc read that blocks this long marks the worker stuck. */
 const WORKER_LIST_TIMEOUT_MS = 5_000;
 const WORKER_CALL_TIMEOUT_MS = 1_000;
-/** Stuck workers left behind (each blocked in a syscall) before the source gives up until Bullpen restarts. */
-const MAX_ABANDONED_WORKERS = 3;
+/** Stuck worker threads (abandoned, still blocked in the kernel) tolerated at once per worker kind. */
+const MAX_STUCK_WORKERS = 3;
 
 type WorkerRequest = { op: 'list' } | { op: 'cmdline'; pid: number } | { op: 'oom'; pid: number; startTicks: number; value: number };
 
 /**
- * /proc through a worker thread (src/coordinator/proc-worker.ts) that reads synchronously on its own thread: never on
- * Bullpen's event loop and never in libuv's shared thread pool, so a read that blocks on a struggling process can stall
- * neither. Every call has a timeout; on one the worker is abandoned (terminated; a thread stuck in a syscall stays
- * blocked but holds nothing Bullpen needs) and the next call starts a fresh one. After MAX_ABANDONED_WORKERS stuck
- * workers every call fails at once (the guard records the error), so stuck threads cannot pile up.
+ * One long-lived worker thread with bounded calls. On a timeout the worker is abandoned once (however many of its calls
+ * time out together) and the next call starts a fresh one. An abandoned thread stuck in a syscall is counted until it
+ * really exits; while MAX_STUCK_WORKERS are still stuck, calls fail at once instead of starting more threads, and calls
+ * work again as soon as one of them exits (nothing is switched off for good).
  */
-export function createWorkerProcSource(workerUrl: URL = new URL('./proc-worker.js', import.meta.url)): ProcSource {
-  let worker: Worker | undefined;
-  let abandoned = 0;
-  let nextId = 0;
-  const waiting = new Map<number, { owner: Worker; resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-  /** Fails the calls sent to `owner` only: an abandoned worker's exit must not fail its replacement's calls. */
-  const failAll = (owner: Worker, error: Error): void => {
-    for (const [id, entry] of waiting) {
-      if (entry.owner !== owner) continue;
-      waiting.delete(id);
-      entry.reject(error);
-    }
-  };
-  const current = (): Worker => {
-    if (worker !== undefined) return worker;
-    const created = new Worker(workerUrl);
-    created.on('message', (reply: { id: number; ok: boolean; result?: unknown; error?: string }) => {
-      const entry = waiting.get(reply.id);
-      if (entry === undefined) return;
-      waiting.delete(reply.id);
-      if (reply.ok) entry.resolve(reply.result);
-      else entry.reject(new Error(reply.error ?? 'proc worker failed'));
-    });
-    created.on('error', (error) => {
-      if (worker === created) worker = undefined;
-      failAll(created, error);
-    });
-    created.on('exit', () => {
-      if (worker === created) worker = undefined;
-      failAll(created, new Error('proc worker exited'));
-    });
-    // After the listeners (adding a 'message' listener refs the port again): the worker never keeps Bullpen alive.
-    created.unref();
-    worker = created;
-    return created;
-  };
-  const call = (request: WorkerRequest, timeoutMs: number): Promise<unknown> => {
-    if (abandoned >= MAX_ABANDONED_WORKERS) return Promise.reject(new Error(`proc worker stuck ${abandoned} times; the resource guard is off until Bullpen restarts`));
-    const target = current();
-    const id = nextId++;
+class BoundedWorker {
+  private worker: Worker | undefined;
+  private stuck = 0;
+  private nextId = 0;
+  private readonly waiting = new Map<number, { owner: Worker; resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+
+  constructor(private readonly url: URL, private readonly name: string) {}
+
+  call(request: WorkerRequest, timeoutMs: number): Promise<unknown> {
+    if (this.stuck >= MAX_STUCK_WORKERS) return Promise.reject(new Error(`${this.name} /proc worker: ${this.stuck} stuck threads still blocked`));
+    const target = this.current();
+    const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        waiting.delete(id);
-        abandoned += 1;
-        if (worker === target) worker = undefined;
-        void target.terminate();
-        reject(new Error(`proc worker ${request.op} timed out after ${timeoutMs} ms`));
+        this.waiting.delete(id);
+        this.abandon(target);
+        reject(new Error(`${this.name} /proc worker: ${request.op} timed out after ${timeoutMs} ms`));
       }, timeoutMs);
-      waiting.set(id, {
+      this.waiting.set(id, {
         owner: target,
         resolve: (value) => { clearTimeout(timer); resolve(value); },
         reject: (error) => { clearTimeout(timer); reject(error); },
       });
       target.postMessage({ id, ...request });
     });
-  };
+  }
+
+  /** Once per worker: counted as stuck until its thread actually exits. */
+  private abandon(target: Worker): void {
+    if (this.worker !== target) return;
+    this.worker = undefined;
+    this.stuck += 1;
+    this.failAll(target, new Error(`${this.name} /proc worker abandoned`));
+    void target.terminate().finally(() => {
+      this.stuck -= 1;
+    });
+  }
+
+  /** Fails the calls sent to `owner` only: an abandoned worker must not fail its replacement's calls. */
+  private failAll(owner: Worker, error: Error): void {
+    for (const [id, entry] of this.waiting) {
+      if (entry.owner !== owner) continue;
+      this.waiting.delete(id);
+      entry.reject(error);
+    }
+  }
+
+  private current(): Worker {
+    if (this.worker !== undefined) return this.worker;
+    const created = new Worker(this.url);
+    created.on('message', (reply: { id: number; ok: boolean; result?: unknown; error?: string }) => {
+      const entry = this.waiting.get(reply.id);
+      if (entry === undefined) return;
+      this.waiting.delete(reply.id);
+      if (reply.ok) entry.resolve(reply.result);
+      else entry.reject(new Error(reply.error ?? 'proc worker failed'));
+    });
+    const gone = (error: Error): void => {
+      if (this.worker === created) this.worker = undefined;
+      this.failAll(created, error);
+    };
+    created.on('error', gone);
+    created.on('exit', () => gone(new Error(`${this.name} /proc worker exited`)));
+    // After the listeners (adding a 'message' listener refs the port again): the worker never keeps Bullpen alive.
+    created.unref();
+    this.worker = created;
+    return created;
+  }
+}
+
+/**
+ * /proc through worker threads (src/coordinator/proc-worker.ts) that read synchronously on their own threads: never on
+ * Bullpen's event loop and never in libuv's shared thread pool. The poll (`list`: status and stat, no mmap lock) has
+ * its own worker; a stopped command's `cmdline` (which takes the target's mmap lock, so a hog in reclaim can stall it)
+ * and the oom_score_adj writes use a second one, so their stalls never hold up or count against the poll.
+ */
+export function createWorkerProcSource(workerUrl: URL = new URL('./proc-worker.js', import.meta.url)): ProcSource {
+  const poll = new BoundedWorker(workerUrl, 'poll');
+  const aux = new BoundedWorker(workerUrl, 'aux');
   return {
     async list() {
-      return (await call({ op: 'list' }, WORKER_LIST_TIMEOUT_MS)) as ProcEntry[];
+      return (await poll.call({ op: 'list' }, WORKER_LIST_TIMEOUT_MS)) as ProcEntry[];
     },
     async cmdline(pid) {
-      return (await call({ op: 'cmdline', pid }, WORKER_CALL_TIMEOUT_MS)) as string;
+      return (await aux.call({ op: 'cmdline', pid }, WORKER_CALL_TIMEOUT_MS)) as string;
     },
     signal(pid, signal) {
       try {
@@ -641,7 +664,7 @@ export function createWorkerProcSource(workerUrl: URL = new URL('./proc-worker.j
       }
     },
     async setOomScoreAdj(pid, startTicks, value) {
-      await call({ op: 'oom', pid, startTicks, value }, WORKER_CALL_TIMEOUT_MS);
+      await aux.call({ op: 'oom', pid, startTicks, value }, WORKER_CALL_TIMEOUT_MS);
     },
   };
 }
