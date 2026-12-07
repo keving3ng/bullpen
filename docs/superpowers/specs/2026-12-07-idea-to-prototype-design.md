@@ -1,6 +1,22 @@
 # Bullpen: from a project idea in Telegram to a working prototype on Jonas (BULLPEN-76)
 
 Status: proposal for Kevin's review. Nothing is built, and no build ticket is filed until Kevin approves.
+
+## Summary (the short version for Workbench)
+
+- **Flow:** Kevin tells Leon an idea in Telegram; Leon asks up to three questions, sends a four-field brief, and Kevin
+  taps **Build it** once in keg-stamper. Keg creates a private repo, a boxed Keg service and its private address;
+  Bullpen picks the project up from Keg's catalog (no Bullpen release), files research, build and smoke-test tickets,
+  and Leon sends the link and what to try. Kevin replies with changes, "keep" or "drop".
+- **Recommended approach (C of A/B/C):** a separate GitHub org for prototypes with a GitHub App installed only there;
+  the App key stays with Keg; coordinators get a one-repo, one-hour token per run. Nothing can reach Kevin's own repos.
+- **The box:** Keg's fixed "prototype" profile: tailnet-only address, 256 MiB / 0.5 CPU, own data folder, no secrets,
+  no LAN, tailnet, Jonas or control-plane access, at most 5 at once. Anything more is a separate tap.
+- **Secrets:** fake it first; a real key is held by a Keg egress proxy, never in the container, and gates deploys.
+- **Usage:** P3, one prototype building at a time, a run budget per prototype; stale ones are asked about after 14
+  days and stopped after 30.
+- **Kevin's steps:** about 45 minutes once on the laptop; per project, one tap and no laptop.
+- **Build:** 10 tickets, the first 7 give a working end-to-end version (listed at the end).
 Builds on: `2026-12-03-self-deploy-and-expansion-design.md` (Keg gate, keg-stamper taps, minted credentials),
 BULLPEN-61/62 (per-project GitHub tokens, guarded push), BULLPEN-77 (weekly usage pacing).
 
@@ -37,8 +53,11 @@ Leon:   Brief, "gut-check":
         Approve in keg-stamper ↓
 keg-stamper: New prototype "gut-check" (profile: prototype; 3 of 5 slots in use).
         Repo keg-protos/gut-check (private), Keg service proto-gut-check, private address only.
-        Brief (as sent to Keg): Does: log meals…, next-day guess from simple rules, history.
-        Leaves out: login, AI, notifications, export. Brief id 7f3a91c2.
+        Brief (as Keg received it, in full):
+        Does: log meals from your phone, tag foods, a next-day guess from simple rules, a history page.
+        Leaves out: login, AI, notifications, export.
+        Stack: proto template (Node + TypeScript, SQLite).  Effort: 3 tickets, ~4 runs, ~6% weekly.
+        Brief id 7f3a91c2.
         [Build it]  [No]
 Kevin:  (taps Build it)
 Leon:   Setting it up: repo ✓, Keg service ✓, Workbench project GUT ✓. Research and plan first.
@@ -106,7 +125,9 @@ field that would loosen it**.
 | Limit | Value |
 |---|---|
 | Network | own Docker network per prototype, **IPv4 only** (no IPv6 address or route, so no IPv6 ULA, link-local or tailnet path), no route to other containers. Blocked by Keg's egress rules: LAN ranges (10/8, 172.16/12, 192.168/16), the tailnet (100.64.0.0/10), link-local and metadata (169.254/16), loopback and every address of Jonas itself (its LAN, tailnet and public WAN addresses, so no hairpin to host-published ports), and Keg's, the vault's, Workbench's and Bullpen's addresses whatever they resolve to. Public internet egress allowed (npm, public APIs) while the prototype holds no secret |
-| Address | private only: `<name>.proto.keglab.dev`, a public DNS name that resolves only to Jonas's tailnet address; Keg's proxy serves it with a wildcard certificate for `*.proto.keglab.dev` (Let's Encrypt DNS-01, as for keglab.dev) and accepts requests only from Kevin's own tailnet devices (tailnet ACL), not from Jonas's containers or coordinators; no public ingress, no Cloudflare route |
+| Address | private only: `<name>.proto.keglab.dev`, a public DNS name that resolves only to Jonas's tailnet address; Keg's proxy serves it with a wildcard certificate for `*.proto.keglab.dev` (Let's Encrypt DNS-01, as for keglab.dev) and accepts requests only from Kevin's own tailnet devices. The tailnet ACL does that for other machines, but traffic
+from Jonas to its own tailnet address never crosses the ACL, so Keg's proxy also checks the source address itself and
+refuses anything from Jonas's own addresses or Docker networks (Keg's health watch probes the container directly); no public ingress, no Cloudflare route |
 | Memory / CPU | 256 MiB, 0.5 CPU, no swap |
 | Data | its own folder `/mnt/user/appdata/protos/<name>` (1 GiB quota), mounted at `/data`; no other host mounts |
 | Secrets | none. No vault path, no env from the vault |
@@ -138,11 +159,13 @@ source: **Keg's catalog**, which Bullpen reads but cannot write.
 
 ## Setup after the tap (no laptop)
 
-1. Leon's new `propose_prototype` tool sends Keg a prototype request: name, brief text, template. Keg stores it as
-   `pending_approval` and keg-stamper posts it to Kevin **with the brief's "does" and "leaves out" lines as Keg
-   received them** and a brief id: the first 8 hex characters of the SHA-256 of the brief text, for Kevin's eye;
-   code always compares the full hash. Bullpen cannot approve it, and a Leon that showed
-   Kevin a different brief in chat is caught because the tap shows Keg's copy.
+1. Leon's new `propose_prototype` tool sends Keg a prototype request: name, template, and a brief made of **exactly
+   four fields**: `does`, `leaves_out`, `stack` (one of the template names) and `effort`, each plain text of at most
+   300 characters. Keg refuses any other field or a longer value. Keg stores it as `pending_approval` and keg-stamper
+   posts it to Kevin **showing all four fields in full, as Keg received them**, with a brief id: the first 8 hex
+   characters of the SHA-256 of the brief, for Kevin's eye; code always compares the full hash. Nothing in the brief is
+   hidden from the tap, so Leon cannot slip in instructions Kevin never sees. Bullpen cannot approve it, and a Leon
+   that showed Kevin a different brief in chat is caught because the tap shows Keg's copy.
 2. Kevin taps **Build it**. Keg, in order: creates `keg-protos/<name>` from `keg-protos/proto-template` (private);
    adds the catalog entry with the prototype profile and `deployers: ["bullpen"]`; creates the data folder and the
    proxy route (the wildcard DNS name and certificate already cover it, so there is no per-prototype DNS step). Any
@@ -153,10 +176,12 @@ source: **Keg's catalog**, which Bullpen reads but cannot write.
    - `<P>-2 Build the prototype` (depends on 1; implements `PLAN.md`, tests, deploys; P3);
    - `<P>-3 Smoke test and link` (depends on 2; runs the "what to try" steps against a local build in
      the worktree, reads Keg's health-watch result for the deployed release, then reports).
-   They are Ready and created by Bullpen from Kevin's own turn, so dispatch treats them as Kevin-authored for this
-   project only. The approval is bound to the brief text, like BULLPEN-69's `Work it` fingerprint: Bullpen takes the
-   brief from Keg's approved catalog entry (not from its own memory of the chat), and the ticket descriptions carry
-   the same brief id Kevin saw on the tap.
+   Bullpen files them on a later heartbeat or Keg webhook, not in Kevin's chat turn, so their authority is defined by
+   the tap, not by a turn: dispatch treats a prototype ticket as Kevin-approved only when its description is one of
+   these three fixed templates filled with the four brief fields **and** the full brief hash matches the one Keg
+   recorded as approved in the catalog entry (like BULLPEN-69's `Work it` fingerprint). Bullpen takes the brief from
+   Keg's catalog entry, never from its own memory of the chat. Later change tickets come from Kevin's own typed turns
+   (see "Changes"), under the existing rules.
 4. Coordinators work them as normal Bullpen tickets; deploys go through Keg with a minted credential.
 5. When `<P>-3` is done, Leon sends the link and "what to try" from `PLAN.md`.
 
@@ -290,7 +315,7 @@ Ticket 7 is a minimal drop so the 5-slot cap never fills for good before the ful
 3. **INFRA (human-step, laptop session):** `keg-protos/proto-template` repo following deploy-to-jonas, pushed with
    Kevin's own credentials; Keg pins its SHA and refuses to mint for it.
 4. **INFRA:** Keg prototype request API + keg-stamper "Build it" tap: create repo from template, catalog entry, data
-   folder, DNS; rollback on failure; the tap shows Keg's copy of the brief and its id; per-run one-repo token minting
+   folder, proxy route with the source check; rollback on failure; the tap shows Keg's copy of the brief and its id; per-run one-repo token minting
    for `deployers: ["bullpen"]`, re-mintable while the run's claim is live.
 5. **BULLPEN:** read prototype projects from Keg's catalog at runtime (fixed shape, refusals as above), and pass the
    minted repo token to coordinators through a credential helper that refreshes it for runs over an hour.
