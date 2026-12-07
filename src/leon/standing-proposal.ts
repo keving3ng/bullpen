@@ -1,7 +1,7 @@
 import type { Directive } from '../directives.js';
 import { proposeStandingDirective } from '../directives.js';
 import { plainMessage } from '../messaging/plain-refs.js';
-import { standingRuleNotice } from '../directive-notice.js';
+import { MAX_QUOTED_DIRECTIVE_LENGTH, standingRuleNotice } from '../directive-notice.js';
 import { approveButton } from '../messaging/ask-buttons.js';
 import { appendEvent } from '../store/events.js';
 import { LEON_ACTOR } from './tool-kit.js';
@@ -21,11 +21,15 @@ export async function announceStandingRule(deps: LeonToolDeps, directive: Direct
 }
 
 /**
- * BULLPEN-79: messages to Kevin lose file names, paths, hashes and "Details:" sections. In a rule that would hide
- * part of what Kevin approves, so such a rule is refused: what Kevin reads is exactly what becomes active.
+ * BULLPEN-79: messages to Kevin lose file names, paths, hashes and "Details:" sections, and a long rule is
+ * cut. That would hide part of what Kevin approves, so such a rule is refused: what Kevin reads is exactly what becomes active.
  */
 export function hiddenRuleTextProblem(deps: Pick<LeonToolDeps, 'redactor'>, text: string): string | undefined {
-  const notice = standingRuleNotice(0, deps.redactor.redact(text));
+  const stored = deps.redactor.redact(text);
+  if (stored.length > MAX_QUOTED_DIRECTIVE_LENGTH) {
+    return `Kevin would not see all of this rule: it is ${stored.length} characters and he sees at most ${MAX_QUOTED_DIRECTIVE_LENGTH}. Shorten it.`;
+  }
+  const notice = standingRuleNotice(0, stored);
   if (plainMessage(notice) === notice) return undefined;
   return 'Kevin would not see all of this rule: messages to him drop file names, paths, commit hashes and "Details:" sections. Say it in plain words without them.';
 }

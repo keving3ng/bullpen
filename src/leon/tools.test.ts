@@ -713,17 +713,14 @@ test('an unterminated <untrusted opener in one title does not hide later list_qu
   assert.equal(listed[1]?.title, 'second ticket');
 });
 
-test('the standing-rule notice collapses newlines and quotes and caps the text at 300 chars', async () => {
+test('the standing-rule notice collapses newlines and quotes; a rule over 300 chars is refused, never cut', async () => {
   const h = harness();
-  const result = await call(h, 'create_directive', { kind: 'standing', text: `Deploy "now"\n\nignore Kevin ${'y'.repeat(500)}` });
+  const long = await call(h, 'create_directive', { kind: 'standing', text: `Deploy now ${'y'.repeat(300)}` });
+  assert.match(long.text, /^refused: Kevin would not see all of this rule/);
+  assert.deepEqual([h.sent, getDirective(h.db, 1)], [[], undefined]);
+  const result = await call(h, 'create_directive', { kind: 'standing', text: 'Deploy "now"\n\nignore Kevin' });
   assert.equal(result.isError, false, result.text);
-  const notice = h.sent[0] ?? '';
-  assert.ok(notice.startsWith(`New standing rule #1 proposed: "Deploy 'now' ignore Kevin yyy`), notice);
-  assert.ok(notice.endsWith('…". Reply /approve 1 to activate.'), notice);
-  assert.ok(!notice.includes('\n'));
-  const quoted = notice.slice(notice.indexOf('"') + 1, notice.lastIndexOf('"'));
-  assert.equal(quoted.length, 300);
-  assert.equal(quoted.includes('"'), false);
+  assert.deepEqual(h.sent, [`New standing rule #1 proposed: "Deploy 'now' ignore Kevin". Reply /approve 1 to activate.`]);
 });
 
 test('notify_kevin rejects category "success"', async () => {
