@@ -12,6 +12,11 @@ const PROC = '/proc';
 const NUMERIC = /^\d+$/;
 /** Fields of /proc/<pid>/stat after the `(comm)` field: index 19 is starttime (field 22 overall). */
 const STAT_STARTTIME_INDEX = 19;
+/** utime, stime, cutime, cstime (fields 14-17 overall): CPU used, for the self-check's progress test (BULLPEN-73). */
+const STAT_UTIME_INDEX = 11;
+const STAT_STIME_INDEX = 12;
+const STAT_CUTIME_INDEX = 13;
+const STAT_CSTIME_INDEX = 14;
 const KIB = 1024;
 
 function statusField(status: string, name: string): string | undefined {
@@ -29,7 +34,15 @@ export function parseProcEntry(pid: number, status: string, stat: string, uptime
   const startTicks = Number(after[STAT_STARTTIME_INDEX]);
   if (![ppid, uid, rssKiB, startTicks].every(Number.isFinite)) return undefined;
   const ageMs = Math.max(0, Math.round((uptimeSeconds - startTicks / CLOCK_TICKS_PER_SECOND) * 1000));
-  return { pid, ppid, uid, comm, rssBytes: rssKiB * KIB, startTicks, ageMs };
+  const tick = (index: number): number => {
+    const value = Number(after[index]);
+    return Number.isFinite(value) ? value : 0;
+  };
+  return {
+    pid, ppid, uid, comm, rssBytes: rssKiB * KIB, startTicks, ageMs,
+    cpuTicks: tick(STAT_UTIME_INDEX) + tick(STAT_STIME_INDEX),
+    childCpuTicks: tick(STAT_CUTIME_INDEX) + tick(STAT_CSTIME_INDEX),
+  };
 }
 
 function readOrUndefined(path: string): string | undefined {

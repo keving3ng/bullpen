@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
 import { parseSchedule } from './scheduler/schedule.js';
 import { deniedPatternProblem } from './coordinator/denied-paths.js';
+import { CONDITION_IDS } from './healing/healer.js';
+import type { ConditionId } from './healing/healer.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
@@ -198,7 +200,22 @@ export interface AppConfig {
   coordMemoryCapMiB: number | undefined;
   /** BULLPEN-70 BULLPEN_COMMAND_MAX_MINUTES (default 45): longest one coordinator command may run. */
   commandMaxMinutes: number;
+  /** BULLPEN-73: the self-check (src/healing). Absent (tests that build a config by hand): healing off. */
+  healing?: HealingSettings;
   projects: ProjectConfig[];
+}
+
+/** BULLPEN-73 self-check settings. */
+export interface HealingSettings {
+  /** BULLPEN_HEALING: on unless set to `off` (or `0`). Off: no self-check runs at all. */
+  enabled: boolean;
+  /** BULLPEN_HEALING_DISABLE: condition ids that are never checked. */
+  disabled: ConditionId[];
+  /**
+   * BULLPEN_HEALING_EXIT_ON_STALL=1: a stalled Telegram or scheduler loop that a restart did not fix makes Bullpen shut
+   * down cleanly and exit, so the container restarts. Off by default until the container's restart policy is confirmed.
+   */
+  exitOnLoopStall: boolean;
 }
 
 export class ConfigError extends Error {
@@ -304,6 +321,12 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().regex(/^\d+$/, 'must be a whole number of MiB').refine((value) => isPositiveSafeInteger(value) && Number(value) >= MIN_COORD_MEMORY_MB, `must be at least ${MIN_COORD_MEMORY_MB}`).optional(),
   ),
+  BULLPEN_HEALING: z.preprocess(emptyToUndefined, z.enum(['on', 'off', '1', '0']).optional()),
+  BULLPEN_HEALING_DISABLE: z.preprocess(
+    emptyToUndefined,
+    z.string().refine((value) => parseCommaList(value).every((id) => (CONDITION_IDS as readonly string[]).includes(id)), `must be a comma-separated list of ${CONDITION_IDS.join(', ')}`).optional(),
+  ),
+  BULLPEN_HEALING_EXIT_ON_STALL: z.preprocess(emptyToUndefined, z.enum(['1', '0']).optional()),
   BULLPEN_COMMAND_MAX_MINUTES: z.preprocess(
     emptyToUndefined,
     z.string().regex(/^\d+$/, 'must be a whole number of minutes').refine((value) => isPositiveSafeInteger(value) && Number(value) <= MAX_COMMAND_MINUTES, `must be 1..${MAX_COMMAND_MINUTES}`).default(DEFAULT_COMMAND_MAX_MINUTES),
@@ -558,6 +581,11 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),
     coordMemoryCapMiB: values.BULLPEN_COORD_MEMORY_MB === undefined ? undefined : Number(values.BULLPEN_COORD_MEMORY_MB),
     commandMaxMinutes: Number(values.BULLPEN_COMMAND_MAX_MINUTES),
+    healing: {
+      enabled: values.BULLPEN_HEALING !== 'off' && values.BULLPEN_HEALING !== '0',
+      disabled: parseCommaList(values.BULLPEN_HEALING_DISABLE) as ConditionId[],
+      exitOnLoopStall: values.BULLPEN_HEALING_EXIT_ON_STALL === '1',
+    },
     projects,
   };
 }

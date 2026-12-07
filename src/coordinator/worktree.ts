@@ -85,6 +85,33 @@ export async function pruneAndDeleteBranch(git: GitRunner, repoDir: string, tick
   await git(['branch', '-D', branchName(ticketId)], repoDir);
 }
 
+/** BULLPEN-73: where a run's unpushed commits are kept before its worktree and ticket branch are removed. */
+export function savedBranchFor(ticketId: string, runId: string): string {
+  return `bullpen-saved/${ticketId}-${runId.slice(0, 8)}`;
+}
+
+export type SaveUnpushedOutcome = { kind: 'none' } | { kind: 'saved'; branch: string; commits: number } | { kind: 'failed'; message: string };
+
+/**
+ * BULLPEN-73: before the ticket branch is deleted, keeps its commits that no remote-tracking ref contains (unpushed)
+ * on savedBranchFor(ticket, run). `none`: no repo, no branch, or nothing unpushed. `failed`: the caller must keep
+ * the worktree (never delete unpushed work it could not save).
+ */
+export async function saveUnpushedBranch(git: GitRunner, repoDir: string, ticketId: string, runId: string): Promise<SaveUnpushedOutcome> {
+  if (!existsSync(repoDir)) return { kind: 'none' };
+  const ref = `refs/heads/${branchName(ticketId)}`;
+  const exists = await git(['rev-parse', '--verify', '--quiet', ref], repoDir);
+  if (exists.code !== 0) return { kind: 'none' };
+  const counted = await git(['rev-list', '--count', ref, '--not', '--remotes'], repoDir);
+  const commits = Number(counted.stdout.trim());
+  if (counted.code !== 0 || !Number.isSafeInteger(commits)) return { kind: 'failed', message: `git rev-list exited ${counted.code}: ${counted.stderr.slice(0, MAX_STDERR_CHARS)}` };
+  if (commits === 0) return { kind: 'none' };
+  const branch = savedBranchFor(ticketId, runId);
+  const saved = await git(['branch', '-f', branch, ref], repoDir);
+  if (saved.code !== 0) return { kind: 'failed', message: `git branch exited ${saved.code}: ${saved.stderr.slice(0, MAX_STDERR_CHARS)}` };
+  return { kind: 'saved', branch, commits };
+}
+
 /**
  * Best-effort removal: tolerates a missing repo or worktree, and always deletes the directory through
  * `removeTree` (which runs as coord under isolation: root never deletes recursively in a coord-writable tree).

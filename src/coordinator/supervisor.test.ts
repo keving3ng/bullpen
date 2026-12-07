@@ -194,6 +194,8 @@ interface FakeOptions {
   noMinter?: boolean;
   /** Runs inside the fake mint, before it resolves: changes state during the dispatch's await. */
   duringMint?: (db: DatabaseSync) => void;
+  /** BULLPEN-73: the self-check's dispatch hold. */
+  dispatchHold?: () => string | undefined;
 }
 
 interface MintCall {
@@ -643,6 +645,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.noMinter === true ? {} : { kegMinter }),
     ...(options.selfDeployViews === undefined ? {} : { kegSelfDeploys }),
     ...(options.pullViews === undefined ? {} : { githubPulls }),
+    ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
   });
   return {
     guardedInputs,
@@ -3495,4 +3498,129 @@ test('guarded run: a failed guarded kill-all before setup blocks the run before 
   assert.equal(h.seedInputs.length, 0);
   assert.equal(h.guardedGitCalls.length, 0);
   assert.match(String(lastBlocker(h)['reason']), /could not stop every guarded coordinator process/);
+});
+
+// ---- BULLPEN-73: self-check hooks -----------------------------------------------------------------------------
+
+async function dispatchRunning(h: Harness): Promise<string> {
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(guard.ok, true);
+  await waitFor(() => h.spawns.length === 1 && h.sup.runActivity()[0]?.ending === false);
+  return guard.runId ?? '';
+}
+
+test('BULLPEN-73: restartAttempt starts a fresh attempt in the same worktree, once, without using up an attempt', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 1_500 });
+  const runId = await dispatchRunning(h);
+  assert.equal(h.sup.restartAttempt(runId, 'no output for 31 min'), true);
+  assert.equal(h.sup.restartAttempt(runId, 'again'), false, 'one restart per run');
+  assert.equal(h.sup.runActivity()[0]?.restarted, true);
+  await h.sup.whenIdle(runId);
+  assert.equal(h.spawns.length, 2);
+  assert.equal(h.spawns[1]?.cwd, h.spawns[0]?.cwd, 'the same worktree');
+  assert.ok(h.spawns[1]?.args.join(' ').includes('## Bullpen restarted this run'));
+  assert.ok(h.spawns[1]?.args.join(' ').includes('Why: no output for 31 min'));
+  assert.ok(!(h.spawns[0]?.args.join(' ').includes('Bullpen restarted') ?? true));
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.ok(h.events().some((event) => event.kind === 'warn' && event.payload['stage'] === 'healing_restart'));
+  assert.equal(h.events().filter((event) => event.kind === 'error' && event.payload['attempt'] !== undefined).length, 0, 'the restart is not a failed attempt');
+});
+
+test('BULLPEN-73: endForHealing with requeue releases the claim (the ticket goes back to Ready)', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
+  const runId = await dispatchRunning(h);
+  assert.equal(h.sup.endForHealing(runId, 'container memory stayed high', true), true);
+  assert.equal(h.sup.endForHealing(runId, 'twice', true), false);
+  await h.sup.whenIdle(runId);
+  const release = h.wbCalls.find((call) => call.method === 'release');
+  assert.ok(release);
+  assert.equal(release.args[1], CLAIM_TOKEN);
+  assert.match(String(release.args[2]), /self-check ended the run and returned the ticket to Ready: container memory stayed high/);
+  assert.equal(release.args[3], undefined, 'no blocker: back to Ready');
+  assert.equal(h.wbCalls.filter((call) => call.method === 'updateTicket').length, 0);
+  assert.equal(h.runRow(runId)?.['status'], 'released');
+  assert.equal(h.runRow(runId)?.['outcome'], 'requeued');
+});
+
+test('BULLPEN-73: endForHealing without requeue blocks the ticket with the cause', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000 });
+  const runId = await dispatchRunning(h);
+  assert.equal(h.sup.endForHealing(runId, 'stalled again after its one restart', false), true);
+  await h.sup.whenIdle(runId);
+  const update = h.wbCalls.find((call) => call.method === 'updateTicket');
+  const patch = update?.args[2] as Record<string, unknown> | undefined;
+  assert.equal(patch?.['status'], 'blocked');
+  const blocker = patch?.['blocker'] as Record<string, unknown> | undefined;
+  assert.equal(blocker?.['cause'], 'resource');
+  assert.equal(blocker?.['reason'], "Bullpen's self-check stopped retrying: stalled again after its one restart");
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.equal(h.runRow(runId)?.['outcome'], 'healing_blocked');
+});
+
+test('BULLPEN-73: a self-check hold refuses every dispatch before anything is read or claimed', async () => {
+  let hold: string | undefined = 'memory: container memory at 97% of 6144 MiB';
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, dispatchHold: () => hold });
+  const refused = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: false });
+  assert.deepEqual(refused, { ok: false, reason: 'healing_hold' });
+  assert.equal(h.wbCalls.length, 0);
+  assert.equal(h.spawns.length, 0);
+  const event = h.events().find((candidate) => candidate.kind === 'refused');
+  assert.equal(event?.payload['reason'], 'healing_hold');
+  assert.equal(event?.payload['detail'], hold);
+  hold = undefined;
+  await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1);
+});
+
+test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch before the worktree of a run that did not finish done is removed', async () => {
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000, runId: 'abcdef0123456789',
+    gitResult: (args) => (args[0] === 'rev-list' ? { code: 0, stdout: '2\n' } : undefined),
+  });
+  const runId = await dispatchRunning(h);
+  h.sup.endForHealing(runId, 'memory', true);
+  await h.sup.whenIdle(runId);
+  const index = (predicate: (args: string[]) => boolean): number => h.gitCalls.findIndex((call) => predicate(call.args));
+  const saved = index((args) => args[0] === 'branch' && args[1] === '-f');
+  assert.ok(saved >= 0, 'branch saved');
+  assert.deepEqual(h.gitCalls[saved]?.args, ['branch', '-f', `bullpen-saved/${TICKET_ID}-abcdef01`, `refs/heads/bullpen/${TICKET_ID}`]);
+  assert.ok(saved < index((args) => args[0] === 'worktree' && args[1] === 'remove'), 'saved before the worktree is removed');
+  const warn = h.events().find((event) => event.payload['stage'] === 'unpushed_saved');
+  assert.equal(warn?.payload['branch'], `bullpen-saved/${TICKET_ID}-abcdef01`);
+  assert.equal(warn?.payload['commits'], 2);
+});
+
+test('BULLPEN-73: a work dir whose unpushed commits cannot be counted is kept', async () => {
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000,
+    gitResult: (args) => (args[0] === 'rev-list' ? { code: 128, stdout: '' } : undefined),
+  });
+  const runId = await dispatchRunning(h);
+  h.sup.endForHealing(runId, 'memory', true);
+  await h.sup.whenIdle(runId);
+  assert.equal(h.gitCalls.some((call) => call.args[0] === 'worktree' && call.args[1] === 'remove'), false);
+  assert.equal(h.gitCalls.some((call) => call.args[0] === 'branch' && call.args[1] === '-D'), false);
+  assert.ok(h.events().some((event) => event.payload['stage'] === 'unpushed_save'));
+});
+
+test('BULLPEN-73: a done run never saves a branch (its work is pushed)', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: (args) => (args[0] === 'rev-list' ? { code: 0, stdout: '3\n' } : undefined) });
+  await dispatchAndWait(h);
+  assert.equal(h.gitCalls.some((call) => call.args[0] === 'rev-list'), false);
+});
+
+test('BULLPEN-73: leftover work dirs are those of configured projects that no run uses; cleanup removes them', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const repos = join(h.dataDir, 'repos');
+  mkdirSync(join(repos, 'overpour--POUR-3'), { recursive: true });
+  mkdirSync(join(repos, 'overpour--POUR-4'), { recursive: true });
+  mkdirSync(join(repos, 'overpour'), { recursive: true });
+  mkdirSync(join(repos, 'unknown--X-1'), { recursive: true });
+  h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at) VALUES ('r-await', 'overpour', 'POUR-4', 0, 'awaiting_deploy', ?, '2026-12-01T00:00:00Z')").run(join(repos, 'overpour--POUR-4'));
+  assert.deepEqual(h.sup.leftoverWorkDirs(), [{ project: 'overpour', ticket: 'POUR-3', workDir: join(repos, 'overpour--POUR-3') }]);
+  const removed = await h.sup.cleanupLeftoverWorkDirs();
+  assert.deepEqual(removed, [join(repos, 'overpour--POUR-3')]);
+  assert.ok(h.execCalls.some((call) => call.includes(join(repos, 'overpour--POUR-3'))), 'removed as coord');
+  assert.ok(existsSync(join(repos, 'overpour--POUR-4')), 'an awaiting run keeps its worktree');
+  assert.ok(existsSync(join(repos, 'overpour')), 'the clone is never touched');
 });

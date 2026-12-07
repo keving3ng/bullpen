@@ -23,6 +23,9 @@ import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
 import { seedDirectiveZero } from './directives.js';
+import { buildHealer } from './healing/build.js';
+import type { Healer } from './healing/healer.js';
+import { cgroupMemoryUsage, diskUsage, httpReachable } from './healing/probes.js';
 import { realFsOps } from './fs-ops.js';
 import { createHealthServer } from './health.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
@@ -101,6 +104,8 @@ const SHUTDOWN_WAIT_MS = 5_000;
 const APP_ACTOR = 'bullpen';
 /** Label on the rollback ticket a failed push-deploy health check files. */
 const PUSH_HEALTH_LABEL = 'push-health';
+/** BULLPEN-73: the exit code after a self-check shutdown for a stalled loop (non-zero, so any restart policy restarts it). */
+const HEALING_EXIT_CODE = 75;
 
 export interface AppDeps {
   fetch: typeof fetch;
@@ -231,6 +236,8 @@ interface LateBindings {
   heartbeat: HeartbeatRunners | undefined;
   /** The office snapshot push; undefined while BULLPEN_BLOG_PUBLISH_URL is unset. */
   officePush: SnapshotPusher | undefined;
+  /** BULLPEN-73: the self-check, whose dispatch hold the supervisor reads at every dispatch. */
+  healer: Healer | undefined;
 }
 
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
@@ -322,7 +329,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // Push-deploy health watches (B5): tracked so shutdown ends them before the DB closes.
   const pushWatchAbort = new AbortController();
   const pushWatches = new Set<Promise<void>>();
-  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined };
+  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined };
   const supervisor = new Supervisor({
     db,
     redactor,
@@ -385,6 +392,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       ).finally(() => pushWatches.delete(tracked));
       pushWatches.add(tracked);
     },
+    // BULLPEN-73: memory pressure, a full disk or an unreachable service holds every dispatch until it clears.
+    dispatchHold: () => late.healer?.holdReason(),
     onOverflowCap: overflowCapHandler(
       async (notice) => {
         if (late.notifier === undefined) throw new Error('notifier is not started');
@@ -682,37 +691,105 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
-  let polling: Promise<void> = Promise.resolve();
-  let scheduling: Promise<void> = Promise.resolve();
+  // BULLPEN-73: each loop runs under its own controller too, so the self-check can restart one that stalled.
+  const polling = new RestartableLoop((signal) => telegram.run(signal), abort.signal);
+  const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal);
+  let shuttingDown: Promise<void> | undefined;
+  const healer = buildHealer({
+    config,
+    db,
+    record: (event) => appendEvent(db, redactor, event),
+    notify: async (text, ref) => {
+      await notifier.notify({ kind: 'exception', text, ref });
+    },
+    supervisor,
+    guard: resourceGuard,
+    workbench: leonWorkbench,
+    memoryUsage: () => cgroupMemoryUsage(),
+    diskUsage: () => diskUsage(config.dataDir),
+    loops: [
+      { name: 'Telegram polling', lastOkAt: () => telegram.lastPollOkAt(), restart: () => polling.restart() },
+      { name: 'scheduler', lastOkAt: () => scheduler.lastTickAt(), restart: () => scheduling.restart() },
+    ],
+    exit: () => {
+      void app.shutdown().finally(() => process.exit(HEALING_EXIT_CODE));
+    },
+    transcriptsDir,
+    startedAt: STARTED_AT,
+    now: () => Date.now(),
+    reachable: (url) => httpReachable(url, deps.fetch),
+  });
+  late.healer = healer;
 
-  return {
+  const app: App = {
     async start() {
       await supervisor.reconcileOnStartup();
-      scheduling = scheduler.run(abort.signal);
+      scheduling.start();
       // After a deploy with no proven canary write: one delayed rotation run (never blocks start).
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
-      polling = telegram.run(abort.signal);
+      polling.start();
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();
       // BULLPEN-70: memory cap and per-command time limit for coordinator commands.
       resourceGuard.start();
+      // BULLPEN-73: the self-check, every minute (off with BULLPEN_HEALING=off).
+      healer?.start();
     },
-    async shutdown() {
-      // Stops Telegram polling and the scheduler (no new job starts) before coordinators are stopped.
-      abort.abort();
-      await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-      await waitAtMost(Promise.all([polling, turns, scheduling]), SHUTDOWN_WAIT_MS);
-      // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
-      eventStream.close();
-      await closeServer(server);
-      await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
-      await waitAtMost(resourceGuard.stop(), SHUTDOWN_WAIT_MS);
-      pushWatchAbort.abort();
-      await waitAtMost(Promise.all([...pushWatches]), SHUTDOWN_WAIT_MS);
-      db.close();
+    shutdown() {
+      shuttingDown ??= shutdownOnce();
+      return shuttingDown;
     },
   };
+  // Once only: a self-check exit and a SIGTERM may both ask.
+  const shutdownOnce = async (): Promise<void> => {
+    // Stops Telegram polling and the scheduler (no new job starts) before coordinators are stopped.
+    abort.abort();
+    await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
+    await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled()]), SHUTDOWN_WAIT_MS);
+    // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
+    eventStream.close();
+    await closeServer(server);
+    await waitAtMost(supervisor.stopBackgroundChecks(), SHUTDOWN_WAIT_MS);
+    await waitAtMost(resourceGuard.stop(), SHUTDOWN_WAIT_MS);
+    pushWatchAbort.abort();
+    await waitAtMost(Promise.all([...pushWatches]), SHUTDOWN_WAIT_MS);
+    db.close();
+  };
+  return app;
+}
+
+/**
+ * BULLPEN-73: a long-running loop (`run(signal)` until aborted) that can be restarted: the current run is aborted and a
+ * fresh one started. Every run also stops when the app's own signal aborts (shutdown).
+ */
+export class RestartableLoop {
+  private controller: AbortController | undefined;
+  private readonly runs = new Set<Promise<void>>();
+
+  constructor(private readonly run: (signal: AbortSignal) => Promise<void>, private readonly appSignal: AbortSignal) {}
+
+  start(): void {
+    if (this.appSignal.aborted) return;
+    const controller = new AbortController();
+    this.controller = controller;
+    const running: Promise<void> = this.run(AbortSignal.any([this.appSignal, controller.signal]))
+      .catch(() => undefined)
+      .finally(() => this.runs.delete(running));
+    this.runs.add(running);
+  }
+
+  /** Aborts the current run (it may take a moment to wind down) and starts a fresh one. */
+  restart(): void {
+    this.controller?.abort();
+    this.start();
+  }
+
+  /** Resolves when every run started so far has ended. */
+  async settled(): Promise<void> {
+    await Promise.all([...this.runs]);
+  }
 }
 
 /**

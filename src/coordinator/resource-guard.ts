@@ -46,6 +46,10 @@ export interface ProcEntry {
   /** Start time in clock ticks since boot: with the pid, identifies the process across polls (pid reuse). */
   startTicks: number;
   ageMs: number;
+  /** utime + stime in clock ticks (BULLPEN-73: the self-check's progress test). Absent: 0. */
+  cpuTicks?: number;
+  /** cutime + cstime: CPU of children this process has reaped (a finished command counts in its parent). Absent: 0. */
+  childCpuTicks?: number;
 }
 
 /**
@@ -101,7 +105,30 @@ export interface ResourceGuardDeps {
   notifyWaitMs?: number;
 }
 
-export type BreachReason = 'memory' | 'time';
+/** `memory`/`time`: this guard's own limits; `healing`: a stop the self-check asked for (src/healing, BULLPEN-73). */
+export type BreachReason = 'memory' | 'time' | 'healing';
+
+/** One run's command CPU as of one /proc pass, for the self-check's stall test (BULLPEN-73). */
+export interface RunProgress {
+  /** Live commands (child subtrees of the run's `claude`). */
+  commands: number;
+  /**
+   * CPU ticks of every command subtree (their own and their reaped children's) plus what `claude` has reaped from
+   * finished commands. `claude`'s own CPU (its idle timers) is not counted.
+   */
+  cpuTicks: number;
+  /** Resident memory of the whole tree, `claude` included. */
+  rssBytes: number;
+}
+
+/** What one /proc pass sees: every run tree and every command. */
+interface Snapshot {
+  entries: ProcEntry[];
+  roots: GuardRoot[];
+  treeRoots: Array<{ entry: ProcEntry; owner: GuardRoot | undefined }>;
+  commands: Command[];
+  totalRss: number;
+}
 
 /** One command: the root of a subtree of a run's `claude` (or an orphan subtree) and every pid in it. */
 interface Command {
@@ -131,6 +158,8 @@ const OOM_SCORE_ADJ_CLAUDE = 500;
  * `resource_limit` event with action `none` is recorded instead, until the total is under the cap again.
  */
 export const MIN_MEMORY_STOP_BYTES = 256 * 1024 * 1024;
+/** BULLPEN-73: the self-check's memory fix never stops a command smaller than this. */
+export const HEALING_MIN_STOP_BYTES = 128 * 1024 * 1024;
 
 const MIB = 1024 * 1024;
 const MINUTE_MS = 60_000;
@@ -155,10 +184,12 @@ function keyOf(entry: ProcEntry): string {
 }
 
 /** What the coordinator reads in the tool result of the stopped command. */
-export function breachMessage(reason: BreachReason, details: { commandRssBytes: number; totalRssBytes: number; limits: ResourceLimits; ageMs: number }): string {
-  const why = reason === 'memory'
-    ? `it used ${mib(details.commandRssBytes)} MiB and all coordinator processes together used ${mib(details.totalRssBytes)} MiB, over Bullpen's cap of ${mib(details.limits.memoryCapBytes)} MiB`
-    : `it ran ${minutes(details.ageMs)} min, over Bullpen's limit of ${minutes(details.limits.commandMaxMs)} min for one command`;
+export function breachMessage(reason: BreachReason, details: { commandRssBytes: number; totalRssBytes: number; limits: ResourceLimits; ageMs: number; why?: string }): string {
+  const why = reason === 'healing'
+    ? details.why ?? 'Bullpen\'s self-check found trouble'
+    : reason === 'memory'
+      ? `it used ${mib(details.commandRssBytes)} MiB and all coordinator processes together used ${mib(details.totalRssBytes)} MiB, over Bullpen's cap of ${mib(details.limits.memoryCapBytes)} MiB`
+      : `it ran ${minutes(details.ageMs)} min, over Bullpen's limit of ${minutes(details.limits.commandMaxMs)} min for one command`;
   return `${MESSAGE_PREFIX} Bullpen stopped this command (SIGTERM, then SIGKILL): ${why}. `
     + 'Run tests from the worktree; never point a test runner, watcher or search at /. Run a narrower command (one test file, a smaller directory) and continue.';
 }
@@ -234,6 +265,44 @@ export class ResourceGuard {
   }
 
   private async checkOnce(): Promise<void> {
+    const { entries, roots, treeRoots, commands, totalRss } = await this.snapshot();
+    await this.adjustOomScores(treeRoots.map((root) => root.entry), commands);
+    const limits = await this.deps.limits();
+    this.recordLimitsIfChanged(limits);
+    this.forgetGone(entries);
+    const handled = (command: Command): boolean => this.stopping.has(keyOf(command.root));
+    const live = commands.filter((command) => !handled(command));
+    for (const command of live) {
+      if (command.root.ageMs > limits.commandMaxMs) await this.stopCommand(command, 'time', totalRss, limits);
+    }
+    const stillLive = live.filter((command) => !handled(command));
+    // A command being stopped still holds its memory until it is gone; it is not counted against the others.
+    const pendingRss = commands.filter(handled).reduce((sum, command) => sum + command.rssBytes, 0);
+    if (totalRss - pendingRss <= limits.memoryCapBytes) {
+      this.overCapUnstoppable = false;
+      return;
+    }
+    const biggest = stillLive.reduce<Command | undefined>((best, command) => (best === undefined || command.rssBytes > best.rssBytes ? command : best), undefined);
+    if (biggest !== undefined && biggest.rssBytes >= (this.deps.minMemoryStopBytes ?? MIN_MEMORY_STOP_BYTES)) {
+      this.overCapUnstoppable = false;
+      await this.stopCommand(biggest, 'memory', totalRss, limits);
+      return;
+    }
+    if (this.overCapUnstoppable || pendingRss > 0) return;
+    this.overCapUnstoppable = true;
+    this.safeRecord({
+      actor: GUARD_ACTOR,
+      kind: RESOURCE_LIMIT_KIND,
+      payload: {
+        runId: null, orphan: false, reason: 'memory', action: 'none', runs: roots.length,
+        biggestCommandMiB: biggest === undefined ? 0 : mib(biggest.rssBytes), totalRssMiB: mib(totalRss), capMiB: mib(limits.memoryCapBytes),
+        note: 'over the cap, but no command is big enough to stop: the coordinators themselves fill it (too many at once for this container, or a cap set too low)',
+      },
+    });
+  }
+
+  /** Every run tree and command as of one /proc pass (the guard's own check and the self-check's requests). */
+  private async snapshot(): Promise<Snapshot> {
     const entries = await this.deps.proc.list();
     const byPid = new Map(entries.map((entry) => [entry.pid, entry]));
     const children = childrenOf(entries);
@@ -264,40 +333,82 @@ export class ResourceGuard {
       totalRss += orphan.rssBytes;
       commands.push(orphan);
     }
-    await this.adjustOomScores(treeRoots.map((root) => root.entry), commands);
-    const limits = await this.deps.limits();
-    this.recordLimitsIfChanged(limits);
+    return { entries, roots, treeRoots, commands, totalRss };
+  }
+
+  /** Drops the stop marks of processes that are gone. */
+  private forgetGone(entries: ProcEntry[]): void {
     const present = new Set(entries.map(keyOf));
     for (const key of this.stopping) if (!present.has(key)) this.stopping.delete(key);
-    const handled = (command: Command): boolean => this.stopping.has(keyOf(command.root));
-    const live = commands.filter((command) => !handled(command));
-    for (const command of live) {
-      if (command.root.ageMs > limits.commandMaxMs) await this.stopCommand(command, 'time', totalRss, limits);
+  }
+
+  // ---- BULLPEN-73: requests from the self-check (src/healing) -------------------------------------------
+
+  /** Each listed run's command CPU (see RunProgress), keyed by run id. Throws when /proc cannot be read. */
+  async runProgress(): Promise<Map<string, RunProgress>> {
+    const { treeRoots, commands } = await this.snapshot();
+    const progress = new Map<string, RunProgress>();
+    for (const { entry, owner } of treeRoots) {
+      if (owner === undefined) continue;
+      progress.set(owner.runId, { commands: 0, cpuTicks: entry.childCpuTicks ?? 0, rssBytes: entry.rssBytes });
     }
-    const stillLive = live.filter((command) => !handled(command));
-    // A command being stopped still holds its memory until it is gone; it is not counted against the others.
-    const pendingRss = commands.filter(handled).reduce((sum, command) => sum + command.rssBytes, 0);
-    if (totalRss - pendingRss <= limits.memoryCapBytes) {
-      this.overCapUnstoppable = false;
-      return;
+    for (const command of commands) {
+      const runId = command.owner?.runId;
+      const entry = runId === undefined ? undefined : progress.get(runId);
+      if (entry === undefined) continue;
+      entry.commands += 1;
+      entry.rssBytes += command.rssBytes;
+      for (const member of command.pids) entry.cpuTicks += (member.cpuTicks ?? 0) + (member.childCpuTicks ?? 0);
     }
-    const biggest = stillLive.reduce<Command | undefined>((best, command) => (best === undefined || command.rssBytes > best.rssBytes ? command : best), undefined);
-    if (biggest !== undefined && biggest.rssBytes >= (this.deps.minMemoryStopBytes ?? MIN_MEMORY_STOP_BYTES)) {
-      this.overCapUnstoppable = false;
-      await this.stopCommand(biggest, 'memory', totalRss, limits);
-      return;
-    }
-    if (this.overCapUnstoppable || pendingRss > 0) return;
-    this.overCapUnstoppable = true;
-    this.safeRecord({
-      actor: GUARD_ACTOR,
-      kind: RESOURCE_LIMIT_KIND,
-      payload: {
-        runId: null, orphan: false, reason: 'memory', action: 'none', runs: roots.length,
-        biggestCommandMiB: biggest === undefined ? 0 : mib(biggest.rssBytes), totalRssMiB: mib(totalRss), capMiB: mib(limits.memoryCapBytes),
-        note: 'over the cap, but no command is big enough to stop: the coordinators themselves fill it (too many at once for this container, or a cap set too low)',
-      },
-    });
+    return progress;
+  }
+
+  /**
+   * Stops the coordinator-owned command (a run's command, or a coordinator-uid orphan) using the most memory, with
+   * `why` in its `[bullpen]` line. Never a `claude` process, never a process of another uid. Undefined: nothing to stop
+   * (no command, or the largest holds less than `minBytes`: stopping a small shell would not relieve the container).
+   */
+  async stopLargestCommand(why: string, minBytes: number = HEALING_MIN_STOP_BYTES): Promise<{ runId: string | undefined; pid: number; rssMiB: number } | undefined> {
+    const { entries, commands, totalRss } = await this.snapshot();
+    this.forgetGone(entries);
+    const live = commands.filter((command) => !this.stopping.has(keyOf(command.root)));
+    const biggest = live.reduce<Command | undefined>((best, command) => (best === undefined || command.rssBytes > best.rssBytes ? command : best), undefined);
+    if (biggest === undefined || biggest.rssBytes < minBytes) return undefined;
+    await this.stopCommand(biggest, 'healing', totalRss, await this.deps.limits(), why);
+    return { runId: biggest.owner?.runId, pid: biggest.root.pid, rssMiB: mib(biggest.rssBytes) };
+  }
+
+  /** Stops every command of one run (its `claude` keeps running); returns how many were stopped. */
+  async stopRunCommands(runId: string, why: string): Promise<number> {
+    const { entries, commands, totalRss } = await this.snapshot();
+    this.forgetGone(entries);
+    const targets = commands.filter((command) => command.owner?.runId === runId && !this.stopping.has(keyOf(command.root)));
+    if (targets.length === 0) return 0;
+    const limits = await this.deps.limits();
+    for (const command of targets) await this.stopCommand(command, 'healing', totalRss, limits, why);
+    return targets.length;
+  }
+
+  /**
+   * Coordinator-uid processes in no run tree (left over from ended runs) whose top process is at least `minAgeMs` old,
+   * so Bullpen's own short coordinator-user commands (git, kill-all) are not taken for leftovers.
+   */
+  async leftoverProcesses(minAgeMs: number): Promise<Array<{ pid: number; comm: string; ageMs: number; processes: number }>> {
+    const { commands } = await this.snapshot();
+    return commands
+      .filter((command) => command.owner === undefined && command.root.ageMs >= minAgeMs)
+      .map((command) => ({ pid: command.root.pid, comm: command.root.comm, ageMs: command.root.ageMs, processes: command.pids.length }));
+  }
+
+  /** Stops those leftovers (SIGTERM, then SIGKILL); returns how many were stopped. */
+  async stopLeftovers(minAgeMs: number, why: string): Promise<number> {
+    const { entries, commands, totalRss } = await this.snapshot();
+    this.forgetGone(entries);
+    const targets = commands.filter((command) => command.owner === undefined && command.root.ageMs >= minAgeMs && !this.stopping.has(keyOf(command.root)));
+    if (targets.length === 0) return 0;
+    const limits = await this.deps.limits();
+    for (const command of targets) await this.stopCommand(command, 'healing', totalRss, limits, why);
+    return targets.length;
   }
 
   /**
@@ -378,12 +489,12 @@ export class ResourceGuard {
     await withTimeout(Promise.all(writes).then(() => undefined), CMDLINE_WAIT_MS, undefined);
   }
 
-  private async stopCommand(command: Command, reason: BreachReason, totalRss: number, limits: ResourceLimits): Promise<void> {
+  private async stopCommand(command: Command, reason: BreachReason, totalRss: number, limits: ResourceLimits, why?: string): Promise<void> {
     const key = keyOf(command.root);
     this.pending.set(key, { key, members: command.pids });
     for (const member of command.pids) this.stopping.add(keyOf(member));
     const owner = command.owner;
-    const message = breachMessage(reason, { commandRssBytes: command.rssBytes, totalRssBytes: totalRss, limits, ageMs: command.root.ageMs });
+    const message = breachMessage(reason, { commandRssBytes: command.rssBytes, totalRssBytes: totalRss, limits, ageMs: command.root.ageMs, ...(why === undefined ? {} : { why }) });
     // Both off the event loop and bounded (cmdline takes the process's mmap lock, which a process in reclaim may hold):
     // SIGTERM waits at most max(notifyWaitMs, 1 s), never indefinitely, and the command line falls back to comm.
     const [line, notified] = await Promise.all([this.cmdlineBounded(command.root), this.notifyBounded(command.root, message)]);
@@ -407,6 +518,7 @@ export class ResourceGuard {
         ageMin: minutes(command.root.ageMs),
         limitMin: minutes(limits.commandMaxMs),
         notified,
+        ...(why === undefined ? {} : { why }),
       },
     });
     const escalation = this.escalateLater(key, owner, command.root.pid, reason);

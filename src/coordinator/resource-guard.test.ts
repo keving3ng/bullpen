@@ -339,9 +339,10 @@ test('the cap is the container limit minus Bullpen\'s headroom, an explicit valu
 
 test('parseProcEntry reads ppid, uid, VmRSS and start time (a comm with spaces and parens included)', () => {
   const status = 'Name:\tvitest\nPPid:\t200\nUid:\t1001\t1001\t1001\t1001\nVmRSS:\t  1740800 kB\n';
-  const fields = ['S', '200', ...Array.from({ length: 17 }, () => '0'), '12345', '0', '0'];
+  // State, ppid, 9 more fields, then utime 30, stime 12, cutime 5, cstime 3 (BULLPEN-73), more, starttime 12345.
+  const fields = ['S', '200', ...Array.from({ length: 9 }, () => '0'), '30', '12', '5', '3', ...Array.from({ length: 4 }, () => '0'), '12345', '0', '0'];
   const stat = `201 (node (vitest) x) ${fields.join(' ')}`;
-  assert.deepEqual(parseProcEntry(201, status, stat, 200), { pid: 201, ppid: 200, uid: 1001, comm: 'node (vitest) x', rssBytes: 1740800 * 1024, startTicks: 12345, ageMs: 76_550 });
+  assert.deepEqual(parseProcEntry(201, status, stat, 200), { pid: 201, ppid: 200, uid: 1001, comm: 'node (vitest) x', rssBytes: 1740800 * 1024, startTicks: 12345, ageMs: 76_550, cpuTicks: 42, childCpuTicks: 8 });
   assert.equal(parseProcEntry(2, 'Name:\tkthreadd\nPPid:\t0\nUid:\t0\t0\t0\t0\n', stat, 200)?.rssBytes, 0);
 });
 
@@ -476,4 +477,44 @@ test('the real worker /proc source lists this process and reads its cmdline', as
   assert.ok(self);
   assert.ok(self.rssBytes > 0);
   assert.match(await realProcSource.cmdline(process.pid), /node/);
+});
+
+// ---- BULLPEN-73: the self-check's requests ------------------------------------------------------------------------
+
+function withCpu(entries: ProcEntry[], cpu: Record<number, [number, number]>): ProcEntry[] {
+  return entries.map((entry) => {
+    const ticks = cpu[entry.pid];
+    return ticks === undefined ? entry : { ...entry, cpuTicks: ticks[0], childCpuTicks: ticks[1] };
+  });
+}
+
+test('runProgress sums each run\'s command CPU (and what claude reaped), never claude\'s own', async () => {
+  const h = harness(withCpu(tree(400), { 100: [9_999, 40], 200: [1, 2], 201: [300, 0], 202: [5, 0], 300: [7, 0], 301: [10, 0] }));
+  const progress = await h.guard.runProgress();
+  assert.deepEqual(progress.get('run-1'), { commands: 2, cpuTicks: 40 + 1 + 2 + 300 + 5 + 7 + 10, rssBytes: (250 + 3 + 400 + 50 + 3 + 20) * MIB });
+});
+
+test('stopLargestCommand stops the coordinator command using the most memory, with the self-check\'s reason', async () => {
+  const h = harness(tree(400));
+  const stopped = await h.guard.stopLargestCommand('the container stayed at 97%');
+  assert.deepEqual(stopped, { runId: 'run-1', pid: 200, rssMiB: 453 });
+  assert.deepEqual(h.fake.signals.filter(([, signal]) => signal === 'SIGTERM').map(([pid]) => pid).sort(), [200, 201, 202]);
+  assert.match(h.notes[0]?.message ?? '', /^\[bullpen\] Bullpen stopped this command \(SIGTERM, then SIGKILL\): the container stayed at 97%\./);
+  assert.equal(h.events[0]?.payload['reason'], 'healing');
+  assert.equal(h.events[0]?.payload['why'], 'the container stayed at 97%');
+  assert.ok(!h.fake.signals.some(([pid]) => pid === 100), 'never claude');
+  await h.guard.settled();
+});
+
+test('stopRunCommands stops every command of one run only; leftoverProcesses lists old orphans only', async () => {
+  const other: GuardRoot = { ...ROOT, pid: 500, runId: 'run-2' };
+  const entries = [...tree(400), proc(500, SELF_PID, 250, 50, COORD_UID, 5000, 'claude'), proc(600, 500, 30, 3), proc(400, 1, 10, 30), proc(410, 1, 10, 2)];
+  const h = harness(entries, { roots: () => [ROOT, other] });
+  assert.equal(await h.guard.stopRunCommands('run-2', 'quiet for 31 min'), 1);
+  assert.deepEqual(h.fake.signals.map(([pid]) => pid), [600]);
+  assert.deepEqual((await h.guard.leftoverProcesses(10 * MINUTE)).map((leftover) => leftover.pid), [400]);
+  assert.equal(await h.guard.stopLeftovers(10 * MINUTE, 'left over'), 1);
+  assert.ok(h.fake.signals.some(([pid, signal]) => pid === 400 && signal === 'SIGTERM'));
+  assert.ok(!h.fake.signals.some(([pid]) => pid === 410), 'a young process is not a leftover');
+  await h.guard.settled();
 });

@@ -29,6 +29,9 @@
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
 | `BULLPEN_COORD_MEMORY_MB` | no | BULLPEN-70: lowers the cap, in MiB (at least 512, the derived cap's floor; one coordinator alone takes about 250 MB), on the resident memory of all coordinator process trees together. The cap is otherwise the container's memory limit (cgroup `memory.max`, else the host's memory) minus 512 MiB of headroom for Bullpen, never below 512 MiB; a larger value is clamped to that, so it can never switch the cap off. See "Command limits" |
 | `BULLPEN_COMMAND_MAX_MINUTES` | no | BULLPEN-70: longest one coordinator command may run, whole minutes `1..120`, default `45` (a self-deploy fits: its tests, the reviewer (at most 15 min) and Keg (at most 15 min)). See "Command limits" |
+| `BULLPEN_HEALING` | no | BULLPEN-73: `off` (or `0`) turns the self-check off entirely; anything else, or unset, leaves it on. See "Self-healing" |
+| `BULLPEN_HEALING_DISABLE` | no | BULLPEN-73: comma-separated conditions the self-check never checks: `memory`, `stalled_run`, `leftovers`, `disk`, `unreachable`, `loop_stalled`, `repeat_failure`. An unknown name is a config error |
+| `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -1314,6 +1317,8 @@ is the base URL); unset, nothing is built or sent.
   process group gets SIGTERM, then SIGKILL after 10 s; the ticket is blocked with
   `Run stopped: <reason>` and stays there until someone moves it back to Ready.
 - Runs are cut off after 2 h wall-clock; the ticket is blocked with "timed out after 2h".
+- The self-check (see "Self-healing") may stop a command, restart a run's coordinator once, end a run and return its
+  ticket to Ready, or end it blocked with the cause. Every one of those is a `healing` event and one Telegram line.
 
 ## Command limits (BULLPEN-70)
 
@@ -1392,6 +1397,63 @@ so one command cannot starve the container.
   `[bullpen]` line (`notified: false`): the line is never written as root. Without isolation (local dev) the line is
   written as Bullpen's own user, unless that user is root.
 - The coordinator prompt says: run tests from the worktree; never point a test runner, watcher or search at `/`.
+
+## Self-healing (BULLPEN-73)
+
+Kevin asked on 2026-12-06 for Bullpen to save itself from cases like that day's stuck-memory incident (one test process
+held the container at 99% memory for nearly an hour until a person killed it). The self-check fills the gap between the
+hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startup reconcile): it notices trouble and acts.
+
+- **Mechanism.** `src/healing/healer.ts`, wired in `src/app.ts` (`src/healing/build.ts` holds the thresholds). Every
+  minute, in code with no model calls, each condition's detector runs. A condition has an ordered list of fixes and
+  each fix is one attempt, so the list is the attempt limit. A finding must be seen on enough checks in a row before
+  the first fix; after a fix the next one waits out a cooldown (a fix that found nothing to do does not wait). When the
+  trouble is still there after the last fix, healing gives up: one `gave_up` event, one alert to Kevin, and nothing is
+  tried again until the condition clears (then a `recovered` event). A detector or fix that hangs is abandoned after
+  30 s, so one condition cannot stall the others. Healing cannot loop: attempts are limited per episode; across episodes,
+  a run is restarted at most once, and the memory retry (24 h) and the process exit (1 h) are limited through the
+  events table, which survives a restart.
+- **What it may touch.** Only processes of the coordinator users (through the resource guard: pid + start time,
+  SIGTERM then SIGKILL, the `[bullpen]` line in the command's stderr; never a `claude` process, never Bullpen) and files
+  Bullpen created (run work dirs under `repos/` and `guarded-repos/` named `<project>--<ticket>`, transcripts). Never a
+  project clone. It never dispatches, never moves a ticket to Ready on its own (only a run it ended goes back, through
+  the claim release), and never bypasses Keg, approvals, holds, usage limits or protected-project rules.
+- **Unpushed work.** Before the work dir of any run that did not end `done` is removed (healing ends, stops, timeouts,
+  blocks, startup reconcile, leftover cleanup), commits on `bullpen/<ticket>` that no remote-tracking ref contains are
+  kept on branch `bullpen-saved/<ticket>-<first 8 chars of the run id>` in the project's clone (`warn` event, stage
+  `unpushed_saved`). If they cannot be counted or saved, the work dir is kept (`error` event, stage `unpushed_save`). A
+  restart keeps the worktree as it is. Uncommitted changes are not saved. To recover saved work:
+  `git -C /data/repos/<project> log bullpen-saved/<ticket>-<run>`, then push or cherry-pick it.
+- **Dispatch hold.** While memory, disk or an unreachable service holds dispatch, every dispatch (Kevin's, Leon's and
+  the heartbeat's) is refused with reason `healing_hold` (a `refused` event naming the condition). The hold lifts by
+  itself when the condition clears.
+
+| Condition (`BULLPEN_HEALING_DISABLE` name) | Detected when | Fixes, in order (attempt limit) | Then |
+|---|---|---|---|
+| Container memory high (`memory`) | cgroup `memory.current` minus `inactive_file` at 90% or more of `memory.max`, on 3 checks in a row (3 min); recovered only below 80%. Never without a container limit | 1. stop the coordinator-owned command using the most memory (if it holds at least 128 MiB); 2 min later, still high: 2. stop the run that owned it (else the run using the most memory) and return its ticket to Ready, or block it with the cause if memory already returned it within 24 h; dispatch held until memory recovers | gave up: alert Kevin, dispatch stays held until memory recovers |
+| Run with no output and no progress (`stalled_run`) | No coordinator stream line for 30 min AND its commands used less than 1 s of CPU over the same 30 min (the self-check's own samples, so it needs a full 30-minute window after a start or restart). A long test run uses CPU; a Keg deploy wait is at most 15 min | 1. stop the run's current commands; 5 min later, still stalled: 2. restart the coordinator once in the same worktree (a fresh attempt, not one of the 2 attempts, with a prompt note saying why); a run that stalls again after its restart is ended and its ticket blocked with the cause | gave up: alert Kevin |
+| Leftover processes or work dirs (`leftovers`) | Coordinator-uid processes 10 min or older outside every run tree (only while no run is active: coordinators share a uid), or run work dirs no active, running or awaiting-deploy run uses; seen on 2 checks in a row | 1. stop those processes and remove those work dirs (unpushed commits saved first) | still there 10 min later (or nothing could be removed): alert Kevin |
+| Data disk nearly full (`disk`) | The data volume (`statfs` of `BULLPEN_DATA_DIR`) 90% or more used; room again only below 85% | 1. prune transcripts under their retention rules (30 days, 500 MiB in total) and remove leftover work dirs | still 90% 10 min later: hold dispatch and alert Kevin; the hold lifts when there is room |
+| Workbench, Keg or GitHub unreachable (`unreachable`) | 2 failed probes in a row (a GET of `WORKBENCH_URL`, `KEG_URL`, `https://github.com/` with no credentials; any status below 500 is up, 10 s timeout). While down, probes back off: 1, 2, 4, 8, then every 10 min | 1. hold dispatch and keep retrying | still down 10 min later: alert Kevin once; once more when it recovers |
+| Telegram polling or scheduler loop stalled (`loop_stalled`) | No good Telegram poll, or no scheduler tick, for 5 min (`/readyz` already fails after 2 and 3 min) | 1. restart that loop; 3 min later, still stalled: 2. only with `BULLPEN_HEALING_EXIT_ON_STALL=1` and no such exit in the last hour: shut down cleanly and exit with code 75 so the container restarts | gave up: alert Kevin |
+| Same ticket keeps failing the same way (`repeat_failure`) | The ticket's last 3 ended runs within 7 days (since the self-check last blocked it) all failed (blocked, setup failure, timeout, requeued, healing block) with the same failure (outcome plus reason with numbers, hashes and ids blurred) and no run of it is active | 1. mark the ticket blocked in Workbench with cause `resource` and the repeated failure, so nothing retries it; a closed ticket is left alone | could not write Workbench: alert Kevin |
+
+- **Events.** Every detection and fix is a `healing` event: payload `condition`, `key`, `summary`, `action`
+  (`detected`, `fix`, `gave_up`, `recovered`), and for a fix `fix`, `attempt`, `maxAttempts`, `ok`, `detail`, `hold`
+  and `retried` (the ticket got its one retry). A failed detector or notice is an `error` event (stage `healing_detect`
+  or `healing_notify`), once per distinct message. Run ends: `requeued` (row status `released`, claim released to
+  Ready) and `healing_blocked` (row status `blocked`, ticket blocked with cause `resource` and "Bullpen's self-check
+  stopped retrying: ..."). A restart is a `warn` event with stage `healing_restart`.
+- **Telegram.** One short line (`Self-check (<condition>): <project> <ticket>: <what it did>`) for a fix that stopped,
+  restarted or ended a run, and an alert (`Self-check gave up on <condition> ...`) only when healing gave up; for an
+  unreachable service, once more on recovery. They are `exception` notices: deduped by ref for 24 h and inside the
+  daily alert cap.
+- **Turning it off.** `BULLPEN_HEALING=off` and redeploy: nothing is checked, nothing held. One condition:
+  `BULLPEN_HEALING_DISABLE=stalled_run` (comma-separated). A hold in force lifts at once when Bullpen restarts with
+  healing off. BULLPEN-70's command limits are separate and stay on.
+- **Limits.** Bullpen cannot rescue itself when the whole container is starved (its own event loop or disk is stuck);
+  an outside watcher is tracked as a separate jonas-config ticket. The restart policy for `BULLPEN_HEALING_EXIT_ON_STALL`
+  is not visible from inside the container (`keg.json` does not set one), so that fix is off by default.
 
 ## Deploy-time isolation checks
 
