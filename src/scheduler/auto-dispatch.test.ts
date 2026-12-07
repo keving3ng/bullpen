@@ -87,7 +87,7 @@ function recordAutoDispatches(s: Setup, ticketId: string, count: number): void {
 test('Ready ticket offered under #0', async () => {
   const s = setup();
   const [candidate] = await s.run();
-  assert.deepEqual(candidate, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, directiveId: 0, verdict: 'admissible' });
+  assert.deepEqual(candidate, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, version: 1, directiveId: 0, verdict: 'admissible' });
 });
 
 const SELF_PROJECTS: ProjectConfig[] = [
@@ -205,7 +205,7 @@ test('a held Ready ticket is refused with the hold reason, before the pacer; an 
   const s = setup();
   placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'hold on the kickoff', actor: 'kevin', until: undefined, now: NOW });
   const [held] = await s.run();
-  assert.deepEqual(held, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, directiveId: undefined, verdict: 'refused', reason: 'held by Kevin: hold on the kickoff' });
+  assert.deepEqual(held, { project: 'overpour', ticket: 'P-1', title: 'title P-1', priority: 2, version: 1, directiveId: undefined, verdict: 'refused', reason: 'held by Kevin: hold on the kickoff' });
   assert.equal(s.admitted.length, 0);
   placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'until now', actor: 'kevin', until: NOW, now: NOW });
   assert.equal((await s.run())[0]?.verdict, 'admissible');
@@ -215,7 +215,7 @@ test('a Ready ticket with unmet dependencies is refused before the pacer, and it
   const s = setup();
   const waiting: WorkbenchTicket = { ...ticket('P-43', 'pour', 1), blockedBy: ['P-35'] };
   const candidates = await s.run({ ready: { pour: [waiting, ticket('P-35', 'pour', 2)] } });
-  assert.deepEqual(candidates[0], { project: 'overpour', ticket: 'P-43', title: 'title P-43', priority: 1, directiveId: undefined, verdict: 'refused', reason: 'waiting_on_dependencies: P-35' });
+  assert.deepEqual(candidates[0], { project: 'overpour', ticket: 'P-43', title: 'title P-43', priority: 1, version: 1, directiveId: undefined, verdict: 'refused', reason: 'waiting_on_dependencies: P-35' });
   assert.equal(candidates.find((candidate) => candidate.verdict === 'admissible')?.ticket, 'P-35');
   assert.deepEqual(s.admitted, [2]);
 });

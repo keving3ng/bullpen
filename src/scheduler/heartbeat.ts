@@ -424,7 +424,8 @@ function isStringArray(value: unknown): value is string[] {
 function isReadyCandidate(value: unknown): value is ReadyCandidate {
   if (!isRecord(value)) return false;
   return typeof value['project'] === 'string' && typeof value['ticket'] === 'string' && typeof value['title'] === 'string'
-    && typeof value['priority'] === 'number' && typeof value['verdict'] === 'string';
+    && typeof value['priority'] === 'number' && typeof value['verdict'] === 'string'
+    && (value['version'] === undefined || typeof value['version'] === 'number');
 }
 
 function isEndedBad(value: unknown): value is { runId: string; status: string } {
@@ -645,9 +646,10 @@ function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boole
 }
 
 /** Why the auto-start passes over a candidate it re-checks just before dispatch; undefined: start it. */
-function lateRefusal(deps: HeartbeatDeps, ticket: string, now: Date): string | undefined {
+function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date): string | undefined {
+  const ticket = candidate.ticket;
   if (refuseHeldTicket(deps.db, ticket, now) !== undefined) return 'held';
-  if (isAutoDispatchCapped(deps.db, ticket, now)) return 'capped';
+  if (isAutoDispatchCapped(deps.db, ticket, now, candidate.version)) return 'capped';
   if (endedUndoneRecently(deps.db, ticket, now)) return 'ended_undone_recently';
   return undefined;
 }
@@ -661,7 +663,7 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: str
   for (const candidate of state.snapshot.ready) {
     if (candidate.project !== project || candidate.verdict !== 'admissible') continue;
     if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return undefined;
-    if (lateRefusal(deps, candidate.ticket, now) === undefined) return candidate;
+    if (lateRefusal(deps, candidate, now) === undefined) return candidate;
   }
   return undefined;
 }
@@ -712,7 +714,7 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
  */
 function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project: string, now: Date): ReadyCandidate | undefined {
   const startable = state.snapshot.ready.filter(
-    (candidate) => candidate.project === project && candidate.start !== undefined && lateRefusal(deps, candidate.ticket, now) === undefined,
+    (candidate) => candidate.project === project && candidate.start !== undefined && lateRefusal(deps, candidate, now) === undefined,
   );
   if (startable.some((candidate) => candidate.start?.status !== 'unasked')) return undefined;
   return startable[0];

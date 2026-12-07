@@ -113,13 +113,48 @@ export function resolveDispatchDirective(db: DatabaseSync, ticket: WorkbenchTick
   return { ok: true, directiveId };
 }
 
-/** True once the ticket has had AUTO_DISPATCH_CAP autonomous dispatches (`dispatch` events with `payload.auto`) in the last 24 h. */
-export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date): boolean {
+/** Run outcomes that never started work on the ticket, so they never count toward the autonomous cap (BULLPEN-54). */
+export const UNSTARTED_RUN_OUTCOMES = ['claim_failed', 'setup_failed'] as const;
+
+/**
+ * True once the ticket has had AUTO_DISPATCH_CAP autonomous dispatches (`dispatch` events with `payload.auto`) in
+ * the last 24 h that count (BULLPEN-54):
+ * - a dispatch whose run ended claim_failed or setup_failed never started work, so it never counts;
+ * - the count starts again when the ticket changed after a counted run: its Workbench version at the next dispatch
+ *   (the dispatch payload's `version`), or `version` now, is past the version that run left it at (its `run_end`
+ *   payload's `version`). Bullpen's own writes during a run are inside that run, so they never reset anything.
+ * `version` is the ticket's current Workbench version. A missing version on either side (still running, older events,
+ * a failed read) resets nothing.
+ */
+export function isAutoDispatchCapped(db: DatabaseSync, ticket: string, now: Date, version: number | undefined): boolean {
   const since = new Date(now.getTime() - AUTO_DISPATCH_WINDOW_MS).toISOString();
-  const row = db
-    .prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch' AND ticket = ? AND ts >= ? AND json_extract(payload, '$.auto') = 1")
-    .get(ticket, since);
-  return Number(row?.['n'] ?? 0) >= AUTO_DISPATCH_CAP;
+  const rows = db
+    .prepare(`SELECT json_extract(d.payload, '$.version') AS dispatched_at,
+        (SELECT MAX(json_extract(e.payload, '$.version')) FROM events e WHERE e.kind = 'run_end' AND e.ticket = d.ticket
+          AND json_extract(e.payload, '$.runId') = json_extract(d.payload, '$.runId')) AS ended_at
+      FROM events d LEFT JOIN runs r ON r.id = json_extract(d.payload, '$.runId')
+      WHERE d.kind = 'dispatch' AND d.ticket = ? AND d.ts >= ? AND json_extract(d.payload, '$.auto') = 1
+        AND COALESCE(r.outcome, '') NOT IN (${UNSTARTED_RUN_OUTCOMES.map(() => '?').join(', ')})
+      ORDER BY d.id`)
+    .all(ticket, since, ...UNSTARTED_RUN_OUTCOMES);
+  let count = 0;
+  let leftAt: number | undefined;
+  for (const row of rows) {
+    if (changedSince(leftAt, versionOf(row['dispatched_at']))) count = 0;
+    count += 1;
+    leftAt = versionOf(row['ended_at']);
+  }
+  if (changedSince(leftAt, version)) count = 0;
+  return count >= AUTO_DISPATCH_CAP;
+}
+
+function versionOf(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : undefined;
+}
+
+/** Whether the ticket's version moved past the one a run left it at; unknown on either side is no change. */
+function changedSince(leftAt: number | undefined, later: number | undefined): boolean {
+  return leftAt !== undefined && later !== undefined && later > leftAt;
 }
 
 /**

@@ -544,7 +544,8 @@ export class Supervisor {
     }
     if (this.guardedRunConflict(input.project)) return this.refuseGuardedConflict(input, request);
     // Every dispatch path ends here, so the human-only label guard holds for Leon, the heartbeat and Kevin alike.
-    const labelRefusal = await this.humanOnlyRefusal(input);
+    const labelRead = await this.humanOnlyRefusal(input);
+    const labelRefusal = 'reason' in labelRead ? labelRead : undefined;
     if (labelRefusal !== undefined) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: labelRefusal.reason, detail: labelRefusal.detail, ...request } });
       return { ok: false, reason: labelRefusal.reason };
@@ -580,7 +581,8 @@ export class Supervisor {
       await this.revokeUnused(input, runId, credential);
       return { ok: false, reason: 'repo_busy' };
     }
-    const run = this.startRun(runId, target, input, overflowKey, credential);
+    const ticketVersion = 'version' in labelRead ? labelRead.version : undefined;
+    const run = this.startRun(runId, target, input, overflowKey, credential, ticketVersion);
     return { ...guard, runId: run.runId };
   }
 
@@ -605,8 +607,9 @@ export class Supervisor {
   /**
    * Reads the ticket's labels before anything is minted or claimed: a human-step or human-only ticket is refused
    * (dispatch-authority.ts refuseHumanOnlyTicket). Fails closed: a ticket whose labels cannot be read is not dispatched.
+   * Otherwise returns the ticket's Workbench version, logged with the dispatch for the autonomous cap (BULLPEN-54).
    */
-  private async humanOnlyRefusal(input: DispatchRequest): Promise<{ reason: HumanOnlyRefusal; detail: string } | undefined> {
+  private async humanOnlyRefusal(input: DispatchRequest): Promise<{ reason: HumanOnlyRefusal; detail: string } | { version: number }> {
     let ticket: WorkbenchTicket;
     try {
       ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
@@ -614,7 +617,7 @@ export class Supervisor {
       return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
     }
     const refusal = refuseHumanOnlyTicket(ticket);
-    return refusal === undefined ? undefined : { reason: 'human_only', detail: refusal };
+    return refusal === undefined ? { version: ticket.version } : { reason: 'human_only', detail: refusal };
   }
 
   /**
@@ -1026,6 +1029,7 @@ export class Supervisor {
     request: RunRequest,
     overflowKey: string | undefined,
     credential: RunKegCredential,
+    ticketVersion?: number,
   ): ActiveRun {
     const { project, ticketId, directive } = target;
     const paths = runPaths(this.deps.config.dataDir, project.name, ticketId, runId, hasGuardedPush(project));
@@ -1072,8 +1076,10 @@ export class Supervisor {
       approvedFingerprint: request.approvedFingerprint,
     };
     this.active.set(runId, run);
-    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
-    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, overflow: overflowKey !== undefined });
+    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key;
+    // `version` the ticket's Workbench version just before (BULLPEN-54: a change since the last run resets the cap).
+    const version = ticketVersion === undefined ? {} : { version: ticketVersion };
+    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, overflow: overflowKey !== undefined, ...version });
     this.runEvent(run, 'run_start', { runId });
     // Durable before any spend: if Bullpen dies mid-run, the monthly sum still counts the full run budget.
     if (overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId, costUsd: OVERFLOW_RUN_BUDGET_USD, reserved: true });
@@ -1165,7 +1171,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after wrong project failed: ${errorMessage(error)}` });
     }
     this.endRow(run.runId, WRONG_PROJECT_STATUS, WRONG_PROJECT_STATUS);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: WRONG_PROJECT_STATUS, outcome: WRONG_PROJECT_STATUS });
+    this.runEvent(run, 'run_end', { runId: run.runId, status: WRONG_PROJECT_STATUS, outcome: WRONG_PROJECT_STATUS, ...(await this.endVersion(run.wb, run.ticketId)) });
   }
 
   /** The claim races a human-only label: release at once, before any worktree or coordinator exists. */
@@ -1177,7 +1183,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after human-only label failed: ${errorMessage(error)}` });
     }
     this.endRow(run.runId, 'ended', HUMAN_ONLY_OUTCOME);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME });
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME, ...(await this.endVersion(run.wb, run.ticketId)) });
   }
 
   /** BULLPEN-74: the claim races an edit of the approved text: release at once, so Kevin is asked about the new text. */
@@ -1189,7 +1195,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after changed text failed: ${errorMessage(error)}` });
     }
     this.endRow(run.runId, 'ended', START_TEXT_CHANGED_OUTCOME);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: START_TEXT_CHANGED_OUTCOME });
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: START_TEXT_CHANGED_OUTCOME, ...(await this.endVersion(run.wb, run.ticketId)) });
   }
 
   private async workClaimed(run: ActiveRun): Promise<void> {
@@ -2201,7 +2207,7 @@ export class Supervisor {
     if (decision.kind === 'shutdown') return;
     const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
     const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
-    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
+    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome, ...(await this.endVersion(run.wb, run.ticketId)) });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done');
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
@@ -2434,7 +2440,8 @@ export class Supervisor {
     await this.removeRunDir(runDirFor(this.deps.config.dataDir, row.id), runContext, this.allExecs());
     if (row.worktree !== null) await this.removeWorktreeLogged(row.project, row.ticket, row.worktree, row.id, decision.kind !== 'done');
     this.endRow(row.id, status, outcome);
-    this.event('run_end', { ...context, payload: { runId: row.id, status, outcome } });
+    const version = await this.endVersion(this.deps.workbench(coordinatorAgent(row.project, row.ticket)), row.ticket);
+    this.event('run_end', { ...context, payload: { runId: row.id, status, outcome, ...version } });
     if (row.keg_credential_id !== null) await this.revokeMintedCredential(runContext, row.keg_credential_id);
     const directive = this.deps.db.prepare('SELECT directive FROM runs WHERE id = ?').get(row.id);
     const summary = { runId: row.id, project: row.project, ticket: row.ticket, directiveId: Number(directive?.['directive'] ?? 0), status, startedAt: row.started_at };
@@ -2615,6 +2622,19 @@ export class Supervisor {
     const value = await this.deps.getSecret(name);
     this.deps.redactor.register(value);
     return value;
+  }
+
+  /**
+   * BULLPEN-54: the ticket's Workbench version as the run leaves it, for its `run_end` event. A later, higher version
+   * means someone changed the ticket after the run, which resets the autonomous dispatch cap. Best effort: a failed
+   * read records nothing (the run then always counts).
+   */
+  private async endVersion(wb: WorkbenchClient, ticketId: string): Promise<{ version?: number }> {
+    try {
+      return { version: (await wb.getTicket(ticketId)).version };
+    } catch {
+      return {};
+    }
   }
 
   private endRow(runId: string, status: string, outcome: string): void {

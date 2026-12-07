@@ -25,6 +25,8 @@ export interface ReadyCandidate {
   directiveId: number | undefined;
   verdict: CandidateVerdict;
   reason?: string;
+  /** The ticket's Workbench version when listed: a later version resets the autonomous cap (BULLPEN-54). Absent in older snapshots. */
+  version?: number;
   /**
    * Protected projects only (BULLPEN-74), on a ticket that passed every check but the pacer: Kevin's keg-stamper
    * decision on the text with this fingerprint.
@@ -97,7 +99,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
     const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
     for (const ticket of tickets) {
-      const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority };
+      const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version };
       const humanRefusal = refuseHumanOnlyTicket(ticket);
       if (humanRefusal !== undefined) {
         candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: humanRefusal });
@@ -133,7 +135,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
         candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: INACTIVE_DIRECTIVE_REASON });
         continue;
       }
-      if (isAutoDispatchCapped(deps.db, ticket.id, deps.now())) {
+      if (isAutoDispatchCapped(deps.db, ticket.id, deps.now(), ticket.version)) {
         candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'capped', reason: AUTO_CAP_REASON });
         continue;
       }

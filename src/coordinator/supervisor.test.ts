@@ -784,6 +784,9 @@ test('blocked result → ticket blocked with the coordinator reason', async () =
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((patch['blocker'] as Record<string, unknown>)['reason'], 'tests fail on main');
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  // BULLPEN-54: run_end records the version the run left the ticket at, so a later edit resets the autonomous cap.
+  assert.equal(h.events().find((e) => e.kind === 'run_end')?.payload['version'], 5);
+  assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['version'], 5);
 });
 
 test('blocker_cause counts only for the self-deploy project; elsewhere the cause is verification', async () => {
@@ -975,7 +978,8 @@ test('finalize re-reads the version and retries after a 409', async () => {
   // After the claim: the pre-dispatch human-only label read is not part of finalize.
   const afterClaim = h.wbCalls.slice(h.wbCalls.findIndex((c) => c.method === 'claim'));
   const finalizeCalls = afterClaim.filter((c) => ['getTicket', 'updateTicket'].includes(c.method)).map((c) => c.method);
-  assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket']);
+  // The last getTicket reads the version the run leaves the ticket at, for run_end (BULLPEN-54).
+  assert.deepEqual(finalizeCalls, ['getTicket', 'updateTicket', 'getTicket', 'updateTicket', 'getTicket']);
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 

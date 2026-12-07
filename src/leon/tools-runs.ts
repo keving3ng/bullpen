@@ -126,7 +126,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);
       const directiveId = resolution.ok ? resolution.directiveId : undefined;
       // It is logged and capped, but never changes the pacer's verdict.
-      if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date())) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
+      if (autonomous && isAutoDispatchCapped(deps.db, ticket.id, new Date(), ticket.version)) return refuseDispatch(deps, project.name, ticket.id, AUTO_CAP_REASON);
       // BULLPEN-74: outside Kevin's own turn, a protected project's ticket needs his keg-stamper approval of its current text.
       const needsApproval = autonomous && isProtectedProject(project);
       if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') return refuseDispatch(deps, project.name, ticket.id, START_UNAPPROVED_REASON);
