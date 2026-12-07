@@ -12,9 +12,9 @@ repo is generated or vendored.
 | | Code lines | TypeScript | Markdown |
 |---|---|---|---|
 | Before (c326acc, 2026-12-07) | 48,950 | 44,704 | 3,454 |
-| After BULLPEN-67 (TypeScript only; this file not counted) | 48,889 | 44,643 | 3,454 |
+| After BULLPEN-67 (whole repo, this file included) | 48,927 | 44,643 | 3,492 |
 
-The ticket gives a baseline of 9,001 and a target of 4,500. Neither matches this repo: commits from 2026-12-06 measure
+The ticket description gives a baseline of 9,001 and a target of 4,500. Neither matches this repo: commits from 2026-12-06 measure
 40,137 to 42,427 code lines, and the production code alone (everything outside `*.test.ts` and `testing/`) is about
 22,000 code lines, so 4,500 is below what the running features need.
 
@@ -28,17 +28,18 @@ The ticket gives a baseline of 9,001 and a target of 4,500. Neither matches this
   The copies that were byte-identical are merged (below).
 - **Tests stay.** About half the TypeScript is tests. Every test covers behaviour that still exists, and the
   BULLPEN-68 audit already cut the ones that added nothing; AGENTS.md forbids cutting the rest.
-- **The rest is features and security controls.** Large cuts would mean rewriting modules such as
-  `src/coordinator/supervisor.ts` (2,000 code lines) to be shorter while behaving the same. That is a refactor with
-  its own risk and review, not a reduction of unused code, and the guarded push, denied paths, redaction, protected
-  projects, token separation and the self-deploy reviewer live there.
+- **Not done: rewrites.** This is the floor for dead and duplicated code only. Larger cuts would mean rewriting
+  modules such as `src/coordinator/supervisor.ts` (2,000 code lines) to be shorter while behaving the same. No such
+  rewrite was attempted here: the guarded push, denied paths, redaction, protected projects, token separation and the
+  self-deploy reviewer live in those modules, and halving them is many reviewed slices of work. Whether that is
+  wanted, and at what target, is Kevin's call.
 
 ## What was removed, with evidence
 
 | Removed | Evidence it was unused |
 |---|---|
-| `collectSnapshot` in `src/scheduler/heartbeat.ts` | `grep -rnw collectSnapshot src web` found only the definition: no caller, no test. |
-| `noTypingIndicator` in `src/messaging/typing-indicator.ts` | `grep -rnw noTypingIndicator src web` found only the definition: no caller, no test. |
+| `collectSnapshot` in `src/scheduler/heartbeat.ts` | `grep -rnw collectSnapshot src web scripts` found only the definition: no caller, no test. |
+| `noTypingIndicator` in `src/messaging/typing-indicator.ts` | `grep -rnw noTypingIndicator src web scripts` found only the definition: no caller, no test. |
 | 17 file-local `messageOf`/`errorMessage` copies | Same body everywhere; now `errorMessage` in `src/errors.ts`. The fencing `messageOf` in `src/leon/tool-kit.ts` is different and kept. |
 | 10 file-local `isRecord` copies | Same body everywhere (rejects arrays); now `isRecord` in `src/errors.ts`. `src/secrets.ts` keeps its own, which accepts arrays. |
 | `textResult`/`errorResult` copies in `src/audit/agent.ts` and `src/blog/draft.ts` | Same body in both; now in `src/tool-results.ts`. `src/leon/tool-kit.ts` is left unchanged. |

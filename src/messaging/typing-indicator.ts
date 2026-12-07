@@ -97,4 +97,3 @@ export function createTypingIndicator(opts: TypingIndicatorOptions): TypingIndic
     }
   };
 }
-
