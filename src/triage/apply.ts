@@ -56,9 +56,9 @@ function listLines(title: string, entries: readonly string[]): string[] {
   return entries.length === 0 ? [] : [title, ...entries.map((entry) => `- ${entry}`)];
 }
 
-/** The description with the reading list at its end, replacing one an earlier triage appended. */
+/** The description with the reading list at its end, replacing the one an earlier triage appended (always the last). */
 export function withReadingList(description: string, list: ReadingList): string {
-  const earlier = description.indexOf(`\n\n${READING_LIST_MARKER}`);
+  const earlier = description.lastIndexOf(`\n\n${READING_LIST_MARKER}`);
   const own = (earlier === -1 ? description : description.slice(0, earlier)).trimEnd();
   const section = [READING_LIST_MARKER, ...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)].join('\n');
   return own === '' ? section : `${own}\n\n${section}`;
