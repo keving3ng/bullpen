@@ -1430,9 +1430,11 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   and no present file whose name looks like a credential (`.env*`, `*.pem`, `*.key`, `id_rsa`, `.netrc`, `.npmrc`,
   `credentials*`, `secret(s)*`, `token*`, `*.token`). Otherwise, or if anything cannot be counted or saved, the work
   dir is kept (`error` event, stage `unpushed_save`).
-  A work dir still there blocks its ticket: every dispatch of it is refused (`repo_busy`) until a person has saved or
-  removed it, so no new run resets its branch (the leftovers check alerts Kevin). While a leftover work dir is being
-  removed, a dispatch of its ticket is refused the same way. The save's git runs as the coordinator (or guarded) user,
+  A work dir still there blocks its ticket, with healing on or off: the next run of that ticket fails setup before
+  touching it, and the ticket is blocked in Workbench naming the dir ("save or remove it, then move the ticket back to
+  Ready"), so no new run reuses it or resets its branch; that run's cleanup tries the save again and removes the dir
+  only if it succeeds. With healing on, the leftovers check also alerts Kevin. While the self-check is removing a
+  leftover work dir, a dispatch of its ticket is refused (`repo_busy`). The save's git runs as the coordinator (or guarded) user,
   never as root. A restart keeps the worktree as it is.
   To recover saved work: `git -C /data/repos/<project> log bullpen-saved/<ticket>-<run>` (`/data/guarded-repos/<project>`
   for a `denied_paths` project), then push or cherry-pick it. Saved branches are not pruned automatically: delete one
@@ -1449,7 +1451,7 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
 | Leftover processes or work dirs (`leftovers`) | Coordinator-uid processes 10 min or older outside every run tree (only while no run is active: coordinators share a uid), or run work dirs no active, running or awaiting-deploy run uses; seen on 2 checks in a row | 1. stop those processes and remove those work dirs (unpushed commits saved first) | still there 10 min later (or nothing could be removed): alert Kevin |
 | Data disk nearly full (`disk`) | The data volume (`statfs` of `BULLPEN_DATA_DIR`) 90% or more used; room again only below 85% | 1. prune transcripts under their retention rules (30 days, 500 MiB in total) and remove leftover work dirs | still 90% 10 min later: hold dispatch and alert Kevin; the hold lifts when there is room |
 | Workbench, Keg or GitHub unreachable (`unreachable`) | 2 failed probes in a row (a GET of `WORKBENCH_URL`, `KEG_URL`, `https://github.com/` with no credentials; any status below 500 is up, 10 s timeout). While down, probes back off: 1, 2, 4, 8, then every 10 min | 1. hold dispatch and keep retrying | still down 10 min later: alert Kevin once; once more when it recovers |
-| Telegram polling or scheduler loop stalled (`loop_stalled`) | No good Telegram poll, or no scheduler tick, for 5 min (`/readyz` already fails after 2 and 3 min) | 1. restart that loop (the old loop is aborted and the new one starts only once it has ended, so two never overlap; one that ignores the abort stays stalled); 3 min later, still stalled: 2. only with `BULLPEN_HEALING_EXIT_ON_STALL=1` and no such exit in the last hour: shut down cleanly and exit with code 75 so the container restarts | gave up: alert Kevin |
+| Telegram polling or scheduler loop stalled (`loop_stalled`) | No good Telegram poll, or no scheduler tick, for 5 min (`/readyz` already fails after 2 and 3 min). A Telegram API outage looks the same: a restart cannot fix it, and the exit is limited to once an hour | 1. restart that loop (the old loop is aborted and the new one starts only once it has ended, so two never overlap; one that ignores the abort stays stalled); 3 min later, still stalled: 2. only with `BULLPEN_HEALING_EXIT_ON_STALL=1` and no such exit in the last hour: shut down cleanly and exit with code 75 so the container restarts | gave up: alert Kevin |
 | Same ticket keeps failing the same way (`repeat_failure`) | The ticket's last 3 ended runs within 7 days (and since this process started, and since the self-check last blocked it) all failed (blocked, setup failure, timeout, requeued, healing block) with the same failure (outcome plus reason with numbers, hashes and ids blurred) and no run of it is active | 1. mark the ticket blocked in Workbench with cause `resource` and the repeated failure, so nothing retries it; a closed or already blocked ticket is left alone (its blocker is kept) | could not write Workbench: alert Kevin |
 
 - **Events.** Every detection and fix is a `healing` event: payload `condition`, `key`, `summary`, `action`

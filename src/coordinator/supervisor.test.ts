@@ -3666,13 +3666,17 @@ test('BULLPEN-73: while a leftover work dir is being removed, a dispatch of its 
   assert.equal(h.spawns.length, 1, 'the next dispatch starts it');
 });
 
-test('BULLPEN-73: a ticket whose work dir was kept (unsaved work) is not started again until a person has looked', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+test('BULLPEN-73: a ticket whose work dir is still there (kept unsaved work) fails setup and is blocked naming it, healing on or off', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, gitResult: (args) => (args[0] === 'rev-list' ? { code: 128, stdout: '' } : undefined) });
   const workDir = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`);
-  mkdirSync(join(workDir, 'overpour'), { recursive: true });
-  const refused = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
-  assert.deepEqual(refused, { ok: false, reason: 'repo_busy' });
-  assert.match(String(h.events().find((event) => event.kind === 'refused')?.payload['detail']), /still there \(kept unsaved work, or a failed removal\)/);
-  assert.equal(h.spawns.length, 0);
-  assert.ok(existsSync(join(workDir, 'overpour')), 'the kept work dir is untouched');
+  mkdirSync(join(workDir, 'overpour', '.git'), { recursive: true });
+  mkdirSync(join(h.dataDir, 'repos', 'overpour'), { recursive: true });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 0, 'no coordinator ran in it');
+  const patch = h.wbCalls.find((call) => call.method === 'updateTicket')?.args[2] as Record<string, unknown> | undefined;
+  assert.equal(patch?.['status'], 'blocked');
+  assert.match(String((patch?.['blocker'] as Record<string, unknown> | undefined)?.['reason']), /work dir .* of an earlier run is still there .*save or remove it, then move the ticket back to Ready/);
+  assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  assert.ok(existsSync(join(workDir, 'overpour')), 'its unsaved work could not be saved again, so it is still kept');
+  assert.equal(h.gitCalls.some((call) => call.args[0] === 'worktree' && call.args[1] === 'add'), false, 'the branch was never reset');
 });

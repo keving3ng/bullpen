@@ -345,8 +345,10 @@ interface ActiveRun {
   lastOutputAtMs: number;
   /** BULLPEN-73: set while the self-check's one restart is pending: the attempt's exit starts a fresh attempt. */
   restartReason: string | undefined;
-  /** BULLPEN-73: the run had its one self-check restart; the reason goes into the next attempt's prompt. */
+  /** BULLPEN-73: the self-check's restart reason, for the next attempt's prompt only (cleared once used). */
   restartNote: string | undefined;
+  /** BULLPEN-73: the run had its one self-check restart. */
+  restarted: boolean;
 }
 
 /** The Keg credential a dispatch obtained: the per-service token, or one minted for the run (`mintedId` set). */
@@ -554,15 +556,10 @@ export class Supervisor {
     if (credential === undefined) throw new Error(`project ${input.project} passed the dispatch guard without a Keg credential`);
     // R9: no await between checkDispatch and the runs INSERT in startRun.
     const target = { project: this.projectNamed(input.project), ticketId: input.ticket, directive: this.directiveFor(guard.directiveId) };
-    // BULLPEN-73: the ticket's work dir must not exist when its run starts. Either the self-check is removing it as a
-    // leftover (the next dispatch can start), or it was kept because its unpushed work could not be saved: then no new
-    // run may reuse it or reset its branch until a person has looked (the leftovers check alerts Kevin).
+    // BULLPEN-73: the self-check is removing this ticket's leftover work dir; the next dispatch can start it.
     const workDir = runPaths(this.deps.config.dataDir, target.project.name, target.ticketId, runId, hasGuardedPush(target.project)).workDir;
-    const busy = this.cleaningWorkDirs.has(workDir)
-      ? 'the self-check is removing a leftover work dir of this ticket'
-      : this.fs.kind(workDir) !== 'missing' ? `a work dir of this ticket is still there (kept unsaved work, or a failed removal): ${workDir}` : undefined;
-    if (busy !== undefined) {
-      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: busy, ...request } });
+    if (this.cleaningWorkDirs.has(workDir)) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'repo_busy', detail: 'the self-check is removing a leftover work dir of this ticket', ...request } });
       await this.revokeUnused(input, runId, credential);
       return { ok: false, reason: 'repo_busy' };
     }
@@ -904,7 +901,7 @@ export class Supervisor {
       ticket: run.ticketId,
       startedAt: run.startedAt,
       lastOutputAtMs: run.lastOutputAtMs,
-      restarted: run.restartNote !== undefined,
+      restarted: run.restarted,
       ending: run.termination !== undefined,
     }));
   }
@@ -917,7 +914,8 @@ export class Supervisor {
   restartAttempt(runId: string, reason: string): boolean {
     const run = this.active.get(runId);
     const child = run?.child;
-    if (run === undefined || child === undefined || run.termination !== undefined || run.restartNote !== undefined) return false;
+    if (run === undefined || child === undefined || run.termination !== undefined || run.restarted) return false;
+    run.restarted = true;
     run.restartReason = reason;
     run.restartNote = reason;
     // The fresh attempt is measured from now (the stall test also needs a new full window of its own samples).
@@ -1053,6 +1051,7 @@ export class Supervisor {
       lastOutputAtMs: this.deps.now().getTime(),
       restartReason: undefined,
       restartNote: undefined,
+      restarted: false,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key.
@@ -1739,6 +1738,12 @@ export class Supervisor {
 
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
+    // BULLPEN-73: a work dir still there was kept because its unpushed work could not be saved (or its removal failed).
+    // No new run may reuse it or reset its branch: the run fails setup and the ticket is blocked naming it, whether or
+    // not the self-check is on. The failed run's cleanup tries the save again and removes the dir only if it succeeds.
+    if (this.fs.kind(run.paths.workDir) !== 'missing') {
+      throw new Error(`the work dir ${run.paths.workDir} of an earlier run is still there (unsaved work was kept, or its removal failed); save or remove it, then move the ticket back to Ready`);
+    }
     if (hasGuardedPush(run.project)) return this.prepareGuardedRun(run);
     const claudeAuth = await this.claudeAuthFor(run);
     // BULLPEN-61: the project's own GitHub token when it has one; no other project's run ever reads it.
@@ -2000,6 +2005,8 @@ export class Supervisor {
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
     const base = buildCoordinatorPrompt(ticket, run.project, run.directive);
     const prompt = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
+    // Only the attempt right after the restart is told about it.
+    run.restartNote = undefined;
     if (run.messages.length === 0) return prompt;
     const notes = run.messages.map((text) => `- ${FROM_LEON_LABEL} ${fenceUntrusted('leon', text)}`).join('\n');
     return `${prompt}\n${LEON_NOTES_HEADING}\n${LEON_NOTES_PREAMBLE}\n${notes}\n`;
