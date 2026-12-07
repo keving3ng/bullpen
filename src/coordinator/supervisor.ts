@@ -1739,10 +1739,14 @@ export class Supervisor {
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     // BULLPEN-73: a work dir still there was kept because its unpushed work could not be saved (or its removal failed).
-    // No new run may reuse it or reset its branch: the run fails setup and the ticket is blocked naming it, whether or
-    // not the self-check is on. The failed run's cleanup tries the save again and removes the dir only if it succeeds.
+    // The save is tried again first and the dir removed only when it succeeds; the run then goes on normally. If the
+    // dir has to stay, no new run may reuse it or reset its branch: the run fails setup and the ticket is blocked naming
+    // it, whether or not the self-check is on.
     if (this.fs.kind(run.paths.workDir) !== 'missing') {
-      throw new Error(`the work dir ${run.paths.workDir} of an earlier run is still there (unsaved work was kept, or its removal failed); save or remove it, then move the ticket back to Ready`);
+      await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, true);
+      if (this.fs.kind(run.paths.workDir) !== 'missing') {
+        throw new Error(`the work dir ${run.paths.workDir} of an earlier run is still there (its unpushed work could not be saved, or its removal failed); save or remove it, then move the ticket back to Ready`);
+      }
     }
     if (hasGuardedPush(run.project)) return this.prepareGuardedRun(run);
     const claudeAuth = await this.claudeAuthFor(run);

@@ -1430,10 +1430,10 @@ hard limits (2 h per run, BULLPEN-70's 45 min per command and memory cap, startu
   and no present file whose name looks like a credential (`.env*`, `*.pem`, `*.key`, `id_rsa`, `.netrc`, `.npmrc`,
   `credentials*`, `secret(s)*`, `token*`, `*.token`). Otherwise, or if anything cannot be counted or saved, the work
   dir is kept (`error` event, stage `unpushed_save`).
-  A work dir still there blocks its ticket, with healing on or off: the next run of that ticket fails setup before
-  touching it, and the ticket is blocked in Workbench naming the dir ("save or remove it, then move the ticket back to
-  Ready"), so no new run reuses it or resets its branch; that run's cleanup tries the save again and removes the dir
-  only if it succeeds. With healing on, the leftovers check also alerts Kevin. While the self-check is removing a
+  A work dir still there is handled at the next run of its ticket, with healing on or off: the save is tried again
+  and the dir removed only if it succeeds (the run then goes on normally). Otherwise the run fails setup before
+  touching it and the ticket is blocked in Workbench naming the dir ("save or remove it, then move the ticket back to
+  Ready"), so no new run reuses it or resets its branch. With healing on, the leftovers check also alerts Kevin. While the self-check is removing a
   leftover work dir, a dispatch of its ticket is refused (`repo_busy`). The save's git runs as the coordinator (or guarded) user,
   never as root. A restart keeps the worktree as it is.
   To recover saved work: `git -C /data/repos/<project> log bullpen-saved/<ticket>-<run>` (`/data/guarded-repos/<project>`

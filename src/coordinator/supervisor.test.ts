@@ -3680,3 +3680,13 @@ test('BULLPEN-73: a ticket whose work dir is still there (kept unsaved work) fai
   assert.ok(existsSync(join(workDir, 'overpour')), 'its unsaved work could not be saved again, so it is still kept');
   assert.equal(h.gitCalls.some((call) => call.args[0] === 'worktree' && call.args[1] === 'add'), false, 'the branch was never reset');
 });
+
+test('BULLPEN-73: a leftover work dir whose work can be saved now is saved and removed at setup, and the run goes on', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const workDir = join(h.dataDir, 'repos', `overpour--${TICKET_ID}`);
+  mkdirSync(join(workDir, 'overpour', '.git'), { recursive: true });
+  mkdirSync(join(h.dataDir, 'repos', 'overpour'), { recursive: true });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
