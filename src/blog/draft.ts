@@ -16,7 +16,7 @@ import { checkDraft, publicText } from './check.js';
 import type { PublicPost } from './check.js';
 import { BLOG_SLUG_PATTERN, insertDraft, isSlugTaken, listRecentBlogPosts, setDraftDocId } from './posts.js';
 import { errorMessage } from '../errors.js';
-import { errorResult, textResult } from '../leon/tool-kit.js';
+import { errorResult, textResult } from '../tool-results.js';
 
 /**
  * Leon's blog drafts (Task B15). A separate SDK query, never Leon's conversation, reads Bullpen's own

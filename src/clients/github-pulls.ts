@@ -1,8 +1,9 @@
-import { isRecord } from '../errors.js';
 /**
  * GitHub's view of one pull request, for PR-mode projects (BULLPEN-61, src/coordinator/pr-watch.ts).
  * Read with the project's own GitHub token (github_token_secret, else github-token); never logged.
  */
+
+import { isRecord } from '../errors.js';
 
 const GITHUB_HOST = 'github.com';
 const GITHUB_API = 'https://api.github.com';

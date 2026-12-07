@@ -1,4 +1,5 @@
 import { isRecord } from '../errors.js';
+
 export interface WorkbenchTicket {
   id: string;
   projectId: string;

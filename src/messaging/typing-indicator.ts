@@ -98,4 +98,3 @@ export function createTypingIndicator(opts: TypingIndicatorOptions): TypingIndic
   };
 }
 
-/** For tests and callers without Telegram: runs the work as is. */

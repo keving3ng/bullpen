@@ -1,4 +1,3 @@
-import { isRecord } from '../errors.js';
 /**
  * The public office snapshot Bullpen pushes to kgeng.dev (BULLPEN-29), schema v1, agreed with the site.
  * Only enums, counts, timestamps and allowlisted project keys and labels: no ticket ids, titles,
@@ -6,6 +5,8 @@ import { isRecord } from '../errors.js';
  * agents[].project that is not in projects; validateOfficeSnapshot enforces the same rules here, so an
  * invalid body is never sent.
  */
+
+import { isRecord } from '../errors.js';
 
 export const SNAPSHOT_VERSION = 1;
 /** The site answers 413 above this many bytes; the schema's own limits keep every valid body far below it. */

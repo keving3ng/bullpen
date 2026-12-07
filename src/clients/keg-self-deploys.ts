@@ -1,8 +1,9 @@
-import { isRecord } from '../errors.js';
 /**
  * Keg's list of bullpen self-deploys, as the morning brief reads it with the minter token (Task B5).
  * Rows carry no secrets. Fields Keg does not send read as null, so an older Keg still yields rows.
  */
+
+import { isRecord } from '../errors.js';
 
 /** Bullpen's self-deploy list (keg-self-deploy-contract.md §3): `{"items": [...]}`, newest first. */
 export const SELF_DEPLOYS_LIST_PATH = '/api/services/bullpen/self-deploys';

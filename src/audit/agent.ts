@@ -16,7 +16,7 @@ import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FI
 import type { AuditRecord, AuditStatus, Finding } from './report.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
 import { errorMessage } from '../errors.js';
-import { errorResult, textResult } from '../leon/tool-kit.js';
+import { errorResult, textResult } from '../tool-results.js';
 
 /**
  * The weekly self-improvement audit (Task B14). A separate SDK query, never Leon's conversation, reads
