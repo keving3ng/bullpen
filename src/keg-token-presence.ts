@@ -8,8 +8,6 @@ const MINTER_SECRET: SecretName = 'keg-minter-token';
 
 export type HasKegToken = (service: string) => Promise<boolean>;
 
-/** Where Kevin creates a project's Keg token by hand (`<service>` stands for its keg_service). */
-export const KEG_SERVICE_TOKEN_VAULT_PATH = `${VAULT_PREFIX}keg-token-<service>`;
 /** Where the mint-only Keg credential lives (see SecretName 'keg-minter-token'). */
 export const KEG_MINTER_TOKEN_VAULT_PATH = `${VAULT_PREFIX}${MINTER_SECRET}`;
 /** The longest a fetched Keg service catalog is trusted for dispatch presence. */

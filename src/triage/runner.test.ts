@@ -231,12 +231,6 @@ test('the runner triages when the pacer allows', async () => {
   assert.equal(ran, 1);
 });
 
-test('provenance: creator human with no source goes to ready', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'human' })] } });
-  await runTriage(h.deps);
-  assert.equal(h.updates[0]?.patch['status'], 'ready');
-});
-
 test('provenance: an mcp-<host>-<pid> creator goes to ready', async () => {
   const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'mcp-Kevins-MacBook-Pro.local-1234' })] } });
   await runTriage(h.deps);

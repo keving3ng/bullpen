@@ -43,25 +43,18 @@ test('a usage limit reported only as an error yields limit_hit with the last kno
   assert.deepEqual(outcome, { kind: 'limit_hit', resetsAt: 1796300000 });
 });
 
-test('a result with api_error_status 429 alone is limit_hit', () => {
-  const tracker = new OutcomeTracker();
-  const line = JSON.stringify({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'API Error' });
-  tracker.observe(parseStreamLine(line), line);
-  assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined });
-});
-
-test('an assistant rate_limit error alone is limit_hit', () => {
-  const tracker = new OutcomeTracker();
-  const line = JSON.stringify({ type: 'assistant', message: { content: [] }, error: 'rate_limit' });
-  tracker.observe(parseStreamLine(line), line);
-  assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined });
-});
-
-test('a result error of rate_limit is limit_hit', () => {
-  const tracker = new OutcomeTracker();
-  const line = JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, error: 'rate_limit' });
-  tracker.observe(parseStreamLine(line), line);
-  assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined });
+test('a rate limit reported alone, without a rate_limit_event, is limit_hit', () => {
+  const lines = {
+    'result with api_error_status 429': { type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: 'API Error' },
+    'assistant rate_limit error': { type: 'assistant', message: { content: [] }, error: 'rate_limit' },
+    'result error rate_limit': { type: 'result', subtype: 'error_during_execution', is_error: true, error: 'rate_limit' },
+  };
+  for (const [name, message] of Object.entries(lines)) {
+    const tracker = new OutcomeTracker();
+    const line = JSON.stringify(message);
+    tracker.observe(parseStreamLine(line), line);
+    assert.deepEqual(tracker.outcome(1), { kind: 'limit_hit', resetsAt: undefined }, name);
+  }
 });
 
 test('error fixture yields error outcome from the result message', () => {
@@ -100,23 +93,14 @@ test('without commands, no test or deploy events are emitted', () => {
   assert.deepEqual(kinds(parseStreamLine(line).events), ['tool_use']);
 });
 
-test('a result line carries its total_cost_usd as costUsd (undefined when absent)', () => {
+test('a result line carries a finite, non-negative total_cost_usd as costUsd; anything else is missing', () => {
   const priced = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 2.5 }));
   assert.deepEqual(priced.result, { isError: false, message: 'ok', costUsd: 2.5 });
-  const unpriced = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
-  assert.equal(unpriced.result?.costUsd, undefined);
-  const bogus = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: '9' }));
-  assert.equal(bogus.result?.costUsd, undefined);
-});
-
-test('a negative or non-finite total_cost_usd is treated as missing', () => {
-  for (const cost of [-1, -0.01]) {
-    const parsed = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: cost }));
-    assert.equal(parsed.result?.costUsd, undefined, String(cost));
+  // JSON has no Infinity/NaN literal: an overflowing number (1e999) parses to Infinity.
+  const cases: Array<[string, number | undefined]> = [['', undefined], [',"total_cost_usd":"9"', undefined], [',"total_cost_usd":-1', undefined],
+    [',"total_cost_usd":-0.01', undefined], [',"total_cost_usd":1e999', undefined], [',"total_cost_usd":0', 0]];
+  for (const [cost, expected] of cases) {
+    const parsed = parseStreamLine(`{"type":"result","subtype":"success","is_error":false,"result":"ok"${cost}}`);
+    assert.equal(parsed.result?.costUsd, expected, cost);
   }
-  // JSON has no Infinity/NaN literal: an overflowing number parses to Infinity.
-  const huge = parseStreamLine('{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":1e999}');
-  assert.equal(huge.result?.costUsd, undefined);
-  const zero = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0 }));
-  assert.equal(zero.result?.costUsd, 0);
 });

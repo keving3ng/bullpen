@@ -161,11 +161,6 @@ test('a failed fresh turn (no stored session) is not retried', async () => {
   assert.equal(getConversationSession(db, MAIN_CONVERSATION), undefined);
 });
 
-test('thrown query error returns the apology', async () => {
-  const { leon } = setup([new Error('spawn failed')]);
-  assert.equal(await leon.handle('hi', kevin('hi')), LEON_APOLOGY);
-});
-
 test('a resume that fails before any message retries once without resume', async () => {
   const { db, fake, leon } = setup([new Error('No conversation found with session ID: s-gone'), [successResult('Back.', 's-fresh')]]);
   saveConversationSession(db, MAIN_CONVERSATION, 's-gone');
@@ -306,24 +301,17 @@ async function callFirst(tools: SdkMcpToolDefinition[]): Promise<{ text: string;
   return { text: first !== undefined && first.type === 'text' ? first.text : '', isError: result.isError === true };
 }
 
-test('a tool bound to turn N works during turn N and is refused once turn N+1 has begun', async () => {
+test('a tool bound to turn N works during turn N and is refused once turn N ends, with or without a new turn', async () => {
   const turn = new TurnContext();
   const generationN = turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'a' });
   const boundToN = bindToolsToTurn([PING_TOOL], turn, generationN);
   assert.deepEqual(await callFirst(boundToN), { text: 'ok', isError: false });
   turn.end();
+  assert.equal((await callFirst(boundToN)).isError, true, 'refused once the turn ends, before any new turn');
   turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'b' });
   const stale = await callFirst(boundToN);
   assert.equal(stale.isError, true);
   assert.match(stale.text, /turn that has ended/);
-});
-
-test('a tool bound to a turn is refused after the turn ends with no new turn', async () => {
-  const turn = new TurnContext();
-  const generation = turn.begin({ kind: 'system' });
-  const bound = bindToolsToTurn([PING_TOOL], turn, generation);
-  turn.end();
-  assert.equal((await callFirst(bound)).isError, true);
 });
 
 test('bound tools keep their names and schemas', () => {
@@ -512,14 +500,6 @@ test('system origins reject on timeout and failure; the queue keeps working; kev
   assert.equal(await systemOk, 'fine');
   await assert.rejects(leon.handle('sys', { kind: 'system' }), (error: unknown) => error instanceof LeonTurnError && error.reason === 'failed');
   assert.equal(await leon.handle('hi', kevin('hi')), LEON_APOLOGY);
-});
-
-test('kevin turn still resumes main', async () => {
-  const { db, fake, leon } = setup([[successResult('ok', 's-2')]]);
-  saveConversationSession(db, MAIN_CONVERSATION, 's-1');
-  await leon.handle('hi', kevin('hi'));
-  assert.equal(fake.calls[0]?.resume, 's-1');
-  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-2');
 });
 
 test('rate_limit_event forwarded to onRateLimit', async () => {

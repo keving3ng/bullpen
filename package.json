@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "tsc && tsc -p web/tsconfig.json && node scripts/build-web.mjs",
-    "test": "npm run build && tsc -p web/tsconfig.test.json && node --disable-warning=ExperimentalWarning --test 'dist/**/*.test.js'",
+    "test": "node scripts/check-tests.mjs && npm run build && tsc -p web/tsconfig.test.json && node --disable-warning=ExperimentalWarning --test 'dist/**/*.test.js'",
     "start": "node --disable-warning=ExperimentalWarning dist/main.js",
     "self-deploy": "tsc && node dist/selfdeploy/cli.js"
   },

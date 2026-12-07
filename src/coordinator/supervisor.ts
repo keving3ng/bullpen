@@ -296,8 +296,6 @@ export function kegCredentialTtlSeconds(maxRunMs: number): number {
   return Math.min(Math.ceil((maxRunMs + KEG_CREDENTIAL_GRACE_MS) / MS_PER_SECOND), MAX_KEG_CREDENTIAL_TTL_SECONDS);
 }
 
-/** TTL at the default run limit: 8100 s, inside Keg's 60..10800 s range. */
-export const KEG_CREDENTIAL_TTL_SECONDS = kegCredentialTtlSeconds(MAX_RUN_MS);
 export const KILL_GRACE_MS = 10_000;
 const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';

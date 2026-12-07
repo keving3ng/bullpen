@@ -82,10 +82,17 @@ function storeAsk(db: DatabaseSync, overrides: Record<string, unknown> = {}, tic
 
 const decisions = (db: DatabaseSync) => listEvents(db, 0, 1000).filter((event) => event.kind === 'ticket_decision');
 
-test('resolvingOptions leaves out hold-like options and those marked keep_blocked', () => {
-  assert.deepEqual(resolvingOptions(OPTIONS), [0, 1]);
-  assert.deepEqual(resolvingOptions(['Yes', 'No']), [0]);
-  assert.deepEqual(resolvingOptions(['Ship it', 'Revise first'], ['revise first']), [0]);
+test('resolvingOptions leaves out hold-like, declining, deferring and keep_blocked options, whatever Leon passes', () => {
+  const cases: Array<[string[], number[], string[]?]> = [
+    [OPTIONS, [0, 1]],
+    [['Yes', 'No'], [0]],
+    [['Ship it', 'Revise first'], [0], ['revise first']],
+    [['Reject', 'Decline', 'Revise first', 'Abort', 'Drop it', 'Let\'s talk', 'Need more info', 'Something else', 'Postpone', 'Maybe later'], []],
+    [['Dedicated Unix user', 'Container', 'Ship it', 'Approve'], [0, 1, 2, 3]],
+    // Real answers resolve; deferrals inside an answer do not.
+    [['Change the default to X', 'Keep the current cache', 'Yes, but later', 'Never mind'], [0, 1]],
+  ];
+  for (const [options, expected, keepBlocked] of cases) assert.deepEqual(resolvingOptions(options, keepBlocked), expected, options.join(' / '));
 });
 
 test('Kevin\'s tap on a ticket question moves the blocked ticket to Ready, folds the decision in and records it', async () => {
@@ -145,11 +152,15 @@ test('a ticket in an unmanaged project is refused: nothing is written to it', as
   assert.deepEqual([calls.updates, calls.comments], [[], []]);
 });
 
-test('an unmanaged ticket cannot even be asked about with a ticket', async () => {
-  const { db, deps } = setup({ projectId: 'elsewhere' });
-  const planned = await planTicketAsk(deps, 'X-1', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
-  assert.equal(planned.ok, false);
-  assert.equal(openTicketAsks(db, NOW).length, 0);
+test('planTicketAsk refuses, without throwing, an unmanaged, unreadable or not-blocked ticket', async () => {
+  const unmanaged = setup({ projectId: 'elsewhere' });
+  assert.equal((await planTicketAsk(unmanaged.deps, 'X-1', 'Ok?', ['Yes', 'No'], undefined, KEVIN)).ok, false);
+  assert.equal(openTicketAsks(unmanaged.db, NOW).length, 0);
+  const { deps } = setup();
+  const unreadable = { ...deps, workbench: { getTicketState: async (): Promise<TicketState> => { throw new WorkbenchError('not found', 404); } } };
+  assert.equal((await planTicketAsk(unreadable, 'NOPE-1', 'Ok?', ['Yes', 'No'], undefined, KEVIN)).ok, false);
+  const notBlocked = setup({ status: 'ready' });
+  assert.equal((await planTicketAsk(notBlocked.deps, 'BULLPEN-62', 'Ok?', ['Yes', 'No'], undefined, KEVIN)).ok, false);
 });
 
 test('the blocker owner must be agent or user', async () => {
@@ -311,19 +322,6 @@ test('a deferred question not yet delivered is answered by typing only with its 
   assert.equal(answerFromTyped(db, 'BULLPEN-62 ok', NOW)?.answer, 'Yes');
 });
 
-test('planTicketAsk refuses an unreadable ticket with a reason instead of throwing', async () => {
-  const { deps } = setup();
-  const failing = { ...deps, workbench: { getTicketState: async (): Promise<TicketState> => { throw new WorkbenchError('not found', 404); } } };
-  const planned = await planTicketAsk(failing, 'NOPE-1', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
-  assert.equal(planned.ok, false);
-});
-
-test('declining, deferring and revise options never resolve, whatever Leon passes', () => {
-  const declining = ['Reject', 'Decline', 'Revise first', 'Abort', 'Drop it', 'Let\'s talk', 'Need more info', 'Something else', 'Postpone', 'Maybe later'];
-  assert.deepEqual(resolvingOptions(declining), []);
-  assert.deepEqual(resolvingOptions(['Dedicated Unix user', 'Container', 'Ship it', 'Approve']), [0, 1, 2, 3]);
-});
-
 test('a blocker reason the redactor alters still matches its stored (redacted) copy', async () => {
   const secret = 'sk-ant-oat01-abcdefghijklmnopqrstuvwxyz0123456789';
   const db = openDatabase(':memory:');
@@ -344,16 +342,6 @@ test('a deferred question counts as Kevin\'s last seen once the brief delivered 
   assert.equal(answerFromTyped(db, 'Container', NOW), undefined);
   db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'question', ?, 1, 0, 'x')").run(new Date(Date.now() + 1000).toISOString(), `ask:${askId}`);
   assert.equal(answerFromTyped(db, 'Container', NOW)?.answer, 'Container');
-});
-
-test('the hold heuristic: real answers resolve, deferrals inside an answer do not', () => {
-  assert.deepEqual(resolvingOptions(['Change the default to X', 'Keep the current cache', 'Yes, but later', 'Never mind']), [0, 1]);
-});
-
-test('planTicketAsk refuses a ticket that is not blocked', async () => {
-  const { deps } = setup({ status: 'ready' });
-  const planned = await planTicketAsk(deps, 'BULLPEN-62', 'Ok?', ['Yes', 'No'], undefined, KEVIN);
-  assert.equal(planned.ok, false);
 });
 
 test('outside protected projects, only Kevin\'s chosen answer is folded into the acceptance', async () => {

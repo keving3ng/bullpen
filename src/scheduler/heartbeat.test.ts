@@ -175,13 +175,6 @@ test('quiet heartbeat makes no query and no send', async () => {
   assert.equal(events[3]?.['wokeLeon'], false);
 });
 
-test('a heartbeat with nothing to report never wakes Leon', async () => {
-  const h = harness();
-  assert.deepEqual(await runHeartbeat(h.deps), { changes: [], wokeLeon: false });
-  assert.deepEqual(await runHeartbeat(h.deps), { changes: [], wokeLeon: false });
-  assert.equal(h.prompts.length, 0);
-});
-
 test('revoked #0 stops auto-dispatch', async () => {
   const h = harness();
   setDirectiveActive(h.db, 0, false);

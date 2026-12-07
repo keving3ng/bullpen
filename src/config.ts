@@ -115,11 +115,6 @@ export function ticketPrefixOf(project: ProjectConfig): string {
   return project.ticketPrefix ?? project.workbenchProject.toUpperCase();
 }
 
-/** The Keg service of a `keg` project; undefined for `push` and `none` (no Keg credential, token or status). */
-export function kegServiceOf(project: ProjectConfig): string | undefined {
-  return project.deploy.kind === 'keg' ? project.deploy.kegService : undefined;
-}
-
 /** The Keg services of the `keg` projects, in order (push and none have none). */
 export function kegServicesOf(projects: ProjectConfig[]): string[] {
   return projects.flatMap((project) => (project.deploy.kind === 'keg' ? [project.deploy.kegService] : []));

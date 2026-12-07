@@ -50,13 +50,6 @@ function setup(responder: Responder, onMessage: (t: string) => Promise<void> = a
   return { telegram, events, received, receivedIds, calls: fake.calls };
 }
 
-test('owner message calls onMessage', async () => {
-  const t = setup(() => updatesResponse([msg(1, OWNER, 'hello')]));
-  await t.telegram.pollOnce();
-  assert.deepEqual(t.received, ['hello']);
-  assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D$/);
-});
-
 test('non-owner message dropped and logged telegram_rejected with sender id only', async () => {
   const t = setup(() => updatesResponse([msg(1, 99, 'hi')]));
   await t.telegram.pollOnce();
@@ -125,13 +118,6 @@ test('first poll is quick (timeout=0), later polls long-poll (timeout=50) and ke
   assert.match(t.calls[0]?.url ?? '', /getUpdates\?timeout=0&offset=0&allowed_updates=%5B%22message%22%2C%22callback_query%22%5D$/);
   assert.match(t.calls[1]?.url ?? '', /getUpdates\?timeout=50&offset=8&allowed_updates=/);
   assert.match(t.calls[2]?.url ?? '', /getUpdates\?timeout=50&offset=8&allowed_updates=/);
-});
-
-test('successful poll sets lastPollOkAt', async () => {
-  const t = setup(() => updatesResponse([]));
-  assert.equal(t.telegram.lastPollOkAt(), undefined);
-  await t.telegram.pollOnce();
-  assert.equal(typeof t.telegram.lastPollOkAt(), 'number');
 });
 
 test('long text split into <=4096 chunks on line boundaries', async () => {

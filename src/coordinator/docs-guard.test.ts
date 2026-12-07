@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedOtherRefs, docsGapNote, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, nonDocPaths, parseLsRemote } from './docs-guard.js';
+import { changedOtherRefs, docsGapNote, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, parseLsRemote } from './docs-guard.js';
 
 test('isDocPath: documentation extensions anywhere, images only under docs/', () => {
   for (const path of ['README.md', 'notes/work-queue.md', 'research/HDMI.MD', 'a/b/c.mdx', 'guide.rst', 'x.adoc', 'notes.txt', 'docs/diagram.png', 'docs/notes-on-claude.md']) {
@@ -18,11 +18,6 @@ test('isDocPath: agent instructions, dot directories and build-input .txt files 
   assert.equal(isDocPath('.notes.md'), true, 'a dot file is judged by its extension; only dot directories are excluded');
   assert.equal(isDocPath('notes/agenda.md'), true);
   assert.equal(isDocPath('notes/requirements.md'), true, 'only .txt requirement files are build inputs');
-});
-
-test('nonDocPaths keeps order and ignores empty lines', () => {
-  assert.deepEqual(nonDocPaths(['README.md', '', 'src/a.py', 'docs/x.png', 'setup.cfg']), ['src/a.py', 'setup.cfg']);
-  assert.deepEqual(nonDocPaths([]), []);
 });
 
 test('parseLsRemote and changedOtherRefs: created, moved and deleted refs other than main, sorted', () => {

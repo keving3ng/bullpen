@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KEG_MINTER_TOKEN_VAULT_PATH, KEG_SERVICE_TOKEN_VAULT_PATH, KEG_CATALOG_CACHE_MS, createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
+import { KEG_CATALOG_CACHE_MS, createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
 import type { KegServiceCatalog } from './clients/keg.js';
 import { SecretError } from './secrets.js';
 import type { SecretName } from './secrets.js';
@@ -142,9 +142,4 @@ test('missingKegServices dedupes, keeps order, and lets a check failure reject',
   const has = async (service: string): Promise<boolean> => present.has(service);
   assert.deepEqual(await missingKegServices(['c', 'b', 'a', 'c'], has), ['c', 'a']);
   await assert.rejects(missingKegServices(['a'], async () => { throw new Error('vault down'); }), /vault down/);
-});
-
-test('vault paths', () => {
-  assert.equal(KEG_SERVICE_TOKEN_VAULT_PATH, 'kv/projects/bullpen/keg-token-<service>');
-  assert.equal(KEG_MINTER_TOKEN_VAULT_PATH, 'kv/projects/bullpen/keg-minter-token');
 });

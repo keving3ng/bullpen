@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { NewEvent } from '../store/events.js';
 import { createCoordExec } from './coord-exec.js';
 import {
-  BULLPEN_HEADROOM_BYTES, breachMessage, containerMemoryLimit, MESSAGE_PREFIX, MIN_MEMORY_CAP_BYTES, memoryCapBytes, notifyCommand,
+  BULLPEN_HEADROOM_BYTES, containerMemoryLimit, MESSAGE_PREFIX, MIN_MEMORY_CAP_BYTES, memoryCapBytes, notifyCommand,
   createWorkerProcSource, parseProcEntry, realProcSource, ResourceGuard,
 } from './resource-guard.js';
 import type { GuardRoot, ProcEntry, ProcSource, ResourceGuardDeps, ResourceLimits } from './resource-guard.js';
@@ -315,15 +315,6 @@ test('children that outlive their stopped parent (reparented) are not stopped or
   assert.equal(h.events.filter((event) => event.payload['action'] === 'sigterm').length, 1);
 });
 
-test('a failing /proc read is an error event, never a throw', async () => {
-  const h = harness([]);
-  h.fake.list = async () => {
-    throw new Error('proc unreadable');
-  };
-  await h.guard.check();
-  assert.equal(h.events[0]?.kind, 'error');
-});
-
 test('the cap is the container limit minus Bullpen\'s headroom, an explicit value, or the floor', async () => {
   assert.equal(memoryCapBytes(undefined, 2048 * MIB), 2048 * MIB - BULLPEN_HEADROOM_BYTES);
   assert.equal(memoryCapBytes(1024, 2048 * MIB), 1024 * MIB);
@@ -356,10 +347,6 @@ test('the limits in force are recorded at the first pass and again only when the
   limits = { ...LIMITS, memoryCapBytes: 1500 * MIB, memorySource: 'cgroup' };
   await h.guard.check();
   assert.equal(h.limitEvents.length, 2);
-});
-
-test('breachMessage explains the time limit in minutes', () => {
-  assert.match(breachMessage('time', { commandRssBytes: 0, totalRssBytes: 0, limits: LIMITS, ageMs: 41 * MINUTE }), /ran 41 min/);
 });
 
 // ---- real processes -----------------------------------------------------------------------------------
@@ -450,8 +437,9 @@ test('a lasting failure is one error event, not one per pass', async () => {
   h.fake.list = async () => {
     throw new Error('proc worker stuck 3 times');
   };
+  await h.guard.check(); // a failing /proc read is an error event, never a throw
   await h.guard.check();
-  await h.guard.check();
+  assert.equal(h.events[0]?.kind, 'error');
   assert.equal(h.events.filter((event) => event.kind === 'error').length, 1);
 });
 

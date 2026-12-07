@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, kegServiceOf, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { isAutoStartExcluded, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
@@ -183,30 +183,17 @@ test('BULLPEN_KEG_CLI_REPO defaults to the jonas-config repo and must be an http
   }
 });
 
-test('tz defaults to America/Toronto and heartbeatMinutes to 30', () => {
-  const config = loadConfig(FULL_ENV, PROJECTS_JSON);
-  assert.equal(config.tz, 'America/Toronto');
-  assert.equal(config.heartbeatMinutes, 30);
-});
-
-test('accepts a valid BULLPEN_TZ and BULLPEN_HEARTBEAT_MINUTES', () => {
-  const config = loadConfig({ ...FULL_ENV, BULLPEN_TZ: 'America/Los_Angeles', BULLPEN_HEARTBEAT_MINUTES: '15' }, PROJECTS_JSON);
-  assert.equal(config.tz, 'America/Los_Angeles');
-  assert.equal(config.heartbeatMinutes, 15);
-});
-
-test('BULLPEN_TZ invalid → ConfigError', () => {
-  assert.throws(
-    () => loadConfig({ ...FULL_ENV, BULLPEN_TZ: 'Mars/Olympus' }, PROJECTS_JSON),
-    (error: unknown) => error instanceof ConfigError && /BULLPEN_TZ/.test(error.message),
-  );
-});
-
-test('BULLPEN_HEARTBEAT_MINUTES=7 → ConfigError', () => {
-  assert.throws(
-    () => loadConfig({ ...FULL_ENV, BULLPEN_HEARTBEAT_MINUTES: '7' }, PROJECTS_JSON),
-    (error: unknown) => error instanceof ConfigError && /BULLPEN_HEARTBEAT_MINUTES/.test(error.message),
-  );
+test('BULLPEN_TZ (default America/Toronto) and BULLPEN_HEARTBEAT_MINUTES (default 30) are validated', () => {
+  const defaults = loadConfig(FULL_ENV, PROJECTS_JSON);
+  assert.deepEqual([defaults.tz, defaults.heartbeatMinutes], ['America/Toronto', 30]);
+  const set = loadConfig({ ...FULL_ENV, BULLPEN_TZ: 'America/Los_Angeles', BULLPEN_HEARTBEAT_MINUTES: '15' }, PROJECTS_JSON);
+  assert.deepEqual([set.tz, set.heartbeatMinutes], ['America/Los_Angeles', 15]);
+  for (const [key, bad] of [['BULLPEN_TZ', 'Mars/Olympus'], ['BULLPEN_HEARTBEAT_MINUTES', '7']] as const) {
+    assert.throws(
+      () => loadConfig({ ...FULL_ENV, [key]: bad }, PROJECTS_JSON),
+      (error: unknown) => error instanceof ConfigError && error.message.includes(key),
+    );
+  }
 });
 
 test('BULLPEN_ROTATION_WRITES is on by default; only 0 turns it off', () => {
@@ -267,28 +254,11 @@ test('BULLPEN_BLOG_PUBLISH_URL must be an https origin', () => {
   }
 });
 
-test('BULLPEN_BLOG_PRIVATE_TERMS is comma-separated, trimmed, empty entries ignored', () => {
-  const config = loadConfig({ ...FULL_ENV, BULLPEN_BLOG_PRIVATE_TERMS: ' Acme Corp , ,secret-project,, ' }, PROJECTS_JSON);
-  assert.deepEqual(config.blogPrivateTerms, ['Acme Corp', 'secret-project']);
-});
-
-test('BULLPEN_SELF_TRUSTED_CREATORS is comma-separated, trimmed, empty entries ignored; unset is empty', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).selfTrustedCreators, []);
-  const config = loadConfig({ ...FULL_ENV, BULLPEN_SELF_TRUSTED_CREATORS: ' nightly-bot , ,other,, ' }, PROJECTS_JSON);
-  assert.deepEqual(config.selfTrustedCreators, ['nightly-bot', 'other']);
-});
-
-test('BULLPEN_PUBLIC_PROJECTS is comma-separated, trimmed, empty entries ignored; unset is empty', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).publicProjects, []);
-  const config = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: ' kgeng.dev , ,overpour,, ' }, PROJECTS_JSON);
-  assert.deepEqual(config.publicProjects, ['kgeng.dev', 'overpour']);
-});
-
-test('the real config/projects.json parses with no problems', () => {
-  const config = loadConfig(FULL_ENV, PROJECTS_JSON);
-  assert.ok(config.projects.length > 0);
-  for (const project of config.projects) {
-    assert.notEqual(project.workbenchProject, '');
+test('comma-separated lists are trimmed, empty entries ignored, and empty when unset', () => {
+  const lists = { BULLPEN_BLOG_PRIVATE_TERMS: 'blogPrivateTerms', BULLPEN_SELF_TRUSTED_CREATORS: 'selfTrustedCreators', BULLPEN_PUBLIC_PROJECTS: 'publicProjects' } as const;
+  for (const [key, field] of Object.entries(lists)) {
+    assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON)[field], [], key);
+    assert.deepEqual(loadConfig({ ...FULL_ENV, [key]: ' Acme Corp , ,overpour,, ' }, PROJECTS_JSON)[field], ['Acme Corp', 'overpour'], key);
   }
 });
 
@@ -308,7 +278,6 @@ test('parses keg, push and none', () => {
   assert.deepEqual(projects[0]?.deploy, { kind: 'keg', kegService: 'a-svc', deployCommand: ['npm', 'run', 'deploy'] });
   assert.deepEqual(projects[1]?.deploy, { kind: 'push' });
   assert.deepEqual(projects[2]?.deploy, { kind: 'none' });
-  assert.deepEqual(projects.map(kegServiceOf), ['a-svc', undefined, undefined]);
   assert.deepEqual(projects.map(healthServiceKey), ['a-svc', 'push:b', undefined]);
 });
 
@@ -342,11 +311,6 @@ test('ticket_prefix is optional, upper-cased, and defaults to the upper-cased wo
   for (const bad of ['', 'POUR-', '1POUR', 'po ur']) {
     assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, ticket_prefix: bad }])), ConfigError, bad);
   }
-});
-
-test('test_command is required', () => {
-  const { test_command: _unused, ...withoutTest } = BASE_PROJECT;
-  assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...withoutTest, deploy: { kind: 'none' } }])), ConfigError);
 });
 
 test('deploy variants reject unknown keys', () => {

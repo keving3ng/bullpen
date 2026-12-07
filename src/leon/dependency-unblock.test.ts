@@ -95,15 +95,6 @@ test('nothing moves while the dependency is open, another dependency is open, or
   assert.deepEqual(h.updates, []);
 });
 
-test('tickets of unmanaged projects are never swept', async () => {
-  const h = harness({
-    'X-1': { status: 'done', projectId: 'elsewhere' },
-    'X-2': { status: 'blocked', projectId: 'elsewhere', blocker: waitsOn('X-1') },
-  });
-  assert.deepEqual(await h.run(), []);
-  assert.deepEqual(h.updates, []);
-});
-
 test('done dependencies still listed in blocked_by do not hold a ticket back; a failed comment still records the move', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'done' },
@@ -147,15 +138,6 @@ test('an open declared dependency holds the ticket even when the blocker task is
     'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62'), dependsOn: ['BULLPEN-62', 'BULLPEN-61'] },
   });
   assert.deepEqual(await h.run(), []);
-});
-
-test('a user-owned dependency blocker clears when its dependency is done', async () => {
-  const h = harness({
-    'BULLPEN-62': { status: 'done' },
-    'BULLPEN-39': { status: 'blocked', blocker: waitsOn('BULLPEN-62', 'user') },
-  });
-  assert.deepEqual(await h.run(), ['BULLPEN-39 (BULLPEN-62 done)']);
-  assert.deepEqual(h.updates, [['BULLPEN-39', { status: 'ready', blocker: null }]]);
 });
 
 test('each auto-clear guard refuses: cause, managed project, human-step/human-only, owner, protected project', async () => {

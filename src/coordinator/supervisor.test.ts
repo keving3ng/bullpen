@@ -35,7 +35,7 @@ import { createNotifier } from '../messaging/notifier.js';
 import type { Notice, Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
-import { KEG_CREDENTIAL_TTL_SECONDS, kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, MAX_RUN_MS, Supervisor } from './supervisor.js';
+import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
@@ -2041,12 +2041,6 @@ test('no per-service token and no minter token: refused as missing before any cl
 const MINT_PATH: FakeOptions = { missingSecrets: ['keg-token-overpour'] };
 
 const credentialIdOf = (h: Harness, runId: string): unknown => h.runRow(runId)?.['keg_credential_id'];
-
-test('the minted credential TTL covers the longest run plus 15 minutes and Keg accepts it', () => {
-  assert.equal(KEG_CREDENTIAL_TTL_SECONDS, (MAX_RUN_MS + 15 * 60_000) / 1000);
-  assert.equal(KEG_CREDENTIAL_TTL_SECONDS, 8100);
-  assert.ok(KEG_CREDENTIAL_TTL_SECONDS >= 60 && KEG_CREDENTIAL_TTL_SECONDS <= 10_800);
-});
 
 test('the minted credential TTL follows the configured run limit, clamped to Keg\'s 10800 s maximum', () => {
   assert.equal(MAX_KEG_CREDENTIAL_TTL_SECONDS, 10_800);

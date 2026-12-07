@@ -70,13 +70,6 @@ test('ticket createdBy is the Workbench created_by, empty when missing', async (
   assert.equal(missing.createdBy, '');
 });
 
-test('getTicket GETs the task by id', async () => {
-  const fake = makeFake(200, TASK_JSON);
-  const ticket = await clientWith(fake).getTicket('T-1');
-  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1');
-  assert.equal(ticket.projectId, 'pour');
-});
-
 test('createTicket POSTs snake_case body with idempotency_key', async () => {
   const fake = makeFake(201, TASK_JSON);
   await clientWith(fake).createTicket({

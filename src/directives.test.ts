@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 import {
-  seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, previewDispatch, directiveLabel, getTicketDirective,
-  getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveActive, setDirectiveUrgent,
+  seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, previewDispatch, getTicketDirective,
+  getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveUrgent,
 } from './directives.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
@@ -57,24 +57,12 @@ test('previewDispatch gives the same verdicts as checkDispatch but never links t
   assert.deepEqual(previewDispatch(db, input), { ok: true, directiveId: d.id });
   assert.equal(getTicketDirective(db, 'T1'), undefined);
   assert.deepEqual(previewDispatch(db, { ...input, project: 'nope' }), { ok: false, reason: 'unknown_project' });
+  assert.deepEqual(checkDispatch(db, { ...input, project: 'nope' }), { ok: false, reason: 'unknown_project' });
   assert.deepEqual(previewDispatch(db, { ...input, directiveId: 999 }), { ok: false, reason: 'no_directive' });
   db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(d.id);
   assert.deepEqual(previewDispatch(db, input), { ok: false, reason: 'inactive_directive' });
+  assert.deepEqual(checkDispatch(db, input), { ok: false, reason: 'inactive_directive' });
   assert.equal(getTicketDirective(db, 'T1'), undefined);
-});
-
-test('inactive directive refused', () => {
-  const db = freshDb();
-  const d = createDirective(db, REDACTOR, 'direct', 'x');
-  db.prepare('UPDATE directives SET active = 0 WHERE id = ?').run(d.id);
-  const result = checkDispatch(db, { project: 'overpour', ticket: 'T1', directiveId: d.id, knownProjects: PROJECTS });
-  assert.deepEqual(result, { ok: false, reason: 'inactive_directive' });
-});
-
-test('unknown project refused', () => {
-  const db = freshDb();
-  const result = checkDispatch(db, { project: 'nope', ticket: 'T1', directiveId: 0, knownProjects: PROJECTS });
-  assert.deepEqual(result, { ok: false, reason: 'unknown_project' });
 });
 
 test('second dispatch while a run is running → repo_busy', () => {
@@ -94,17 +82,6 @@ test('ok links ticket_directive', () => {
   assert.equal(row?.['directive'], 0);
   linkTicket(db, 'T1', 5);
   assert.equal(db.prepare('SELECT directive FROM ticket_directive WHERE ticket = ?').get('T1')?.['directive'], 5);
-});
-
-test('directiveLabel', () => {
-  assert.equal(directiveLabel(7), 'directive:7');
-});
-
-test('getTicketDirective returns the linked directive or undefined', () => {
-  const db = freshDb();
-  assert.equal(getTicketDirective(db, 'T-1'), undefined);
-  linkTicket(db, 'T-1', 0);
-  assert.equal(getTicketDirective(db, 'T-1'), 0);
 });
 
 test('a dispatch under #0 never downgrades an existing non-zero link', () => {
@@ -130,15 +107,6 @@ test('proposeStandingDirective stores an inactive standing directive with no sou
   assert.equal(directive.kind, 'standing');
   assert.equal(directive.active, false);
   assert.equal(getDirectiveSource(db, directive.id), undefined);
-});
-
-test('setDirectiveActive flips the flag', () => {
-  const db = freshDb();
-  const directive = proposeStandingDirective(db, REDACTOR, 'x');
-  setDirectiveActive(db, directive.id, true);
-  assert.equal(getDirective(db, directive.id)?.active, true);
-  setDirectiveActive(db, directive.id, false);
-  assert.equal(getDirective(db, directive.id)?.active, false);
 });
 
 test('dispatch under a proposed (not yet approved) standing directive is refused', () => {

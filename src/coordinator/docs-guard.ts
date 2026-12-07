@@ -62,11 +62,6 @@ export function isDocPath(path: string): boolean {
   return directories[0] === DOCS_DIRECTORY && DOCS_IMAGE_EXTENSIONS.includes(extension);
 }
 
-/** The changed paths that are not documentation, in the order given. */
-export function nonDocPaths(paths: readonly string[]): string[] {
-  return paths.filter((path) => path.length > 0 && !isDocPath(path));
-}
-
 /** One changed path from `git diff-tree -r --raw -z`, with its old and new file modes. */
 export interface RawChange {
   path: string;

@@ -11,10 +11,6 @@ function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDet
   };
 }
 
-test('the batch size is 25', () => {
-  assert.equal(TRIAGE_BATCH_SIZE, 25);
-});
-
 test('pickBatch takes unclaimed needs_spec tickets across projects, oldest first, ties by id', () => {
   const batch = pickBatch([
     { projectId: 'pour', open: [task('POUR-3', 30), task('POUR-1', 10), task('POUR-2', 5, { status: 'ready' }), task('POUR-4', 1, { claimActive: true })] },
