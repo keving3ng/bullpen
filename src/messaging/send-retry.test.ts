@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTelegram } from '../telegram.js';
 import type { Telegram } from '../telegram.js';
-import { createNotifier, runPendingResend } from './notifier.js';
+import { createNotifier, MAX_ALERTS_PER_LOCAL_DAY, MAX_PENDING_NOTICES, runPendingResend } from './notifier.js';
 import { isSendFailure, SendFailure } from './send-failure.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -163,4 +163,26 @@ test('runPendingResend resends on its interval and stops on abort', async () => 
   controller.abort();
   await loop;
   assert.deepEqual(t.state.delivered, ['later']);
+});
+
+test('the queue is capped even when the new notice would only wait behind older ones', async () => {
+  const t = fakeTelegram([]);
+  const { db, notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  for (let i = 0; i < MAX_PENDING_NOTICES; i += 1) assert.equal(await notifier.notify({ kind: 'command_reply', text: `n${i}` }), 'queued');
+  await assert.rejects(notifier.notify({ kind: 'command_reply', text: 'one too many' }), /already wait for Telegram/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notices WHERE pending_send IS NOT NULL').get()?.['n'], MAX_PENDING_NOTICES);
+});
+
+test('queued capped notices respect the daily cap when resent: the excess is held for the brief', async () => {
+  const t = fakeTelegram([]);
+  const { db, notifier } = notifierOver(t.telegram);
+  t.state.down = true;
+  const total = MAX_ALERTS_PER_LOCAL_DAY + 2;
+  for (let i = 0; i < total; i += 1) assert.equal(await notifier.notify({ kind: 'exception', ref: `r${i}`, text: `broke ${i}` }), 'queued');
+  t.state.down = false;
+  assert.equal(await notifier.resendPending(), 0);
+  assert.equal(t.state.delivered.length, MAX_ALERTS_PER_LOCAL_DAY);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM notices WHERE held = 1').get()?.['n'], 2);
+  assert.deepEqual(notifier.takeHeld().notices.map((n) => n.text), [`broke ${total - 2}`, `broke ${total - 1}`]);
 });

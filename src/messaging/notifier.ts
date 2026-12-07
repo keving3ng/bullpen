@@ -156,7 +156,9 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   // Order is kept: while older notices wait for Telegram, a new one waits behind them.
   if (queueable && pendingCount(deps) > 0) {
     await resendPendingNow(deps);
-    if (pendingCount(deps) > 0) return queueNotice(deps, notice, text, pending, silent);
+    const waiting = pendingCount(deps);
+    if (waiting >= MAX_PENDING_NOTICES) throw new Error(`notice not sent: ${waiting} notices already wait for Telegram`);
+    if (waiting > 0) return queueNotice(deps, notice, text, pending, silent);
   }
   try {
     await deps.send(text, sendOptionsFor(pending, silent));
@@ -224,6 +226,12 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
     const pending = parsePending(row['pending_send']);
     if (pending === undefined) {
       dropPending(deps, id, notice, 'unreadable pending send state');
+      continue;
+    }
+    // The daily cap applies when the notice is finally sent: past it, the notice is held for the brief like any other.
+    if (isCapped(notice.kind) && alertsSentToday(deps) >= MAX_ALERTS_PER_LOCAL_DAY) {
+      deps.db.prepare('UPDATE notices SET pending_send = NULL, held = 1 WHERE id = ?').run(id);
+      logNotice(deps, notice, 'held', bandAt(deps.now(), deps.tz) === 'overnight');
       continue;
     }
     const silent = bandAt(deps.now(), deps.tz) === 'overnight';
