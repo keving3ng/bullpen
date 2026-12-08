@@ -407,7 +407,8 @@ test('jonas-config is not in projects.json, and no real project uses PR mode or 
   assert.ok(!projects.some((project) => project.name === 'jonas-config' || project.repo.includes('jonas-config')));
   for (const project of projects) {
     assert.equal(deliveryModeOf(project), 'push', project.name);
-    assert.equal(project.githubTokenSecret, undefined, project.name);
+    // BULLPEN-93: jem belongs to another GitHub owner, which Kevin's github-token cannot reach.
+    assert.equal(project.githubTokenSecret, project.name === 'jem' ? 'github-token-jem' : undefined, project.name);
   }
 });
 
