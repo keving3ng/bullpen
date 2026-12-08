@@ -1,0 +1,173 @@
+/**
+ * Keeps Bullpen's projects in step with Keg's prototype list, which Bullpen reads and cannot write. A prototype
+ * appears only after Kevin's tap: it becomes a project (no release needed), gets a Workbench project and its three
+ * first tickets, and Kevin is told as each stage lands. `projects` is the one list every part of Bullpen reads, so
+ * it is changed in place.
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import type { KegPrototypesClient, PrototypeRecord } from '../clients/keg-prototypes.js';
+import { KegError } from '../clients/keg.js';
+import type { WorkbenchClient } from '../clients/workbench.js';
+import type { WorkbenchProjectSaver } from '../clients/workbench-projects.js';
+import type { ProjectConfig } from '../config.js';
+import { appendEvent } from '../store/events.js';
+import {
+  findPrototype, listPrototypeChanges, listPrototypeTickets, recordPrototypeTicket, recordTold, savePrototype,
+  setPrototypeBotStatus, setPrototypeState, wasTold,
+} from '../store/prototypes.js';
+import type { PrototypeStep } from '../store/prototypes.js';
+import type { Redactor } from '../store/redact.js';
+import { ticketSummary } from '../store/ticket-summaries.js';
+import { ticketFingerprint } from '../triage/approval.js';
+import { deliverPrototypeNews } from './deliver.js';
+import type { DeliverDeps } from './deliver.js';
+import { prototypeProject } from './project.js';
+import { PROTOTYPE_LABEL, PROTOTYPE_PRIORITY } from './replies.js';
+import { prototypeTickets } from './tickets.js';
+
+const ACTOR = 'prototypes';
+const HTTP_NOT_FOUND = 404;
+const DONE_STATUS = 'done';
+
+export interface PrototypeSyncDeps extends DeliverDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  keg: Pick<KegPrototypesClient, 'list'>;
+  workbench: Pick<WorkbenchClient, 'createTicket' | 'getTicket'>;
+  saveProject: WorkbenchProjectSaver;
+  projects: ProjectConfig[];
+  /** Makes the data dirs of a project that appeared at runtime. */
+  prepareProject: (project: ProjectConfig) => void;
+}
+
+function log(deps: PrototypeSyncDeps, kind: 'warn' | 'error', message: string, name?: string): void {
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind, payload: { stage: 'prototype_sync', prototype: name ?? null, message } });
+}
+
+async function tellOnce(deps: PrototypeSyncDeps, name: string, key: string, text: string): Promise<void> {
+  if (wasTold(deps.db, key)) return;
+  await deliverPrototypeNews(deps, name, text, key);
+  recordTold(deps.db, key, deps.now());
+}
+
+function removeProject(deps: PrototypeSyncDeps, name: string): void {
+  const index = deps.projects.findIndex((project) => project.prototype === name);
+  if (index !== -1) deps.projects.splice(index, 1);
+}
+
+function addProject(deps: PrototypeSyncDeps, project: ProjectConfig): void {
+  if (deps.projects.some((existing) => existing.name === project.name)) return;
+  deps.prepareProject(project);
+  deps.projects.push(project);
+}
+
+/** Files the three first tickets, each waiting for the one before. Idempotent per brief. */
+async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
+  if (listPrototypeTickets(deps.db, record.name).length === prototypeTickets(record.name, record.brief).length) return;
+  await deps.saveProject({ id: project.workbenchProject, name: project.name, description: record.brief.does, repoUrl: project.repo });
+  let previous: string | undefined;
+  for (const text of prototypeTickets(record.name, record.brief)) {
+    const ticket = await deps.workbench.createTicket({
+      projectId: project.workbenchProject,
+      title: text.title,
+      description: text.description,
+      acceptance: text.acceptance,
+      labels: [PROTOTYPE_LABEL],
+      status: 'ready',
+      priority: PROTOTYPE_PRIORITY,
+      idempotencyKey: `${project.name}-${record.brief_hash.slice(0, 16)}-${text.step}`,
+      ...(previous === undefined ? {} : { dependsOn: [previous] }),
+    });
+    // The fingerprint is of Bullpen's own text, not of what Workbench echoed back.
+    recordPrototypeTicket(deps.db, ticket.id, record.name, text.step, ticketFingerprint(text));
+    previous = ticket.id;
+  }
+}
+
+function stageText(record: PrototypeRecord, step: PrototypeStep, what: string): string {
+  if (step === 'plan') return `${record.name}: the plan is ready. ${what}. Building the first version now.`;
+  if (step === 'build') return `${record.name}: a first version is up at ${record.url}\n${what}. I am still checking it.`;
+  return `${record.name} is ready: ${record.url}\n${what}.\nReply with changes, or say keep or drop. Don't put anything private in it.`;
+}
+
+/** A stage or a change is announced once, when its ticket is done (the checked version also needs a healthy deploy). */
+async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord): Promise<void> {
+  const stages = listPrototypeTickets(deps.db, record.name).map((entry) => ({ ...entry, key: `stage:${entry.ticket}` }));
+  const changes = listPrototypeChanges(deps.db, record.name).map((ticket) => ({ ticket, step: undefined, key: `change:${ticket}` }));
+  for (const { ticket, step, key } of [...stages, ...changes]) {
+    if (wasTold(deps.db, key)) continue;
+    if ((await deps.workbench.getTicket(ticket)).status !== DONE_STATUS) continue;
+    if ((step === 'build' || step === 'smoke') && record.health?.ok !== true) continue;
+    const what = ticketSummary(deps.db, ticket)?.what ?? 'Done';
+    const text = step === undefined ? `${record.name}: ${what}. Try it: ${record.url}` : stageText(record, step, what);
+    await tellOnce(deps, record.name, key, text);
+  }
+}
+
+async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own: readonly ProjectConfig[]): Promise<void> {
+  const built = prototypeProject(record, own);
+  if (!built.ok) {
+    removeProject(deps, record.name);
+    log(deps, 'error', `prototype refused: ${built.reason}`, record.name);
+    return;
+  }
+  // A restore after a drop: botkit offers a bot again.
+  const before = findPrototype(deps.db, record.name);
+  if (before !== undefined && before.state !== 'active') setPrototypeBotStatus(deps.db, record.name, 'none');
+  savePrototype(deps.db, { name: record.name, workbenchProject: built.project.workbenchProject, state: 'active' }, deps.now());
+  addProject(deps, built.project);
+  await fileFirstTickets(deps, record, built.project);
+  await announceProgress(deps, record);
+}
+
+async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own: readonly ProjectConfig[]): Promise<void> {
+  if (record.state === 'active') return applyActive(deps, record, own);
+  removeProject(deps, record.name);
+  const key = `${record.state}:${record.name}:${record.brief_hash}:${record.created}`;
+  if (record.state === 'declined') await tellOnce(deps, record.name, key, `${record.name}: not building it, as you chose.`);
+  if (record.state === 'expired') await tellOnce(deps, record.name, key, `${record.name}: the approval ran out. Ask again if you still want it.`);
+  if (record.state === 'failed') await tellOnce(deps, record.name, key, `${record.name}: setting it up failed at "${record.error?.step ?? 'an unknown step'}". Nothing was left behind.`);
+  const known = findPrototype(deps.db, record.name);
+  if (record.state === 'archived' && known?.state === 'active') {
+    setPrototypeState(deps.db, record.name, known.botStatus === 'connected' ? 'dropped' : 'released');
+  }
+}
+
+/** One pass. A Keg without the prototype API (404) means there are none. */
+export async function syncPrototypes(deps: PrototypeSyncDeps): Promise<void> {
+  let list: Awaited<ReturnType<KegPrototypesClient['list']>>;
+  try {
+    list = await deps.keg.list();
+  } catch (error) {
+    if (error instanceof KegError && error.status === HTTP_NOT_FOUND) return;
+    log(deps, 'warn', error instanceof Error ? error.message : String(error));
+    return;
+  }
+  if (list.invalid > 0) log(deps, 'warn', `${list.invalid} prototype records did not fit the contract`);
+  const own = deps.projects.filter((project) => project.prototype === undefined);
+  for (const record of list.items) {
+    try {
+      await applyRecord(deps, record, own);
+    } catch (error) {
+      log(deps, 'error', error instanceof Error ? error.message : String(error), record.name);
+    }
+  }
+}
+
+const SYNC_INTERVAL_MS = 60_000;
+
+/** Syncs every minute until shutdown, one pass at a time. The timer never keeps the process alive. */
+export function runPrototypeSync(sync: () => Promise<void>, signal: AbortSignal, onError: (error: unknown) => void): void {
+  let running = false;
+  const pass = (): void => {
+    if (running || signal.aborted) return;
+    running = true;
+    sync().catch(onError).finally(() => {
+      running = false;
+    });
+  };
+  pass();
+  const timer = setInterval(pass, SYNC_INTERVAL_MS);
+  timer.unref();
+  signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+}

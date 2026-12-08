@@ -35,7 +35,7 @@ function isMissing(error: unknown): boolean {
   return error instanceof SecretError && error.code === 'vault_secret_missing';
 }
 
-async function readIfPresent(getSecret: (name: SecretName) => Promise<string>, name: SecretName): Promise<string | undefined> {
+export async function readIfPresent(getSecret: (name: SecretName) => Promise<string>, name: SecretName): Promise<string | undefined> {
   try {
     return await getSecret(name);
   } catch (error) {

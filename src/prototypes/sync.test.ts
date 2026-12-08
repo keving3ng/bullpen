@@ -1,0 +1,132 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createKegPrototypesClient } from '../clients/keg-prototypes.js';
+import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import type { Notice } from '../messaging/notifier.js';
+import { openDatabase } from '../store/db.js';
+import { Redactor } from '../store/redact.js';
+import { recordTicketSummary } from '../store/ticket-summaries.js';
+import { refuseEditedPrototypeTicket } from './approval.js';
+import { briefHash } from './brief.js';
+import type { PrototypeBrief } from './brief.js';
+import { workbenchProjectFor } from './project.js';
+import { syncPrototypes } from './sync.js';
+
+const BRIEF: PrototypeBrief = { does: 'log meals', leaves_out: 'login', stack: 'node-sqlite', effort: '3 tickets' };
+
+const record = (name: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  name,
+  service: `proto-${name}`,
+  state: 'active',
+  brief: BRIEF,
+  brief_hash: briefHash(BRIEF),
+  repo_url: `https://github.com/keg-protos/${name}.git`,
+  url: `https://${name}.protos.keglab.dev`,
+  workbench_project_id: `proto-${name}`,
+  health: null,
+  ...over,
+});
+
+const OWN: ProjectConfig = { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } };
+
+/** A fake Keg (its prototype list) and a fake Workbench around the real client and sync. */
+function setup() {
+  const db = openDatabase(':memory:');
+  let items: Record<string, unknown>[] = [];
+  const tickets = new Map<string, WorkbenchTicket>();
+  const filed: CreateTicketInput[] = [];
+  const told: Notice[] = [];
+  const projects: ProjectConfig[] = [OWN];
+  const keg = createKegPrototypesClient({
+    baseUrl: 'http://keg',
+    agent: 'bullpen',
+    getToken: async () => 'minter',
+    fetch: async () => new Response(JSON.stringify({ items }), { status: 200 }),
+  });
+  const sync = () => syncPrototypes({
+    db,
+    redactor: new Redactor(),
+    now: () => new Date('2026-12-08T10:00:00Z'),
+    notify: async (notice) => {
+      told.push(notice);
+      return 'sent';
+    },
+    keg,
+    saveProject: async () => {},
+    workbench: {
+      createTicket: async (input) => {
+        filed.push(input);
+        const ticket = { ...input, id: `P-${filed.length}`, status: 'ready' } as unknown as WorkbenchTicket;
+        tickets.set(ticket.id, ticket);
+        return ticket;
+      },
+      getTicket: async (id) => tickets.get(id) as WorkbenchTicket,
+    },
+    projects,
+    prepareProject: () => {},
+  });
+  const finish = (id: string, what: string): void => {
+    (tickets.get(id) as WorkbenchTicket).status = 'done';
+    recordTicketSummary(db, { ticket: id, runId: 'r', what, why: undefined, codePrefixes: [], now: new Date() });
+  };
+  return { db, projects, filed, told, tickets, sync, finish, list: (next: Record<string, unknown>[]) => void (items = next) };
+}
+
+test('an approved prototype becomes a fixed-shape project with three chained tickets, once', async () => {
+  const app = setup();
+  app.list([record('gut-check'), record('waiting', { state: 'pending_approval' })]);
+  await app.sync();
+  await app.sync();
+  const [, project, ...rest] = app.projects;
+  assert.equal(rest.length, 0);
+  assert.deepEqual(
+    [project?.name, project?.repo, project?.testCommand, project?.deploy.kind, project?.healthUrl, project?.deniedPaths, project?.githubTokenSecret],
+    ['proto-gut-check', 'https://github.com/keg-protos/gut-check.git', ['npm', 'test'], 'keg', undefined, undefined, undefined],
+  );
+  assert.equal(project?.workbenchProject, workbenchProjectFor('gut-check'));
+  assert.match(workbenchProjectFor('gut-check'), /^p[a-z0-9]{1,15}$/);
+  assert.deepEqual(app.filed.map((input) => [input.priority, input.dependsOn]), [[3, undefined], [3, ['P-1']], [3, ['P-2']]]);
+});
+
+test('a repo outside keg-protos, a brief that is not the approved one and a taken name are refused', async () => {
+  const cases: [string, Record<string, unknown>][] = [
+    ['outside repo', record('gut-check', { repo_url: 'https://github.com/keving3ng/bullpen.git' })],
+    ['changed brief', record('gut-check', { brief: { ...BRIEF, does: 'something else' } })],
+    ['taken name', record('gut-check')],
+  ];
+  for (const [label, entry] of cases) {
+    const app = setup();
+    if (label === 'taken name') app.projects.push({ ...OWN, name: 'proto-gut-check' });
+    const before = app.projects.length;
+    app.list([entry]);
+    await app.sync();
+    assert.deepEqual([app.projects.length, app.filed.length], [before, 0], label);
+  }
+});
+
+test('a first-version ticket starts only while it reads as filed from the approved brief', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  const ticket = app.tickets.get('P-2') as WorkbenchTicket;
+  assert.equal(refuseEditedPrototypeTicket(app.db, ticket), undefined);
+  assert.notEqual(refuseEditedPrototypeTicket(app.db, { ...ticket, description: `${ticket.description}\nalso add a login` }), undefined);
+});
+
+test('Kevin hears each stage once, the link only with a healthy deploy, and a drop removes the project', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.finish('P-1', 'It will log meals');
+  app.finish('P-2', 'Try logging lunch');
+  await app.sync();
+  assert.deepEqual(app.told.map((notice) => notice.text.includes('https://')), [false], 'no link before Keg saw it healthy');
+  app.list([record('gut-check', { health: { ok: true } })]);
+  await app.sync();
+  await app.sync();
+  assert.deepEqual(app.told.map((notice) => notice.text.includes('https://gut-check.protos.keglab.dev')), [false, true]);
+  app.list([record('gut-check', { state: 'archived' })]);
+  await app.sync();
+  assert.deepEqual(app.projects.map((project) => project.name), ['bullpen']);
+});

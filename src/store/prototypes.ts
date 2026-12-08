@@ -1,0 +1,116 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export type PrototypeState = 'active' | 'dropped' | 'released';
+/** `connected`: botkit has a bot Kevin started, so updates go there instead of Leon's chat. */
+export type PrototypeBotStatus = 'none' | 'connected' | 'released';
+
+export interface Prototype {
+  name: string;
+  workbenchProject: string;
+  state: PrototypeState;
+  botStatus: PrototypeBotStatus;
+}
+
+export interface PrototypeMessage {
+  id: string;
+  text: string;
+}
+
+function toPrototype(row: Record<string, unknown>): Prototype {
+  return {
+    name: String(row['name']),
+    workbenchProject: String(row['workbench_project']),
+    state: String(row['state']) as PrototypeState,
+    botStatus: String(row['bot_status']) as PrototypeBotStatus,
+  };
+}
+
+/** Adds the prototype, or updates its project and state; its bot status is left alone. */
+export function savePrototype(db: DatabaseSync, prototype: Omit<Prototype, 'botStatus'>, now: Date): void {
+  db.prepare(`INSERT INTO prototypes (name, workbench_project, state, created_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET workbench_project = excluded.workbench_project, state = excluded.state`)
+    .run(prototype.name, prototype.workbenchProject, prototype.state, now.toISOString());
+}
+
+export function findPrototype(db: DatabaseSync, name: string): Prototype | undefined {
+  const row = db.prepare('SELECT * FROM prototypes WHERE name = ?').get(name);
+  return row === undefined ? undefined : toPrototype(row);
+}
+
+export function listPrototypes(db: DatabaseSync): Prototype[] {
+  return db.prepare('SELECT * FROM prototypes ORDER BY name').all().map(toPrototype);
+}
+
+export function setPrototypeState(db: DatabaseSync, name: string, state: PrototypeState): void {
+  db.prepare('UPDATE prototypes SET state = ? WHERE name = ?').run(state, name);
+}
+
+export function setPrototypeBotStatus(db: DatabaseSync, name: string, status: PrototypeBotStatus): void {
+  db.prepare('UPDATE prototypes SET bot_status = ? WHERE name = ?').run(status, name);
+}
+
+export function queuePrototypeMessage(db: DatabaseSync, name: string, text: string, now: Date): void {
+  db.prepare('INSERT INTO prototype_messages (name, text, created_at) VALUES (?, ?, ?)').run(name, text, now.toISOString());
+}
+
+/** Messages botkit has not confirmed delivering, oldest first. */
+export function listUnackedMessages(db: DatabaseSync, name: string, limit: number): PrototypeMessage[] {
+  return db.prepare('SELECT id, text FROM prototype_messages WHERE name = ? AND acked_at IS NULL ORDER BY id LIMIT ?')
+    .all(name, limit)
+    .map((row) => ({ id: String(row['id']), text: String(row['text']) }));
+}
+
+export function ackPrototypeMessages(db: DatabaseSync, ids: readonly string[], now: Date): void {
+  const ack = db.prepare('UPDATE prototype_messages SET acked_at = ? WHERE id = ? AND acked_at IS NULL');
+  for (const id of ids) ack.run(now.toISOString(), Number(id));
+}
+
+export function isReplyHandled(db: DatabaseSync, id: string): boolean {
+  return db.prepare('SELECT 1 FROM prototype_replies WHERE id = ?').get(id) !== undefined;
+}
+
+export function recordReplyHandled(db: DatabaseSync, id: string, name: string, now: Date): void {
+  db.prepare('INSERT OR IGNORE INTO prototype_replies (id, name, at) VALUES (?, ?, ?)').run(id, name, now.toISOString());
+}
+
+export function recordPrototypeChange(db: DatabaseSync, ticket: string, name: string, now: Date): void {
+  db.prepare('INSERT OR IGNORE INTO prototype_changes (ticket, name, at) VALUES (?, ?, ?)').run(ticket, name, now.toISOString());
+}
+
+export function isPrototypeChange(db: DatabaseSync, ticket: string): boolean {
+  return db.prepare('SELECT 1 FROM prototype_changes WHERE ticket = ?').get(ticket) !== undefined;
+}
+
+export type PrototypeStep = 'plan' | 'build' | 'smoke';
+
+export function recordPrototypeTicket(db: DatabaseSync, ticket: string, name: string, step: PrototypeStep, fingerprint: string): void {
+  db.prepare('INSERT OR REPLACE INTO prototype_tickets (ticket, name, step, fingerprint) VALUES (?, ?, ?, ?)').run(ticket, name, step, fingerprint);
+}
+
+/** The fingerprint of the text Bullpen filed from the approved brief. */
+export function prototypeTicketFingerprint(db: DatabaseSync, ticket: string): string | undefined {
+  const row = db.prepare('SELECT fingerprint FROM prototype_tickets WHERE ticket = ?').get(ticket);
+  return row === undefined ? undefined : String(row['fingerprint']);
+}
+
+export function findPrototypeTicket(db: DatabaseSync, ticket: string): { name: string; step: PrototypeStep } | undefined {
+  const row = db.prepare('SELECT name, step FROM prototype_tickets WHERE ticket = ?').get(ticket);
+  return row === undefined ? undefined : { name: String(row['name']), step: String(row['step']) as PrototypeStep };
+}
+
+export function listPrototypeTickets(db: DatabaseSync, name: string): { ticket: string; step: PrototypeStep }[] {
+  return db.prepare('SELECT ticket, step FROM prototype_tickets WHERE name = ?').all(name)
+    .map((row) => ({ ticket: String(row['ticket']), step: String(row['step']) as PrototypeStep }));
+}
+
+export function listPrototypeChanges(db: DatabaseSync, name: string): string[] {
+  return db.prepare('SELECT ticket FROM prototype_changes WHERE name = ?').all(name).map((row) => String(row['ticket']));
+}
+
+export function wasTold(db: DatabaseSync, key: string): boolean {
+  return db.prepare('SELECT 1 FROM prototype_told WHERE key = ?').get(key) !== undefined;
+}
+
+export function recordTold(db: DatabaseSync, key: string, now: Date): void {
+  db.prepare('INSERT OR IGNORE INTO prototype_told (key, at) VALUES (?, ?)').run(key, now.toISOString());
+}

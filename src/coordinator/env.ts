@@ -16,6 +16,8 @@ export interface RunEnvInput {
   claudeAuth: ClaudeAuth;
   /** Undefined for a denied_paths project (BULLPEN-62): the coordinator gets no GitHub credential, Bullpen pushes. */
   githubToken: string | undefined;
+  /** A prototype run's credential helper, used instead of githubToken. */
+  gitCredentialHelper?: string;
   kegUrl: string;
   kegTokenFile: string;
   /** Where the self-deploy script records Keg's self_deploy_id, in the run's own dir (a volume). */
@@ -66,14 +68,19 @@ export function buildGitAuthEnv(githubToken: string): Record<string, string> {
  * `core.fsmonitor=false` stop repo hooks and fsmonitor commands; `safe.directory` names the repository explicitly.
  */
 export function buildHardenedGitAuthEnv(githubToken: string, safeDirectory: string): Record<string, string> {
+  return { GITHUB_TOKEN: githubToken, ...hardenedGitConfigEnv(GITHUB_CREDENTIAL_HELPER, safeDirectory) };
+}
+
+/** The hardened git config with the given GitHub credential helper (a prototype run's asks Keg instead). */
+export function hardenedGitConfigEnv(helper: string, safeDirectory: string): Record<string, string> {
   const pairs: Array<[string, string]> = [
     ['credential.helper', ''],
-    [GITHUB_HELPER_KEY, GITHUB_CREDENTIAL_HELPER],
+    [GITHUB_HELPER_KEY, helper],
     ['core.hooksPath', '/dev/null'],
     ['core.fsmonitor', 'false'],
     ['safe.directory', safeDirectory],
   ];
-  const env: Record<string, string> = { GITHUB_TOKEN: githubToken, GIT_CONFIG_COUNT: String(pairs.length) };
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(pairs.length) };
   pairs.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
     env[`GIT_CONFIG_VALUE_${index}`] = value;
@@ -130,6 +137,7 @@ export function buildRunEnv(input: RunEnvInput): Record<string, string> {
     // BULLPEN-62: the coordinator's own fetch/push is hardened too: helpers, hooks or fsmonitor another coordinator
     // planted in this clone never run with (or see) the token.
     ...(input.githubToken === undefined ? {} : buildHardenedGitAuthEnv(input.githubToken, input.worktreeDir)),
+    ...(input.gitCredentialHelper === undefined ? {} : hardenedGitConfigEnv(input.gitCredentialHelper, input.worktreeDir)),
     ...buildGitIdentityEnv(input.gitIdentity),
     KEG_URL: input.kegUrl,
     KEG_TOKEN_FILE: input.kegTokenFile,

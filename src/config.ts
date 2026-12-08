@@ -82,6 +82,8 @@ export interface ProjectConfig {
    * prompt says to begin with it and keep command output small. Unset: no list, no extra prompt text.
    */
   readingList?: boolean;
+  /** Set only for a project Bullpen reads from Keg's catalog: the prototype's name (src/prototypes/). Never in projects.json. */
+  prototype?: string;
 }
 
 /** The project's denied-path globs; empty when it has none (its coordinators push as before). */
@@ -113,8 +115,8 @@ export function prBranchFor(ticketId: string): string {
 export const LOW_URGENCY_PRIORITY = 3;
 
 /** The priority a dispatch of this project's ticket is admitted and ordered at: docs tickets never above P3. */
-export function dispatchPriorityOf(project: Pick<ProjectConfig, 'kind'>, ticketPriority: number): number {
-  return project.kind === 'docs' ? Math.max(ticketPriority, LOW_URGENCY_PRIORITY) : ticketPriority;
+export function dispatchPriorityOf(project: Pick<ProjectConfig, 'kind' | 'prototype'>, ticketPriority: number): number {
+  return project.kind === 'docs' || project.prototype !== undefined ? Math.max(ticketPriority, LOW_URGENCY_PRIORITY) : ticketPriority;
 }
 
 /** The prefix of this project's Workbench ticket ids (BULLPEN in BULLPEN-51): `ticket_prefix`, else the upper-cased workbench_project. */

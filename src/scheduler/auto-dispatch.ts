@@ -6,6 +6,8 @@ import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
+import { refusePrototypeStart } from '../prototypes/budget.js';
 import { refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
@@ -137,6 +139,11 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
       }
       if (isAutoDispatchCapped(deps.db, ticket.id, deps.now(), ticket.version)) {
         candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'capped', reason: AUTO_CAP_REASON });
+        continue;
+      }
+      const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
+      if (prototypeRefusal !== undefined) {
+        candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: prototypeRefusal });
         continue;
       }
       const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket) } : undefined;

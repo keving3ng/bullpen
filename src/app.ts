@@ -1,3 +1,7 @@
+import { createKegPrototypesClient } from './clients/keg-prototypes.js';
+import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
+import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
+import { readIfPresent } from './keg-token-presence.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -335,7 +339,22 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const pushWatchAbort = new AbortController();
   const pushWatches = new Set<Promise<void>>();
   const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined };
+  const prototypeKeg = createKegPrototypesClient({
+    baseUrl: config.kegUrl,
+    agent: KEG_MINTER_AGENT,
+    fetch: deps.fetch,
+    getToken: async () => {
+      const minterToken = await readMinterToken();
+      if (minterToken === undefined) throw new SecretError('vault_secret_missing', 'keg-minter-token');
+      return minterToken;
+    },
+  });
   const supervisor = new Supervisor({
+    prototypeRepoToken: async (name, mintedToken) => {
+      const token = await prototypeKeg.repoToken(name, mintedToken);
+      redactor.register(token);
+      return token;
+    },
     db,
     redactor,
     config,
@@ -446,6 +465,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   late.notifier = notifier;
   const turn = new TurnContext();
   const leonWorkbench = workbenchFor(LEON_AGENT);
+  const saveProject = createWorkbenchProjectSaver({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken });
+  const prototypeSync = (): Promise<void> => syncPrototypes({
+    db,
+    redactor,
+    now: () => new Date(),
+    notify: (notice) => notifier.notify(notice),
+    keg: prototypeKeg,
+    workbench: leonWorkbench,
+    saveProject,
+    projects: config.projects,
+    prepareProject: (project) => {
+      logLayoutProblems(db, redactor, prepareDataDirs(config.dataDir, config.coordUser, realFsOps, [...config.projects, project].map((each) => each.name), {
+        user: config.guardedCoordUser,
+        projectNames: guardedProjects,
+      }));
+    },
+  });
   // BULLPEN-74: Kevin's keg-stamper decisions on starting protected projects' tickets, read with the minter token.
   const ticketStarts = createTicketStartGate({
     db,
@@ -476,12 +512,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts }),
+    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
     cwd: config.dataDir,
-    projectNames: config.projects.map((project) => project.name),
+    // Read at each turn: prototypes come and go without a restart.
+    get projectNames() {
+      return config.projects.map((project) => project.name);
+    },
     onRateLimit: (info) => pacer.observe(readingsFromRateLimitInfo(info, 'leon', new Date().toISOString())),
   });
 
@@ -711,7 +750,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   if (webSite.index === undefined) {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_static', message: 'dist/web has no index.html: the web UI is not built' } });
   }
+  const botkitReplies = {
+    db,
+    redactor,
+    workbench: leonWorkbench,
+    // Keeping only matters once stale prototypes are asked about (a later ticket), so Keg is told nothing.
+    keep: async () => {},
+    drop: (name: string) => prototypeKeg.drop(name),
+    now: () => new Date(),
+  };
   const server = createHealthServer({
+    botkit: {
+      db,
+      redactor,
+      now: () => new Date(),
+      replies: botkitReplies,
+      token: () => readIfPresent(getSecret, 'botkit-api-token'),
+    },
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
@@ -768,6 +823,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();
+      // Prototypes: read Keg's list now and every minute (never holds up /healthz).
+      runPrototypeSync(prototypeSync, abort.signal, loopCrash('prototype_sync'));
       // BULLPEN-70: memory cap and per-command time limit for coordinator commands.
       resourceGuard.start();
       // BULLPEN-73: the self-check, every minute (off with BULLPEN_HEALING=off).

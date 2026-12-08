@@ -1,3 +1,5 @@
+import { BOTKIT_PREFIX, handleBotkitRequest } from './web/botkit-routes.js';
+import type { BotkitRouteDeps } from './web/botkit-routes.js';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -39,6 +41,8 @@ export interface HealthDeps {
   now(): number;
   /** The read-only web. Absent: the server serves only the health routes. */
   web?: WebDeps;
+  /** botkit's internal endpoints, with their own bearer secret. Absent: they are 404. */
+  botkit?: BotkitRouteDeps;
 }
 
 /**
@@ -158,6 +162,8 @@ function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query
 export function createHealthServer(deps: HealthDeps): Server {
   const server = createServer((req, res) => {
     const url = splitTarget(req.url);
+    // botkit is a container, so this comes before the web's client gate; it has its own bearer secret.
+    if (deps.botkit !== undefined && url.path.startsWith(BOTKIT_PREFIX)) return handleBotkitRequest(req, res, url.path, deps.botkit);
     if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
     if (url.path === HEALTH_PATH) {
       const ok = safeDbOk(deps);

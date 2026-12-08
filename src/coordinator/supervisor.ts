@@ -3,8 +3,11 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig } from '../config.js';
+import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
+import { refusePrototypeStart } from '../prototypes/budget.js';
+import { prototypeCredentialHelper } from '../prototypes/git-env.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
@@ -109,6 +112,8 @@ export interface DispatchRequest {
 }
 
 export interface SupervisorDeps {
+  /** Keg's repo token for a prototype, asked with the run's minted credential. */
+  prototypeRepoToken?: (name: string, mintedToken: string) => Promise<string>;
   db: DatabaseSync;
   redactor: Redactor;
   config: AppConfig;
@@ -543,6 +548,14 @@ export class Supervisor {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'start_unapproved', ...request } });
       return { ok: false, reason: 'start_unapproved' };
     }
+    // Every autonomous dispatch ends here, so a prototype's run budget holds for the heartbeat and Leon alike.
+    const prototypeRefusal = input.autonomous && requested !== undefined
+      ? refusePrototypeStart(this.deps.db, requested, input.ticket, this.activeRuns().map((run) => run.project), this.deps.config.projects)
+      : undefined;
+    if (prototypeRefusal !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: prototypeRefusal, ...request } });
+      return { ok: false, reason: 'prototype_limit' };
+    }
     const refusal = await this.pacerRefusal(input);
     let overflowKey: string | undefined;
     if (refusal !== undefined) {
@@ -604,6 +617,12 @@ export class Supervisor {
       return { ok: false, reason: 'repo_busy' };
     }
     const ticketVersion = 'version' in labelRead ? labelRead.version : undefined;
+    const editedPrototype = input.autonomous && 'ticket' in labelRead ? refuseEditedPrototypeTicket(this.deps.db, labelRead.ticket) : undefined;
+    if (editedPrototype !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: 'prototype_limit', detail: editedPrototype, ...request } });
+      await this.revokeUnused(input, runId, credential);
+      return { ok: false, reason: 'prototype_limit' };
+    }
     const run = this.startRun(runId, target, input, overflowKey, credential, ticketVersion);
     return { ...guard, runId: run.runId };
   }
@@ -631,7 +650,7 @@ export class Supervisor {
    * (dispatch-authority.ts refuseHumanOnlyTicket). Fails closed: a ticket whose labels cannot be read is not dispatched.
    * Otherwise returns the ticket's Workbench version, logged with the dispatch for the autonomous cap (BULLPEN-54).
    */
-  private async humanOnlyRefusal(input: DispatchRequest): Promise<{ reason: HumanOnlyRefusal; detail: string } | { version: number }> {
+  private async humanOnlyRefusal(input: DispatchRequest): Promise<{ reason: HumanOnlyRefusal; detail: string } | { version: number; ticket: WorkbenchTicket }> {
     let ticket: WorkbenchTicket;
     try {
       ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
@@ -639,7 +658,7 @@ export class Supervisor {
       return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
     }
     const refusal = refuseHumanOnlyTicket(ticket);
-    return refusal === undefined ? { version: ticket.version } : { reason: 'human_only', detail: refusal };
+    return refusal === undefined ? { version: ticket.version, ticket } : { reason: 'human_only', detail: refusal };
   }
 
   /**
@@ -1852,6 +1871,11 @@ export class Supervisor {
     if (last !== undefined) run.docsGap = await this.describeDocsGap(run.project, last, run.docsRefsBefore);
   }
 
+  private async prototypeRepoToken(name: string, mintedToken: string): Promise<string> {
+    if (this.deps.prototypeRepoToken === undefined) throw new Error('prototypes are not wired');
+    return this.deps.prototypeRepoToken(name, mintedToken);
+  }
+
   /** Reads secrets, writes the run's keg token (per-service or minted) to its file, prepares the worktree (R12: git authenticates via env); returns the coordinator env. */
   private async prepareRun(run: ActiveRun): Promise<Record<string, string>> {
     // BULLPEN-73: a work dir still there was kept because its unpushed work could not be saved (or its removal failed).
@@ -1867,10 +1891,13 @@ export class Supervisor {
     if (hasGuardedPush(run.project)) return this.prepareGuardedRun(run);
     const claudeAuth = await this.claudeAuthFor(run);
     // BULLPEN-61: the project's own GitHub token when it has one; no other project's run ever reads it.
-    const githubToken = await this.secret(githubTokenSecretOf(run.project));
+    // A prototype's repo token comes from Keg with this run's own credential; Kevin's tokens never reach it.
+    const githubToken = run.project.prototype === undefined
+      ? await this.secret(githubTokenSecretOf(run.project))
+      : await this.prototypeRepoToken(run.project.prototype, run.kegToken);
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
     // BULLPEN-63: the Keg CLI clone's main is fetched with its own read-only token when Kevin has stored it.
-    const kegCliToken = (await this.kegCliToken()) ?? githubToken;
+    const kegCliToken = (await this.kegCliToken()) ?? (run.project.prototype === undefined ? githubToken : await this.secret(DEFAULT_GITHUB_TOKEN_SECRET));
     // BULLPEN-62: token-bearing git runs only as Bullpen, in fresh repositories it owns; the coord-writable clone and
     // tool cache are then brought up to date from those bundles with no credential (seedRepoFromBundle).
     const { runDir, repoDir, worktreeDir, toolWorktreeDir } = run.paths;
@@ -1884,7 +1911,7 @@ export class Supervisor {
     await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(this.deps.git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, identity));
     return buildRunEnv({
       claudeAuth,
-      githubToken,
+      ...(run.project.prototype === undefined ? { githubToken } : { githubToken: undefined, gitCredentialHelper: prototypeCredentialHelper(run.project.prototype) }),
       kegUrl: this.deps.config.kegUrl,
       kegTokenFile: run.paths.kegTokenFile,
       selfDeployFile: run.paths.selfDeployFile,

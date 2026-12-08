@@ -1,3 +1,4 @@
+import { buildPrototypeTools } from './tools-prototypes.js';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { healthServiceKey, ticketPrefixOf } from '../config.js';
@@ -218,5 +219,6 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildMemoryTools(deps),
     ...buildTriageTools(deps),
     ...buildHoldTools(deps),
+    ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }

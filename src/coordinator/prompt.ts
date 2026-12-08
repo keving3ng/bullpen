@@ -71,6 +71,9 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
     return selfDeploySteps(project.deploy.deployCommand.join(' '));
   }
+  if (project.prototype !== undefined && project.deploy.kind === 'keg') {
+    return `5. Deploy with: \`${project.deploy.deployCommand.join(' ')}\` from the repo (WORKBENCH_TASK_ID and KEG_AGENT are already set; do not change them or keg.json).\n6. Keg checks the app's health itself. Do not try to open its address: you cannot reach it. Report the release Keg gave you.`;
+  }
   if (project.deploy.kind === 'keg') {
     const deployCommand = project.deploy.deployCommand.join(' ');
     const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;

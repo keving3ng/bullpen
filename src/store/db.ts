@@ -149,6 +149,45 @@ CREATE TABLE IF NOT EXISTS ticket_summaries (
   why TEXT,
   at TEXT NOT NULL
 );
+-- Prototypes Keg created after Kevin's tap (src/store/prototypes.ts). Keg's catalog is the source of truth; this is
+-- Bullpen's own state about each one (its bot, its messages, the changes Kevin asked for).
+CREATE TABLE IF NOT EXISTS prototypes (
+  name TEXT PRIMARY KEY,
+  workbench_project TEXT NOT NULL,
+  state TEXT NOT NULL,
+  bot_status TEXT NOT NULL DEFAULT 'none',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS prototype_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  acked_at TEXT
+);
+CREATE TABLE IF NOT EXISTS prototype_replies (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+-- The three first-version tickets Bullpen filed from the brief Kevin approved (src/prototypes/tickets.ts).
+CREATE TABLE IF NOT EXISTS prototype_tickets (
+  ticket TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  step TEXT NOT NULL,
+  fingerprint TEXT NOT NULL
+);
+-- Things Kevin has been told once about a prototype.
+CREATE TABLE IF NOT EXISTS prototype_told (
+  key TEXT PRIMARY KEY,
+  at TEXT NOT NULL
+);
+-- Tickets that carry a change Kevin typed himself: they never count against a prototype's run budget.
+CREATE TABLE IF NOT EXISTS prototype_changes (
+  ticket TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  at TEXT NOT NULL
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

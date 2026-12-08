@@ -3,6 +3,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { KegError } from '../clients/keg.js';
 import type { KegClient } from '../clients/keg.js';
+import type { KegPrototypesClient } from '../clients/keg-prototypes.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
@@ -51,6 +52,8 @@ export interface LeonToolDeps {
   memory: MemoryAccess;
   /** Kevin's keg-stamper decisions on starting protected projects' tickets (BULLPEN-74). */
   ticketStarts: Pick<TicketStartGate, 'status'>;
+  /** Keg's prototype API; absent (tests): no prototype tools. */
+  prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }
 
 /** A tool body returns the text shown to Leon, or throws; the wrapper turns throws into tool errors. */

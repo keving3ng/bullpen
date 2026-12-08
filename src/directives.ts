@@ -22,7 +22,7 @@ export type HumanOnlyRefusal = 'human_only' | 'human_only_unreadable';
 
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'guarded_run_exclusive' | 'guarded_user_missing' | 'healing_hold' | 'start_unapproved' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'guarded_run_exclusive' | 'guarded_user_missing' | 'healing_hold' | 'start_unapproved' | 'prototype_limit' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
 
 export interface DispatchInput {
   project: string;

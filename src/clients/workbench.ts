@@ -94,6 +94,8 @@ export interface CreateTicketInput {
   idempotencyKey: string;
   /** Workbench priority 0 (highest) to 3; omitted: Workbench's default. */
   priority?: number;
+  /** Ticket ids this one waits for. */
+  dependsOn?: string[];
 }
 
 export interface CreateDocumentInput {
@@ -321,6 +323,7 @@ function createTicketBody(input: CreateTicketInput): JsonRecord {
     idempotency_key: input.idempotencyKey,
   };
   if (input.priority !== undefined) body['priority'] = input.priority;
+  if (input.dependsOn !== undefined) body['depends_on'] = input.dependsOn;
   return body;
 }
 
