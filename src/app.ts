@@ -36,7 +36,9 @@ import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
 import { cgroupMemoryUsage, diskUsage, httpReachable } from './healing/probes.js';
 import { realFsOps } from './fs-ops.js';
+import { networkInterfaces } from 'node:os';
 import { createHealthServer } from './health.js';
+import { createConnectionGuard } from './web/connection-guard.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
 import { createLeon } from './leon/agent.js';
 import { createTypingIndicator } from './messaging/typing-indicator.js';
@@ -727,7 +729,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   // BULLPEN-66: Kevin's answer to a ticket question is recorded and, if it resolves the blocker, moves the ticket to Ready, in code.
   const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: config.projects, workbench: leonWorkbench, now });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl }, typing, ticketAnswers });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, typing, ticketAnswers });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
@@ -832,8 +834,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     startedAt: STARTED_AT,
     now: () => Date.now(),
+    // BULLPEN-89: other containers and Bullpen's own coordinators are dropped before a request is read.
+    allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces()),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
-    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), api: webApi, stream: eventStream, site: webSite },
+    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
   const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();

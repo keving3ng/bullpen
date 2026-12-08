@@ -11,6 +11,7 @@ import { Redactor } from '../store/redact.js';
 import { EventStream, MAX_CLIENT_BUFFER_BYTES, MAX_CLIENTS_PER_KEY, MAX_STREAM_CLIENTS, STREAM_BATCH_LIMIT, UNAVAILABLE_CLOSE_CODE } from './stream.js';
 import type { StreamClient } from './stream.js';
 import { clientAddress } from './client-gate.js';
+import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
 const SECRET = 'sk-web-stream-secret-value';
@@ -55,7 +56,7 @@ class FakeClient implements StreamClient {
 }
 
 function newStream(db: DatabaseSync, redactor: Redactor): EventStream {
-  return new EventStream({ db, redactor, pollMs: IDLE_MS, pingMs: IDLE_MS });
+  return new EventStream({ db, redactor, now: () => NOW, pollMs: IDLE_MS, pingMs: IDLE_MS });
 }
 
 function closeServer(server: Server): Promise<void> {
@@ -66,7 +67,7 @@ async function withStreamServer(run: (h: Harness) => Promise<void>): Promise<voi
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const stream = newStream(db, redactor);
-  const web = { publicOrigin: '', allowClient: (req: IncomingMessage) => clientAddress(req) !== REFUSED_CLIENT, stream };
+  const web = { publicOrigin: '', allowClient: (req: IncomingMessage) => clientAddress(req) !== REFUSED_CLIENT, auth: { db, now: () => NOW }, stream };
   const server = createHealthServer({
     startedAt: 0,
     isDbOk: () => true,
@@ -91,9 +92,11 @@ interface Connection {
   messages: unknown[];
 }
 
-/** Opens a stream as the page would; `forwardedFor` is the X-Forwarded-For Keg's proxy would add. */
-function connect(h: Harness, forwardedFor = '192.0.2.1'): Promise<Connection> {
-  const socket = new WebSocket(h.url, { headers: { origin: h.origin, 'x-forwarded-for': forwardedFor } });
+/** Opens a stream as the page would; `forwardedFor` is the X-Forwarded-For Keg's proxy would add, `cookie` a chat session. */
+function connect(h: Harness, forwardedFor = '192.0.2.1', cookie?: string): Promise<Connection> {
+  const headers: Record<string, string> = { origin: h.origin, 'x-forwarded-for': forwardedFor };
+  if (cookie !== undefined) headers['cookie'] = cookie;
+  const socket = new WebSocket(h.url, { headers });
   const messages: unknown[] = [];
   socket.on('message', (data) => messages.push(JSON.parse(String(data))));
   return new Promise((resolve, reject) => {
@@ -155,7 +158,7 @@ test('a client gets hello, then each new event, redacted', async () => {
     const client = await connect(h);
     await settle();
     assert.deepEqual([...client.messages], [{ type: 'hello', lastId: 1 }]);
-    h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: `key ${SECRET}` }));
+    h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'notice', ?)").run(NOW.toISOString(), JSON.stringify({ text: `key ${SECRET}` }));
     h.redactor.register(SECRET);
     h.stream.pollOnce();
     await settle();
@@ -165,6 +168,30 @@ test('a client gets hello, then each new event, redacted', async () => {
     assert.equal(sent.event.id, 2);
     assert.equal(sent.event.payload.text, 'key [redacted]');
     client.socket.close();
+  });
+});
+
+test('BULLPEN-89 (directive #23): chat goes only to a stream opened with a session, and stops when the session ends', async () => {
+  await withStreamServer(async (h) => {
+    const cookie = `bullpen_session=${exchangeLoginToken(h.db, issueLoginToken(h.db, NOW), NOW) ?? ''}`;
+    const open = await connect(h, '192.0.2.1');
+    const signedIn = await connect(h, '192.0.2.2', cookie);
+    const kinds = (connection: Connection): string[] => connection.messages.slice(1).map((m) => (m as { event: { kind: string } }).event.kind);
+    const sendBatch = async (): Promise<void> => {
+      appendEvent(h.db, h.redactor, { actor: 'kevin', kind: 'message', payload: { text: 'hi' } });
+      appendEvent(h.db, h.redactor, { actor: 'leon', kind: 'ask', payload: { question: 'which?' } });
+      appendEvent(h.db, h.redactor, { actor: 'bullpen', kind: 'notice', payload: {} });
+      h.stream.pollOnce();
+      await settle();
+    };
+    await sendBatch();
+    assert.deepEqual(kinds(open), ['notice']);
+    assert.deepEqual(kinds(signedIn), ['message', 'ask', 'notice']);
+    h.db.prepare('DELETE FROM web_sessions').run();
+    await sendBatch();
+    assert.deepEqual(kinds(signedIn), ['message', 'ask', 'notice', 'notice'], 'a deleted session no longer sees the chat');
+    open.socket.close();
+    signedIn.socket.close();
   });
 });
 
@@ -260,9 +287,9 @@ test('a corrupt event row is skipped and logged with its id; the stream keeps go
   const stream = newStream(db, redactor);
   const client = new FakeClient();
   stream.addClient(client);
-  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: 'one' }));
-  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', '{broken')").run(NOW.toISOString());
-  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: 'three' }));
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'notice', ?)").run(NOW.toISOString(), JSON.stringify({ text: 'one' }));
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'notice', '{broken')").run(NOW.toISOString());
+  db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'notice', ?)").run(NOW.toISOString(), JSON.stringify({ text: 'three' }));
   stream.pollOnce();
   const ids = client.sent.slice(1).map((data) => (JSON.parse(data) as { event: { id: number } }).event.id);
   assert.deepEqual(ids, [1, 3]);

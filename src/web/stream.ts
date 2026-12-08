@@ -7,7 +7,10 @@ import { latestEventId, readEventsAfter } from '../store/events.js';
 import type { EventPage } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { serializeForClient } from './client-json.js';
+import { isChatEvent } from './chat-privacy.js';
 import { logWebError } from './log-error.js';
+import { sessionRecordValid } from './sessions.js';
+import type { SessionRecord } from './sessions.js';
 
 export const STREAM_POLL_MS = 1_000;
 export const STREAM_PING_MS = 30_000;
@@ -41,6 +44,7 @@ export interface StreamClient {
 export interface EventStreamDeps {
   db: DatabaseSync;
   redactor: Redactor;
+  now?: () => Date;
   pollMs?: number;
   pingMs?: number;
 }
@@ -50,18 +54,23 @@ interface ClientState {
   alive: boolean;
   /** Who opened it (clientKey in upgrade.ts), for the per-client cap; undefined only for test fakes. */
   key: string | undefined;
+  /** The chat session it opened with (hash and expiry, never the raw id); undefined: no chat is sent to it. */
+  session: SessionRecord | undefined;
 }
 
 /**
  * The live event stream at /api/stream. One server-side poll loop reads new event rows every second and
  * sends each to every client as `{type:'event', event}`. The loop starts with the first client and stops when
  * the last one leaves or at shutdown. Host and Origin are checked before `acceptUpgrade` (see upgrade.ts).
+ * Chat events (chat-privacy.ts) go only to clients that opened with a session, re-checked before each batch
+ * that carries chat: once it has expired or been deleted the client keeps the rest of the stream, not the chat.
  */
 export class EventStream {
   private readonly clients = new Map<StreamClient, ClientState>();
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: MAX_INBOUND_PAYLOAD_BYTES });
   private readonly pollMs: number;
   private readonly pingMs: number;
+  private readonly now: () => Date;
   /** The id of the last event row read; undefined until the event log could be read for this run of the loop. */
   private lastId: number | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
@@ -72,6 +81,7 @@ export class EventStream {
   constructor(private readonly deps: EventStreamDeps) {
     this.pollMs = deps.pollMs ?? STREAM_POLL_MS;
     this.pingMs = deps.pingMs ?? STREAM_PING_MS;
+    this.now = deps.now ?? ((): Date => new Date());
   }
 
   /** True when one more client (with this key, if given) stays within the total and per-client caps. */
@@ -82,16 +92,16 @@ export class EventStream {
   }
 
   /** Completes a WebSocket upgrade the caller has already authorised. After `close`, the socket is destroyed. */
-  acceptUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, key: string): void {
+  acceptUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, key: string, session: SessionRecord | undefined): void {
     if (this.closed) {
       socket.destroy();
       return;
     }
-    this.server.handleUpgrade(req, socket, head, (ws) => this.attachSocket(ws, key));
+    this.server.handleUpgrade(req, socket, head, (ws) => this.attachSocket(ws, key, session));
   }
 
   /** Registers a client and sends it `{type:'hello', lastId}`: every later event reaches it through the loop. */
-  addClient(client: StreamClient, key?: string): void {
+  addClient(client: StreamClient, key?: string, session?: SessionRecord): void {
     if (this.closed) {
       client.terminate();
       return;
@@ -105,7 +115,7 @@ export class EventStream {
       client.close(UNAVAILABLE_CLOSE_CODE, UNAVAILABLE_REASON);
       return;
     }
-    this.clients.set(client, { alive: true, key });
+    this.clients.set(client, { alive: true, key, session });
     this.startLoop();
     this.sendTo(client, serializeForClient(this.deps.redactor, { type: 'hello', lastId }));
   }
@@ -115,15 +125,16 @@ export class EventStream {
     if (this.clients.size === 0) this.stopLoop();
   }
 
-  /** One poll: sends the next batch of new events to every client. Public for tests. */
+  /** One poll: sends the next batch of new events to every client (chat only to clients with a live session). Public for tests. */
   pollOnce(): void {
     const afterId = this.ensureCursor();
     if (afterId === undefined) return;
     const page = this.readPage(afterId);
     if (page === undefined) return;
     this.logBadRows(page.badIds);
+    if (page.events.some(isChatEvent)) this.forgetEndedSessions();
     for (const event of page.events) {
-      this.broadcast(serializeForClient(this.deps.redactor, { type: 'event', event }));
+      this.broadcast(serializeForClient(this.deps.redactor, { type: 'event', event }), isChatEvent(event));
     }
     this.lastId = page.lastScannedId ?? afterId;
   }
@@ -157,11 +168,19 @@ export class EventStream {
     this.server.close();
   }
 
-  private attachSocket(ws: WebSocket, key: string): void {
+  private attachSocket(ws: WebSocket, key: string, session: SessionRecord | undefined): void {
     ws.on('pong', () => this.markAlive(ws));
     ws.on('close', () => this.removeClient(ws));
     ws.on('error', () => this.drop(ws));
-    this.addClient(ws, key);
+    this.addClient(ws, key, session);
+  }
+
+  /** A session that expired or whose row was deleted no longer sees the chat. */
+  private forgetEndedSessions(): void {
+    const now = this.now();
+    for (const state of this.clients.values()) {
+      if (state.session !== undefined && !sessionRecordValid(this.deps.db, state.session, now)) state.session = undefined;
+    }
   }
 
   private countForKey(key: string): number {
@@ -239,8 +258,10 @@ export class EventStream {
     logWebError(this.deps.db, this.deps.redactor, ERROR_STAGE, error);
   }
 
-  private broadcast(data: string): void {
-    for (const client of [...this.clients.keys()]) this.sendTo(client, data);
+  private broadcast(data: string, chat: boolean): void {
+    for (const [client, state] of [...this.clients]) {
+      if (!chat || state.session !== undefined) this.sendTo(client, data);
+    }
   }
 
   private sendTo(client: StreamClient, data: string): void {

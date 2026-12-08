@@ -135,8 +135,13 @@ CREATE TABLE IF NOT EXISTS ticket_starts (
   approved_seen INTEGER NOT NULL DEFAULT 0,
   closed_at TEXT
 );
--- BULLPEN-89: the web page is open on the home network; login tokens and sessions are gone.
-DROP TABLE IF EXISTS web_sessions;
+-- BULLPEN-89: the web page is open on the home network; a session is needed only to see the chat.
+CREATE TABLE IF NOT EXISTS web_sessions (
+  id_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS ticket_own_versions (
   ticket TEXT PRIMARY KEY,
   version INTEGER NOT NULL,

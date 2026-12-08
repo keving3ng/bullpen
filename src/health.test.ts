@@ -29,6 +29,19 @@ test('healthz is 200 when the database is ok and 503 when not', async () => {
   });
 });
 
+test('BULLPEN-89 (directive #23): a peer the connection guard refuses gets no answer at all, not even /healthz', async () => {
+  const peers: (string | undefined)[] = [];
+  let allowed = false;
+  const allowConnection = (peer: string | undefined): boolean => { peers.push(peer); return allowed; };
+  const deps: HealthDeps = { startedAt: NOW_MS, isDbOk: () => true, lastPollOkAt: () => undefined, lastSchedulerTickAt: () => undefined, now: () => NOW_MS, allowConnection };
+  await withServer(deps, async (base) => {
+    await assert.rejects(fetch(`${base}/healthz`));
+    assert.match(peers[0] ?? '', /127\.0\.0\.1$/);
+    allowed = true;
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  });
+});
+
 test('readyz is 503 until Telegram has polled recently, then 200, then 503 when stale', async () => {
   let polledAt: number | undefined;
   let now = NOW_MS;

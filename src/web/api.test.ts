@@ -11,18 +11,21 @@ import { upsertHold } from '../store/holds.js';
 import { Redactor } from '../store/redact.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
+import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 import type { ApiDeps } from './api.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
-const ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/chat'];
+const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
 
 interface Harness {
   db: DatabaseSync;
   redactor: Redactor;
   base: string;
+  /** A valid chat session cookie (from a /web link exchanged at /login). */
+  cookie: string;
   setNow(at: Date): void;
 }
 
@@ -43,7 +46,7 @@ async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSy
   seed(db, redactor);
   let clock = NOW;
   const now = (): Date => clock;
-  const web = { publicOrigin: '', allowClient: () => true, api: new ApiRouter(apiDeps(db, redactor, now)) };
+  const web = { publicOrigin: '', allowClient: () => true, auth: { db, now }, api: new ApiRouter(apiDeps(db, redactor, now)) };
   const server = createHealthServer({
     startedAt: NOW_MS,
     isDbOk: () => true,
@@ -57,14 +60,16 @@ async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSy
   web.publicOrigin = `http://127.0.0.1:${port}`;
   try {
     const setNow = (at: Date): void => { clock = at; };
-    await run({ db, redactor, base: web.publicOrigin, setNow });
+    const cookie = `bullpen_session=${exchangeLoginToken(db, issueLoginToken(db, NOW), NOW) ?? ''}`;
+    await run({ db, redactor, base: web.publicOrigin, cookie, setNow });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }
 
-async function getJson(h: Harness, path: string): Promise<{ status: number; body: unknown; headers: Headers }> {
-  const res = await fetch(`${h.base}${path}`);
+/** GETs `path` as the open page does, or with Kevin's chat session when `signedIn`. */
+async function getJson(h: Harness, path: string, signedIn = false): Promise<{ status: number; body: unknown; headers: Headers }> {
+  const res = await fetch(`${h.base}${path}`, signedIn ? { headers: { cookie: h.cookie } } : {});
   const text = await res.text();
   return { status: res.status, body: text === '' ? undefined : JSON.parse(text), headers: res.headers };
 }
@@ -78,15 +83,42 @@ function appendMany(db: DatabaseSync, redactor: Redactor, count: number): void {
   for (let index = 0; index < count; index += 1) appendEvent(db, redactor, { actor: 'bullpen', kind: 'notice', payload: { index } });
 }
 
-test('BULLPEN-89: each api route answers 200 JSON with no login', async () => {
+test('BULLPEN-89: each api route but the chat answers 200 JSON with no login', async () => {
   await withApi(async (h) => {
-    for (const route of ROUTES) {
-      const signedIn = await getJson(h, route);
-      assert.equal(signedIn.status, 200, route);
-      assert.equal(signedIn.headers.get('content-type'), 'application/json; charset=utf-8', route);
-      assert.equal(signedIn.headers.get('cache-control'), 'no-store', route);
-      assert.equal(signedIn.headers.get('x-content-type-options'), 'nosniff', route);
+    for (const route of OPEN_ROUTES) {
+      const open = await getJson(h, route);
+      assert.equal(open.status, 200, route);
+      assert.equal(open.headers.get('content-type'), 'application/json; charset=utf-8', route);
+      assert.equal(open.headers.get('cache-control'), 'no-store', route);
+      assert.equal(open.headers.get('x-content-type-options'), 'nosniff', route);
     }
+  });
+});
+
+test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page gets no chat at all', async () => {
+  await withApi(async (h) => {
+    const refused = await getJson(h, '/api/chat');
+    assert.equal(refused.status, 401);
+    assert.deepEqual(refused.body, { error: 'login_required' });
+    const forged = await fetch(`${h.base}/api/chat`, { headers: { cookie: `bullpen_session=${'a'.repeat(64)}` } });
+    assert.equal(forged.status, 401, 'a forged session is no session');
+    for (const path of ['/api/events', '/api/events?after=0']) {
+      const open = JSON.stringify((await getJson(h, path)).body);
+      assert.doesNotMatch(open, /kevin-words|leon-words|leon-question|system-turn|kevin-answer/, path);
+      assert.match(open, /run-started/, path);
+    }
+    const paged = (await getJson(h, '/api/events?after=0')).body as { lastId: number };
+    assert.equal(paged.lastId, 6, 'paging still moves past the hidden rows');
+    const signedIn = JSON.stringify((await getJson(h, '/api/events', true)).body);
+    for (const words of ['kevin-words', 'leon-words', 'leon-question', 'system-turn', 'kevin-answer']) assert.match(signedIn, new RegExp(words), words);
+    assert.equal((await getJson(h, '/api/chat', true)).status, 200);
+  }, (db, redactor) => {
+    appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'kevin-words' } });
+    appendEvent(db, redactor, { actor: 'leon', kind: 'message', payload: { text: 'leon-words' } });
+    appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'leon-question' } });
+    appendEvent(db, redactor, { actor: 'system', kind: 'message', payload: { text: 'system-turn' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { note: 'run-started' } });
+    appendEvent(db, redactor, { actor: 'kevin', kind: 'ticket_decision', payload: { answer: 'kevin-answer' } });
   });
 });
 
@@ -118,7 +150,7 @@ test('history capped at 500 and paged by id', async () => {
     assert.deepEqual(eventIds((await getJson(h, '/api/events?limit=2')).body), [599, 600]);
     assert.equal((await getJson(h, '/api/events?after=abc')).status, 400);
     assert.equal((await getJson(h, '/api/events?limit=-1')).status, 400);
-    assert.equal((await getJson(h, '/api/chat?limit=1.5')).status, 400);
+    assert.equal((await getJson(h, '/api/chat?limit=1.5', true)).status, 400);
   }, (db, redactor) => appendMany(db, redactor, 600));
 });
 
@@ -126,7 +158,7 @@ test('payloads are redacted before sending, even data stored before the secret w
   await withApi(async (h) => {
     h.redactor.register(SECRET);
     for (const route of ['/api/events', '/api/directives', '/api/jobs', '/api/chat', '/api/holds']) {
-      const res = await fetch(`${h.base}${route}`);
+      const res = await fetch(`${h.base}${route}`, { headers: { cookie: h.cookie } });
       const text = await res.text();
       assert.equal(text.includes(SECRET), false, route);
       assert.match(text, /\[redacted\]/, route);
@@ -139,7 +171,7 @@ test('payloads are redacted before sending, even data stored before the secret w
   });
 });
 
-test('BULLPEN-89: credential-shaped text no redactor knows is cut from the open page, and the JSON stays valid', async () => {
+test('BULLPEN-89: credential-shaped text no redactor knows is cut from the page, and the JSON stays valid', async () => {
   const unknownCredentials = [
     `sk-ant-oat01-${'A1b2'.repeat(6)}`,
     `ghp_${'a1B2'.repeat(9)}`,
@@ -154,7 +186,7 @@ test('BULLPEN-89: credential-shaped text no redactor knows is cut from the open 
     `api.telegram.org/bot123456789:${'aB3_x'.repeat(7)}`,
   ];
   await withApi(async (h) => {
-    const res = await fetch(`${h.base}/api/chat`);
+    const res = await fetch(`${h.base}/api/chat`, { headers: { cookie: h.cookie } });
     const text = await res.text();
     const shown = (JSON.parse(text) as { events: { payload: { text: string } }[] }).events.map((event) => event.payload.text);
     assert.equal(shown.length, unknownCredentials.length);
@@ -192,9 +224,9 @@ test('jobs omit the prompt of an unapproved prompt job and keep approved and bui
 
 test('chat lists only Kevin and Leon message events, newest last, capped by limit', async () => {
   await withApi(async (h) => {
-    const chat = (await getJson(h, '/api/chat')).body as { events: { actor: string; payload: { text: string } }[] };
+    const chat = (await getJson(h, '/api/chat', true)).body as { events: { actor: string; payload: { text: string } }[] };
     assert.deepEqual(chat.events.map((event) => `${event.actor}:${event.payload.text}`), ['kevin:hi', 'leon:hello', 'kevin:again']);
-    const limited = (await getJson(h, '/api/chat?limit=1')).body as { events: { payload: { text: string } }[] };
+    const limited = (await getJson(h, '/api/chat?limit=1', true)).body as { events: { payload: { text: string } }[] };
     assert.deepEqual(limited.events.map((event) => event.payload.text), ['again']);
   }, (db, redactor) => {
     appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'hi' } });
@@ -285,14 +317,14 @@ function insertRawEvent(db: DatabaseSync, actor: string, kind: string, payload: 
 
 test('a corrupt event row is skipped, not a 500, and paging moves past it', async () => {
   await withApi(async (h) => {
-    const latest = await getJson(h, '/api/events');
+    const latest = await getJson(h, '/api/events', true);
     assert.equal(latest.status, 200);
     assert.deepEqual(eventIds(latest.body), [1, 3]);
     assert.equal((latest.body as { lastId: number }).lastId, 3);
-    const paged = await getJson(h, '/api/events?after=1&limit=1');
+    const paged = await getJson(h, '/api/events?after=1&limit=1', true);
     assert.deepEqual(eventIds(paged.body), []);
     assert.equal((paged.body as { lastId: number }).lastId, 2, 'lastId moves past the corrupt row');
-    const chat = await getJson(h, '/api/chat');
+    const chat = await getJson(h, '/api/chat', true);
     assert.equal(chat.status, 200);
     assert.deepEqual((chat.body as { events: { id: number }[] }).events.map((event) => event.id), [1, 3]);
   }, (db) => {
@@ -305,14 +337,14 @@ test('a corrupt event row is skipped, not a 500, and paging moves past it', asyn
 test('chat and events responses are cut at 1 MB with truncated: true', async () => {
   const big = 'x'.repeat(400_000);
   await withApi(async (h) => {
-    const chat = (await getJson(h, '/api/chat')).body as { events: { id: number }[]; truncated: boolean };
+    const chat = (await getJson(h, '/api/chat', true)).body as { events: { id: number }[]; truncated: boolean };
     assert.deepEqual(chat.events.map((event) => event.id), [2, 3], 'the newest rows are kept');
     assert.equal(chat.truncated, true);
-    const forward = (await getJson(h, '/api/events?after=0')).body as { events: { id: number }[]; lastId: number; truncated: boolean };
+    const forward = (await getJson(h, '/api/events?after=0', true)).body as { events: { id: number }[]; lastId: number; truncated: boolean };
     assert.deepEqual(forward.events.map((event) => event.id), [1, 2], 'paging forward keeps the oldest rows');
     assert.equal(forward.lastId, 2);
     assert.equal(forward.truncated, true);
-    const small = (await getJson(h, '/api/events?after=0&limit=1')).body as { truncated: boolean };
+    const small = (await getJson(h, '/api/events?after=0&limit=1', true)).body as { truncated: boolean };
     assert.equal(small.truncated, false);
   }, (db, redactor) => {
     for (let index = 0; index < 3; index += 1) appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: big } });

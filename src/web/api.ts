@@ -8,12 +8,14 @@ import { readEventsAfter, readLatestEvents, readLatestMessages } from '../store/
 import { listActiveHolds } from '../store/holds.js';
 import { listJobs } from '../store/jobs.js';
 import type { Job } from '../store/jobs.js';
+import type { StoredEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { sendClientJson } from './client-json.js';
 import { queueView, servicesView } from './heartbeat-view.js';
 import { logWebError } from './log-error.js';
+import { isChatEvent } from './chat-privacy.js';
 import { capBySize } from './size-cap.js';
 
 export const API_PREFIX = '/api/';
@@ -28,6 +30,7 @@ const LIMIT_PARAM = 'limit';
 const NON_NEGATIVE_INTEGER = /^\d{1,15}$/;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const HTTP_INTERNAL_ERROR = 500;
 const ERROR_STAGE = 'web_api';
@@ -50,7 +53,17 @@ interface ApiResult {
   body: unknown;
 }
 
-type ApiRoute = (query: URLSearchParams, deps: ApiDeps) => ApiResult;
+/** What a request may see: `chat` only with a session from Kevin's /web link (chat-privacy.ts). */
+interface Viewer {
+  chat: boolean;
+}
+
+type ApiRoute = (query: URLSearchParams, deps: ApiDeps, viewer: Viewer) => ApiResult;
+
+/** Chat events are dropped for a viewer without a session; ids and paging are unchanged (`lastId` still moves past them). */
+function visible(events: StoredEvent[], viewer: Viewer): StoredEvent[] {
+  return viewer.chat ? events : events.filter((event) => !isChatEvent(event));
+}
 
 /** A parsed optional query parameter: absent (`value` undefined), a non-negative integer, or invalid. */
 type ParsedParam = { ok: true; value: number | undefined } | { ok: false };
@@ -76,9 +89,9 @@ function clampLimit(requested: number | undefined, fallback: number): number {
 }
 
 /** The newest `limit` events (replay on load), cut to 1 MB from the old end; `lastId` is the newest id read. */
-function latestEvents(deps: ApiDeps, limit: number): ApiResult {
+function latestEvents(deps: ApiDeps, limit: number, viewer: Viewer): ApiResult {
   const page = readLatestEvents(deps.db, limit);
-  const capped = capBySize(page.events, 'last');
+  const capped = capBySize(visible(page.events, viewer), 'last');
   return ok({ events: capped.items, lastId: page.lastScannedId ?? null, truncated: capped.truncated });
 }
 
@@ -86,26 +99,28 @@ function latestEvents(deps: ApiDeps, limit: number): ApiResult {
  * The next `limit` events after `after`, cut to 1 MB from the new end. `lastId` is where to continue: past any
  * skipped corrupt row, or the last row sent when the page was cut.
  */
-function eventsAfter(deps: ApiDeps, after: number, limit: number): ApiResult {
+function eventsAfter(deps: ApiDeps, after: number, limit: number, viewer: Viewer): ApiResult {
   const page = readEventsAfter(deps.db, after, limit);
-  const capped = capBySize(page.events, 'first');
+  const capped = capBySize(visible(page.events, viewer), 'first');
   const lastSent = capped.items.at(-1)?.id;
   const lastId = capped.truncated ? (lastSent ?? after) : (page.lastScannedId ?? after);
   return ok({ events: capped.items, lastId, truncated: capped.truncated });
 }
 
 /** Without `after`: the newest events. With `after=<id>`: the next events after it. Corrupt rows are skipped. */
-function eventsRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
+function eventsRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
   const after = parseNonNegativeInteger(query.get(AFTER_PARAM));
   if (!after.ok) return badRequest(AFTER_PARAM);
   const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
   if (!requested.ok) return badRequest(LIMIT_PARAM);
   const limit = clampLimit(requested.value, MAX_EVENTS_LIMIT);
-  if (after.value === undefined) return latestEvents(deps, limit);
-  return eventsAfter(deps, after.value, limit);
+  if (after.value === undefined) return latestEvents(deps, limit, viewer);
+  return eventsAfter(deps, after.value, limit, viewer);
 }
 
-function chatRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
+/** Kevin's chat with Leon: only with a session (BULLPEN-89, directive #23), else a JSON 401 the page shows as "sign in". */
+function chatRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
   const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
   if (!requested.ok) return badRequest(LIMIT_PARAM);
   const limit = clampLimit(requested.value, DEFAULT_CHAT_LIMIT);
@@ -156,9 +171,9 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/chat', chatRoute],
 ]);
 
-function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps): ApiResult {
+function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
   try {
-    return route(query, deps);
+    return route(query, deps, viewer);
   } catch (error) {
     logWebError(deps.db, deps.redactor, `${ERROR_STAGE} ${path}`, error);
     return { status: HTTP_INTERNAL_ERROR, body: { error: 'internal' } };
@@ -179,13 +194,14 @@ export class ApiRouter {
   constructor(private readonly deps: ApiDeps) {}
 
   /**
-   * Answers a GET under /api/ for a caller that has already checked the Host. Unknown /api/ paths get a
+   * Answers a GET under /api/ for a caller that has already checked the Host and the client. `chat` is true
+   * only with a valid session: without one the chat is left out (chat-privacy.ts). Unknown /api/ paths get a
    * JSON 404. Every body goes through the redactor.
    */
-  serve(res: ServerResponse, path: string, query: URLSearchParams): void {
+  serve(res: ServerResponse, path: string, query: URLSearchParams, chat: boolean): void {
     const route = path === RUNS_PATH ? () => this.cachedRuns() : ROUTES.get(path);
     if (route === undefined) return sendClientJson(res, this.deps.redactor, HTTP_NOT_FOUND, { error: 'not_found' });
-    const result = runRoute(route, path, query, this.deps);
+    const result = runRoute(route, path, query, this.deps, { chat });
     sendClientJson(res, this.deps.redactor, result.status, result.body);
   }
 

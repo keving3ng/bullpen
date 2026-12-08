@@ -94,6 +94,28 @@ test('/hold and its near misses are answered by Bullpen and never reach Leon', a
   assert.match(s.notices[1]?.text ?? '', /^Use exactly \/hold/);
 });
 
+test('BULLPEN-89: /web sends the chat login link without a preview and never stores the token', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const sent: { text: string; noLinkPreview: boolean }[] = [];
+  const notifier = createNotifier({
+    db,
+    redactor,
+    tz: 'America/Toronto',
+    now: () => new Date('2026-12-03T19:00:00Z'),
+    send: async (text, opts) => { sent.push({ text, noLinkPreview: opts.noLinkPreview === true }); },
+  });
+  const leon = { handle: async (): Promise<string> => 'leon reply' };
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' } });
+  await route({ text: '/web', messageId: 9 });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]?.text ?? '', /\/login\?t=[0-9a-f]{64} within 10 minutes\.$/);
+  assert.equal(sent[0]?.noLinkPreview, true);
+  const stored = JSON.stringify([db.prepare('SELECT * FROM notices').all(), db.prepare('SELECT * FROM events').all()]);
+  assert.doesNotMatch(stored, /[0-9a-f]{64}/);
+  assert.match(stored, /\[web address and chat login link sent\]/);
+});
+
 test('a Leon turn runs inside the typing indicator, which ends only after the reply is sent (BULLPEN-39)', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();

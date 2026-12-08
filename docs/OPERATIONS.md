@@ -624,8 +624,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
     miss gets `Use exactly /triage on or /triage off.`
-  - `/web` replies `Bullpen is at <BULLPEN_PUBLIC_URL>` (see "Web access"). A near miss (`/web now`) gets
-    `Use exactly /web.`
+  - `/web` replies `Bullpen is at <BULLPEN_PUBLIC_URL>` plus a one-time link that signs in for the chat (see
+    "Web access"). A near miss (`/web now`) gets `Use exactly /web.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Directive #0 covers every Ready ticket**, whether it was created in Ready or Kevin or Tess (triage) moved it there.
 - **Ready tickets from outside (BULLPEN-69):** a Ready ticket with external provenance (see "Triage (Tess)") is
@@ -1290,36 +1290,58 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` and `/readyz`. Since
 BULLPEN-89 (Kevin's decision, 2026-12-07) the page, its assets, every `GET /api/*` read and the
 `/api/stream` WebSocket are open with no login: `https://bullpen.keglab.dev` opens straight to the live page.
-There is no login link, sign-in page, session cookie or `web_sessions` table any more (the table is dropped at
-startup). The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
+Kevin's chat with Leon is the exception (Kevin's directive #23, 2026-12-08): it stays behind a login even on
+the home network and Tailscale. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
-- **Read-only:** only `GET` is served (any other method is a JSON 404), and no route writes anything.
-  Anything added later that changes state or speaks to Leon as Kevin needs its own login; it must not be
-  added to the open routes.
+- **Read-only:** only `GET` is served (any other method is a JSON 404), apart from `POST /login`, which only
+  turns a login link into a chat session. No route writes anything else. Anything added later that changes
+  state or speaks to Leon as Kevin needs its own login; it must not be added to the open routes.
+- **Chat login** (`src/web/chat-privacy.ts`, `auth.ts`, `sessions.ts`): chat is every `message` event (Kevin's,
+  Leon's and system turns), every question Leon asks Kevin (`ask`) and every event by actor `kevin` (his
+  answers, taps and decisions). Without a session `/api/chat` is a JSON `401 {"error":"login_required"}`,
+  `/api/events` leaves chat events out (ids and `lastId` paging are unchanged) and the stream does not send them;
+  the page shows "The chat needs a sign-in" in the chat panel. `/web` in Telegram sends the address and a
+  one-time link `<BULLPEN_PUBLIC_URL>/login?t=<token>` (valid 10 minutes, sent with link previews off, stored
+  as `[web address and chat login link sent]`, never seen by Leon). `GET /login` shows a "Sign in" button and
+  never uses up the token (a link preview cannot burn it); `POST /login` uses it up and sets a 12-hour
+  `bullpen_session` cookie (`HttpOnly; Secure; SameSite=Strict`) that opens the chat. Only SHA-256 hashes of
+  tokens and sessions are stored (`web_sessions`). `/login` sits behind the same Host check and client gate as
+  every other web path. A stream opened with a session carries the chat; when the session expires or its row is
+  deleted, it keeps the rest of the stream but no more chat.
 - **Host check:** every web request (everything but `/healthz` and `/readyz`, which stay open to any `Host`
   for Keg) must carry `BULLPEN_PUBLIC_URL`'s host as `Host` (case-insensitive), else a plain `403 Wrong host.`
   before routing. This stops DNS rebinding: a hostile website that points its own name at Jonas makes the
   browser send that name. No CORS headers are sent, so other sites cannot read responses either.
 - **Who can reach it:** `bullpen.keglab.dev` resolves only on the home network's DNS (to Jonas, a LAN
   address) and through Tailscale; public DNS has no record for it (checked 2026-12-08). Keg's route (Caddy)
-  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default).
-- **Client gate** (`src/web/client-gate.ts`): the page shows Kevin's chats with Leon, and containers on Jonas
-  can reach Bullpen. So every web request and stream upgrade (not `/healthz`, `/readyz`) is refused with a plain
-  `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`) and the browser's address that proxy
-  reports (the last `X-Forwarded-For` entry) is inside `BULLPEN_WEB_CLIENT_NETS` (default
-  `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and Tailscale). Another container
-  connecting directly is refused whatever headers it sends; one going through the proxy is reported with its
-  Docker address and refused. With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
-  Set it to the gateway address of the `keg-bullpen` network, because Caddy runs on the host network and reaches
-  the published port through that gateway. This means anything running on Jonas itself (the host or a
-  host-network container) is trusted and can read the page. If the network is recreated the gateway can change,
-  and the page then refuses everyone until the value is updated.
+  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default). Port `8410` is not
+  published on Jonas (checked 2026-12-08 from Bullpen's container): Caddy reaches the container over its
+  Docker bridge.
+- **Two layers against containers** (Kevin's directive #23): the page shows Kevin's chats with Leon.
+  1. **Connection guard** (`src/web/connection-guard.ts`): a TCP connection to port `8410` from loopback, from
+     Bullpen's own addresses (its coordinators), or from any other address on one of Bullpen's Docker networks
+     (Workbench today, anything attached later) is destroyed as it is accepted, before a byte is read; no route
+     answers it, not even `/healthz`. Each network's gateway (its first address: the host, where Caddy, Keg's
+     health watch and botkit come from) and `BULLPEN_TRUSTED_PROXY` are let through. Containers on other Docker
+     networks are already kept away by Docker's network isolation; prototype networks also block Bullpen's
+     addresses (INFRA-95).
+  2. **Client gate** (`src/web/client-gate.ts`): every web request and stream upgrade (not `/healthz`,
+     `/readyz`) is refused with a plain `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`, a
+     fixed address) and the browser's address that proxy reports (the last `X-Forwarded-For` entry) is inside
+     `BULLPEN_WEB_CLIENT_NETS` (default `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and
+     Tailscale). `X-Forwarded-For` from any other peer is never read. A container going through the proxy
+     (a coordinator opening `https://bullpen.keglab.dev`) is reported with its Docker address and refused.
+     With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
+  Set `BULLPEN_TRUSTED_PROXY` to the gateway address of the Docker network Caddy reaches Bullpen on, because
+  Caddy runs on the host network. This means anything running on Jonas itself (the host or a host-network
+  container) is trusted and can read the open page (not the chat without a session). If the network is
+  recreated the gateway can change, and the page then refuses everyone until the value is updated.
 - **What it shows:** events and chat are redacted when written, and every API and stream body goes through
   the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
   an Anthropic key or token (`sk-ant-`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-  `github_pat_`), a Telegram bot token, a `tskey-` or `AKIA` key, a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or an old `/login?t=` link
+  `github_pat_`), a Telegram bot token, a `tskey-` or `AKIA` key, a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or a `/login?t=` link
   becomes `[redacted]`. Unapproved prompt jobs show no prompt.
-- **`/web`:** Bullpen (code, not Leon) replies `Bullpen is at <BULLPEN_PUBLIC_URL>`.
+- **`/web`:** Bullpen (code, not Leon) replies `Bullpen is at <BULLPEN_PUBLIC_URL>` and the chat login link.
 - **Read API** (BULLPEN-6): `GET` only, JSON (`application/json`, `Cache-Control: no-store`,
   `X-Content-Type-Options: nosniff`). An unknown `/api/` path is
   a JSON 404, a bad query parameter a JSON 400, and a failure a JSON 500 plus an `error` event
@@ -1344,14 +1366,16 @@ startup). The UI is read-only (Plan C): nothing in it changes state or sends to 
   - `/api/usage`: the pacer status (band, latest window readings, pause).
   - `/api/holds`: the ticket holds in force.
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
-    clamped to 1..500; at most 1 MB, then `truncated: true`). Read-only: nothing in the UI sends to Telegram.
+    clamped to 1..500; at most 1 MB, then `truncated: true`). Needs a chat session (else JSON `401`).
+    Read-only: nothing in the UI sends to Telegram.
 - **Event stream:** WebSocket `/api/stream`. On the HTTP upgrade the `Host` must be `BULLPEN_PUBLIC_URL`'s host
   and the `Origin` header must equal its origin exactly, and the client must pass the client gate (else a bare
   `403`; this blocks DNS rebinding, cross-site WebSocket hijacking and containers), then the path is checked (else a bare `404`). Either way the socket is closed
   before any frame is sent. A direct client (curl, a script) must send that `Origin` too. At most 10 streams
   are open in total and 5 per client; one more gets a bare `503`. A client is the browser's address as the
   client gate reads it (the last `X-Forwarded-For` entry, which Caddy sets), so each phone or Mac counts
-  separately (BULLPEN-89; it replaced the per-session cap). On connect
+  separately (BULLPEN-89; it replaced the per-session cap). Chat events go only to streams opened with a chat
+  session (see "Chat login"). On connect
   the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
   row after that id. One server-side loop polls the events table every second for all clients (at most 500
   rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the
@@ -1362,7 +1386,8 @@ startup). The UI is read-only (Plan C): nothing in it changes state or sends to 
   id (`error` event, stage `web_stream bad_event`). If the event log cannot be read when the loop starts, no
   hello is sent and the client is closed with `1011`; the next client retries. Nothing in the loop can throw
   out of its timer: a failure is logged once as an `error` event (stage `web_stream`).
-- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89).
+- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89),
+  except for the chat panel, which needs a chat session.
   - **Layout:** the office on the left (`#office`, see **Office** below); on the right, the chat with Leon (a read-only mirror of `/api/chat`, oldest at the top,
     newest at the bottom, Kevin's messages right-aligned in blue and Leon's left-aligned with a gold edge) and
     "Now / recent events" (the newest 50, newest first, live from the stream). Below both, tabs: Coordinators
