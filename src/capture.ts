@@ -87,7 +87,7 @@ function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Ca
   const words = text.replace(LINK, ' ').trim();
   const asked = CAPTURE_WORD.test(words) && !TICKET_ID.test(words);
   const rest = words.replace(/^(for|to|in)\s+/i, '').toLowerCase();
-  const onlyLink = links.length > 0 && (rest === '' || projects.some((p) => [p.name, p.workbenchProject].some((n) => n.toLowerCase() === rest)));
+  const onlyLink = links.length > 0 && (['', 'task', 'note', 'idea'].includes(rest) || projects.some((p) => [p.name, p.workbenchProject].some((n) => n.toLowerCase() === rest)));
   if (!asked && !onlyLink) return undefined;
   const kind: Kind = links.length > 0 ? 'link' : message.voice === true ? 'voice note' : 'note';
   return { kind, messageId, own: words, outside: links.join('\n') };
