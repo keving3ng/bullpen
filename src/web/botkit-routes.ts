@@ -1,5 +1,5 @@
 /**
- * The internal endpoints botkit calls for prototype bots (/internal/botkit/*). One bearer secret, accepted here and
+ * The internal endpoints botkit calls for its bots (/internal/botkit/*). One bearer secret, accepted here and
  * nowhere else; without it every request is refused. Nothing here reaches Leon or a model.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -8,6 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { handlePrototypeReply } from '../prototypes/replies.js';
 import type { PrototypeReplyDeps } from '../prototypes/replies.js';
+import { ackBotProposals, listUnackedBotProposals } from '../store/bot-proposals.js';
 import { ackPrototypeMessages, findPrototype, listPrototypes, listUnackedMessages, setPrototypeBotStatus, setPrototypeState } from '../store/prototypes.js';
 import type { Redactor } from '../store/redact.js';
 import { logWebError } from './log-error.js';
@@ -16,6 +17,7 @@ import { sendClientJson } from './client-json.js';
 export const BOTKIT_PREFIX = '/internal/botkit/';
 const MAX_BODY_BYTES = 32_768;
 const MAX_MESSAGES_PER_PROTOTYPE = 20;
+const MAX_BOT_PROPOSALS = 3;
 const BEARER_PREFIX = 'Bearer ';
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
@@ -26,7 +28,8 @@ const HTTP_UNPROCESSABLE = 422;
 const HTTP_UNAVAILABLE = 503;
 
 const nameSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
-const ackSchema = z.object({ messages: z.array(z.string().regex(/^\d{1,15}$/)).max(500).default([]) });
+const idsSchema = z.array(z.string().regex(/^\d{1,15}$/)).max(500).default([]);
+const ackSchema = z.object({ messages: idsSchema, bot_proposals: idsSchema });
 const botSchema = z.object({ prototype: nameSchema, status: z.enum(['connected', 'released']) });
 const replySchema = z.object({ id: z.string().min(1).max(100), prototype: nameSchema, text: z.string().max(4000) });
 
@@ -75,7 +78,9 @@ function outbox(deps: BotkitRouteDeps): Record<string, unknown> {
       state: prototype.state,
       messages: prototype.botStatus === 'connected' ? listUnackedMessages(deps.db, prototype.name, MAX_MESSAGES_PER_PROTOTYPE) : [],
     }));
-  return { prototypes, bot_proposals: [] };
+  const botProposals = listUnackedBotProposals(deps.db, MAX_BOT_PROPOSALS)
+    .map(({ id, specYaml, persona }) => ({ id, spec_yaml: specYaml, persona }));
+  return { prototypes, bot_proposals: botProposals };
 }
 
 function recordBot(deps: BotkitRouteDeps, name: string, status: 'connected' | 'released'): boolean {
@@ -96,6 +101,7 @@ async function post(path: string, body: unknown, deps: BotkitRouteDeps): Promise
     const parsed = ackSchema.safeParse(body);
     if (!parsed.success) return BAD_REQUEST;
     ackPrototypeMessages(deps.db, parsed.data.messages, deps.now());
+    ackBotProposals(deps.db, parsed.data.bot_proposals, deps.now());
     return OK;
   }
   if (path === `${BOTKIT_PREFIX}bot`) {

@@ -241,7 +241,7 @@ test('tool list names match exactly', () => {
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
     'triage_status', 'pause_triage',
-    'hold_ticket', 'release_hold', 'list_holds',
+    'hold_ticket', 'release_hold', 'list_holds', 'propose_bot',
   ]);
 });
 
