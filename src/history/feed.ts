@@ -19,7 +19,7 @@ export interface Week {
   shipped: number;
   /** Median hours from ticket filed to shipped. */
   idea_to_live_hours: Measure;
-  /** Average hours a change waited on Kevin, over the changes whose record says. */
+  /** Average hours a change waited on Kevin, over the changes whose record says; unknown under half of them. */
   waiting_on_kevin_hours_per_change: Measure;
   /** Share (0 to 1) of changes that needed rework, over the changes whose record says. */
   reworked_share: Measure;
@@ -70,13 +70,18 @@ function median(values: number[]): number {
   return (lower + upper) / 2;
 }
 
+/** Waiting is unknown for the changes most likely to have waited, so a minority of records says too little. */
+function ifHalfKnown(result: Measure, shipped: number): Measure {
+  return result.known * 2 < shipped ? { ...result, value: UNKNOWN } : result;
+}
+
 function weekOf(from: string, to: string, changes: ShippedChange[]): Week {
   return {
     from,
     to,
     shipped: changes.length,
     idea_to_live_hours: measure(changes.map((change) => change.idea_to_live_hours), median),
-    waiting_on_kevin_hours_per_change: measure(changes.map((change) => change.waiting_on_kevin_hours), average),
+    waiting_on_kevin_hours_per_change: ifHalfKnown(measure(changes.map((change) => change.waiting_on_kevin_hours), average), changes.length),
     reworked_share: measure(changes.map((change) => (change.reworked === UNKNOWN ? UNKNOWN : Number(change.reworked))), average),
     claude_cost_usd_per_change: measure(changes.map((change) => change.claude_cost_usd), average),
   };

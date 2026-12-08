@@ -4080,6 +4080,7 @@ test('BULLPEN-71: a blocked Sonnet run is retried once on Opus in the same workt
   assert.ok(retryPrompt.includes('## Bullpen retried this run on Opus') && retryPrompt.includes('tests fail and I cannot see why'), retryPrompt);
   const row = h.runRow(runId);
   assert.deepEqual([row?.['status'], row?.['model'], row?.['retry_model'], row?.['cost_usd']], ['done', 'sonnet', 'opus', 5]);
+  assert.equal(row?.['cost_complete'], 1, 'BULLPEN-96: every attempt reported');
   assert.deepEqual(h.events().find((e) => e.kind === 'model_retry')?.payload, { runId, from: 'sonnet', to: 'opus', reason: 'tests fail and I cannot see why' });
 });
 
@@ -4095,6 +4096,7 @@ test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected proj
     const runId = await dispatchAndWait(h, autonomous);
     assert.deepEqual(h.spawns.map(modelArg), models, name);
     assert.deepEqual([h.runRow(runId)?.['model'], h.runRow(runId)?.['retry_model'], h.runRow(runId)?.['cost_usd']], [models[0], null, null], name);
+    assert.equal(h.runRow(runId)?.['cost_complete'], 0, `BULLPEN-96: an attempt without a cost: ${name}`);
   }
 });
 

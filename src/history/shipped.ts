@@ -16,6 +16,8 @@ const AUDIT_TITLE = /^read-only working-tree audit/i;
 const COORDINATOR_PREFIX = 'bullpen-coord-';
 const SECONDS_PER_HOUR = 3_600;
 const MS_PER_SECOND = 1_000;
+/** Workbench logs a retroactive close and its move to done in one write. */
+const SAME_WRITE_SECONDS = 1;
 const HOUR_DECIMALS = 100;
 const COST_DECIMALS = 10_000;
 const FINISHED = new Set(['review', 'done']);
@@ -36,7 +38,7 @@ export interface ShippedChange {
 
 /** What Bullpen's own database knows. */
 export interface BullpenRecords {
-  /** Reported cost of each run per ticket; null for a run that reported none. */
+  /** Cost of each run per ticket; null for a run whose cost is not fully known. */
   runCosts: ReadonlyMap<string, (number | null)[]>;
   /** Tickets that waited for a start approval in keg-stamper, whose answer time Bullpen does not record. */
   startApprovals: ReadonlySet<string>;
@@ -87,17 +89,27 @@ function claudeCost(ticket: string, events: TaskEvent[], records: BullpenRecords
     if (cost === null) return UNKNOWN;
     total += cost;
   }
-  return rounded(total, COST_DECIMALS);
+  // No spend at all means no attempt ever started: nothing says what the work cost.
+  return total === 0 ? UNKNOWN : rounded(total, COST_DECIMALS);
+}
+
+/** Closed after the fact by someone other than a coordinator: the date is when it was written down, not when it went live. */
+function closedLaterByHand(events: TaskEvent[], doneAt: number): boolean {
+  return events.some(
+    (event) => event.kind === 'completed_retroactively' && !event.actor.startsWith(COORDINATOR_PREFIX)
+      && Math.abs(doneAt - event.at) < SAME_WRITE_SECONDS,
+  );
 }
 
 function changeOf(task: DoneTask, events: TaskEvent[], finish: Finish, records: BullpenRecords): ShippedChange {
   const waited = records.startApprovals.has(task.id) ? undefined : secondsWaitingOnKevin(events, finish.doneAt);
   const created = task.createdAt;
+  const undated = (created !== undefined && created > finish.shippedAt) || closedLaterByHand(events, finish.doneAt);
   return {
     ticket: task.id,
     project: task.projectId,
     shipped_at: new Date(finish.shippedAt * MS_PER_SECOND).toISOString(),
-    idea_to_live_hours: created === undefined || created > finish.shippedAt ? UNKNOWN : hours(finish.shippedAt - created),
+    idea_to_live_hours: created === undefined || undated ? UNKNOWN : hours(finish.shippedAt - created),
     waiting_on_kevin_hours: waited === undefined ? UNKNOWN : hours(waited),
     reworked: reworkOf(events),
     claude_cost_usd: claudeCost(task.id, events, records),
@@ -124,7 +136,9 @@ function byTask(events: TaskEvent[]): Map<string, TaskEvent[]> {
 export function shippedChanges(tasks: DoneTask[], events: TaskEvent[], records: BullpenRecords): ShippedChange[] {
   const umbrellas = new Set(tasks.flatMap((task) => (task.parentId === undefined ? [] : [task.parentId])));
   const grouped = byTask(events);
-  const changes = tasks.flatMap((task) => {
+  // Offset paging can return a task twice when another finishes between pages.
+  const unique = [...new Map(tasks.map((task) => [task.id, task])).values()];
+  const changes = unique.flatMap((task) => {
     const own = grouped.get(task.id) ?? [];
     const finish = finishOf(own);
     return finish === undefined || !isChange(task, umbrellas) ? [] : [changeOf(task, own, finish, records)];

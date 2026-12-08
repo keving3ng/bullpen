@@ -8,7 +8,7 @@ import type { BullpenRecords } from './shipped.js';
 
 /** The history is daily; an hourly rebuild keeps today's changes close enough. */
 const REFRESH_MS = 60 * 60 * 1000;
-/** After a failed rebuild, wait this long before the next try. */
+/** After a failed rebuild, wait this long, doubling with each further failure up to REFRESH_MS. */
 const RETRY_MS = 60 * 1000;
 
 export interface HistorySourceDeps {
@@ -21,9 +21,11 @@ export interface HistorySourceDeps {
 
 function bullpenRecords(db: DatabaseSync): BullpenRecords {
   const runCosts = new Map<string, (number | null)[]>();
-  for (const row of db.prepare('SELECT ticket, cost_usd FROM runs').all()) {
+  for (const row of db.prepare('SELECT ticket, cost_usd, cost_complete FROM runs').all()) {
     const ticket = String(row['ticket']);
-    const cost = typeof row['cost_usd'] === 'number' ? row['cost_usd'] : null;
+    // A complete run with no cost started no attempt, so it spent nothing.
+    const reported = typeof row['cost_usd'] === 'number' ? row['cost_usd'] : 0;
+    const cost = row['cost_complete'] === 1 ? reported : null;
     runCosts.set(ticket, [...(runCosts.get(ticket) ?? []), cost]);
   }
   const starts = db.prepare('SELECT DISTINCT ticket FROM ticket_starts').all();
@@ -37,6 +39,7 @@ function bullpenRecords(db: DatabaseSync): BullpenRecords {
 export class HistorySource {
   private feed: HistoryFeed | undefined;
   private nextBuildMs = 0;
+  private failures = 0;
   private building: Promise<void> | undefined;
 
   constructor(private readonly deps: HistorySourceDeps) {}
@@ -62,8 +65,10 @@ export class HistorySource {
       const now = this.deps.now();
       this.feed = historyFeed(shippedChanges(tasks, events, bullpenRecords(this.deps.db)), now, this.deps.timeZone);
       this.nextBuildMs = now.getTime() + REFRESH_MS;
+      this.failures = 0;
     } catch (error) {
-      this.nextBuildMs = this.deps.now().getTime() + RETRY_MS;
+      this.nextBuildMs = this.deps.now().getTime() + Math.min(RETRY_MS * 2 ** this.failures, REFRESH_MS);
+      this.failures += 1;
       this.deps.onError(error);
     }
   }

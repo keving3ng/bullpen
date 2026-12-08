@@ -40,12 +40,6 @@ function isBlockedOnKevin(status: string | undefined, waitsOn: WaitsOn): boolean
   return status === 'blocked' && waitsOn === 'kevin';
 }
 
-/** A review is Kevin's wait only when it ends in a recorded review decision. */
-function countsWhenClosed(state: WaitState, event: TaskEvent): boolean {
-  if (state.status === 'review') return event.kind === 'review_decided';
-  return isBlockedOnKevin(state.status, state.waitsOn);
-}
-
 /** True when the record cannot say whether the ticket was waiting on Kevin before this event. */
 function revealsGap(state: WaitState, event: TaskEvent, status: string | undefined): boolean {
   // After a release, only a claim (it was Ready) or a fresh block (it was not blocked) settles it.
@@ -54,7 +48,16 @@ function revealsGap(state: WaitState, event: TaskEvent, status: string | undefin
   return event.kind === 'updated' && status === undefined && 'blocker' in event.data && state.status !== 'blocked';
 }
 
+/** A review that ends without a recorded decision does not say whether Kevin was the one waited on. */
+function leavesReviewUndecided(state: WaitState, event: TaskEvent): boolean {
+  if (state.status !== 'review' || event.kind === 'review_decided') return false;
+  if (CLAIM_KINDS.has(event.kind)) return true;
+  const status = statusSetBy(event);
+  return status !== undefined && status !== 'review';
+}
+
 function apply(state: WaitState, event: TaskEvent): WaitState | undefined {
+  if (leavesReviewUndecided(state, event)) return undefined;
   if (CLAIM_KINDS.has(event.kind)) return transition(state, event, 'in_progress', state.waitsOn);
   if (event.kind === 'release') return { ...transition(state, event, 'ready', state.waitsOn), released: true };
   const status = statusSetBy(event);
@@ -70,7 +73,7 @@ function transition(state: WaitState, event: TaskEvent, status: string | undefin
   const waiting = status === 'review' || isBlockedOnKevin(status, waitsOn);
   const unchanged = status === state.status && waiting && state.since !== undefined;
   if (unchanged) return { ...state, waitsOn, released: false };
-  const added = state.since !== undefined && countsWhenClosed(state, event) ? event.at - state.since : 0;
+  const added = state.since === undefined ? 0 : event.at - state.since;
   return { status, waitsOn, since: waiting ? event.at : undefined, total: state.total + added, released: false };
 }
 
