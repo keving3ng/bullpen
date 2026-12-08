@@ -104,6 +104,17 @@ export function listJobs(db: DatabaseSync, activeOnly: boolean): Job[] {
   return db.prepare(`SELECT ${JOB_COLUMNS} FROM jobs${where} ORDER BY id ASC`).all().map(toJob);
 }
 
+/** Active built-in jobs for /readyz?deep=1. Prompt jobs are left out: their names are Kevin's own words. */
+export function jobReports(db: DatabaseSync): { name: string; last_fire_at: number | null; last_status: string | null }[] {
+  return listJobs(db, true)
+    .filter((job) => job.kind !== 'prompt')
+    .map((job) => ({
+      name: job.name,
+      last_fire_at: job.lastFireAt === undefined ? null : Date.parse(job.lastFireAt),
+      last_status: job.lastStatus ?? null,
+    }));
+}
+
 export function insertJob(db: DatabaseSync, job: Omit<Job, 'id' | 'lastFireAt' | 'lastStatus'>): Job {
   const result = db
     .prepare(

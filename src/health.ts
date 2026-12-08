@@ -40,6 +40,8 @@ export interface HealthDeps {
   lastPollOkAt(): number | undefined;
   /** Epoch ms when the scheduler last started a tick (Scheduler.lastTickAt), or undefined before the first. */
   lastSchedulerTickAt(): number | undefined;
+  /** The scheduled jobs reported by /readyz?deep=1, for Keg's late-job alarm (INFRA-103). */
+  jobReports?(): JobReport[];
   /** Epoch ms when this process started (reported by /readyz?deep=1). */
   startedAt: number;
   now(): number;
@@ -76,12 +78,20 @@ export interface WebDeps {
   site?: StaticSite;
 }
 
+/** One active built-in job and how its latest fire time went. */
+export interface JobReport {
+  name: string;
+  last_fire_at: number | null;
+  last_status: string | null;
+}
+
 /** The /readyz?deep=1 body (keg-config SELF-DEPLOY.md): epoch ms, null before the first tick or poll. */
 export interface DeepReadiness {
   ready: boolean;
   started_at: number;
   last_scheduler_tick_at: number | null;
   last_poll_ok_at: number | null;
+  jobs?: JobReport[];
 }
 
 function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
@@ -124,6 +134,7 @@ export function deepReadiness(deps: HealthDeps): DeepReadiness {
     started_at: deps.startedAt,
     last_scheduler_tick_at: deps.lastSchedulerTickAt() ?? null,
     last_poll_ok_at: deps.lastPollOkAt() ?? null,
+    ...(deps.jobReports === undefined ? {} : { jobs: deps.jobReports() }),
   };
 }
 
