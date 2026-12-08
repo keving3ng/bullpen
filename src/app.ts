@@ -198,7 +198,7 @@ async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectCo
 
 /** BULLPEN-93: Ready tickets in Workbench projects that no configured project or prototype works on. */
 async function listUnstaffedReady(workbench: WorkbenchClient, db: DatabaseSync, projects: ProjectConfig[]): Promise<UnstaffedProject[]> {
-  const staffed = new Set([...projects.map((project) => project.workbenchProject), ...listPrototypes(db).map((prototype) => prototype.workbenchProject)]);
+  const staffed = new Set([...projects.map((project) => project.workbenchProject), ...listPrototypes(db).filter((prototype) => prototype.state === 'active').map((prototype) => prototype.workbenchProject)]);
   const others = (await workbench.listProjects()).filter((project) => !staffed.has(project.id));
   const counted = await Promise.all(others.map(async (project) => ({ name: project.name, count: (await workbench.listReady(project.id)).length })));
   return counted.filter((project) => project.count > 0);

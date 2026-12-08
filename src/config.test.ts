@@ -48,7 +48,6 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     kegrun: 'none',
     'icloud-mover': 'none',
     'tv-but-better': 'none',
-    jem: 'push',
     gauntlet: 'none',
     'workbench-intake': 'none',
   };
@@ -60,8 +59,7 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     assert.equal(project.deploy.kind, expected[project.name], project.name);
     assert.equal(project.kind, docsProjects.includes(project.name) ? 'docs' : 'code', project.name);
     if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
-    if (project.name === 'jem') assert.equal(project.repo, 'https://github.com/vivisualdiary/jem.git');
-    else assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
+    assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
   // BULLPEN-72: the reading-list trial is limited to vivisualizer by configuration.
   assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['vivisualizer']);
@@ -407,8 +405,7 @@ test('jonas-config is not in projects.json, and no real project uses PR mode or 
   assert.ok(!projects.some((project) => project.name === 'jonas-config' || project.repo.includes('jonas-config')));
   for (const project of projects) {
     assert.equal(deliveryModeOf(project), 'push', project.name);
-    // BULLPEN-93: jem belongs to another GitHub owner, which Kevin's github-token cannot reach.
-    assert.equal(project.githubTokenSecret, project.name === 'jem' ? 'github-token-jem' : undefined, project.name);
+    assert.equal(project.githubTokenSecret, undefined, project.name);
   }
 });
 
