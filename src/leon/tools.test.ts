@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { listUnackedBotProposals } from '../store/bot-proposals.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
@@ -1255,6 +1256,15 @@ for (const source of ['voice', 'forwarded'] as const) test(`BULLPEN-88/92: a ${s
   assert.match((await call(h, 'update_ticket', { id: 'BENCH-1', version: 1, status: 'cancelled' })).text, new RegExp(`^refused: a ${source} message`));
   h.turn.end();
   assert.deepEqual(h.dispatched, []);
+});
+
+test('BULLPEN-75/92: a forwarded message cannot propose a bot', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'make me a bot', forwarded: true });
+  const result = await call(h, 'propose_bot', { id: 'run-coach', name: 'Coach', purpose: 'p', persona: 'p' });
+  h.turn.end();
+  assert.match(result.text, /^refused: a forwarded message/);
+  assert.deepEqual(listUnackedBotProposals(h.db, 3), []);
 });
 
 test('release_hold refuses a hold Kevin set with /hold, even in Kevin\'s turn', async () => {

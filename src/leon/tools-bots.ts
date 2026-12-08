@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { listUnackedBotProposals, queueBotProposal } from '../store/bot-proposals.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { untypedSource } from './turn-context.js';
 
 const MAX_WAITING_PROPOSALS = 3;
 /** Kevin reads these in the approval message: no control or direction-changing characters, no faked extra lines. */
@@ -39,6 +40,8 @@ export function buildBotTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     PROPOSE_BOT_SHAPE,
     async (input) => {
       if (deps.turn.current().kind !== 'kevin_telegram') return "refused: a bot is proposed only while handling Kevin's own message";
+      // BULLPEN-92: forwarded words are someone else's, so they cannot ask for a bot. Voice may: nothing exists until he taps.
+      if (untypedSource(deps.turn.current()) === 'forwarded') return 'refused: a forwarded message cannot ask for a bot; ask Kevin to type it';
       if (listUnackedBotProposals(deps.db, MAX_WAITING_PROPOSALS).length >= MAX_WAITING_PROPOSALS) {
         return 'refused: botkit has not collected the earlier proposals yet; tell Kevin';
       }
