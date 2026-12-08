@@ -397,6 +397,10 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   h.turn.end();
   assert.equal(refused.text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
   assert.deepEqual(h.dispatched, []);
+  // BULLPEN-88: a transcript is not his approval either.
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'work POUR-21', voice: true });
+  assert.equal((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text, `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
+  h.turn.end();
   h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'work POUR-21' });
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
   h.turn.end();
