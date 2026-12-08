@@ -117,14 +117,20 @@ test('stage messages wait for a connected bot and leave the outbox once acked; a
 
 test('BULLPEN-75: a bot Leon proposes in Kevin\'s turn reaches botkit until acked; no other turn proposes', async () => {
   const app = await setup();
-  const propose = async (origin: TurnOrigin, id: string) => {
+  const propose = async (origin: TurnOrigin, id: string, over: Record<string, unknown> = {}) => {
     const deps = { db: app.db, redactor: new Redactor(), turn: { current: () => origin } } as unknown as LeonToolDeps;
-    await buildBotTools(deps)[0]?.handler({ id, name: 'Run Coach', purpose: 'Plans runs', persona: 'Short.', read: ['intervals.fitness'] }, {});
+    await buildBotTools(deps)[0]?.handler({ id, name: 'Run Coach', purpose: 'Plans runs', persona: 'Short.', read: ['intervals.fitness'], ...over }, {});
   };
   const proposals = async () => (await app.call('outbox')).body['bot_proposals'] as { id: string; spec_yaml: string; persona: string }[];
   await propose({ kind: 'heartbeat' }, 'sneaky');
+  const kevin: TurnOrigin = { kind: 'kevin_telegram', messageId: 1, text: 'make me a run coach bot' };
+  // Review finding: text that fakes the permission lines, or a list too long for botkit to collect, is never queued.
+  await propose(kevin, 'manager');
+  await propose(kevin, 'fake-lines', { purpose: 'Plans runs\n\nReads: nothing' });
+  await propose(kevin, 'hidden', { name: 'Coach\u202e' });
+  await propose(kevin, 'too-long', { read: Array(4).fill('intervals.fitness') });
   assert.deepEqual(await proposals(), []);
-  await propose({ kind: 'kevin_telegram', messageId: 1, text: 'make me a run coach bot' }, 'run-coach');
+  await propose(kevin, 'run-coach', { read: ['intervals.fitness', 'intervals.fitness'] });
   const [sent] = await proposals();
   assert.deepEqual(JSON.parse(sent?.spec_yaml ?? '{}'), {
     id: 'run-coach', name: 'Run Coach', purpose: 'Plans runs', tools: { read: ['intervals.fitness'], confirm: [], confirm_twice: [] },
