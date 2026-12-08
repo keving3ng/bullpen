@@ -23,7 +23,9 @@ const MAX_TITLE_CHARS = 90;
 const ACTOR = 'bullpen';
 
 /** A message is a capture only when it is clearly one: anything else stays a normal Leon turn. */
-const CAPTURE_WORD = /^(task|ticket|note|idea|capture|file this)\b/i;
+// "task", "note" and "idea" are everyday words, so they count only before a separator or "for <project>".
+const CAPTURE_WORD = /^(capture\b|file this\b|(task|note|idea)(\s*[:,.]|\s+[-–—]|\s+for\b))/i;
+const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
 const LINK = /\bhttps?:\/\/\S+/gi;
 const BUTTON = /^cap:(to|undo):(\d+)(?::(\d+))?$/;
 const UNDOABLE_STATUSES: readonly string[] = ['needs_spec', 'ready', 'blocked'];
@@ -83,7 +85,7 @@ function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Ca
   if (message.forwarded === true) return { kind: 'forwarded message', messageId, own: '', outside: text };
   const links = text.match(LINK) ?? [];
   const words = text.replace(LINK, ' ').trim();
-  const asked = CAPTURE_WORD.test(words);
+  const asked = CAPTURE_WORD.test(words) && !TICKET_ID.test(words);
   const rest = words.replace(/^(for|to|in)\s+/i, '').toLowerCase();
   const onlyLink = links.length > 0 && (rest === '' || projects.some((p) => [p.name, p.workbenchProject].some((n) => n.toLowerCase() === rest)));
   if (!asked && !onlyLink) return undefined;
@@ -92,8 +94,8 @@ function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Ca
 }
 
 function titleOf(capture: Capture): string {
-  const source = capture.own !== '' ? capture.own : capture.outside;
-  const detail = flattenDirectiveText(source, MAX_TITLE_CHARS);
+  // Kevin's words only: a title is not fenced, so outside content never goes in it.
+  const detail = flattenDirectiveText(capture.own, MAX_TITLE_CHARS);
   return detail === '' ? `Captured ${capture.kind}` : `Captured ${capture.kind}: ${detail}`;
 }
 
