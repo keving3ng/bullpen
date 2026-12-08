@@ -807,7 +807,7 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
 });
 
 test('BULLPEN-90: a Keg or push done is written only after a passing live check; a failed or missing check blocks it, a `none` project is never checked', async () => {
-  const failed: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: the checker found the live release does not meet the ticket: not_met: Counts' };
+  const failed: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: the checker found the live release does not meet the ticket: not_met: Counts', cause: 'verification' };
   const keg = undefined;
   const cases: Array<[string, FakeOptions, string, number]> = [
     ['keg, pass', { overpourDeploy: keg }, 'done', 1],
@@ -830,11 +830,12 @@ test('BULLPEN-90: a Keg or push done is written only after a passing live check;
       assert.match(String(patch['result']), /Independent live check: passed\./, label);
     }
   }
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const commit = 'c'.repeat(40);
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit } } });
   await dispatchAndWait(h);
   const checked = h.liveChecks[0];
   assert.deepEqual(checked?.ticket, { id: TICKET_ID, title: 'Add pour timer', description: 'Timer', acceptance: 'Counts' });
-  assert.equal(checked?.commit, 'abc123');
+  assert.equal(checked?.commit, commit);
   assert.equal(checked?.releaseVerified, false);
   assert.equal(checked?.plainLine, 'Add pour timer');
 });

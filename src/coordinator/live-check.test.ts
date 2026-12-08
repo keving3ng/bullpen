@@ -29,6 +29,10 @@ test('BULLPEN-90: only a docs-only or test-only change skips the checker; unknow
     [['docs/a.md', 'src/x.spec.tsx'], false],
     [['src/timer.ts', 'README.md'], true],
     [['.github/workflows/test.yml'], true],
+    // Shipped code or served assets under test-looking directories still need the checker.
+    [['src/fixtures/seed.ts'], true],
+    [['public/test/app.js'], true],
+    [['src/e2e/flow.ts'], true],
     [['CLAUDE.md'], true],
     [undefined, true],
     [[], true],
@@ -39,7 +43,8 @@ test('BULLPEN-90: only a docs-only or test-only change skips the checker; unknow
 test('BULLPEN-90: Keg\'s newest release must name the commit and not be a failed state', () => {
   const cases: Array<[Parameters<typeof releaseProblem>[0], boolean]> = [
     [{ id: 'r1', commit: COMMIT, state: 'live' }, true],
-    [{ id: 'r1', commit: COMMIT, state: undefined }, true],
+    [{ id: 'r1', commit: COMMIT, state: undefined }, false],
+    [{ id: 'r1', commit: COMMIT, state: 'deploying' }, false],
     [{ id: 'r1', commit: 'b'.repeat(40), state: 'live' }, false],
     [{ id: 'r1', commit: COMMIT, state: 'rolled_back' }, false],
     [undefined, false],
@@ -89,7 +94,7 @@ interface Fixture {
 }
 
 /** A fake page per URL path: `/` and `/healthz` answer 200, Keg's release names COMMIT, screenshots differ. */
-function fixture(script: Script, overrides: { home?: string; release?: unknown; shots?: Uint8Array[] } = {}): Fixture {
+function fixture(script: Script, overrides: { home?: string; dom?: string; release?: unknown; shots?: Uint8Array[]; deployment?: string } = {}): Fixture {
   const queries: Array<Options | undefined> = [];
   const sent: ScreenshotPair[] = [];
   const logs: string[] = [];
@@ -126,8 +131,10 @@ function fixture(script: Script, overrides: { home?: string; release?: unknown; 
     dataDir: mkdtempSync(join(tmpdir(), 'bullpen-live-')),
     now: () => Date.now(),
     sleep: async () => undefined,
+    deployWaitMs: 0,
     releases: async () => overrides.release ?? { items: [{ id: 'rel-1', commit: COMMIT, state: 'live' }] },
-    screenshot: async () => shots.shift() ?? PNG_AFTER,
+    screenshot: async () => ({ png: shots.shift() ?? PNG_AFTER, dom: overrides.dom ?? '<html><p>Timer</p></html>' }),
+    pushDeployment: async () => overrides.deployment,
     sendScreenshots: async (pair) => {
       sent.push(pair);
     },
@@ -143,6 +150,7 @@ function input(overrides: Partial<LiveCheckInput> = {}): LiveCheckInput {
     ticket: { id: 'POUR-7', title: 'Add pour timer', description: 'Timer', acceptance: 'The home page shows a timer' },
     commit: COMMIT,
     changedPaths: ['src/timer.ts'],
+    onMain: true,
     kegTokens: async () => ['keg-token'],
     releaseVerified: false,
     plainLine: 'The pour page shows a countdown timer',
@@ -179,15 +187,21 @@ test('BULLPEN-90: a broken change, a checker that cannot run, and a release that
     ['checker cannot start', { calls: [], throws: true }, {}, /could not give a verdict \(the checker could not run: claude would not start\); this is an error, not a pass/],
     ['no verdict', { calls: [FETCH_HOME] }, {}, /the checker gave no verdict/],
     ['verdict without looking', { calls: [MET] }, {}, /never read the live site/],
-    ['another commit live', { calls: [FETCH_HOME, MET] }, { release: { items: [{ id: 'rel-0', commit: 'b'.repeat(40) }] } }, /newest release is commit b{40}, not a{40}/],
+    ['another commit live', { calls: [FETCH_HOME, MET] }, { release: { items: [{ id: 'rel-0', commit: 'b'.repeat(40), state: 'live' }] } }, /newest release is commit b{40}, not a{40}/],
+    ['push, never deployed', { calls: [FETCH_HOME, MET] }, { deployment: 'GitHub records no deployment of commit' }, /GitHub records no deployment/],
   ];
   for (const [label, script, overrides, reason] of cases) {
     const f = fixture(script, overrides);
-    const outcome = await new LiveCheckGate(f.deps).verify(input());
+    const project: ProjectConfig = label.startsWith('push') ? { ...KEG_PROJECT, deploy: { kind: 'push' } } : KEG_PROJECT;
+    const outcome = await new LiveCheckGate(f.deps).verify(input({ project }));
     assert.equal(outcome.kind, 'blocked', label);
     assert.match(outcome.kind === 'blocked' ? outcome.reason : '', reason, label);
     assert.deepEqual(f.sent, [], `${label}: no screenshots`);
   }
+  // Nothing could be seen live: not a pass; Kevin decides.
+  const f = fixture({ calls: [FETCH_HOME, ['submit_check', { criteria: [{ criterion: 'Leon retries', result: 'not_observable', evidence: 'internal' }], visible_change: false }]] });
+  const outcome = await new LiveCheckGate(f.deps).verify(input());
+  assert.equal(outcome.kind === 'blocked' ? outcome.cause : 'pass', 'user_input');
 });
 
 test('BULLPEN-90: docs-only changes skip the checker but still need the release live and healthy', async () => {
@@ -198,11 +212,18 @@ test('BULLPEN-90: docs-only changes skip the checker but still need the release 
   assert.ok(f.fetched.includes(`${ORIGIN}/healthz`), 'health still checked');
 });
 
-test('BULLPEN-90: no screenshot of a sign-in page, before or after', async () => {
-  const f = fixture({ calls: [FETCH_HOME, MET] }, { home: '<title>Log in</title><input type="password">' });
-  const gate = new LiveCheckGate(f.deps);
-  await gate.captureBefore('run-1', KEG_PROJECT);
-  assert.equal((await gate.verify(input())).kind, 'pass');
-  assert.deepEqual(f.sent, []);
-  assert.ok(f.logs.some((line) => line.includes('sign-in page')));
+test('BULLPEN-90: no screenshot of a sign-in page or a secret, whether the raw page or the rendered one shows it; never of a prototype', async () => {
+  const cases: Array<[string, Parameters<typeof fixture>[1], ProjectConfig, string]> = [
+    ['raw sign-in', { home: '<title>Log in</title><input type="password">' }, KEG_PROJECT, 'sign-in page'],
+    ['rendered secret', { dom: `<p>${SECRET}</p>` }, KEG_PROJECT, 'the rendered page'],
+    ['prototype', {}, { ...KEG_PROJECT, prototype: 'proto-x' }, ''],
+  ];
+  for (const [label, overrides, project, logged] of cases) {
+    const f = fixture({ calls: [FETCH_HOME, MET] }, overrides);
+    const gate = new LiveCheckGate(f.deps);
+    await gate.captureBefore('run-1', project);
+    assert.equal((await gate.verify(input({ project }))).kind, 'pass', label);
+    assert.deepEqual(f.sent, [], label);
+    if (logged !== '') assert.ok(f.logs.some((line) => line.includes(logged)), label);
+  }
 });

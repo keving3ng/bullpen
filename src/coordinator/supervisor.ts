@@ -1365,6 +1365,18 @@ export class Supervisor {
     }
   }
 
+  /** Whether `commit` is on main: Bullpen fetches main into a fresh repo and walks commit..head (fails unless it is there). */
+  private async commitOnMain(project: ProjectConfig, commit: string | undefined): Promise<boolean> {
+    const sha = commit?.trim().toLowerCase();
+    if (sha === undefined || !/^[0-9a-f]{40}$/.test(sha) || project.prototype !== undefined) return false;
+    try {
+      await this.changesOnMain(project, sha, await this.mainHead(project));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /** The live run's check, with its claim kept alive; a lease lost meanwhile wins over the outcome. */
   private async checkLiveRun(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
     const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
@@ -1379,6 +1391,7 @@ export class Supervisor {
         ticket: this.checkTicketOf(run.ticketId, run.ticket),
         commit: decision.result.evidence.commit,
         changedPaths,
+        onMain: changedPaths !== undefined || (await this.commitOnMain(run.project, decision.result.evidence.commit)),
         kegTokens: tokens,
         releaseVerified: this.isSelfDeployProject(run.project.name),
         plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
@@ -1404,6 +1417,7 @@ export class Supervisor {
         commit: decision.result.evidence.commit,
         // No base was kept past the run: the checker runs whatever the change.
         changedPaths: undefined,
+        onMain: await this.commitOnMain(project, decision.result.evidence.commit),
         kegTokens: async () => this.minterTokenIfAny(),
         releaseVerified: this.isSelfDeployProject(projectName),
         plainLine: this.plainLineFor(ticketId, runId, ticket.title),
@@ -1421,14 +1435,14 @@ export class Supervisor {
     let outcome: LiveCheckOutcome;
     try {
       outcome = gate === undefined
-        ? { kind: 'blocked', reason: 'Independent live check: no checker is configured, so the live result was not checked' }
+        ? { kind: 'blocked', reason: 'Independent live check: no checker is configured, so the live result was not checked', cause: 'verification' }
         : await verify(gate);
     } catch (error) {
-      outcome = { kind: 'blocked', reason: `Independent live check: the check could not run: ${errorMessage(error)}` };
+      outcome = { kind: 'blocked', reason: `Independent live check: the check could not run: ${errorMessage(error)}`, cause: 'verification' };
     }
     const payload = outcome.kind === 'pass' ? { runId: context.runId, stage: 'live_check', result: 'passed', note: outcome.note } : { runId: context.runId, stage: 'live_check', result: 'blocked', reason: outcome.reason };
     this.event('health', { project: context.project, ticket: context.ticket, payload });
-    if (outcome.kind === 'blocked') return { kind: 'blocked', reason: outcome.reason, cause: 'verification' };
+    if (outcome.kind === 'blocked') return { kind: 'blocked', reason: outcome.reason, cause: outcome.cause };
     return { kind: 'done', result: { ...decision.result, summary: `${decision.result.summary}\n\n${outcome.note}` } };
   }
 

@@ -467,28 +467,34 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    swept after 8 days).
 2. **Live.** The result must name a full 40-character `evidence.commit`. Keg projects: Keg's newest release of the
    service (`GET /api/services/<service>/releases`, `items[0]`, read with the run's Keg token, else the minter
-   token) must name that commit and not be in a failed state (`failed`, `rolled_back`, `rejected`, `superseded`,
-   `unhealthy`, `error`). Bullpen's own project is tied by its self-deploy record instead (ticket, commit, release id,
-   passed watch: see Self-deploy). Push projects: the commit must be on main (Bullpen walks base..commit in a fresh
-   repo it owns) and Bullpen waits 5 minutes for CI or Pages before checking. Then the health URL must answer 2xx.
-   The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`, `status` too); a release record
-   Bullpen cannot read blocks the ticket.
+   token) must name that commit with a live state (only `live`, `succeeded`, `success`, `active`, `healthy`,
+   `deployed` or `current`; a missing or any other state blocks). Bullpen's own project is tied by its self-deploy
+   record instead (ticket, commit, release id, passed watch: see Self-deploy). Push projects: the commit must be on
+   main (Bullpen fetches main into a fresh repo it owns and walks from the commit), and GitHub must record a
+   deployment of that exact commit whose newest status is `success` (or `inactive`: deployed, then replaced),
+   polled every minute for up to 15 minutes (`GET /repos/<slug>/deployments?sha=`, the project's own GitHub token).
+   GitHub Pages and most CI deploy actions record these; a push project whose deploy records none blocks. Then the
+   health URL must answer 2xx. The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`,
+   `status` too); a release record Bullpen cannot read blocks the ticket.
 3. **Checker.** Unless every path the run's commits changed on main (base..commit, as in the docs check) is
-   documentation (`isDocPath`) or test-only (test directories such as `test/`, `__tests__/`, `fixtures/`, or files
-   such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`), a separate checker runs: a fresh SDK query on
+   documentation (`isDocPath`) or test-only (under a top-level `test/`, `tests/` or `__tests__/`, any `__tests__/` or
+   `__snapshots__/`, or files such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`; never `fixtures/`, `spec/` or
+   `e2e/` under the source, which may ship), a separate checker runs: a fresh SDK query on
    `claude-sonnet-5-5` (at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
    no write access anywhere. Its only tools are `fetch_live` (an anonymous GET of a path on the project's live origin,
    the origin of its `health_url`; redirects not followed, at most 25 fetches, body fenced as untrusted and redacted)
    and `submit_check` (each criterion `met`, `not_met` or `not_observable`, plus `visible_change`). Any `not_met`
    blocks. A checker that cannot start, errors, times out, submits nothing, or submits without fetching anything is
-   an error and blocks, never a pass. When every criterion is `not_observable` the done stands, labelled "only the
-   release and health were checked". An unknown path list or an empty change always runs the checker. A project
+   an error and blocks, never a pass. A pass needs at least one criterion seen `met`: when none could be seen on the
+   live site, the ticket is blocked with cause `user_input` for Kevin to decide. An unknown path list or an empty change always runs the checker. A project
    with no `health_url` cannot be checked, so its dones block until one is set.
 4. **Screenshots.** When the checker passes and says the change is visible, Bullpen takes an after screenshot and
    sends Kevin both as one Telegram album with one plain line (`Live now: <the run's plain "what", else the ticket
    title>`; the run's own words as stored for Kevin's notices, codes cut), unless the two images are identical. A page is photographed only after an anonymous read of it answers
-   a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token.
-   Screenshots come from headless `chromium` run as coord in a fresh profile (no cookies, PATH and HOME only).
+   a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token, and
+   the DOM the browser rendered (`--dump-dom`, scripts run, at most 1 MiB) passes the same test. Screenshots come
+   from headless `chromium` run as coord in a fresh profile (no cookies, PATH and HOME only). Prototype sites are
+   never opened in a browser (they are built by web-reading prototype coordinators, and the browser runs as coord).
    A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.
 
 Every outcome is a `health` event with `stage: live_check` and `result` `passed` or `blocked`. A pass adds its

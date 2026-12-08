@@ -310,3 +310,38 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
     },
   };
 }
+
+/** Deployment status states that mean the commit was deployed (`inactive`: deployed, then replaced by a newer one). */
+const DEPLOYED_STATES: readonly string[] = ['success', 'inactive'];
+const DEPLOYMENTS_PAGE_SIZE = 10;
+
+/**
+ * BULLPEN-90: why GitHub does not show `sha` deployed (GET .../deployments?sha=, then each deployment's newest status),
+ * or undefined when one of its deployments succeeded. GitHub Pages and most CI deploy actions record deployments.
+ */
+export async function githubDeploymentProblem(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<string | undefined> {
+  const api = options.apiUrl ?? GITHUB_API;
+  const get = async (path: string): Promise<unknown> => {
+    const response = await options.fetch(`${api}${path}`, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${path.split('?')[0]}`);
+    return response.json();
+  };
+  if (!/^[0-9a-f]{40}$/.test(sha)) return `${sha} is not a full commit`;
+  const base = `/repos/${slugText(slug)}/deployments`;
+  const deployments = await get(`${base}?sha=${sha}&per_page=${DEPLOYMENTS_PAGE_SIZE}`);
+  if (!Array.isArray(deployments) || deployments.length === 0) return `GitHub records no deployment of commit ${sha}`;
+  let latest = 'none';
+  for (const deployment of deployments) {
+    const id = isRecord(deployment) ? deployment['id'] : undefined;
+    if (typeof id !== 'number' || !Number.isSafeInteger(id)) continue;
+    const statuses = await get(`${base}/${id}/statuses?per_page=1`);
+    const state = Array.isArray(statuses) && isRecord(statuses[0]) ? statuses[0]['state'] : undefined;
+    if (typeof state === 'string' && DEPLOYED_STATES.includes(state)) return undefined;
+    if (typeof state === 'string') latest = state;
+  }
+  return `GitHub shows no successful deployment of commit ${sha} (latest state: ${latest})`;
+}

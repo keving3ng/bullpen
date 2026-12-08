@@ -14,10 +14,12 @@ const WINDOW_SIZE = '1280,900';
 const SHOT_FILE = 'shot.png';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-export function chromiumScreenshotArgs(dir: string, url: string): string[] {
+/** `--dump-dom` (the rendered DOM on stdout) or `--screenshot`, in the same fresh profile. */
+export function chromiumArgs(dir: string, url: string, mode: 'dom' | 'shot'): string[] {
   return [
     'env', `HOME=${dir}`, 'chromium', '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
-    '--disable-extensions', '--incognito', `--user-data-dir=${join(dir, 'profile')}`, `--window-size=${WINDOW_SIZE}`, `--screenshot=${join(dir, SHOT_FILE)}`, url,
+    '--disable-extensions', '--incognito', `--user-data-dir=${join(dir, 'profile')}`, `--window-size=${WINDOW_SIZE}`,
+    mode === 'dom' ? '--dump-dom' : `--screenshot=${join(dir, SHOT_FILE)}`, url,
   ];
 }
 
@@ -35,14 +37,21 @@ function readShot(path: string): Uint8Array {
   }
 }
 
-export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec }): (url: string) => Promise<Uint8Array> {
+function failure(result: { code: number; spawnError?: string }): Error {
+  return new Error(`chromium exited ${result.code}${result.spawnError === undefined ? '' : ` (${result.spawnError})`}`);
+}
+
+/** The rendered DOM (over 1 MiB fails: no screenshot), then the PNG. */
+export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec }): (url: string) => Promise<{ png: Uint8Array; dom: string }> {
   return async (url) => {
     const dir = mkdtempSync(join(opts.dataDir, 'live-shot-'));
     try {
       if (opts.user !== undefined) chownSync(dir, opts.user.uid, opts.user.gid);
-      const result = await opts.exec(chromiumScreenshotArgs(dir, url), dir);
-      if (result.code !== 0) throw new Error(`chromium exited ${result.code}${result.spawnError === undefined ? '' : ` (${result.spawnError})`}`);
-      return readShot(join(dir, SHOT_FILE));
+      const dom = await opts.exec(chromiumArgs(dir, url, 'dom'), dir);
+      if (dom.code !== 0) throw failure(dom);
+      const shot = await opts.exec(chromiumArgs(dir, url, 'shot'), dir);
+      if (shot.code !== 0) throw failure(shot);
+      return { png: readShot(join(dir, SHOT_FILE)), dom: dom.stdout };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

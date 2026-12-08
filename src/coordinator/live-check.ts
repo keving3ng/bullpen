@@ -26,8 +26,9 @@ import { isDocPath } from './docs-guard.js';
 export const LIVE_CHECK_MODEL = 'claude-sonnet-5-5';
 export const LIVE_CHECK_MAX_TURNS = 30;
 export const LIVE_CHECK_TIMEOUT_MS = 10 * 60_000;
-/** Push projects ship when CI or Pages picks main up: the check waits this long after the run first. */
-export const PUSH_SETTLE_MS = 5 * 60_000;
+/** Push projects ship when CI or Pages picks main up: GitHub's deployment of the commit is awaited this long. */
+export const PUSH_DEPLOY_WAIT_MS = 15 * 60_000;
+export const PUSH_DEPLOY_POLL_MS = 60_000;
 export const MAX_LIVE_FETCHES = 25;
 export const MAX_PAGE_CHARS = 20_000;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -42,19 +43,22 @@ const MCP_VERSION = '1.0.0';
 export const LIVE_CHECK_TOOL_NAMES = ['fetch_live', 'submit_check'] as const;
 const BEFORE_FILE = 'before.png';
 const TICKET_TAG = 'ticket';
-/** Keg release states that are not live and healthy (any case). */
-const FAILED_RELEASE_STATES: readonly string[] = ['failed', 'rolled_back', 'rolledback', 'rejected', 'superseded', 'unhealthy', 'error'];
+/** The only Keg release states that count as live and healthy (any case); anything else, or none, does not. */
+const LIVE_RELEASE_STATES: readonly string[] = ['live', 'succeeded', 'success', 'active', 'healthy', 'deployed', 'current'];
 
-/** Path segments and file names that only hold tests, fixtures or snapshots. */
-const TEST_DIRECTORY_PATTERN = /^(test|tests|__tests__|__snapshots__|__mocks__|spec|specs|e2e|fixtures)$/i;
-const TEST_FILE_PATTERN = /(\.(test|spec)\.[cm]?[jt]sx?|\.snap|_test\.(go|py)|^test_[^/]*\.py|^conftest\.py)$/i;
+/** Top-level directories that hold only tests, and test-runner directories anywhere. Never fixtures, spec or e2e under src. */
+const TOP_TEST_DIRECTORIES: readonly string[] = ['test', 'tests', '__tests__'];
+const ANY_TEST_DIRECTORIES: readonly string[] = ['__tests__', '__snapshots__'];
+const TEST_FILE_PATTERN = /(\.(test|spec)\.[cm]?[jt]sx?|\.snap|_test\.(go|py)|^test_[^/]*\.py)$/;
 
-/** True for a path that only tests or test data use (never shipped behaviour). */
+/** True for a path that only the test runner reads (never shipped behaviour or a served asset). */
 export function isTestPath(path: string): boolean {
   const segments = path.split('/');
   const fileName = segments.at(-1) ?? '';
+  const directories = segments.slice(0, -1);
   if (fileName === '' || segments.some((segment) => segment.startsWith('.'))) return false;
-  return segments.slice(0, -1).some((segment) => TEST_DIRECTORY_PATTERN.test(segment)) || TEST_FILE_PATTERN.test(fileName);
+  if (TOP_TEST_DIRECTORIES.includes(directories[0] ?? '')) return true;
+  return directories.some((segment) => ANY_TEST_DIRECTORIES.includes(segment)) || TEST_FILE_PATTERN.test(fileName);
 }
 
 /**
@@ -70,6 +74,14 @@ export function needsChecker(paths: readonly string[] | undefined): boolean {
 /** Code projects that deploy (Keg or push) get the live check; docs and `none` projects never ship anything live. */
 export function needsLiveCheck(project: ProjectConfig): boolean {
   return project.kind !== 'docs' && (project.deploy.kind === 'keg' || project.deploy.kind === 'push');
+}
+
+/**
+ * Prototype sites are built by web-reading prototype coordinators: no browser ever opens them (Chromium runs
+ * unsandboxed as coord, which must not be reachable from a prototype's page).
+ */
+export function mayPhotograph(project: ProjectConfig): boolean {
+  return needsLiveCheck(project) && project.prototype === undefined;
 }
 
 /** The live site the checker reads and the screenshots show: the origin of the project's health URL. */
@@ -105,7 +117,8 @@ export function parseNewestRelease(payload: unknown): KegReleaseView | undefined
 export function releaseProblem(release: KegReleaseView | undefined, commit: string): string | undefined {
   if (release === undefined) return 'Keg lists no release for the service';
   if (release.commit !== commit) return `Keg's newest release is commit ${release.commit ?? 'unknown'}, not ${commit}`;
-  if (release.state !== undefined && FAILED_RELEASE_STATES.includes(release.state.toLowerCase())) return `Keg's newest release is ${release.state}`;
+  if (release.state === undefined) return 'Keg\'s newest release names no state, so it is not known to be live';
+  if (!LIVE_RELEASE_STATES.includes(release.state.toLowerCase())) return `Keg's newest release is ${release.state}, not live`;
   return undefined;
 }
 
@@ -187,7 +200,8 @@ export interface CheckedCriterion {
 
 /** The checker's outcome. `error`: it could not run or gave no usable verdict; never a pass. */
 export type CheckerVerdict =
-  | { kind: 'pass'; criteria: CheckedCriterion[]; visibleChange: boolean; observed: boolean }
+  | { kind: 'pass'; criteria: CheckedCriterion[]; visibleChange: boolean }
+  | { kind: 'unobservable'; criteria: CheckedCriterion[] }
   | { kind: 'fail'; criteria: CheckedCriterion[] }
   | { kind: 'error'; reason: string };
 
@@ -246,11 +260,15 @@ export function liveUrlFor(origin: string, path: string): string | undefined {
   }
 }
 
-/** The verdict from what the checker submitted: any not_met fails; it passes only after it read the live site. */
+/**
+ * The verdict from what the checker submitted: any not_met fails; a pass needs at least one criterion seen met on the
+ * live site after it read it. Nothing seen at all is not a pass: Kevin decides.
+ */
 export function verdictOf(criteria: CheckedCriterion[], visibleChange: boolean, fetches: number): CheckerVerdict {
   if (fetches === 0) return { kind: 'error', reason: 'the checker never read the live site' };
   if (criteria.some((item) => item.result === 'not_met')) return { kind: 'fail', criteria };
-  return { kind: 'pass', criteria, visibleChange, observed: criteria.some((item) => item.result === 'met') };
+  if (!criteria.some((item) => item.result === 'met')) return { kind: 'unobservable', criteria };
+  return { kind: 'pass', criteria, visibleChange };
 }
 
 function checkerOptions(deps: CheckerDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
@@ -347,13 +365,18 @@ export interface LiveCheckDeps extends CheckerDeps {
   sleep: (ms: number) => Promise<void>;
   /** Keg's `GET /api/services/<service>/releases` with `token`; rejects when Keg refuses or is unreachable. */
   releases: (service: string, token: string) => Promise<unknown>;
-  /** A PNG of `url` in a fresh browser profile; absent: no screenshots. */
-  screenshot?: (url: string) => Promise<Uint8Array>;
+  /**
+   * A PNG of `url` in a fresh browser profile, and the DOM the browser rendered just before (scripts run), which is
+   * checked for sign-in forms and secrets before the PNG is kept. Absent: no screenshots.
+   */
+  screenshot?: (url: string) => Promise<{ png: Uint8Array; dom: string }>;
   /** Sends Kevin the pair; absent: no screenshots. */
   sendScreenshots?: (pair: ScreenshotPair) => Promise<void>;
+  /** Push projects: why GitHub does not show `commit` deployed, or undefined once it does. Absent: push dones block. */
+  pushDeployment?: (project: ProjectConfig, commit: string) => Promise<string | undefined>;
   /** Logs a step that did not stop the check (a screenshot skipped or failed). */
   log: (runId: string, stage: string, message: string) => void;
-  settleMs?: number;
+  deployWaitMs?: number;
 }
 
 export interface LiveCheckInput {
@@ -364,6 +387,8 @@ export interface LiveCheckInput {
   commit: string | undefined;
   /** Every path the run's commits changed on main, listed by Bullpen; undefined when it could not list them. */
   changedPaths: string[] | undefined;
+  /** Bullpen saw the commit on main itself (its own fetch of main), or GitHub merged it as a pull request into main. */
+  onMain: boolean;
   /** Keg tokens to read the release record with, tried in order. Unused for push projects and Bullpen itself. */
   kegTokens: () => Promise<string[]>;
   /** Bullpen's own project: Keg's self-deploy record (read before this step) already tied the commit to a passed release. */
@@ -372,11 +397,12 @@ export interface LiveCheckInput {
   plainLine: string;
 }
 
+/** `cause` user_input: only Kevin can judge it (nothing could be seen live); otherwise verification. */
 export type LiveCheckOutcome =
   | { kind: 'pass'; note: string }
-  | { kind: 'blocked'; reason: string };
+  | { kind: 'blocked'; reason: string; cause: 'verification' | 'user_input' };
 
-const blocked = (reason: string): LiveCheckOutcome => ({ kind: 'blocked', reason: `Independent live check: ${reason}` });
+const blocked = (reason: string, cause: 'verification' | 'user_input' = 'verification'): LiveCheckOutcome => ({ kind: 'blocked', reason: `Independent live check: ${reason}`, cause });
 
 function criteriaLine(criteria: CheckedCriterion[]): string {
   return criteria.map((item) => `${item.result}: ${item.criterion} (${item.evidence})`).join('; ');
@@ -406,7 +432,7 @@ export class LiveCheckGate {
     this.pruneOld();
     const dir = this.runDir(runId);
     const origin = liveOriginOf(project);
-    if (dir === undefined || origin === undefined || !needsLiveCheck(project)) return;
+    if (dir === undefined || origin === undefined || !mayPhotograph(project)) return;
     const shot = await this.safeScreenshot(runId, `${origin}/`);
     if (shot === undefined) return;
     try {
@@ -448,9 +474,11 @@ export class LiveCheckGate {
     const verdict = await runChecker({ ticket: input.ticket, origin, commit }, this.deps);
     if (verdict.kind === 'error') return blocked(`the checker could not give a verdict (${verdict.reason}); this is an error, not a pass`);
     if (verdict.kind === 'fail') return blocked(`the checker found the live release does not meet the ticket: ${criteriaLine(verdict.criteria.filter((item) => item.result === 'not_met'))}`);
-    if (verdict.visibleChange) await this.sendPair(input, origin);
-    const seen = verdict.observed ? 'acceptance met on the live site' : 'no criterion could be seen on the live site, so only the release and health were checked';
-    return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; ${seen}. ${criteriaLine(verdict.criteria)}` };
+    if (verdict.kind === 'unobservable') {
+      return blocked(`the release is live and healthy, but the checker could see none of the acceptance on the live site, so it is not a pass; Kevin decides: ${criteriaLine(verdict.criteria)}`, 'user_input');
+    }
+    if (verdict.visibleChange && mayPhotograph(project)) await this.sendPair(input, origin);
+    return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; acceptance met on the live site. ${criteriaLine(verdict.criteria)}` };
   }
 
   /** Why `commit` is not shown live and healthy, or undefined. */
@@ -461,8 +489,9 @@ export class LiveCheckGate {
       if (problem !== undefined) return problem;
     }
     if (project.deploy.kind === 'push') {
-      if (input.changedPaths === undefined) return `Bullpen could not confirm commit ${commit} is on main`;
-      await this.deps.sleep(this.deps.settleMs ?? PUSH_SETTLE_MS);
+      if (!input.onMain) return `Bullpen could not confirm commit ${commit} is on main`;
+      const problem = await this.pushDeployProblem(project, commit);
+      if (problem !== undefined) return problem;
     }
     const healthUrl = project.healthUrl ?? `${origin}/`;
     try {
@@ -472,6 +501,24 @@ export class LiveCheckGate {
       return `the health URL did not answer: ${this.deps.redact(errorMessage(error))}`;
     }
     return undefined;
+  }
+
+  /** Waits for GitHub to show the commit deployed (Pages or a CI deploy), polling up to PUSH_DEPLOY_WAIT_MS. */
+  private async pushDeployProblem(project: ProjectConfig, commit: string): Promise<string | undefined> {
+    const read = this.deps.pushDeployment;
+    if (read === undefined) return 'Bullpen cannot read GitHub\'s deployments, so nothing ties the live site to the commit';
+    const deadline = this.deps.now() + (this.deps.deployWaitMs ?? PUSH_DEPLOY_WAIT_MS);
+    for (;;) {
+      let problem: string | undefined;
+      try {
+        problem = await read(project, commit);
+      } catch (error) {
+        problem = `GitHub's deployments could not be read (${this.deps.redact(errorMessage(error))})`;
+      }
+      if (problem === undefined) return undefined;
+      if (this.deps.now() >= deadline) return problem;
+      await this.deps.sleep(PUSH_DEPLOY_POLL_MS);
+    }
   }
 
   private async kegReleaseProblem(service: string, commit: string, tokens: string[]): Promise<string | undefined> {
@@ -520,7 +567,14 @@ export class LiveCheckGate {
         this.deps.log(runId, 'live_check_screenshot', `no screenshot: ${refusal}`);
         return undefined;
       }
-      return await this.deps.screenshot(url);
+      const shot = await this.deps.screenshot(url);
+      // What the browser rendered (scripts run) is checked too, not only the anonymous read.
+      const rendered = screenshotRefusal({ status: 200, location: undefined, body: shot.dom }, this.deps.redact);
+      if (rendered !== undefined) {
+        this.deps.log(runId, 'live_check_screenshot', `no screenshot: the rendered page: ${rendered}`);
+        return undefined;
+      }
+      return shot.png;
     } catch (error) {
       this.deps.log(runId, 'live_check_screenshot', `screenshot failed: ${this.deps.redact(errorMessage(error))}`);
       return undefined;

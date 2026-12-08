@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createGitHubPullOpener, createGitHubPullReader, openedPullFromJson, isPullMergeCommit, failedCheckRuns, failedStatuses, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader, openedPullFromJson, isPullMergeCommit, failedCheckRuns, failedStatuses, githubDeploymentProblem, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
 
 const REPO = 'https://github.com/keving3ng/jonas-config.git';
 
@@ -134,4 +134,26 @@ test('BULLPEN-62 opener: no PR opened and none open rejects; other statuses reje
   await assert.rejects(openerWith([{ status: 422 }, { status: 200, json: [] }]).opener.open(SLUG, 'b', 't', 'b', 'tok'), /lists no open one/);
   await assert.rejects(openerWith([{ status: 403 }]).opener.open(SLUG, 'b', 't', 'b', 'tok'), /HTTP 403/);
   assert.throws(() => openedPullFromJson({ number: 1 }));
+});
+
+test('BULLPEN-90: a push commit counts as deployed only when one of its GitHub deployments succeeded', async () => {
+  const sha = 'd'.repeat(40);
+  const slug = { owner: 'keving3ng', repo: 'site' };
+  const cases: Array<[unknown[], string | undefined, boolean]> = [
+    [[], undefined, false],
+    [[{ id: 7 }], 'success', true],
+    [[{ id: 7 }], 'inactive', true],
+    [[{ id: 7 }], 'failure', false],
+    [[{ id: 7 }], 'in_progress', false],
+  ];
+  for (const [deployments, state, deployed] of cases) {
+    const fakeFetch = (async (url: string | URL | Request) => {
+      const text = String(url);
+      if (text.includes('/statuses')) return new Response(JSON.stringify(state === undefined ? [] : [{ state }]));
+      assert.ok(text.includes(`deployments?sha=${sha}`), text);
+      return new Response(JSON.stringify(deployments));
+    }) as typeof fetch;
+    const problem = await githubDeploymentProblem({ fetch: fakeFetch }, slug, sha, 'token');
+    assert.equal(problem === undefined, deployed, `${deployments.length} ${state ?? ''}`);
+  }
 });

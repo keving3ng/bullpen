@@ -14,13 +14,13 @@ import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient, createKegRequester } from './clients/keg.js';
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
-import { createGitHubPullOpener, createGitHubPullReader } from './clients/github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
 import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { DEFAULT_GITHUB_TOKEN_SECRET, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isProtectedProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -363,6 +363,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => Date.now(),
     sleep: (ms) => sleepUnref(ms, pushWatchAbort.signal),
     releases: (service, token) => kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token }),
+    // Push projects: GitHub's deployment record of the commit (Pages or a CI deploy), read with the project's own token.
+    pushDeployment: async (project, commit) => {
+      const slug = repoSlugOf(project.repo);
+      if (slug === undefined) return `${project.repo} is not a GitHub repository Bullpen can read deployments of`;
+      const token = await getSecret(githubTokenSecretOf(project));
+      redactor.register(token);
+      return githubDeploymentProblem({ fetch: deps.fetch }, slug, commit, token);
+    },
     screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.coordUser, exec: createCoordExec(config.coordUser) }),
     sendScreenshots: async ({ caption, before, after }) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
