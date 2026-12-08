@@ -1,6 +1,7 @@
 # Starting small safe changes without a tap (BULLPEN-91): design
 
-Status: draft. Nothing here is built. It does not go live until Kevin approves the allowlist below.
+Status: draft, FAILED security review on 2026-12-08. Nothing is built; do not build from the text below as written.
+It does not go live until Kevin approves an allowlist.
 
 ## What changes
 Protected projects (bullpen, workbench, kegclaude) may start a ticket without Kevin's tap. Ticket starts only:
@@ -46,3 +47,21 @@ Adding tests needs release-time tests to run with no secrets first. That is sepa
 
 ## Open question for Kevin
 Is the docs-only list worth building, or should this wait until tests can run without secrets?
+
+## Security review (2026-12-08): fail as written
+Wrong above: an untapped run would still get a Keg token and reviewer credential; guarded push does not apply to Keg
+or docs projects and is chosen per project, not per run; kegclaude runs push main themselves.
+
+Needed before any build:
+1. A per-run untapped mode that fails closed: no Keg or GitHub credential, fresh clone, no writable memory, own TMPDIR.
+2. Bullpen builds one commit itself from the checked tree, secret-scans it and pushes only that.
+3. A deny list in code that beats the allowlist (instruction files, dot folders, any `*memory*` name).
+4. Regular UTF-8 text files only, a byte cap as well as line and file caps, no deletions or mode changes.
+5. A held commit is pushed from Bullpen's own bundle by SHA; the ask is built from Bullpen's facts.
+6. kegclaude keeps the tap entirely.
+
+The allowlist shrinks to new files under Workbench `docs/proposals/` plus Bullpen's `docs/code-size.md` and
+`docs/reading-list-trial.md` (HTML assets and NAS-HANDOFF dropped). Accepted risk if built: the run still has network
+access and the Claude token.
+
+Recommendation: do not build it now. The gain is a few notes files for a large sandbox change.
