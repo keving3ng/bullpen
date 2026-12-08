@@ -393,6 +393,8 @@ interface ActiveRun {
   modelRetryNote: string | undefined;
   /** BULLPEN-71: sum of the `total_cost_usd` the run's attempts reported; undefined until one reports a cost. */
   reportedCostUsd: number | undefined;
+  /** BULLPEN-96: some started attempt reported no cost. */
+  costMissing: boolean;
   /** BULLPEN-90: main's head (ls-remote, as Bullpen) before the coordinator ran; the base of the live check's path list. */
   liveBase: string | undefined;
 }
@@ -1109,7 +1111,7 @@ export class Supervisor {
     const startedAt = this.deps.now().toISOString();
     // The minted credential's id is durable with the row, so a restart can still revoke it.
     this.deps.db
-      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id) VALUES (?, ?, ?, ?, 'running', ?, ?, ?)")
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1)")
       .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null);
     const agent = coordinatorAgent(project.name, ticketId);
     const run: ActiveRun = {
@@ -1150,6 +1152,7 @@ export class Supervisor {
       model: undefined,
       modelRetryNote: undefined,
       reportedCostUsd: undefined,
+      costMissing: false,
       liveBase: undefined,
     };
     this.active.set(runId, run);
@@ -2318,6 +2321,8 @@ export class Supervisor {
     // A child with a pid was started: it may have spent, whatever happens after.
     const started = child.pid !== undefined;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
+    // BULLPEN-96: incomplete until the attempt reports, so a crash or restart in between leaves it so.
+    if (started) this.deps.db.prepare('UPDATE runs SET cost_complete = 0 WHERE id = ?').run(run.runId);
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLine(run, tracker, line), redact);
@@ -2326,6 +2331,7 @@ export class Supervisor {
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
     this.recordReportedCost(run);
+    if (started) this.recordCostCompleteness(run);
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
@@ -2349,6 +2355,11 @@ export class Supervisor {
     if (run.attemptCostUsd === undefined) return;
     run.reportedCostUsd = (run.reportedCostUsd ?? 0) + run.attemptCostUsd;
     this.deps.db.prepare('UPDATE runs SET cost_usd = ? WHERE id = ?').run(run.reportedCostUsd, run.runId);
+  }
+
+  private recordCostCompleteness(run: ActiveRun): void {
+    run.costMissing ||= run.attemptCostUsd === undefined;
+    this.deps.db.prepare('UPDATE runs SET cost_complete = ? WHERE id = ?').run(run.costMissing ? 0 : 1, run.runId);
   }
 
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */

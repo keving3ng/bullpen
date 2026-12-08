@@ -21,8 +21,9 @@ const done = (hour: number, extra: object = {}): Step => [hour, 'updated', { sta
 async function build(tickets: { id: string; steps: Step[]; task?: object }[], runs: [ticket: string, cost: number | null][] = []): Promise<HistoryFeed> {
   const db = openDatabase(':memory:');
   runs.forEach(([ticket, cost], index) => {
-    db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, cost_usd) VALUES (?, ?, ?, 0, ?, ?, ?)')
-      .run(`run-${index}`, 'alpha', ticket, 'ended', NOW.toISOString(), cost);
+    // A null cost stands for a run with an attempt that never reported (cost_complete 0).
+    db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, cost_usd, cost_complete) VALUES (?, ?, ?, 0, ?, ?, ?, ?)')
+      .run(`run-${index}`, 'alpha', ticket, 'ended', NOW.toISOString(), cost ?? 1, cost === null ? 0 : 1);
   });
   let eventId = 0;
   const events = tickets.flatMap(({ id, steps }) => steps.map(([hour, kind, body, actor]) => ({
@@ -71,6 +72,7 @@ test('BULLPEN-96: time waiting on Kevin comes from the event log, or is unknown'
     ['blocked on an agent', [CREATED, [2, 'updated', blocked('agent')], done(6)], 0],
     ['handed from an agent to Kevin', [CREATED, [2, 'updated', blocked('agent')], [3, 'updated', { blocker: { resolution: { owner: 'user' } } }], done(7, { blocker: null })], 4],
     ['review Kevin decided', [CREATED, [2, 'updated', { status: 'review' }], [6, 'review_decided', { to: 'done' }]], 4],
+    ['BULLPEN-96 review closed with no decision', [CREATED, [2, 'updated', { status: 'review' }], done(6)], 'unknown'],
     ['release then claim', [CREATED, CLAIM, [2, 'release', 'limit'], [3, 'claim', 'claim'], done(4)], 0],
     ['release that had blocked', [CREATED, CLAIM, [2, 'release', 'stopped'], [3, 'updated', { status: 'ready' }], done(4)], 'unknown'],
     ['keg-stamper tap, whoever owns the blocker', [CREATED, [2, 'updated', { status: 'blocked', blocker: { reason: approvalWaitReason('abc'), resolution: { owner: 'agent', action: 'Leon reviews' } } }], done(4)], 2],
@@ -95,6 +97,15 @@ test('BULLPEN-96: Claude cost is unknown unless every piece of work is a Bullpen
     [['A-1', 1.5], ['A-1', 0.25], ['A-2', 2], ['A-2', null], ['A-4', 1]],
   );
   assert.deepEqual(changesOf(feed).map((change) => change.claude_cost_usd), [1.75, 'unknown', 'unknown', 'unknown']);
+});
+
+test('BULLPEN-96: review findings: repeated tasks count once, later hand closes are undated, thin waiting records are unknown', async () => {
+  const unowned: Step = [1, 'updated', { status: 'blocked' }];
+  const byHand: Step[] = [CREATED, unowned, [5, 'completed_retroactively', {}, 'claude-mac'], [5, 'updated', { status: 'done' }, 'claude-mac']];
+  const byCoordinator: Step[] = [CREATED, unowned, [5, 'completed_retroactively', {}, COORDINATOR], done(5)];
+  const feed = await build([{ id: 'A-1', steps: byHand }, { id: 'A-1', steps: [] }, { id: 'A-2', steps: byCoordinator }, { id: 'A-3', steps: [CREATED, done(2)] }]);
+  assert.deepEqual(changesOf(feed).map((change) => [change.ticket, change.idea_to_live_hours]), [['A-3', 2], ['A-1', 'unknown'], ['A-2', 5]]);
+  assert.deepEqual(feed.weeks[1]?.waiting_on_kevin_hours_per_change, { value: 'unknown', known: 1 });
 });
 
 test('BULLPEN-96: weekly numbers summarise the same changes, as far back as the record goes', async () => {
@@ -128,16 +139,24 @@ test('BULLPEN-96: weekly numbers summarise the same changes, as far back as the 
   ]);
 });
 
-test('BULLPEN-96: a failed rebuild is reported and leaves no made-up feed', async () => {
+test('BULLPEN-96: a failed rebuild is reported, retried ever more slowly, and leaves no made-up feed', async () => {
   const errors: unknown[] = [];
+  let clock = NOW.getTime();
   const source = new HistorySource({
     db: openDatabase(':memory:'),
     workbench: { listDoneTasks: () => Promise.reject(new Error('down')), listEvents: () => Promise.resolve([]) },
     timeZone: 'America/Toronto',
-    now: () => NOW,
+    now: () => new Date(clock),
     onError: (error) => errors.push(error),
   });
   await source.refresh();
   assert.equal(source.read(), undefined);
   assert.equal(errors.length, 1);
+  // Seconds after the previous failure, and the number of failures once a read then has had its chance to retry.
+  for (const [seconds, expected] of [[59, 1], [1, 2], [60, 2], [60, 3]] as const) {
+    clock += seconds * 1_000;
+    source.read();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(errors.length, expected, `after ${seconds}s`);
+  }
 });
