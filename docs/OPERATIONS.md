@@ -1262,6 +1262,10 @@ startup). The UI is read-only (Plan C): nothing in it changes state or sends to 
   `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and Tailscale). Another container
   connecting directly is refused whatever headers it sends; one going through the proxy is reported with its
   Docker address and refused. With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
+  Set it to the gateway address of the `keg-bullpen` network, because Caddy runs on the host network and reaches
+  the published port through that gateway. This means anything running on Jonas itself (the host or a
+  host-network container) is trusted and can read the page. If the network is recreated the gateway can change,
+  and the page then refuses everyone until the value is updated.
 - **What it shows:** events and chat are redacted when written, and every API and stream body goes through
   the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
   an Anthropic key or token (`sk-ant-`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,

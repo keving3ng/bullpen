@@ -3,7 +3,8 @@ import type { IncomingMessage } from 'node:http';
 import { test } from 'node:test';
 import { createClientGate, DEFAULT_WEB_CLIENT_NETS } from './client-gate.js';
 
-const PROXY = '172.24.0.9';
+/** keg-bullpen's gateway: host-network Caddy reaches the published port through it. */
+const PROXY = '172.24.0.1';
 
 function request(peer: string | undefined, forwardedFor?: string): IncomingMessage {
   const headers = forwardedFor === undefined ? {} : { 'x-forwarded-for': forwardedFor };
@@ -24,7 +25,6 @@ test('BULLPEN-89: the gate admits the home network and Tailscale and refuses con
     ['the proxy with no forwarded address', PROXY, undefined, false],
     ['a garbage forwarded address', PROXY, 'unknown', false],
     ['another container forging the home network', '172.24.0.7', '192.168.0.42', false],
-    ['the Docker bridge gateway (userland proxy) forging it', '172.24.0.1', '192.168.0.42', false],
     ['a coordinator on loopback forging it', '127.0.0.1', '192.168.0.42', false],
     ['a direct home-network peer, not the proxy', '192.168.0.42', undefined, false],
     ['a socket with no address', undefined, '192.168.0.42', false],

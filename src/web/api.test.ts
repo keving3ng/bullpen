@@ -147,6 +147,11 @@ test('BULLPEN-89: credential-shaped text no redactor knows is cut from the open 
     `hvs.${'CAESI'.repeat(6)}`,
     `Bearer ${'eyJhbGciOi'.repeat(3)}`,
     `/login?t=${'0f'.repeat(32)}`,
+    // Escaped as "\n"/"\t" in JSON, which hid them from a word boundary; and the Bot API URL form.
+    `\nghp_${'c3D4'.repeat(9)}`,
+    `\thvs.${'QWERT'.repeat(6)}`,
+    `Bearer\n${'abcdEFGH'.repeat(3)}`,
+    `api.telegram.org/bot123456789:${'aB3_x'.repeat(7)}`,
   ];
   await withApi(async (h) => {
     const res = await fetch(`${h.base}/api/chat`);
@@ -154,7 +159,8 @@ test('BULLPEN-89: credential-shaped text no redactor knows is cut from the open 
     const shown = (JSON.parse(text) as { events: { payload: { text: string } }[] }).events.map((event) => event.payload.text);
     assert.equal(shown.length, unknownCredentials.length);
     for (const [index, credential] of unknownCredentials.entries()) {
-      assert.equal(text.includes(credential), false, credential);
+      const token = credential.split(/\s|\/bot|\?t=/).at(-1) ?? credential;
+      assert.equal(text.includes(token), false, credential);
       assert.match(shown[index] ?? '', /\[redacted\]/, credential);
     }
   }, (db) => {
