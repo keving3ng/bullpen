@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS ticket_own_versions (
 );
 CREATE TABLE IF NOT EXISTS ticket_summaries (
   ticket TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
   what TEXT NOT NULL,
   why TEXT,
   at TEXT NOT NULL

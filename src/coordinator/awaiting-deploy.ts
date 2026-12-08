@@ -220,10 +220,10 @@ export class AwaitingDeploys {
     await this.noticeOnce(row, async () => parkNotice({ ...(await this.aboutTicket(row)), selfDeployId: row.self_deploy_id, diff: diffOf(row) }));
   }
 
-  /** BULLPEN-80: the run's plain what-and-why; Workbench's title only when the run recorded none. */
+  /** BULLPEN-80: the plain what-and-why this row's own run wrote; Workbench's title only when it wrote none. */
   private async aboutTicket(row: AwaitingRow): Promise<TicketAbout> {
-    const summary = ticketSummary(this.host.db, row.ticket);
-    return { summary, title: summary === undefined ? await this.titleOf(row) : undefined };
+    const summary = ticketSummary(this.host.db, row.ticket, row.id);
+    return { ticket: row.ticket, summary, title: summary === undefined ? await this.titleOf(row) : undefined };
   }
 
   private async titleOf(row: AwaitingRow): Promise<string | undefined> {

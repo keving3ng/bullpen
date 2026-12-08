@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor } from '../config.js';
+import { deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig } from '../config.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -1659,7 +1659,8 @@ export class Supervisor {
         const plain = result?.plain;
         if (plain !== undefined) {
           const why = plain.why === undefined ? undefined : this.deps.redactor.redact(plain.why);
-          recordTicketSummary(this.deps.db, run.ticketId, this.deps.redactor.redact(plain.what), why, this.deps.now());
+          const codePrefixes = this.deps.config.projects.map(ticketPrefixOf);
+          recordTicketSummary(this.deps.db, { ticket: run.ticketId, runId: run.runId, what: this.deps.redactor.redact(plain.what), why, codePrefixes, now: this.deps.now() });
         }
         return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
       }

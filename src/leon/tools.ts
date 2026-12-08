@@ -1,6 +1,6 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { healthServiceKey } from '../config.js';
+import { healthServiceKey, ticketPrefixOf } from '../config.js';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { resolveAskOptions } from './ask-options.js';
@@ -8,6 +8,7 @@ import { planTicketAsk } from './ticket-decisions.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
+import { findTicketCode } from '../store/ticket-summaries.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
@@ -160,6 +161,9 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     'Send Kevin a short notice on Telegram, in plain words with no file names, paths or commit hashes (Bullpen strips them). Only for an exception (something broke or needs him) or a standing rule that acted. Repeats of the same ref within 24 h are dropped and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
+      // BULLPEN-80: blocked, stuck, failure and cap notices are Leon's; a ticket code in one means nothing to Kevin.
+      const code = findTicketCode(input.text, deps.projects.map(ticketPrefixOf));
+      if (code !== undefined) return `refused: the text names ${code}; Kevin does not know ticket codes. Say what the work is in plain words (recent_runs' plain field, or the title), why it was done, and what he needs to do, then send it again. The code can stay in ref.`;
       const result = await deps.notify({ kind: input.category, ref: input.ref, text: input.text });
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;

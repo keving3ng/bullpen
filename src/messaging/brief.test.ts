@@ -7,6 +7,7 @@ import type { BriefRunnerDeps } from './brief.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { createNotifier } from './notifier.js';
 import type { Notice } from './notifier.js';
+import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { Job } from '../store/jobs.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -292,10 +293,12 @@ test('several parked self-deploys share one line, and their blocked events are n
   const blocked = db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'blocked', 'bullpen', ?, ?)");
   blocked.run('2026-11-30T20:00:00Z', 'BULLPEN-48', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): aaaa", cause: 'user_input', title: 'Workbench Bearer token' }));
   blocked.run('2026-12-01T10:00:00Z', 'BULLPEN-49', JSON.stringify({ reason: "self-deploy waiting for Kevin's approval (keg-stamper): bbbb", cause: 'user_input' }));
+  // BULLPEN-80: with no title, the ticket's stored plain summary names it.
+  recordTicketSummary(db, { ticket: 'BULLPEN-49', runId: 'b', what: 'Only signed-in people can file tickets', why: undefined, codePrefixes: [], now: BRIEF_NOW });
   const text = buildBrief({ ...BASE, db });
   assert.equal(text, [
     'Morning brief: 2 things need you.',
-    '- Approve 2 deploys in keg-stamper: Workbench Bearer token and an untitled ticket. The oldest has waited 17 h.',
+    '- Approve 2 deploys in keg-stamper: Workbench Bearer token and Only signed-in people can file tickets. The oldest has waited 17 h.',
   ].join('\n'));
 });
 

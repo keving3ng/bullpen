@@ -616,7 +616,7 @@ test('recent_runs returns ended runs with the reason, filtered by project', asyn
   h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('t', 'bullpen', 'blocked', ?)")
     .run(JSON.stringify({ runId: 'r1', reason: 'tests fail on main' }));
   // BULLPEN-80: the ticket's plain what-and-why comes along, so Leon can name the work to Kevin without its code.
-  recordTicketSummary(h.db, 'POUR-1', 'The pour timer shows seconds', 'to make pours repeatable', new Date());
+  recordTicketSummary(h.db, { ticket: 'POUR-1', runId: 'r1', what: 'The pour timer shows seconds', why: 'to make pours repeatable', codePrefixes: [], now: new Date() });
   const result = await call(h, 'recent_runs', { project: 'overpour' });
   assert.equal(result.isError, false, result.text);
   assert.deepEqual(JSON.parse(unfence(result.text, 'coordinator')), [{
@@ -747,6 +747,17 @@ test('notify_kevin sends an exception or rule_fired notice with its ref, within 
   assert.equal((await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-1', text: 'y'.repeat(1001) })).isError, true);
   assert.equal((await call(h, 'notify_kevin', { category: 'exception', ref: '', text: 'x' })).isError, true);
   assert.equal(h.notices.length, 1);
+});
+
+test('BULLPEN-80: notify_kevin refuses a blocked, stuck or cap notice that names a ticket by code; other dashed words pass', async () => {
+  const h = harness();
+  for (const text of ['POUR-7 is blocked: tests fail', 'The pour timer (pour-7) hit the dispatch cap', 'VIVI-74 rolled back']) {
+    const refused = await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-7', text });
+    assert.match(refused.text, /^refused: the text names \S+; Kevin does not know ticket codes/, text);
+  }
+  assert.equal(h.notices.length, 0);
+  const ok = await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-7', text: 'The pour timer is stuck on a UTF-8 bug, to fix: nothing for you to do.' });
+  assert.equal(ok.text, 'sent');
 });
 
 test('ask_kevin and the standing-rule notice use the notifier with their own kinds', async () => {

@@ -20,6 +20,7 @@ import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js'
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, Notifier } from './notifier.js';
+import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
 import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-lines.js';
@@ -223,12 +224,15 @@ function gatherStats(db: DatabaseSync, since: Date, now: Date): WindowStats {
   return stats;
 }
 
-/** Looks a ticket's title up: the window's events first, then the runner's Workbench lookups. */
+/**
+ * Looks a ticket's title up: the window's events first, then the runner's Workbench lookups, then (BULLPEN-80) what
+ * the ticket's stored plain summary says it does.
+ */
 type TitleOf = (ticket: string) => string | undefined;
 
-function titleSource(stats: readonly WindowStats[], extra: ReadonlyMap<string, string> | undefined): TitleOf {
+function titleSource(db: DatabaseSync, stats: readonly WindowStats[], extra: ReadonlyMap<string, string> | undefined): TitleOf {
   return (ticket) => {
-    const title = stats.map((one) => one.titles.get(ticket)).find((found) => found !== undefined) ?? extra?.get(ticket);
+    const title = stats.map((one) => one.titles.get(ticket)).find((found) => found !== undefined) ?? extra?.get(ticket) ?? ticketSummary(db, ticket)?.what;
     return title === undefined ? undefined : workName(title);
   };
 }
@@ -492,7 +496,7 @@ function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[],
 export function buildBrief(input: BriefInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
-  const titleOf = titleSource([stats, standing], input.titles);
+  const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
   const wanted = needs([
@@ -551,7 +555,7 @@ function overflowLine(usd: number): string | undefined {
 export function buildDigest(input: DigestInput): string {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
-  const titleOf = titleSource([stats, standing], input.titles);
+  const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
   const wanted = ticketNeeds(standing, parked, input.resolved, input.now, titleOf);
   const since = dayTime(input.since, input.tz);

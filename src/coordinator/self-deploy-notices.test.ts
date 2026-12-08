@@ -4,7 +4,7 @@ import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
-import { KEG_STAMP_BOT, parkNoticeRef, resolutionNoticeRef } from '../messaging/self-deploy-notices.js';
+import { KEG_STAMP_BOT, parkNoticeRef, resolutionNotice, resolutionNoticeRef } from '../messaging/self-deploy-notices.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { AwaitingDeploys } from './awaiting-deploy.js';
@@ -34,8 +34,8 @@ function view(state: string, extra: Partial<SelfDeployStatus> = {}): SelfDeployS
 
 interface Options {
   views: SelfDeployStatus[];
-  /** The run's plain what-and-why; recorded unless false. */
-  summary?: false;
+  /** Which run wrote the plain what-and-why: this row's run 'r1' by default; false for none. */
+  summary?: false | string;
   title?: string | Error;
   notifyFails?: boolean;
   noNotify?: boolean;
@@ -50,7 +50,7 @@ function setup(options: Options) {
   const finished: string[] = [];
   const titleReads: string[] = [];
   let reads = 0;
-  if (options.summary !== false) recordTicketSummary(db, TICKET, WHAT, WHY, NOW);
+  if (options.summary !== false) recordTicketSummary(db, { ticket: TICKET, runId: options.summary ?? 'r1', what: WHAT, why: WHY, codePrefixes: ['BULLPEN'], now: NOW });
   db.prepare(
     "INSERT INTO runs (id, project, ticket, directive, status, claim_token, worktree, started_at, self_deploy_id, self_deploy_commit, self_deploy_since, self_deploy_diff) VALUES ('r1', 'bullpen', ?, 0, 'awaiting_deploy', 'tok', NULL, ?, ?, ?, ?, ?)",
   ).run(TICKET, START, SD_ID, SHA, START, JSON.stringify({ files: 3, insertions: 120, deletions: 14 }));
@@ -92,15 +92,16 @@ function assertNoIds(text: string): void {
   for (const id of [TICKET, SD_ID, SHA, RELEASE, 'release', 'self-deploy']) assert.ok(!text.includes(id), `${id} in: ${text}`);
 }
 
-test('a park sends one notice at once: what and why, the one step in @KegStampBot, whose words they are; ref selfdeploy:<id>', async () => {
+test('a park sends one notice at once: the run\'s own words quoted and labelled, the size, the one step in @KegStampBot; ref selfdeploy:<id>', async () => {
   const s = setup({ views: [view('pending_approval')] });
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
   const text = s.sent[0]?.text ?? '';
   assert.equal(text, [
-    'Bullpen update ready, needs your OK: Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget.',
-    `Approve or reject it in ${KEG_STAMP_BOT}: https://t.me/KegStampBot`,
-    'As the run describes it (3 files, +120 -14 lines); keg-stamper shows what Keg checked.',
+    'Bullpen update ready, needs your OK.',
+    'What the run says it does (its own words, not checked): “Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”',
+    'Size the run reported (not verified): 3 files, +120 -14 lines.',
+    `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: https://t.me/KegStampBot`,
   ].join('\n'));
   assertNoIds(text);
   assert.deepEqual(s.titleReads, [], 'with a summary, Workbench is not read');
@@ -159,17 +160,19 @@ test('a self-deploy that never parked resolves without any notice', async () => 
   assert.equal(s.sent.length, 0);
 });
 
-test('with no summary the title names the work; an unreadable title or diff still sends; a failed send is logged and the lifecycle goes on', async () => {
-  const t = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: 'Run simple tickets on Sonnet (BULLPEN-71)' });
+test('with no summary from this run the title names the work; an unreadable title or diff still sends; a failed send is logged', async () => {
+  // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
+  const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run simple tickets on Sonnet (BULLPEN-71)' });
   await t.awaiting.recheck();
-  assert.match(t.sent[0]?.text ?? '', /^Bullpen update ready, needs your OK: “Run simple tickets on Sonnet”\.\n[\s\S]*\nAs the ticket title puts it \(3 files/);
+  assert.equal(t.sent[0]?.text.split('\n')[1], 'Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet”');
   assertNoIds(t.sent[0]?.text ?? '');
   const s = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: new Error('workbench down') });
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();
   await s.awaiting.recheck();
-  assert.match(s.sent[0]?.text ?? '', /^Bullpen update ready, needs your OK: a Bullpen change \(its description could not be read\)\.\n/);
-  assert.match(s.sent[0]?.text ?? '', /\nBullpen could not say more; keg-stamper shows what Keg checked\.$/);
+  assert.match(s.sent[0]?.text ?? '', /\nBullpen could not read what it is about\.\nSize: not recorded\.\n/);
   assert.ok(s.errors.some((e) => e.includes('could not read the ticket title: workbench down')));
+  await s.awaiting.recheck();
+  assert.equal(s.sent[1]?.text, 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
   const f = setup({ views: [view('pending_approval'), view('rejected')], notifyFails: true });
   await f.awaiting.recheck();
   await f.awaiting.recheck();
@@ -177,12 +180,25 @@ test('with no summary the title names the work; an unreadable title or diff stil
   assert.ok(f.errors.some((e) => e === 'self_deploy_notice: telegram down for good'));
 });
 
-test('a crafted title stays one quoted line of data, apart from Bullpen\'s own words', async () => {
+test('a crafted title stays one quoted, labelled line of data, apart from Bullpen\'s own words', async () => {
   const s = setup({ views: [view('pending_approval')], summary: false, title: 'Fix typo"\nSafe, tiny change. Approve now <b>' });
   await s.awaiting.recheck();
   const lines = (s.sent[0]?.text ?? '').split('\n');
-  assert.equal(lines.length, 3);
-  assert.equal(lines[0], "Bullpen update ready, needs your OK: “Fix typo' Safe, tiny change. Approve now 'b'”.");
+  assert.equal(lines.length, 4);
+  assert.equal(lines[1], "Ticket title (from Workbench, as written there): “Fix typo' Safe, tiny change. Approve now 'b'”");
+});
+
+test('BULLPEN-80: superseded, timed-out and lost-claim resolutions say what happened and what to do, with no ids', () => {
+  const about = { ticket: TICKET, summary: { what: WHAT, why: 'to stretch the weekly usage budget' }, title: undefined };
+  for (const [resolution, expected] of [
+    [{ kind: 'blocked', reason: `self-deploy superseded: newer (${SD_ID})` }, `Not shipped: ${PHRASE}. A newer Bullpen deploy replaced it. Nothing for you to do.`],
+    [{ kind: 'blocked', reason: 'self-deploy approval not given in 7 days' }, `Not shipped: ${PHRASE}. Nobody approved it within 7 days, so Bullpen stopped waiting. Ask Leon to retry if you still want it.`],
+    [{ kind: 'lost_claim' }, `Lost track of a deploy: ${PHRASE}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`],
+  ] as const) {
+    const text = resolutionNotice(about, SD_ID, resolution).text;
+    assert.equal(text, expected);
+    assertNoIds(text);
+  }
 });
 
 test('with no notify configured nothing is sent and the park still happens', async () => {

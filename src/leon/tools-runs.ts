@@ -7,7 +7,7 @@ import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
-import { ticketPhrase, ticketSummary } from '../store/ticket-summaries.js';
+import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
@@ -54,7 +54,7 @@ export const RECENT_RUNS_SHAPE = {
 async function announceRuleFired(deps: LeonToolDeps, project: string, ticket: WorkbenchTicket, directiveId: number): Promise<void> {
   if (directiveId === READY_QUEUE_DIRECTIVE_ID) return;
   if (getDirective(deps.db, directiveId)?.kind !== 'standing') return;
-  const text = ruleFiredNotice(directiveId, project, ticketSummary(deps.db, ticket.id), ticket.title);
+  const text = ruleFiredNotice(directiveId, project, ticket.id, ticketSummary(deps.db, ticket.id), ticket.title);
   try {
     await deps.notify({ kind: 'rule_fired', ref: `${directiveId}:${ticket.id}`, text });
   } catch (error) {
@@ -187,7 +187,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const query = project === undefined ? { limit: input.limit } : { project, limit: input.limit };
       const runs = listRecentRuns(deps.db, query).map((run) => {
         const summary = ticketSummary(deps.db, run.ticket);
-        return summary === undefined ? run : { ...run, plain: ticketPhrase(summary, undefined, '') };
+        return summary === undefined ? run : { ...run, plain: summaryPhrase(summary) };
       });
       // Reasons and plain summaries are coordinator text or error messages: fenced.
       return fenceUntrusted('coordinator', JSON.stringify(runs));
