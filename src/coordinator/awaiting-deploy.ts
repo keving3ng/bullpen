@@ -64,6 +64,8 @@ export interface AwaitingDeployHost {
   notify?: (notice: Notice) => Promise<unknown>;
   /** BULLPEN-56: the ticket's title for the park notice; undefined when it cannot be read. May reject. */
   ticketTitle?: (row: AwaitingRow) => Promise<string | undefined>;
+  /** BULLPEN-80: ticket prefixes of Bullpen's projects, whose codes notices take out of a title. */
+  codePrefixes?: readonly string[];
 }
 
 export class AwaitingDeploys {
@@ -212,18 +214,22 @@ export class AwaitingDeploys {
   private async finishRow(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
     await this.host.finish(row, decision);
     if (row.self_deploy_parked_at === null) return;
-    await this.noticeOnce(row, async () => resolutionNotice(await this.aboutTicket(row), row.self_deploy_id, resolutionOf(decision)));
+    await this.noticeOnce(row, async () => resolutionNotice(await this.aboutTicket(row, false), row.self_deploy_id, resolutionOf(decision)));
   }
 
   /** BULLPEN-56: the one-tap notice for Kevin, sent right after the ticket was parked for his approval. */
   private async notifyParked(row: AwaitingRow): Promise<void> {
-    await this.noticeOnce(row, async () => parkNotice({ ...(await this.aboutTicket(row)), selfDeployId: row.self_deploy_id, diff: diffOf(row) }));
+    await this.noticeOnce(row, async () => parkNotice({ ...(await this.aboutTicket(row, true)), selfDeployId: row.self_deploy_id, diff: diffOf(row) }));
   }
 
-  /** BULLPEN-80: the plain what-and-why this row's own run wrote; Workbench's title only when it wrote none. */
-  private async aboutTicket(row: AwaitingRow): Promise<TicketAbout> {
+  /**
+   * BULLPEN-80: the plain what-and-why this row's own run wrote, and Workbench's title: always for the approval
+   * request (the run cannot edit it), else only when the run wrote no summary.
+   */
+  private async aboutTicket(row: AwaitingRow, alwaysTitle: boolean): Promise<TicketAbout> {
     const summary = ticketSummary(this.host.db, row.ticket, row.id);
-    return { ticket: row.ticket, summary, title: summary === undefined ? await this.titleOf(row) : undefined };
+    const title = alwaysTitle || summary === undefined ? await this.titleOf(row) : undefined;
+    return { ticket: row.ticket, summary, title, codePrefixes: this.host.codePrefixes ?? [] };
   }
 
   private async titleOf(row: AwaitingRow): Promise<string | undefined> {

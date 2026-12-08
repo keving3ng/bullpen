@@ -62,6 +62,7 @@ export function plainLine(text: string, max: number, codePrefixes: readonly stri
     .replace(LINK, '')
     .replace(HANDLE, '')
     .replace(codes ?? /$^/, '')
+    .replace(/\(\s*[,;]\s*/g, '(')
     .replace(/\s?(?:\(\s*\)|\[\s*\])/g, '')
     .replace(/ {2,}/g, ' ')
     .replace(/ (?=[,.;:!?)])/g, '')
@@ -113,7 +114,7 @@ export function summaryPhrase(summary: TicketSummary): string {
   return summary.why === undefined ? summary.what : `${summary.what}, ${summary.why}`;
 }
 
-/** A Workbench title as one clean line without the ticket's own code; '' when nothing is left. */
-export function plainTitle(title: string | undefined, ticket: string): string {
-  return title === undefined ? '' : plainLine(title, MAX_WHAT_CHARS, [ticketPrefix(ticket.toUpperCase())]);
+/** A Workbench title as one clean line without the ticket's own code or those of `codePrefixes`; '' when nothing is left. */
+export function plainTitle(title: string | undefined, ticket: string, codePrefixes: readonly string[]): string {
+  return title === undefined ? '' : plainLine(title, MAX_WHAT_CHARS, [...codePrefixes, ticketPrefix(ticket.toUpperCase())]);
 }

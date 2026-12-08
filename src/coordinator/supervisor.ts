@@ -2365,6 +2365,7 @@ export class Supervisor {
       renewClaim: (row) => this.renewAwaitingClaim(row),
       ...(this.deps.notify === undefined ? {} : { notify: this.deps.notify }),
       ticketTitle: async (row) => (await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket)).ticket.title,
+      codePrefixes: this.deps.config.projects.map(ticketPrefixOf),
       logError: (row, stage, message) => {
         const context = row === undefined ? {} : { project: row.project, ticket: row.ticket };
         this.event('error', { ...context, payload: { runId: row?.id ?? null, stage, message } });

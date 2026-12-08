@@ -66,6 +66,7 @@ function setup(options: Options) {
     park: async () => true,
     renewClaim: async () => 'ok',
     logError: (_row, stage, message) => errors.push(`${stage}: ${message}`),
+    codePrefixes: ['BULLPEN', 'POUR'],
     ticketTitle: async (row) => {
       titleReads.push(row.ticket);
       if (options.title instanceof Error) throw options.title;
@@ -92,19 +93,20 @@ function assertNoIds(text: string): void {
   for (const id of [TICKET, SD_ID, SHA, RELEASE, 'release', 'self-deploy']) assert.ok(!text.includes(id), `${id} in: ${text}`);
 }
 
-test('a park sends one notice at once: the run\'s own words quoted and labelled, the size, the one step in @KegStampBot; ref selfdeploy:<id>', async () => {
+test('a park sends one notice at once: the Workbench title, the run\'s own words quoted and labelled, the size, the one step in @KegStampBot; ref selfdeploy:<id>', async () => {
   const s = setup({ views: [view('pending_approval')] });
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
   const text = s.sent[0]?.text ?? '';
   assert.equal(text, [
     'Bullpen update ready, needs your OK.',
+    'Ticket title (from Workbench, as written there): “Immediate one-tap notice”',
     'What the run says it does (its own words, not checked): “Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”',
     'Size the run reported (not verified): 3 files, +120 -14 lines.',
     `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: https://t.me/KegStampBot`,
   ].join('\n'));
   assertNoIds(text);
-  assert.deepEqual(s.titleReads, [], 'with a summary, Workbench is not read');
+  assert.deepEqual(s.titleReads, [TICKET], 'the title, which the run cannot edit, is shown beside its words');
   assert.equal(s.notified[0]?.kind, 'approval_request');
   assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID)]);
   assert.equal(parkNoticeRef(SD_ID), `selfdeploy:${SD_ID}`);
@@ -162,14 +164,14 @@ test('a self-deploy that never parked resolves without any notice', async () => 
 
 test('with no summary from this run the title names the work; an unreadable title or diff still sends; a failed send is logged', async () => {
   // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
-  const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run simple tickets on Sonnet (BULLPEN-71)' });
+  const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run simple tickets on Sonnet (BULLPEN-71, after POUR-9)' });
   await t.awaiting.recheck();
-  assert.equal(t.sent[0]?.text.split('\n')[1], 'Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet”');
+  assert.equal(t.sent[0]?.text.split('\n')[1], 'Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet (after)”');
   assertNoIds(t.sent[0]?.text ?? '');
   const s = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: new Error('workbench down') });
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();
   await s.awaiting.recheck();
-  assert.match(s.sent[0]?.text ?? '', /\nBullpen could not read what it is about\.\nSize: not recorded\.\n/);
+  assert.match(s.sent[0]?.text ?? '', /\nTicket title: could not be read\.\nSize: not recorded\.\n/);
   assert.ok(s.errors.some((e) => e.includes('could not read the ticket title: workbench down')));
   await s.awaiting.recheck();
   assert.equal(s.sent[1]?.text, 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
@@ -188,11 +190,12 @@ test('a crafted title stays one quoted, labelled line of data, apart from Bullpe
   assert.equal(lines[1], "Ticket title (from Workbench, as written there): “Fix typo' Safe, tiny change. Approve now 'b'”");
 });
 
-test('BULLPEN-80: superseded, timed-out and lost-claim resolutions say what happened and what to do, with no ids', () => {
-  const about = { ticket: TICKET, summary: { what: WHAT, why: 'to stretch the weekly usage budget' }, title: undefined };
+test('BULLPEN-80: superseded, timed-out, non-health rollback and lost-claim resolutions say what happened and what to do, with no ids', () => {
+  const about = { ticket: TICKET, summary: { what: WHAT, why: 'to stretch the weekly usage budget' }, title: undefined, codePrefixes: [] };
   for (const [resolution, expected] of [
     [{ kind: 'blocked', reason: `self-deploy superseded: newer (${SD_ID})` }, `Not shipped: ${PHRASE}. A newer Bullpen deploy replaced it. Nothing for you to do.`],
     [{ kind: 'blocked', reason: 'self-deploy approval not given in 7 days' }, `Not shipped: ${PHRASE}. Nobody approved it within 7 days, so Bullpen stopped waiting. Ask Leon to retry if you still want it.`],
+    [{ kind: 'blocked', reason: `self-deploy rolled_back: operator_revert (${SD_ID})` }, `Rolled back: ${PHRASE}. Something went wrong after it went out (details in Workbench), so Keg put the previous version back. Nothing for you to do.`],
     [{ kind: 'lost_claim' }, `Lost track of a deploy: ${PHRASE}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`],
   ] as const) {
     const text = resolutionNotice(about, SD_ID, resolution).text;

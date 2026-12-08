@@ -41,25 +41,32 @@ export interface TicketAbout {
   ticket: string;
   /** This run's plain what-and-why (src/store/ticket-summaries.ts); undefined when the run recorded none. */
   summary: TicketSummary | undefined;
-  /** The Workbench title, read only when there is no summary; undefined when it could not be read. */
+  /** The Workbench title; undefined when it could not be read (or, for a resolution note with a summary, was not read). */
   title: string | undefined;
+  /** Ticket prefixes of Bullpen's projects: their codes are taken out of the title. */
+  codePrefixes: readonly string[];
+}
+
+function titleOf(about: TicketAbout): string {
+  return plainTitle(about.title, about.ticket, about.codePrefixes);
 }
 
 /** The work in a few words, for the resolution note: the summary, else the quoted title. */
 function phraseOf(about: TicketAbout): string {
   if (about.summary !== undefined) return summaryPhrase(about.summary);
-  const title = plainTitle(about.title, about.ticket);
+  const title = titleOf(about);
   return title === '' ? UNKNOWN_CHANGE : `“${title}”`;
 }
 
 /**
  * The run asks for its own approval, so its words are quoted on their own line and labelled as unchecked, never
- * mixed into Bullpen's sentence; the same for a Workbench title.
+ * mixed into Bullpen's sentence; the Workbench title, which the run cannot edit, is shown too.
  */
-function describedLine(about: TicketAbout): string {
-  if (about.summary !== undefined) return `What the run says it does (its own words, not checked): “${summaryPhrase(about.summary)}”`;
-  const title = plainTitle(about.title, about.ticket);
-  return title === '' ? 'Bullpen could not read what it is about.' : `Ticket title (from Workbench, as written there): “${title}”`;
+function describedLines(about: TicketAbout): string[] {
+  const title = titleOf(about);
+  const lines = [title === '' ? 'Ticket title: could not be read.' : `Ticket title (from Workbench, as written there): “${title}”`];
+  if (about.summary !== undefined) lines.push(`What the run says it does (its own words, not checked): “${summaryPhrase(about.summary)}”`);
+  return lines;
 }
 
 function sizeLine(diff: SelfDeployDiffStat | undefined): string {
@@ -75,6 +82,7 @@ export interface ParkNoticeInput extends TicketAbout {
 /**
  * Example (the BULLPEN-71 deploy):
  * Bullpen update ready, needs your OK.
+ * Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet”
  * What the run says it does (its own words, not checked): “Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”
  * Size the run reported (not verified): 3 files, +120 -14 lines.
  * Check the change in @KegStampBot and approve or reject it there: https://t.me/KegStampBot
@@ -82,7 +90,7 @@ export interface ParkNoticeInput extends TicketAbout {
 export function parkNotice(input: ParkNoticeInput): Notice {
   const text = [
     'Bullpen update ready, needs your OK.',
-    describedLine(input),
+    ...describedLines(input),
     sizeLine(input.diff),
     `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
   ].join('\n');
@@ -98,7 +106,8 @@ export type SelfDeployResolution =
 /** What Kevin is told for a blocked resolution, from Keg's state in the reason (self-deploy-record.ts writes it). */
 function blockedText(phrase: string, reason: string): string {
   if (/^self-deploy rolled_back\b/.test(reason)) {
-    return `Rolled back: ${phrase}. It failed its health check after going live, so Keg put the previous version back. Nothing for you to do.`;
+    const why = /health|watch/i.test(reason) ? 'It failed its health check after going live, so' : 'Something went wrong after it went out (details in Workbench), so';
+    return `Rolled back: ${phrase}. ${why} Keg put the previous version back. Nothing for you to do.`;
   }
   if (/^self-deploy rejected\b/.test(reason)) return `Not shipped: ${phrase}. It was rejected in keg-stamper, so nothing changed.`;
   if (/^self-deploy superseded\b/.test(reason)) return `Not shipped: ${phrase}. A newer Bullpen deploy replaced it. Nothing for you to do.`;

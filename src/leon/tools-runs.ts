@@ -54,7 +54,7 @@ export const RECENT_RUNS_SHAPE = {
 async function announceRuleFired(deps: LeonToolDeps, project: string, ticket: WorkbenchTicket, directiveId: number): Promise<void> {
   if (directiveId === READY_QUEUE_DIRECTIVE_ID) return;
   if (getDirective(deps.db, directiveId)?.kind !== 'standing') return;
-  const text = ruleFiredNotice(directiveId, project, ticket.id, ticketSummary(deps.db, ticket.id), ticket.title);
+  const text = ruleFiredNotice(directiveId, project, ticket.id, ticket.title, deps.projects.map(ticketPrefixOf));
   try {
     await deps.notify({ kind: 'rule_fired', ref: `${directiveId}:${ticket.id}`, text });
   } catch (error) {
@@ -180,13 +180,13 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const recentRuns = defineTool(
     deps,
     'recent_runs',
-    'List ended coordinator runs, newest first (runId, project, ticket, directive, status, outcome, startedAt, endedAt, the blocked/error reason when there is one, and `plain`, the ticket\'s plain what-and-why when a run recorded one: use it to name the work to Kevin).',
+    'List ended coordinator runs, newest first (runId, project, ticket, directive, status, outcome, startedAt, endedAt, the blocked/error reason when there is one, and `plain`, the plain what-and-why that run recorded for its ticket: use it to name the work to Kevin).',
     RECENT_RUNS_SHAPE,
     async (input) => {
       const project = input.project === undefined ? undefined : resolveProject(deps.projects, input.project).name;
       const query = project === undefined ? { limit: input.limit } : { project, limit: input.limit };
       const runs = listRecentRuns(deps.db, query).map((run) => {
-        const summary = ticketSummary(deps.db, run.ticket);
+        const summary = ticketSummary(deps.db, run.ticket, run.runId);
         return summary === undefined ? run : { ...run, plain: summaryPhrase(summary) };
       });
       // Reasons and plain summaries are coordinator text or error messages: fenced.

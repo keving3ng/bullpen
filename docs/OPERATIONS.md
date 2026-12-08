@@ -388,8 +388,9 @@ Other projects get neither the file nor the variable.
      a failed block keeps renewing the claim and is retried), the in-progress clock is cleared,
      and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
      The morning brief lists each parked self-deploy. Right after the park Bullpen also sends one
-     `approval_request` notice (ref `selfdeploy:<id>`): what the change is and why in the run's own words, quoted on
-     their own line and labelled "not checked" (see "Ticket notices" under Messaging), the diff size (from
+     `approval_request` notice (ref `selfdeploy:<id>`): the Workbench title (which the run cannot edit), then what the
+     change is and why in the run's own words, quoted on their own line and labelled "not checked" (see "Ticket
+     notices" under Messaging), the diff size (from
      `git diff --shortstat` of the range the reviewer saw, recorded by `npm run self-deploy` in the
      coordinator-written record, so it is labelled "not verified") and a link to @KegStampBot. When
      that parked self-deploy resolves (succeeded, rejected, rolled back, superseded, given up or failed) one short
@@ -788,10 +789,10 @@ the Telegram client.
   deploy or run id, or commit hash (Kevin acts in keg-stamper or with buttons, never by id). The "what and why"
   is the ticket's stored plain summary: each coordinator writes `plain: {what, why}` in its result file, and
   Bullpen keeps the latest per ticket with the run that wrote it (table `ticket_summaries`, redacted, cleaned to
-  one line without quotes, links, @handles or ticket codes of Bullpen's projects). Self-deploy notices use a
-  summary only when the run being deployed wrote it. Templates never call a model; with no summary they quote the
+  one line without quotes, links, @handles or ticket codes of Bullpen's projects). Self-deploy notices and
+  recent_runs use a summary only for the run that wrote it. Templates never call a model; with no summary they quote the
   Workbench title. Examples (the BULLPEN-71 deploy):
-  - `Bullpen update ready, needs your OK.` / `What the run says it does (its own words, not checked): “Simple
+  - `Bullpen update ready, needs your OK.` / `Ticket title (from Workbench, as written there): “…”` / `What the run says it does (its own words, not checked): “Simple
     tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”` / `Size the run reported (not
     verified): 3 files, +120 -14 lines.` / `Check the change in @KegStampBot and approve or reject it there: …`
   - `Live now: Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget. Nothing for
@@ -804,10 +805,11 @@ the Telegram client.
   notify_kevin refuses text that names a ticket of a Bullpen project by its code (the code may stay in `ref`).
   The brief names a ticket by its title, else its stored summary.
 - **Standing-rule notice:** the first successful dispatch of a ticket under a standing directive other
-  than #0 sends `Standing rule #<id> started work on <project>: <plain summary, else the quoted title>. Nothing
-  for you to do.`, deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
+  than #0 sends `Standing rule #<id> started work on <project>: “<title, without ticket codes>”. Nothing for you
+  to do.`, deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
 - **Overflow cap:** the first refusal by the monthly overflow cap in a local month (the `overflow_cap`
-  event) also sends one `question` notice to Kevin.
+  event) also sends one `question` notice to Kevin, in the same plain style: what ran out, what it means, and
+  that he need do nothing unless he wants a higher cap.
 - **Plain words (BULLPEN-79):** after redaction, every notice has file names, paths and commit hashes
   replaced by plain words ("a file", "3 files", "a folder"; hashes, and Keg ids of the same shape, are
   dropped), whoever wrote the text. Links and bot commands are kept; code blocks are rewritten too. A "Details:" section (up to the next blank line) is not sent: coordinators write a

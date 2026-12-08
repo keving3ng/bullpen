@@ -1901,7 +1901,8 @@ test('overflow cap event → one question notice', async () => {
   await Promise.all(pending);
   assert.equal(capEvents(h).length, 1);
   assert.equal(sent.length, 1);
-  assert.match(sent[0] ?? '', /monthly overflow API budget is used up \(\$90 of \$90\)/);
+  // BULLPEN-80: plain what, what it means, what Kevin can do; no ticket code.
+  assert.equal(sent[0], "This month's backup API budget is used up ($90 of $90), so urgent work now waits for the subscription limit to reset instead of using the API key. Nothing to do unless you want more: the cap is set in code.");
   assert.deepEqual(h.db.prepare('SELECT kind, sent FROM notices').all().map((r) => [r['kind'], r['sent']]), [['question', 1]]);
 });
 
@@ -2527,7 +2528,7 @@ test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once 
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
   assert.deepEqual(notices.map((n) => n.ref), [`selfdeploy:${SELF_DEPLOY_ID}`]);
-  assert.match(notices[0]?.text ?? '', /^Bullpen update ready, needs your OK\.\nWhat the run says it does \(its own words, not checked\): “Pours show a timer, so baristas can time them”\n/);
+  assert.match(notices[0]?.text ?? '', /^Bullpen update ready, needs your OK\.\nTicket title \(from Workbench, as written there\): “Add pour timer”\nWhat the run says it does \(its own words, not checked\): “Pours show a timer, so baristas can time them”\n/);
   assert.match(notices[0]?.text ?? '', /2 files, \+30 -4 lines/);
   assert.match(notices[0]?.text ?? '', /@KegStampBot/);
   await h.sup.recheckSelfDeploys();
