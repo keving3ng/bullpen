@@ -255,7 +255,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const layoutProblems = prepareDataDirs(config.dataDir, config.coordUser, realFsOps, config.projects.map((project) => project.name), {
     user: config.guardedCoordUser,
     projectNames: guardedProjects,
-  });
+  }, { user: config.prototypeCoordUser, projectNames: [] });
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
   seedDirectiveZero(db);
@@ -479,6 +479,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       logLayoutProblems(db, redactor, prepareDataDirs(config.dataDir, config.coordUser, realFsOps, [...config.projects, project].map((each) => each.name), {
         user: config.guardedCoordUser,
         projectNames: guardedProjects,
+      }, {
+        user: config.prototypeCoordUser,
+        projectNames: [...config.projects, project].filter((each) => each.prototype !== undefined).map((each) => each.name),
       }));
     },
   });
@@ -506,6 +509,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     fs: realFsOps,
     exec: createCoordExec(config.coordUser),
     ...(config.guardedCoordUser === undefined ? {} : { guardedExec: createCoordExec(config.guardedCoordUser) }),
+    ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
   const leon = createLeon({
     query,
@@ -756,7 +760,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     workbench: leonWorkbench,
     // Keeping only matters once stale prototypes are asked about (a later ticket), so Keg is told nothing.
     keep: async () => {},
-    drop: (name: string) => prototypeKeg.drop(name),
+    drop: async (name: string) => {
+      await prototypeKeg.drop(name);
+      // Out of the project list now, not at the next sync: nothing more starts for it.
+      const index = config.projects.findIndex((project) => project.prototype === name);
+      if (index !== -1) config.projects.splice(index, 1);
+    },
     now: () => new Date(),
   };
   const server = createHealthServer({
@@ -920,7 +929,7 @@ export class RestartableLoop {
  * process of any other uid is stopped without a line. Without isolation (local dev) it is written as Bullpen's user.
  */
 function buildResourceGuard(config: AppConfig, supervisor: Supervisor, record: (event: NewEvent) => void): ResourceGuard {
-  const users = [config.coordUser, config.guardedCoordUser].filter((user): user is CoordUser => user !== undefined);
+  const users = [config.coordUser, config.guardedCoordUser, config.prototypeCoordUser].filter((user): user is CoordUser => user !== undefined);
   const execs = new Map(users.map((user) => [user.uid, createCoordExec(user)]));
   // Unisolated local dev only, and never as root: then the line is skipped (notified=false).
   const ownExec = config.coordUser === undefined && process.getuid?.() !== 0 ? createCoordExec(undefined) : undefined;

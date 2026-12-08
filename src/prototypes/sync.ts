@@ -19,6 +19,8 @@ import type { PrototypeStep } from '../store/prototypes.js';
 import type { Redactor } from '../store/redact.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { ticketFingerprint } from '../triage/approval.js';
+import { refuseEditedPrototypeTicket } from './approval.js';
+import { automaticRuns } from './budget.js';
 import { deliverPrototypeNews } from './deliver.js';
 import type { DeliverDeps } from './deliver.js';
 import { prototypeProject } from './project.js';
@@ -104,6 +106,21 @@ async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord
   }
 }
 
+/** Kevin is told once when Bullpen will not go on by itself: the runs are used up, or a first-version ticket was edited. */
+async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
+  const changes = listPrototypeChanges(deps.db, record.name);
+  const { used, allowed } = automaticRuns(deps.db, project.name, record.name);
+  for (const { ticket } of listPrototypeTickets(deps.db, record.name)) {
+    const current = await deps.workbench.getTicket(ticket);
+    if (current.status !== 'ready') continue;
+    if (refuseEditedPrototypeTicket(deps.db, current) !== undefined) {
+      await tellOnce(deps, record.name, `edited:${ticket}`, `${record.name}: one of its first steps was edited, so I will not start it by myself. Tell me to start it if the edit is fine.`);
+    } else if (used >= allowed) {
+      await tellOnce(deps, record.name, `budget:${record.name}:${changes.length}`, `${record.name}: I used the runs I may start by myself and it is not finished. Ask for a change or tell me to continue.`);
+    }
+  }
+}
+
 async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own: readonly ProjectConfig[]): Promise<void> {
   const built = prototypeProject(record, own);
   if (!built.ok) {
@@ -111,13 +128,14 @@ async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own
     log(deps, 'error', `prototype refused: ${built.reason}`, record.name);
     return;
   }
-  // A restore after a drop: botkit offers a bot again.
+  // A restore after a drop: botkit offers a bot again, unless it never let the connected one go.
   const before = findPrototype(deps.db, record.name);
-  if (before !== undefined && before.state !== 'active') setPrototypeBotStatus(deps.db, record.name, 'none');
+  if (before !== undefined && before.state !== 'active' && before.botStatus !== 'connected') setPrototypeBotStatus(deps.db, record.name, 'none');
   savePrototype(deps.db, { name: record.name, workbenchProject: built.project.workbenchProject, state: 'active' }, deps.now());
   addProject(deps, built.project);
   await fileFirstTickets(deps, record, built.project);
   await announceProgress(deps, record);
+  await announceStall(deps, record, built.project);
 }
 
 async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own: readonly ProjectConfig[]): Promise<void> {
@@ -129,7 +147,8 @@ async function applyRecord(deps: PrototypeSyncDeps, record: PrototypeRecord, own
   if (record.state === 'failed') await tellOnce(deps, record.name, key, `${record.name}: setting it up failed at "${record.error?.step ?? 'an unknown step'}". Nothing was left behind.`);
   const known = findPrototype(deps.db, record.name);
   if (record.state === 'archived' && known?.state === 'active') {
-    setPrototypeState(deps.db, record.name, known.botStatus === 'connected' ? 'dropped' : 'released');
+    // Always listed to botkit until it says `released`: it may have offered a bot nobody has started yet.
+    setPrototypeState(deps.db, record.name, 'dropped');
   }
 }
 

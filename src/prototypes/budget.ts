@@ -14,7 +14,7 @@ export const PROTOTYPE_BUDGET_REASON = 'this prototype used its automatic runs; 
 export const PROTOTYPE_BUSY_REASON = 'another prototype is building; they build one at a time';
 
 /** Automatic runs since Kevin's latest change to this prototype (all of them before his first). */
-function automaticRuns(db: DatabaseSync, project: string, name: string): { used: number; allowed: number } {
+export function automaticRuns(db: DatabaseSync, project: string, name: string): { used: number; allowed: number } {
   const last = db.prepare('SELECT MAX(at) AS at FROM prototype_changes WHERE name = ?').get(name)?.['at'];
   const row = db
     .prepare(`SELECT COUNT(*) AS n FROM runs WHERE project = ? AND started_at >= ?

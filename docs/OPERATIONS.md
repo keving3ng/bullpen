@@ -1701,3 +1701,11 @@ And these must **work** during a real run:
 - as coord: `ls /data/memory/leon` and `ls /data/memory/projects` **fail**; `touch "$BULLPEN_MEMORY_SHARED/check.md"`
   and `touch /data/memory/projects/<project>/check.md` work (remove the files afterwards)
 - after a run that left a subdirectory in `memory/shared`, it is gone and the event log has a `memory_pruned` event
+
+## Prototype coordinators
+
+Prototype runs read the web and start by themselves, so they run as their own user (`coordp`, uid and gid 1003,
+set in the image as `BULLPEN_PROTOTYPE_COORD_UID/GID`): own clones and tool cache (`${data}/proto-repos`), own
+memory areas (`memory/proto-projects`, `memory/proto-shared`), and, like a denied_paths run, no other run beside
+them, with every coordinator user's processes killed before and after. Without the two variables every prototype
+run is refused.

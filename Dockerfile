@@ -54,6 +54,11 @@ RUN groupadd -g 1001 coord \
 RUN groupadd -g 1002 coordg \
  && useradd -u 1002 -g 1002 -M -d /nonexistent -s /usr/sbin/nologin coordg
 
+# Prototype coordinators (they read the web and start by themselves) get their own user too: own clones
+# (${data}/proto-repos), run dir, memory areas and kill-all. Without it prototype runs are refused.
+RUN groupadd -g 1003 coordp \
+ && useradd -u 1003 -g 1003 -M -d /nonexistent -s /usr/sbin/nologin coordp
+
 WORKDIR /app
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
 COPY --from=build /src/package.json /src/package-lock.json ./
@@ -65,6 +70,7 @@ RUN mkdir -p /data && chmod 0711 /data
 ENV NODE_ENV=production
 ENV BULLPEN_COORD_UID=1001 BULLPEN_COORD_GID=1001
 ENV BULLPEN_GUARDED_COORD_UID=1002 BULLPEN_GUARDED_COORD_GID=1002
+ENV BULLPEN_PROTOTYPE_COORD_UID=1003 BULLPEN_PROTOTYPE_COORD_GID=1003
 VOLUME /data
 EXPOSE 8410
 # tini as PID 1 reaps orphaned coordinator subprocesses and forwards signals to node.

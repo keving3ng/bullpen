@@ -1,3 +1,4 @@
+import { recordPrototypeChange } from '../store/prototypes.js';
 import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -160,6 +161,8 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         idempotencyKey: ticketIdempotencyKey(input.project, input.title, input.directive_id),
       });
       linkTicket(deps.db, ticket.id, input.directive_id);
+      // A change Kevin asks Leon for counts like one sent to the prototype's own bot: no run limit, and it is announced.
+      if (project.prototype !== undefined && deps.turn.current().kind === 'kevin_telegram') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());
       return summarize(ticket);
     },
   );

@@ -1,10 +1,11 @@
 import { join, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { CoordUser } from './config.js';
-import { COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, reposDirFor, RUNS_DIR_MODE, runsDirFor } from './coordinator/paths.js';
+import { COORD_DIR_MODE, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, prototypeReposDirFor, reposDirFor, RUNS_DIR_MODE, runsDirFor } from './coordinator/paths.js';
 import type { FsOps, PathKind } from './fs-ops.js';
 import {
   guardedProjectAreaFor, guardedProjectsMemoryDirFor, guardedSharedAreaFor,
+  prototypeProjectAreaFor, prototypeProjectsMemoryDirFor, prototypeSharedAreaFor,
   COORD_AREA_MODE, isMemoryProjectName, LEON_AREA_MODE, leonAreaFor, MEMORY_ROOT_MODE, memoryDirFor, PROJECTS_DIR_MODE,
   projectAreaFor, projectsMemoryDirFor, sharedAreaFor,
 } from './memory/areas.js';
@@ -74,6 +75,8 @@ function memoryRules(dataDir: string, coordUser: CoordUser | undefined, projectN
  * guarded user (0700), so normal coordinators cannot enter them and the guarded user cannot enter coord's. Nothing is
  * created without both users configured (guarded runs are refused then).
  */
+export type DedicatedLayout = GuardedLayout;
+
 export interface GuardedLayout {
   user: CoordUser | undefined;
   /** The denied_paths projects: their memory areas are the guarded ones, never `memory/projects/<p>`. */
@@ -90,11 +93,22 @@ function guardedRules(dataDir: string, coordUser: CoordUser | undefined, guarded
   return rules;
 }
 
+/** What the prototype user owns: its repos and its memory areas, laid out like the guarded user's. */
+function prototypeRules(dataDir: string, coordUser: CoordUser | undefined, prototype: DedicatedLayout | undefined): PathRule[] {
+  const user = prototype?.user;
+  if (coordUser === undefined || user === undefined || prototype === undefined) return [];
+  const rule = (path: string, mode: number, owner: CoordUser): PathRule => ({ path, kind: 'directory', mode, owner, create: true, critical: false });
+  const rules = [rule(prototypeReposDirFor(dataDir), GUARDED_REPOS_DIR_MODE, user), rule(prototypeProjectsMemoryDirFor(dataDir), PROJECTS_DIR_MODE, ROOT)];
+  for (const project of prototype.projectNames.filter(isMemoryProjectName)) rules.push(rule(prototypeProjectAreaFor(dataDir, project), COORD_AREA_MODE, user));
+  rules.push(rule(prototypeSharedAreaFor(dataDir), COORD_AREA_MODE, user));
+  return rules;
+}
+
 /**
  * The paths root manages at boot. Only top-level entries of root-owned dirs: root never creates, chmods
  * or chowns anything nested inside a coord-owned tree.
  */
-function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[], guarded: GuardedLayout | undefined): PathRule[] {
+function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectNames: readonly string[], guarded: GuardedLayout | undefined, prototype: DedicatedLayout | undefined): PathRule[] {
   const isolated = coordUser !== undefined;
   const rootOwner = isolated ? ROOT : undefined;
   const rules: PathRule[] = [
@@ -109,8 +123,10 @@ function layoutRules(dataDir: string, coordUser: CoordUser | undefined, projectN
     rules.push({ path: join(dataDir, name), kind: 'file', mode: DB_FILE_MODE, owner: rootOwner, create: false, critical: true });
   }
   const guardedNames = new Set(guarded?.projectNames ?? []);
-  rules.push(...memoryRules(dataDir, coordUser, projectNames.filter((name) => !guardedNames.has(name))));
+  const prototypeNames = new Set(prototype?.projectNames ?? []);
+  rules.push(...memoryRules(dataDir, coordUser, projectNames.filter((name) => !guardedNames.has(name) && !prototypeNames.has(name))));
   rules.push(...guardedRules(dataDir, coordUser, guarded));
+  rules.push(...prototypeRules(dataDir, coordUser, prototype));
   return rules;
 }
 
@@ -168,10 +184,11 @@ export function prepareDataDirs(
   fs: FsOps,
   projectNames: readonly string[],
   guarded?: GuardedLayout,
+  prototype?: DedicatedLayout,
 ): LayoutProblem[] {
   const problems: LayoutProblem[] = unsafeProjectProblems(dataDir, projectNames);
   const refused: string[] = [];
-  for (const rule of layoutRules(dataDir, coordUser, projectNames, guarded)) {
+  for (const rule of layoutRules(dataDir, coordUser, projectNames, guarded, prototype)) {
     const parent = refusedParentOf(rule.path, refused);
     const problem = parent === undefined ? applyRule(rule, fs) : problemFor(rule, `its parent ${parent} was refused`);
     if (problem === undefined) continue;

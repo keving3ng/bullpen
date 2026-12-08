@@ -5,6 +5,7 @@ import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js
 import type { ProjectConfig } from '../config.js';
 import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
+import { findPrototype } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { refuseEditedPrototypeTicket } from './approval.js';
@@ -129,4 +130,18 @@ test('Kevin hears each stage once, the link only with a healthy deploy, and a dr
   app.list([record('gut-check', { state: 'archived' })]);
   await app.sync();
   assert.deepEqual(app.projects.map((project) => project.name), ['bullpen']);
+});
+
+test('Kevin hears once that Bullpen will not go on by itself, and a drop stays listed for botkit with or without a bot', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  const ticket = app.tickets.get('P-1') as WorkbenchTicket;
+  ticket.description = `${ticket.description}\nalso add a login`;
+  await app.sync();
+  await app.sync();
+  assert.deepEqual(app.told.map((notice) => [notice.kind, notice.text.includes('edited')]), [['prototype_news', true]]);
+  app.list([record('gut-check', { state: 'archived' })]);
+  await app.sync();
+  assert.equal(findPrototype(app.db, 'gut-check')?.state, 'dropped');
 });

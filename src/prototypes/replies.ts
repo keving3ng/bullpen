@@ -88,7 +88,20 @@ async function runCommand(deps: PrototypeReplyDeps, prototype: Prototype, reply:
   return 'Got it. I will message you when that change is live.';
 }
 
+/** Replies being handled now: a concurrent retry of one does nothing. */
+const inFlight = new Set<string>();
+
 export async function handlePrototypeReply(deps: PrototypeReplyDeps, reply: PrototypeReply): Promise<ReplyOutcome> {
+  if (inFlight.has(reply.id)) return { kind: 'done' };
+  inFlight.add(reply.id);
+  try {
+    return await handleOnce(deps, reply);
+  } finally {
+    inFlight.delete(reply.id);
+  }
+}
+
+async function handleOnce(deps: PrototypeReplyDeps, reply: PrototypeReply): Promise<ReplyOutcome> {
   if (isReplyHandled(deps.db, reply.id)) return { kind: 'done' };
   const prototype = findPrototype(deps.db, reply.prototype);
   if (prototype === undefined || prototype.state !== 'active') return { kind: 'refused', reason: 'no active prototype by that name' };

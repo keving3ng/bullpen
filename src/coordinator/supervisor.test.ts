@@ -119,6 +119,9 @@ interface FakeOptions {
   openedPull?: { url: string; autoMergeError?: string } | Error;
   /** The `overpour` project's delivery mode (default: unset, a push to main). */
   overpourDelivery?: DeliveryMode;
+  prototypeCoordUser?: CoordUser;
+  /** overpour is a prototype of this name. */
+  overpourPrototype?: string;
   /** The `overpour` project's own GitHub token secret (default: none, github-token). */
   overpourGithubTokenSecret?: GithubTokenSecretName;
   /** GitHub's view of pull requests (BULLPEN-61); each read takes the next view (the last repeats). */
@@ -249,6 +252,8 @@ interface Harness {
   guardedGitCalls: GitCall[];
   /** Commands run as the guarded user (kill-all, removals, memory prune). */
   guardedExecCalls: string[][];
+  prototypeGitCalls: GitCall[];
+  prototypeExecCalls: string[][];
   /** Each fetch of main into a seed bundle Bullpen made (guarded-push.ts seedMainBundle). */
   seedInputs: SeedInput[];
   openCalls: { head: string; title: string; body: string; token: string }[];
@@ -453,6 +458,33 @@ function recordingCoordExec(calls: string[][], killResult?: Awaited<ReturnType<C
 const kills = (calls: string[][]): number => calls.filter((args) => asCommand(args) === KILL_COMMAND).length;
 const removedAsCoord = (calls: string[][], path: string): boolean => calls.some((args) => asCommand(args) === asCommand(removeTreeCommand(path)));
 
+const PROTOTYPE_USER = { uid: 1003, gid: 1003 };
+const prototypeHarness = (options: Partial<FakeOptions> = {}): Harness =>
+  makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'push' }, overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER, ...options });
+
+test('a prototype runs as its own user, with its own clones, tool cache and memory, and never beside another run', async () => {
+  const h = prototypeHarness({ delayMs: 300 });
+  const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.equal(first.ok, true);
+  const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(other, { ok: false, reason: 'guarded_run_exclusive' });
+  await h.sup.whenIdle(first.runId ?? '');
+  assert.ok(h.spawns[0]?.cwd.includes(`${sep}proto-repos${sep}`), h.spawns[0]?.cwd);
+  assert.deepEqual(h.spawns[0]?.user, PROTOTYPE_USER);
+  assert.ok(h.spawns[0]?.env['BULLPEN_MEMORY_SHARED']?.endsWith('proto-shared'));
+  assert.equal(h.spawns[0]?.env['GITHUB_TOKEN'], undefined);
+  assert.equal(h.gitCalls.length, 0, 'no git as coord');
+  assert.ok(h.prototypeGitCalls.every((c) => !c.cwd.includes(`${sep}repos${sep}`)));
+  assert.ok(kills(h.prototypeExecCalls) >= 2 && kills(h.execCalls) >= 1, 'every coordinator user is cleared before and after');
+});
+
+test('a prototype never runs without its own user', async () => {
+  const h = prototypeHarness({ prototypeCoordUser: undefined });
+  const result = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+  assert.deepEqual(result, { ok: false, reason: 'prototype_user_missing' });
+  assert.equal(h.spawns.length, 0);
+});
+
 const KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
 /** The harness's overpour project deploying as Bullpen itself (Keg service bullpen). */
 const SELF_DEPLOY_PROJECT_DEPLOY: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
@@ -484,6 +516,7 @@ function makeHarness(options: FakeOptions): Harness {
     gitIdentity: { name: 'Test Committer', email: 'committer@example.invalid' },
     coordUser: options.coordUser,
     guardedCoordUser: options.guardedCoordUser,
+    prototypeCoordUser: options.prototypeCoordUser,
     allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
@@ -510,6 +543,7 @@ function makeHarness(options: FakeOptions): Harness {
         ...(options.overpourDelivery === undefined ? {} : { deliveryMode: options.overpourDelivery }),
         ...(options.overpourGithubTokenSecret === undefined ? {} : { githubTokenSecret: options.overpourGithubTokenSecret }),
         ...(options.overpourDeniedPaths === undefined ? {} : { deniedPaths: options.overpourDeniedPaths }),
+        ...(options.overpourPrototype === undefined ? {} : { prototype: options.overpourPrototype }),
       },
       {
         name: 'second',
@@ -612,6 +646,8 @@ function makeHarness(options: FakeOptions): Harness {
   };
   const guardedGitCalls: GitCall[] = [];
   const guardedExecCalls: string[][] = [];
+  const prototypeGitCalls: GitCall[] = [];
+  const prototypeExecCalls: string[][] = [];
   const openCalls: Harness['openCalls'] = [];
   const githubPullOpener: GitHubPullOpener = {
     open: async (_slug, head, title, body, token) => {
@@ -626,6 +662,9 @@ function makeHarness(options: FakeOptions): Harness {
     guardedSeed,
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
     guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
+    prototypeGit: makeFakeGit(prototypeGitCalls, false, options.onGit, options.gitResult),
+    prototypeExec: recordingCoordExec(prototypeExecCalls, options.killResult),
+    prototypeRepoToken: async () => 'repo-token',
     githubPullOpener,
     db,
     redactor: new Redactor(),
@@ -665,6 +704,8 @@ function makeHarness(options: FakeOptions): Harness {
     guardedInputs,
     guardedGitCalls,
     guardedExecCalls,
+    prototypeGitCalls,
+    prototypeExecCalls,
     seedInputs,
     openCalls,
     pullReads,

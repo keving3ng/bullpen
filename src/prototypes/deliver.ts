@@ -14,5 +14,5 @@ export async function deliverPrototypeNews(deps: DeliverDeps, name: string, text
     queuePrototypeMessage(deps.db, name, text, deps.now());
     return;
   }
-  await deps.notify({ kind: 'exception', text, ref, noLinkPreview: true });
+  await deps.notify({ kind: 'prototype_news', text, ref, noLinkPreview: true });
 }

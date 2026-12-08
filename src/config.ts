@@ -92,6 +92,14 @@ export function deniedPathsOf(project: Pick<ProjectConfig, 'deniedPaths'>): read
 }
 
 /** Whether Bullpen, not the coordinator, pushes this project's work after the denied-paths check. */
+/** Which Unix user, clones and memory areas a project's coordinator gets. */
+export type Sandbox = 'coord' | 'guarded' | 'prototype';
+
+export function sandboxOf(project: Pick<ProjectConfig, 'deniedPaths' | 'prototype'>): Sandbox {
+  if (hasGuardedPush(project)) return 'guarded';
+  return project.prototype === undefined ? 'coord' : 'prototype';
+}
+
 export function hasGuardedPush(project: Pick<ProjectConfig, 'deniedPaths'>): boolean {
   return deniedPathsOf(project).length > 0;
 }
@@ -175,6 +183,11 @@ export interface AppConfig {
    * never the same uid or gid as coordUser. Undefined: every guarded run is refused (guardedRunRefusal).
    */
   guardedCoordUser: CoordUser | undefined;
+  /**
+   * The uid/gid prototype coordinators run as (BULLPEN_PROTOTYPE_COORD_UID/GID), shared with no other coordinator.
+   * Undefined: every prototype run is refused (prototypeRunRefusal).
+   */
+  prototypeCoordUser: CoordUser | undefined;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
@@ -323,6 +336,8 @@ const envSchema = z.object({
   BULLPEN_COORD_GID: optionalIdSchema,
   BULLPEN_GUARDED_COORD_UID: optionalIdSchema,
   BULLPEN_GUARDED_COORD_GID: optionalIdSchema,
+  BULLPEN_PROTOTYPE_COORD_UID: optionalIdSchema,
+  BULLPEN_PROTOTYPE_COORD_GID: optionalIdSchema,
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -538,6 +553,39 @@ function parseGuardedCoordUser(
 }
 
 /**
+ * Why a prototype may not run, or undefined. A prototype coordinator reads the web and starts by itself, so it runs
+ * only as its own user: never one that can read another coordinator's environment or files.
+ */
+export function prototypeRunRefusal(
+  config: Pick<AppConfig, 'coordUser' | 'prototypeCoordUser'>,
+  project: Pick<ProjectConfig, 'prototype'>,
+): string | undefined {
+  if (project.prototype === undefined) return undefined;
+  if (config.coordUser !== undefined && config.prototypeCoordUser !== undefined) return undefined;
+  return 'a prototype runs only as the dedicated prototype user, and BULLPEN_PROTOTYPE_COORD_UID/GID (with BULLPEN_COORD_UID/GID) is not configured';
+}
+
+/** The prototype user needs the normal coord user, and shares no uid or gid with any other coordinator user. */
+function parsePrototypeCoordUser(
+  uid: string | undefined,
+  gid: string | undefined,
+  others: ReadonlyArray<CoordUser | undefined>,
+  problems: string[],
+): CoordUser | undefined {
+  const user = parseCoordUser(uid, gid, problems, 'BULLPEN_PROTOTYPE_COORD');
+  if (user === undefined) return undefined;
+  if (others[0] === undefined) {
+    problems.push('BULLPEN_PROTOTYPE_COORD_UID/GID need BULLPEN_COORD_UID/GID: prototype coordinators are isolated from normal ones');
+    return undefined;
+  }
+  if (others.some((other) => other !== undefined && (other.uid === user.uid || other.gid === user.gid))) {
+    problems.push('BULLPEN_PROTOTYPE_COORD_UID/GID must differ from the coordinator and guarded coordinator ids');
+    return undefined;
+  }
+  return user;
+}
+
+/**
  * BULLPEN-62, fail closed: why a run of this project must be refused, or undefined. A denied_paths project runs only
  * as the dedicated guarded user, so without BULLPEN_GUARDED_COORD_UID/GID (or without isolation) it never runs.
  */
@@ -578,6 +626,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
   const guardedCoordUser = envResult.success
     ? parseGuardedCoordUser(envResult.data.BULLPEN_GUARDED_COORD_UID, envResult.data.BULLPEN_GUARDED_COORD_GID, coordUser, problems)
     : undefined;
+  const prototypeCoordUser = envResult.success
+    ? parsePrototypeCoordUser(envResult.data.BULLPEN_PROTOTYPE_COORD_UID, envResult.data.BULLPEN_PROTOTYPE_COORD_GID, [coordUser, guardedCoordUser], problems)
+    : undefined;
 
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
@@ -595,6 +646,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     gitIdentity: { name: values.BULLPEN_GIT_NAME, email: values.BULLPEN_GIT_EMAIL },
     coordUser,
     guardedCoordUser,
+    prototypeCoordUser,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),

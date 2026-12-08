@@ -7,7 +7,7 @@ import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 
 export type NoticeKind =
-  | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception'
+  | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
   | 'rule_fired' | 'question' | 'approval_request' | 'job_report';
 
 export interface NoticeButton {
@@ -45,7 +45,7 @@ export interface SendOptions {
 }
 
 /** Notice kinds whose text Leon writes. Only these get the phone layout. */
-export const PHONE_LAYOUT_KINDS: readonly NoticeKind[] = ['conversation_reply', 'question', 'exception'];
+export const PHONE_LAYOUT_KINDS: readonly NoticeKind[] = ['conversation_reply', 'question', 'exception', 'prototype_news'];
 
 /** Notices held by the daily cap. They stay held until the caller confirms delivery with `clear`. */
 export interface HeldNotices {

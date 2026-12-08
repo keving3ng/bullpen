@@ -6,7 +6,7 @@ import {
   isKeepableEntry, LEON_FILE_MODE, leonAreaFor, listArea, MAX_AREA_BYTES, MAX_FILES, MAX_WRITE_BYTES, MEMORY_NAME_PATTERN,
   projectAreaOf, READ_LIMIT_BYTES, readCoordMemory, sharedAreaFor,
 } from '../memory/areas.js';
-import { hasGuardedPush } from '../config.js';
+import { sandboxOf } from '../config.js';
 import type { CoordExec } from '../coordinator/coord-exec.js';
 import type { AreaEntry, MemoryAccess } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -68,11 +68,11 @@ function areaDirFor(deps: MemoryReaderDeps, area: MemoryArea, project: string | 
   if (area === 'shared') return { dir: sharedAreaFor(dataDir), exec: coord };
   if (project === undefined) throw new Error('area project needs a project name');
   const resolved = resolveProject(deps.projects, project);
-  if (!hasGuardedPush(resolved)) return { dir: projectAreaOf(dataDir, resolved.name, false), exec: coord };
-  // BULLPEN-62: a denied_paths project's notes live in its guarded area, readable only as the guarded user.
-  const guardedExec = deps.memory.guardedExec;
-  if (guardedExec === undefined) throw new Error(`project ${resolved.name} is guarded and the guarded user is not configured, so its notes cannot be read`);
-  return { dir: projectAreaOf(dataDir, resolved.name, true), exec: guardedExec };
+  const sandbox = sandboxOf(resolved);
+  const exec = { coord, guarded: deps.memory.guardedExec, prototype: deps.memory.prototypeExec }[sandbox];
+  // BULLPEN-62: a dedicated area is readable only as its own user.
+  if (exec === undefined) throw new Error(`project ${resolved.name} is ${sandbox} and the ${sandbox} user is not configured, so its notes cannot be read`);
+  return { dir: projectAreaOf(dataDir, resolved.name, sandbox), exec };
 }
 
 /** Leon's area is root-owned: listed by root with lstat (symlinks reported, never followed). */

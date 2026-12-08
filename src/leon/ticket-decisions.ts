@@ -1,3 +1,4 @@
+import { findPrototypeTicket } from '../store/prototypes.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
@@ -322,14 +323,16 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   if (answer.closes !== undefined) return closeTicket(deps, state, answer.closes, line);
   // The answer text may be an option label Leon wrote: never fold it into a protected ticket's spec (Bullpen's own tickets
   // included), whose creator the dispatch gate trusts. There the decision is recorded in the comment only.
-  const fold = mayFoldIntoSpec(state, deps.projects);
+  // A first-version prototype ticket is also left as filed: its text is what Kevin's tap approved.
+  const isPrototypeFiled = findPrototypeTicket(deps.db, state.ticket.id) !== undefined;
+  const fold = !isPrototypeFiled && mayFoldIntoSpec(state, deps.projects);
   const patch = fold
     ? { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) }
     : { status: READY_STATUS, blocker: null };
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
   // The ticket is Ready now: a failed comment must not report the answer as unapplied.
   try {
-    const where = fold ? '' : ' The ticket is in a protected project, so its acceptance was left as written.';
+    const where = fold ? '' : (isPrototypeFiled ? ' Its acceptance was left as the approved brief wrote it.' : ' The ticket is in a protected project, so its acceptance was left as written.');
     await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.${where}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

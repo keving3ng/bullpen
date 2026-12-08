@@ -1,3 +1,4 @@
+import type { Sandbox } from '../config.js';
 import { join } from 'node:path';
 import type { CoordExec, CoordExecResult } from '../coordinator/coord-exec.js';
 import type { FsOps } from '../fs-ops.js';
@@ -49,6 +50,7 @@ export interface MemoryAccess {
   exec: CoordExec;
   /** BULLPEN-62: commands as the guarded user, for denied_paths projects' areas. Absent: those areas are unreadable. */
   guardedExec?: CoordExec;
+  prototypeExec?: CoordExec;
 }
 
 export type AreaEntryKind = 'directory' | 'file' | 'symlink' | 'other';
@@ -107,14 +109,32 @@ export function guardedSharedAreaFor(dataDir: string): string {
   return join(memoryDirFor(dataDir), GUARDED_SHARED_AREA_NAME);
 }
 
-/** A project's memory area: the guarded one for a denied_paths project (BULLPEN-62), else `memory/projects/<p>`. */
-export function projectAreaOf(dataDir: string, project: string, guarded: boolean): string {
-  return guarded ? guardedProjectAreaFor(dataDir, project) : projectAreaFor(dataDir, project);
+/** `memory/proto-projects`: root-owned, traversable, not listable; holds the prototypes' areas. */
+export function prototypeProjectsMemoryDirFor(dataDir: string): string {
+  return join(memoryDirFor(dataDir), 'proto-projects');
 }
 
-/** The shared area a coordinator gets: `memory/guarded-shared` for a guarded run, else `memory/shared`. */
-export function sharedAreaOf(dataDir: string, guarded: boolean): string {
-  return guarded ? guardedSharedAreaFor(dataDir) : sharedAreaFor(dataDir);
+/** `memory/proto-projects/<p>`: one prototype's area, owned by the prototype user. Throws on an unsafe name. */
+export function prototypeProjectAreaFor(dataDir: string, project: string): string {
+  if (!isMemoryProjectName(project)) throw new Error(`project name ${JSON.stringify(project)} cannot name a memory area`);
+  return join(prototypeProjectsMemoryDirFor(dataDir), project);
+}
+
+/** `memory/proto-shared`: the shared area of prototype coordinators (never the normal shared area). */
+export function prototypeSharedAreaFor(dataDir: string): string {
+  return join(memoryDirFor(dataDir), 'proto-shared');
+}
+
+/** A project's memory area, by sandbox. */
+export function projectAreaOf(dataDir: string, project: string, sandbox: Sandbox): string {
+  if (sandbox === 'guarded') return guardedProjectAreaFor(dataDir, project);
+  return sandbox === 'prototype' ? prototypeProjectAreaFor(dataDir, project) : projectAreaFor(dataDir, project);
+}
+
+/** The shared area a coordinator gets, by sandbox. */
+export function sharedAreaOf(dataDir: string, sandbox: Sandbox): string {
+  if (sandbox === 'guarded') return guardedSharedAreaFor(dataDir);
+  return sandbox === 'prototype' ? prototypeSharedAreaFor(dataDir) : sharedAreaFor(dataDir);
 }
 
 /**
