@@ -16,6 +16,8 @@ export interface OwnerMessage {
    * typed text for anything risky (isTypedByKevin).
    */
   voice?: boolean;
+  /** BULLPEN-92: Kevin forwarded it, so the words are someone else's: never a command, answer or approval. */
+  forwarded?: boolean;
 }
 
 /** A voice message from Kevin (already past the owner gate), not yet downloaded. */
@@ -111,6 +113,7 @@ interface TelegramUpdate {
   messageId: number | undefined;
   /** The file_id of a voice message. */
   voiceFileId?: string;
+  forwarded?: boolean;
   /** Set for a button tap (callback_query): its id and callback_data. */
   callback?: { id: string; data: string | undefined };
 }
@@ -146,7 +149,8 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const voice = message['voice'];
   // A forwarded voice note is someone else speaking, not Kevin.
   const voiceFileId = message['forward_origin'] === undefined && isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
-  return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }) };
+  const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined;
+  return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(forwarded ? { forwarded } : {}) };
 }
 
 function parseUpdates(payload: unknown): TelegramUpdate[] {
@@ -314,7 +318,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     try {
-      await opts.onMessage({ text: update.text, messageId: update.messageId });
+      await opts.onMessage({ text: update.text, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
     } catch (cause) {
       logError(`onMessage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

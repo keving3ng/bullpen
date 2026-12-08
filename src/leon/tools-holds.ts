@@ -7,6 +7,7 @@ import type { TicketHold } from '../store/holds.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { untypedSource } from './turn-context.js';
 
 /**
  * Leon's hold tools (BULLPEN-37). hold_ticket and release_hold act only in a turn Kevin started
@@ -56,10 +57,10 @@ function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: stri
 
 /** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
 function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
-  const origin = deps.turn.current();
-  if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
-  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason: 'voice' } });
-  return 'refused: a voice message cannot release or change a hold; ask Kevin to type it';
+  const source = untypedSource(deps.turn.current());
+  if (source === undefined) return undefined;
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason: source } });
+  return `refused: a ${source} message cannot release or change a hold; ask Kevin to type it`;
 }
 
 function holdJson(hold: TicketHold, tz: string): Record<string, unknown> {

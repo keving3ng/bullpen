@@ -3,14 +3,24 @@
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
  */
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; voice?: boolean }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; voice?: boolean; forwarded?: boolean }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };
 
-/** BULLPEN-88: Kevin's own turn from typed text or a button: not a voice transcript, which may be misheard. */
+/**
+ * Why a message Kevin sent is not his own typed words: a voice transcript may be misheard (BULLPEN-88), and a
+ * forwarded message is someone else's text (BULLPEN-92). Undefined for typed text, taps and every other origin.
+ */
+export function untypedSource(origin: TurnOrigin): 'voice' | 'forwarded' | undefined {
+  if (origin.kind !== 'kevin_telegram') return undefined;
+  if (origin.forwarded === true) return 'forwarded';
+  return origin.voice === true ? 'voice' : undefined;
+}
+
+/** Kevin's own turn from typed text or a button. */
 export function isTypedByKevin(origin: TurnOrigin): boolean {
-  return origin.kind === 'kevin_telegram' && origin.voice !== true;
+  return origin.kind === 'kevin_telegram' && untypedSource(origin) === undefined;
 }
 
 const SYSTEM_ORIGIN: TurnOrigin = { kind: 'system' };

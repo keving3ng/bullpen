@@ -1,3 +1,4 @@
+import { isTypedByKevin } from '../leon/turn-context.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 
 /**
@@ -16,6 +17,6 @@ function namesTicket(text: string, ticket: string): boolean {
 }
 
 export function mayOverrideUsage(origin: TurnOrigin, ticket: string): boolean {
-  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return false;
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || !isTypedByKevin(origin)) return false;
   return namesTicket(origin.text, ticket) && OVERRIDE_PHRASE.test(origin.text) && !NEGATION.test(origin.text);
 }

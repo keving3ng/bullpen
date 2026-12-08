@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { ProjectConfig } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
+import { isProtectedProject } from './dispatch-authority.js';
 import type { Notice, NotifyResult } from './messaging/notifier.js';
 import { lessonButtons } from './messaging/ask-buttons.js';
 import { plainMessage, plainRefs } from './messaging/plain-refs.js';
@@ -35,10 +37,13 @@ export interface Lesson {
   text: string;
   evidence: string;
   state: LessonState;
+  source: LessonSource;
 }
 
+export type LessonProject = Pick<ProjectConfig, 'name' | 'workbenchProject'>;
+
 export interface NewLesson {
-  project: string;
+  project: LessonProject;
   text: string;
   evidence: string;
   source: LessonSource;
@@ -46,8 +51,14 @@ export interface NewLesson {
 
 export type DraftResult = { ok: true; id: number } | { ok: false; reason: string };
 
-function offerText(lesson: Pick<Lesson, 'id' | 'project' | 'text' | 'evidence'>): string {
-  return `Lesson #${lesson.id} for ${lesson.project}, not in use yet:\n"${lesson.text}"\nFrom: ${lesson.evidence}\nTap Keep or Drop, or reply /lesson keep ${lesson.id}.`;
+/** Who wrote the quoted line, so it is never read as Kevin's own words. */
+const WORDING: Record<LessonSource, string> = {
+  correction: "Leon's wording, not yours",
+  repeat_failure: "A coordinator's wording from its failure report, not yours",
+};
+
+function offerText(lesson: Lesson): string {
+  return `Lesson #${lesson.id} for ${lesson.project}, not in use yet.\n${WORDING[lesson.source]}:\n"${lesson.text}"\nFrom: ${lesson.evidence}\nTap Keep or Drop, or reply /lesson keep ${lesson.id}.`;
 }
 
 /** Why this text cannot be a lesson, or undefined. What Kevin reads must be exactly what coordinators get. */
@@ -69,15 +80,18 @@ function oneLine(redactor: Redactor, text: string, max: number): string {
 
 /** Stores a draft (never active). The same text for the same project is stored once, whatever became of it. */
 export function draftLesson(db: DatabaseSync, redactor: Redactor, lesson: NewLesson): DraftResult {
+  // A protected project's runs take no lessons: they can change what agents are allowed to do.
+  if (isProtectedProject(lesson.project)) return { ok: false, reason: `${lesson.project.name} is a protected project and takes no lessons` };
+  const project = lesson.project.name;
   const problem = textProblem(redactor, lesson.text);
   if (problem !== undefined) return { ok: false, reason: problem };
   const evidence = oneLine(redactor, lesson.evidence, MAX_EVIDENCE_CHARS);
   const inserted = db
     .prepare("INSERT OR IGNORE INTO lessons (project, text, evidence, source, state, created_at) VALUES (?, ?, ?, ?, 'draft', ?)")
-    .run(lesson.project, lesson.text, evidence, lesson.source, new Date().toISOString());
+    .run(project, lesson.text, evidence, lesson.source, new Date().toISOString());
   if (Number(inserted.changes) === 0) return { ok: false, reason: 'this lesson was already drafted for this project' };
   const id = Number(inserted.lastInsertRowid);
-  appendEvent(db, redactor, { actor: ACTOR, kind: 'lesson', project: lesson.project, payload: { id, action: 'draft', source: lesson.source } });
+  appendEvent(db, redactor, { actor: ACTOR, kind: 'lesson', project, payload: { id, action: 'draft', source: lesson.source } });
   return { ok: true, id };
 }
 
@@ -88,6 +102,7 @@ function toLesson(row: Record<string, unknown>): Lesson {
     text: String(row['text']),
     evidence: String(row['evidence']),
     state: String(row['state']) as LessonState,
+    source: String(row['source']) as LessonSource,
   };
 }
 
@@ -137,14 +152,21 @@ export interface LessonBatchDeps {
   notifier: { notify: (notice: Notice) => Promise<NotifyResult> };
 }
 
-/** The weekly job: the oldest drafts, one message each. A failed send leaves the rest as drafts for next week. */
+/** The weekly job: the oldest drafts, one message each. A failed send leaves that one a draft and the rest still go. */
 export function createLessonBatchRunner(deps: LessonBatchDeps): JobRunner {
   return async () => {
     const batch = lessonsInState(deps.db, 'draft').slice(0, MAX_LESSONS_PER_BATCH);
+    const failures: string[] = [];
     for (const lesson of batch) {
-      await deps.notifier.notify({ kind: 'approval_request', text: offerText(lesson), buttons: lessonButtons(lesson.id) });
-      deps.db.prepare("UPDATE lessons SET state = 'offered' WHERE id = ? AND state = 'draft'").run(lesson.id);
+      try {
+        await deps.notifier.notify({ kind: 'approval_request', text: offerText(lesson), buttons: lessonButtons(lesson.id) });
+        deps.db.prepare("UPDATE lessons SET state = 'offered' WHERE id = ? AND state = 'draft'").run(lesson.id);
+      } catch (error) {
+        failures.push(`#${lesson.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
+    // Thrown after the loop, so the scheduler records it.
+    if (failures.length > 0) throw new Error(`lesson offers not sent: ${failures.join('; ')}`);
     return batch.length === 0 ? 'skipped' : 'ok';
   };
 }
@@ -166,7 +188,8 @@ function failureSignature(reason: string): string {
  * Drafts a lesson when a project's newest run was blocked the same way as an earlier recent run of another or the
  * same ticket. The reason is coordinator-written (untrusted): it only becomes a draft Kevin reads in full.
  */
-export function noteRepeatedFailure(db: DatabaseSync, redactor: Redactor, project: string): void {
+export function noteRepeatedFailure(db: DatabaseSync, redactor: Redactor, config: LessonProject): void {
+  const project = config.name;
   const [latest, ...earlier] = listRecentRuns(db, { project, limit: RECENT_RUN_WINDOW });
   if (latest?.status !== BLOCKED_STATUS || latest.reason === undefined) return;
   const signature = failureSignature(latest.reason);
@@ -176,6 +199,6 @@ export function noteRepeatedFailure(db: DatabaseSync, redactor: Redactor, projec
   const lead = 'Two runs stopped the same way, so check for it early: ';
   const text = `${lead}${flattenDirectiveText(redactor.redact(signature), MAX_LESSON_CHARS - lead.length)}`;
   const evidence = `blocked runs of ${twin.ticket} and ${latest.ticket}`;
-  const drafted = draftLesson(db, redactor, { project, text, evidence, source: 'repeat_failure' });
+  const drafted = draftLesson(db, redactor, { project: config, text, evidence, source: 'repeat_failure' });
   if (!drafted.ok) appendEvent(db, redactor, { actor: ACTOR, kind: 'lesson', project, payload: { action: 'not_drafted', reason: drafted.reason } });
 }

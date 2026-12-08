@@ -9,6 +9,7 @@ import { BRIEF_SHAPE, briefSchema, PROTOTYPE_STACK, prototypeNameSchema } from '
 import { listPrototypes } from '../store/prototypes.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { isTypedByKevin } from './turn-context.js';
 
 const PROPOSE_SHAPE = {
   name: prototypeNameSchema.describe('Short name, e.g. gut-check'),
@@ -27,7 +28,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
 
 function isTypedDrop(deps: LeonToolDeps, name: string): boolean {
   const origin = deps.turn.current();
-  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return false;
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || !isTypedByKevin(origin)) return false;
   return origin.text.trim().toLowerCase().replace(/[.!]+$/, '').replace(/\s+/g, ' ') === `drop ${name}`;
 }
 

@@ -414,7 +414,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       void late.officePush?.();
       // BULLPEN-92: two runs blocked the same way draft a lesson. It must never cost the heartbeat its run-end hook.
       try {
-        noteRepeatedFailure(db, redactor, run.project);
+        const lessonProject = config.projects.find((project) => project.name === run.project);
+        if (lessonProject !== undefined) noteRepeatedFailure(db, redactor, lessonProject);
       } catch (error) {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'repeat_failure_lesson', message: error instanceof Error ? error.message : String(error) } });
       }
