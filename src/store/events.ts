@@ -9,7 +9,7 @@ export type EventKind =
   | 'heartbeat' | 'job_run' | 'job_skipped' | 'usage_resume' | 'notice' | 'overflow_run' | 'rotation'
   | 'memory_pruned' | 'audit' | 'blog_draft' | 'blog_rejected' | 'blog_published' | 'triage' | 'triage_skipped' | 'triage_run' | 'triage_paused' | 'triage_answer'
   | 'hold' | 'hold_released' | 'ticket_decision' | 'resource_limit' | 'healing' | 'ticket_start' | 'model_choice' | 'model_retry'
-  | 'prototype_reply';
+  | 'prototype_reply' | 'lesson';
 
 export interface NewEvent {
   actor: string;

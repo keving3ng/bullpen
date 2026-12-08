@@ -4,6 +4,7 @@ import type { PublishOutcome } from './blog/publish.js';
 import { DEFAULT_TZ } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
+import { handleLessonCommand } from './lesson-command.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
 import type { HoldCommandDeps } from './hold-command.js';
 import { appendEvent } from './store/events.js';
@@ -23,6 +24,7 @@ import type { WebCommandDeps } from './web-command.js';
  * `/triage on` and `/triage off` resume or pause Tess's triage (triage-command.ts).
  * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
  * `/web` replies with the web UI's address (web-command.ts).
+ * `/lesson keep|drop|undo <id>` and `/lessons` decide and list lessons (lesson-command.ts).
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
@@ -178,6 +180,8 @@ export async function handleOwnerCommand(
 ): Promise<string | undefined> {
   const triageReply = handleTriageCommand(db, redactor, text);
   if (triageReply !== undefined) return triageReply;
+  const lessonReply = handleLessonCommand(db, redactor, text);
+  if (lessonReply !== undefined) return lessonReply;
   const webReply = handleWebCommand(text, webDeps);
   if (webReply !== undefined) return webReply;
   const holdReply = await handleHoldCommand(db, redactor, text, holdDeps);

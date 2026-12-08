@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createAuditRunner, runAudit } from './audit/agent.js';
+import { createLessonBatchRunner, noteRepeatedFailure } from './lessons.js';
 import { latestAuditLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
@@ -411,6 +412,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {
       void late.officePush?.();
+      // BULLPEN-92: two runs blocked the same way draft a lesson. It must never cost the heartbeat its run-end hook.
+      try {
+        noteRepeatedFailure(db, redactor, run.project);
+      } catch (error) {
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'repeat_failure_lesson', message: error instanceof Error ? error.message : String(error) } });
+      }
       const heartbeat = late.heartbeat;
       if (heartbeat === undefined) return;
       void heartbeat.afterRunEnd(run);
@@ -701,6 +708,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       prompt: createPromptRunner({ leon, notifier, db }),
       audit,
       triage,
+      lessons: createLessonBatchRunner({ db, notifier }),
       ...blogRunners,
     },
   });
