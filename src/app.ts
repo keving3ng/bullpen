@@ -48,6 +48,8 @@ import { buildLeonTools } from './leon/tools.js';
 import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
+import type { UnstaffedProject } from './messaging/brief.js';
+import { listPrototypes } from './store/prototypes.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
 import type { Notifier } from './messaging/notifier.js';
@@ -192,6 +194,14 @@ function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
 async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectConfig[]): Promise<number> {
   const perProject = await Promise.all(projects.map((project) => workbench.listReady(project.workbenchProject)));
   return perProject.reduce((total, tickets) => total + tickets.length, 0);
+}
+
+/** BULLPEN-93: Ready tickets in Workbench projects that no configured project or prototype works on. */
+async function listUnstaffedReady(workbench: WorkbenchClient, db: DatabaseSync, projects: ProjectConfig[]): Promise<UnstaffedProject[]> {
+  const staffed = new Set([...projects.map((project) => project.workbenchProject), ...listPrototypes(db).map((prototype) => prototype.workbenchProject)]);
+  const others = (await workbench.listProjects()).filter((project) => !staffed.has(project.id));
+  const counted = await Promise.all(others.map(async (project) => ({ name: project.name, count: (await workbench.listReady(project.id)).length })));
+  return counted.filter((project) => project.count > 0);
 }
 
 /**
@@ -633,6 +643,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     now,
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
+    unstaffed: () => listUnstaffedReady(leonWorkbench, db, config.projects),
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
     // Without the minter token the brief omits the self-deploy lines.

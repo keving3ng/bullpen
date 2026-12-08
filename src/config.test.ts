@@ -48,15 +48,20 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     kegrun: 'none',
     'icloud-mover': 'none',
     'tv-but-better': 'none',
+    jem: 'push',
+    gauntlet: 'none',
+    'workbench-intake': 'none',
   };
-  const docsProjects = ['kegclaude', 'tv-but-better'];
+  // BULLPEN-93: gauntlet is docs, so it stays design-only until Kevin approves its design.
+  const docsProjects = ['kegclaude', 'tv-but-better', 'gauntlet', 'workbench-intake'];
   const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
   assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
   for (const project of projects) {
     assert.equal(project.deploy.kind, expected[project.name], project.name);
     assert.equal(project.kind, docsProjects.includes(project.name) ? 'docs' : 'code', project.name);
     if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
-    assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
+    if (project.name === 'jem') assert.equal(project.repo, 'https://github.com/vivisualdiary/jem.git');
+    else assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
   // BULLPEN-72: the reading-list trial is limited to vivisualizer by configuration.
   assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['vivisualizer']);
