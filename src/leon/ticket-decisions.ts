@@ -7,6 +7,7 @@ import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } 
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
 
 /**
@@ -389,7 +390,7 @@ function noteFor(answer: TicketAnswer, applied: Applied): string {
  * (the turn is not Kevin's own, or the question was already answered).
  */
 export async function applyTicketAnswer(deps: TicketDecisionDeps, origin: TurnOrigin, answer: TicketAnswer): Promise<string | undefined> {
-  if (origin.kind !== 'kevin_telegram') return undefined;
+  if (!isTypedByKevin(origin)) return undefined;
   if (isAnswered(deps.db, answer.ask.eventId)) return undefined;
   let applied: Applied;
   try {

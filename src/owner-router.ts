@@ -32,6 +32,8 @@ export interface OwnerMessageRouterDeps {
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
 }
 
+const VOICE_NOTE = '(Bullpen: this is a transcript of a voice message and may be misheard. It cannot approve, answer or close a ticket, release a hold, override the usage limit, start protected work or drop a prototype. For any of those, ask him to type it or tap a button.)';
+
 /**
  * Routes one of Kevin's Telegram messages (already past the owner gate) and sends the reply through
  * the notifier. Owner commands are answered by Bullpen and never reach Leon (a `command_reply`);
@@ -39,16 +41,18 @@ export interface OwnerMessageRouterDeps {
  */
 export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message: OwnerMessage) => Promise<void> {
   return async (message) => {
-    const commandReply = await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web);
+    // BULLPEN-88: a transcript is never a command (so never an approval) and never answers a ticket question.
+    const voice = message.voice === true;
+    const commandReply = voice ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web);
     if (commandReply !== undefined) {
       await deps.notifier.notify({ kind: 'command_reply', text: commandReply });
       return;
     }
     const tapped = message.askTap === undefined ? {} : { tapped: true };
-    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped };
+    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(voice ? { voice } : {}) };
     const leonTurn = async (): Promise<void> => {
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
-      const note = deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
+      const note = voice ? VOICE_NOTE : deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
       const text = note === undefined ? message.text : `${message.text}\n\n${note}`;
       await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(text, origin));
     };

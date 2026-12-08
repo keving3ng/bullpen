@@ -27,7 +27,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
 
 function isTypedDrop(deps: LeonToolDeps, name: string): boolean {
   const origin = deps.turn.current();
-  if (origin.kind !== 'kevin_telegram' || origin.tapped === true) return false;
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return false;
   return origin.text.trim().toLowerCase().replace(/[.!]+$/, '').replace(/\s+/g, ' ') === `drop ${name}`;
 }
 

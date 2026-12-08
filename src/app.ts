@@ -1,3 +1,4 @@
+import { createVoiceHandler } from './voice.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
@@ -719,6 +720,17 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
     onMessage: async (message) => enqueueMessage(message),
+    // Queued with the messages, so a voice message keeps its place in the conversation.
+    onVoice: async (voice) => {
+      turns = turns.then(async () => {
+        try {
+          await handleVoice(voice);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'voice_turn', message: reason } });
+        }
+      });
+    },
     // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
     // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
@@ -738,6 +750,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     log: (event) => appendEvent(db, redactor, event),
   });
   late.telegram = telegram;
+  const handleVoice = createVoiceHandler({
+    download: (fileId, maxBytes) => telegram.downloadFile(fileId, maxBytes),
+    sttUrl: config.sttUrl,
+    fetch: deps.fetch,
+    notify: (notice) => notifier.notify(notice),
+    route: routeMessage,
+    logFailure: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'voice', message } }),
+  });
 
   // The web read API and live event stream (BULLPEN-6): data Bullpen already holds, redacted again before sending.
   const eventStream = new EventStream({ db, redactor });

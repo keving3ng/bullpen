@@ -54,6 +54,14 @@ function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: stri
   return `refused: ${HOLDS_NEED_KEVIN}`;
 }
 
+/** BULLPEN-88: releasing a hold lets work start, so a transcript cannot do it. */
+function refuseVoiceRelease(deps: LeonToolDeps, ticket: string): string | undefined {
+  const origin = deps.turn.current();
+  if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'release_hold', reason: 'voice' } });
+  return 'refused: a voice message cannot release a hold; ask Kevin to type it';
+}
+
 function holdJson(hold: TicketHold, tz: string): Record<string, unknown> {
   return { ticket: hold.ticket, reason: hold.reason, setBy: hold.setBy, setAt: hold.setAt, until: holdUntilText(hold, tz) };
 }
@@ -83,6 +91,8 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     "Release a hold you set with hold_ticket. Only while handling a message from Kevin in which he lifts it; a hold Kevin set with /hold only he can release (/release <ticket>).",
     RELEASE_HOLD_SHAPE,
     async (input) => {
+      const voiced = refuseVoiceRelease(deps, input.ticket);
+      if (voiced !== undefined) return voiced;
       const refusal = refuseOutsideKevinTurn(deps, 'release_hold', input.ticket);
       if (refusal !== undefined) return refusal;
       const kevinsHold = refuseKevinsHold(deps, 'release_hold', input.ticket);

@@ -11,6 +11,17 @@ export interface OwnerMessage {
   messageId: number;
   /** Set when the message stands for Kevin's tap on an ask_kevin button: the ask event and option index (BULLPEN-66). */
   askTap?: { eventId: number; optionIndex: number };
+  /**
+   * BULLPEN-88: the text is a transcript of a voice message. It may be misheard, so it never counts as Kevin's
+   * typed text for anything risky (isTypedByKevin).
+   */
+  voice?: boolean;
+}
+
+/** A voice message from Kevin (already past the owner gate), not yet downloaded. */
+export interface OwnerVoice {
+  fileId: string;
+  messageId: number;
 }
 
 /** Kevin tapped an inline button (already past the owner gate). `data` is the button's callback_data. */
@@ -31,6 +42,8 @@ export interface TelegramOptions {
   ownerId: number;
   fetch: typeof fetch;
   onMessage: (message: OwnerMessage) => Promise<void>;
+  /** Called for Kevin's voice messages only. Ignored when not set. */
+  onVoice?: (voice: OwnerVoice) => Promise<void>;
   /** Called for Kevin's button taps only. Taps are ignored when it is not set. */
   onButton?: (tap: OwnerButtonTap) => Promise<void>;
   log: (e: NewEvent) => void;
@@ -58,6 +71,8 @@ export interface TelegramSendOptions {
 export interface Telegram {
   pollOnce(): Promise<void>;
   send(text: string, opts?: TelegramSendOptions): Promise<void>;
+  /** The bytes of a file Kevin sent, held in memory only. Throws over `maxBytes` (message never carries the URL). */
+  downloadFile(fileId: string, maxBytes: number): Promise<Uint8Array>;
   /** sendChatAction "typing" to Kevin's chat. Throws on failure (HTTP status or error name only, never the URL). */
   sendTyping(signal: AbortSignal): Promise<void>;
   run(signal: AbortSignal): Promise<void>;
@@ -92,6 +107,8 @@ interface TelegramUpdate {
   chatType: string | undefined;
   text: string | undefined;
   messageId: number | undefined;
+  /** The file_id of a voice message. */
+  voiceFileId?: string;
   /** Set for a button tap (callback_query): its id and callback_data. */
   callback?: { id: string; data: string | undefined };
 }
@@ -124,7 +141,9 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const chatType = isRecord(chat) && typeof chat['type'] === 'string' ? chat['type'] : undefined;
   const text = typeof message['text'] === 'string' ? message['text'] : undefined;
   const messageId = typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
-  return { updateId, senderId, chatType, text, messageId };
+  const voice = message['voice'];
+  const voiceFileId = isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
+  return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }) };
 }
 
 function parseUpdates(payload: unknown): TelegramUpdate[] {
@@ -278,6 +297,14 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       await handleButton(update, update.callback);
       return;
     }
+    if (update.voiceFileId !== undefined && update.messageId !== undefined) {
+      try {
+        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId });
+      } catch (cause) {
+        logError(`onVoice failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      return;
+    }
     if (update.text === undefined) return;
     if (update.messageId === undefined) {
       logError('owner message without a numeric message_id; skipped');
@@ -371,6 +398,22 @@ export function createTelegram(opts: TelegramOptions): Telegram {
           if (cause instanceof SendChunkError) throw new SendFailure(cause.message, cause.retryable, index);
           throw cause;
         }
+      }
+    },
+    async downloadFile(fileId, maxBytes) {
+      try {
+        const payload = await callApi('getFile', `?file_id=${encodeURIComponent(fileId)}`, { method: 'GET', signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+        const result = isRecord(payload) ? payload['result'] : undefined;
+        const path = isRecord(result) ? result['file_path'] : undefined;
+        if (typeof path !== 'string' || !/^[\w./-]+$/.test(path) || path.includes('..')) throw new Error('no usable file path');
+        const response = await opts.fetch(`${API_BASE}/file/bot${opts.token}/${path}`, { signal: AbortSignal.timeout(LONG_POLL_TIMEOUT_MS) });
+        if (!response.ok) throw new TelegramApiError('download', response.status);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length > maxBytes) throw new Error('file too large');
+        return bytes;
+      } catch (cause) {
+        // Never the cause itself: a fetch error can carry the URL, which embeds the bot token.
+        throw new Error(describeFailure('downloadFile', cause));
       }
     },
     async sendTyping(signal) {

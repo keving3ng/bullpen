@@ -174,6 +174,10 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
+      const origin = deps.turn.current();
+      if (input.status === 'cancelled' && origin.kind === 'kevin_telegram' && origin.voice === true) {
+        return 'refused: a voice message cannot close a ticket; ask Kevin to type it';
+      }
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);

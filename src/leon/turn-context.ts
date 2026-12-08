@@ -3,10 +3,15 @@
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
  */
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; voice?: boolean }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };
+
+/** BULLPEN-88: Kevin's own turn from typed text or a button: not a voice transcript, which may be misheard. */
+export function isTypedByKevin(origin: TurnOrigin): boolean {
+  return origin.kind === 'kevin_telegram' && origin.voice !== true;
+}
 
 const SYSTEM_ORIGIN: TurnOrigin = { kind: 'system' };
 

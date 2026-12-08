@@ -208,6 +208,8 @@ export interface AppConfig {
   webClientNets: string[];
   /** BULLPEN_TRUSTED_PROXY (comma-separated IPs): Keg's proxy, the only peer the web UI answers. Empty: none. */
   trustedProxies: string[];
+  /** BULLPEN_STT_URL: the speech-to-text service for Kevin's voice messages. */
+  sttUrl: string;
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
   /** BULLPEN_PUBLIC_PROJECTS: Bullpen project names the public office snapshot may name. Empty: none. `all`: every project in projects.json. */
@@ -354,6 +356,7 @@ const envSchema = z.object({
   BULLPEN_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').default(DEFAULT_PUBLIC_URL)),
   BULLPEN_WEB_CLIENT_NETS: z.preprocess(emptyToUndefined, z.string().refine(isNetList, 'must be a comma-separated list of address/prefix networks').optional()),
   BULLPEN_TRUSTED_PROXY: z.preprocess(emptyToUndefined, z.string().refine(isIpList, 'must be a comma-separated list of IP addresses').optional()),
+  BULLPEN_STT_URL: z.preprocess(emptyToUndefined, z.string().url().default('http://stt:8000')),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
   BULLPEN_PUBLIC_PROJECTS: z.string().optional(),
@@ -657,6 +660,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
     webClientNets: values.BULLPEN_WEB_CLIENT_NETS === undefined ? [...DEFAULT_WEB_CLIENT_NETS] : parseCommaList(values.BULLPEN_WEB_CLIENT_NETS),
     trustedProxies: values.BULLPEN_TRUSTED_PROXY === undefined ? [] : parseCommaList(values.BULLPEN_TRUSTED_PROXY),
+    sttUrl: values.BULLPEN_STT_URL,
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     publicProjects: resolvePublicProjects(values.BULLPEN_PUBLIC_PROJECTS, projects),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),

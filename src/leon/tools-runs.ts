@@ -117,7 +117,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, cutover);
       if (selfRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, selfRefusal);
       // Autonomous means not started by Kevin: capped, and never on a ticket from outside that he has not approved.
-      const autonomous = deps.turn.current().kind !== 'kevin_telegram';
+      // BULLPEN-88: a voice message starts ordinary work like a typed one, but never protected work on its own word.
+      const origin = deps.turn.current();
+      const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));
       const externalRefusal = autonomous ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       const dependencyRefusal = refuseUnmetDependencies(ticket);
