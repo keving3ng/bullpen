@@ -1294,7 +1294,9 @@ Kevin's chat with Leon is the exception (Kevin's directive #23, 2026-12-08): it 
 the home network and Tailscale. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
 - **Read-only:** only `GET` is served (any other method is a JSON 404), apart from `POST /login`, which only
-  turns a login link into a chat session. No route writes anything else. Anything added later that changes
+  turns a login link into a chat session. No open web route writes anything else. (botkit's internal routes,
+  `/internal/botkit/*`, are not part of the page: they need botkit's own bearer secret and come before the
+  web checks.) Anything added later that changes
   state or speaks to Leon as Kevin needs its own login; it must not be added to the open routes.
 - **Chat login** (`src/web/chat-privacy.ts`, `auth.ts`, `sessions.ts`): chat is every `message` event (Kevin's,
   Leon's and system turns), every question Leon asks Kevin (`ask`) and every event by actor `kevin` (his
@@ -1321,7 +1323,8 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   1. **Connection guard** (`src/web/connection-guard.ts`): a TCP connection to port `8410` from loopback, from
      Bullpen's own addresses (its coordinators), or from any other address on one of Bullpen's Docker networks
      (Workbench today, anything attached later) is destroyed as it is accepted, before a byte is read; no route
-     answers it, not even `/healthz`. Each network's gateway (its first address: the host, where Caddy, Keg's
+     answers it, not even `/healthz`. Bullpen's interfaces are read for every connection, so a network attached
+     after startup is covered. Each network's gateway (its first address: the host, where Caddy, Keg's
      health watch and botkit come from) and `BULLPEN_TRUSTED_PROXY` are let through. Containers on other Docker
      networks are already kept away by Docker's network isolation; prototype networks also block Bullpen's
      addresses (INFRA-95).

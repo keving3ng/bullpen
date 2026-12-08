@@ -12,7 +12,8 @@ import { plainAddress } from './client-gate.js';
  * containers on other networks away.
  *
  * A network's gateway is taken to be its first address (Docker's default); addresses in BULLPEN_TRUSTED_PROXY are
- * always let through. IPv6 link-local networks are left to the HTTP checks.
+ * always let through. IPv6 link-local networks are left to the HTTP checks. The interfaces are read again for
+ * every connection, so a network attached after startup is covered too.
  */
 const IPV4_BITS = 32;
 const LINK_LOCAL_V6 = /^fe[89ab]/i;
@@ -34,8 +35,10 @@ function firstAddressV4(address: string, prefix: number): string {
   return [24, 16, 8, 0].map((shift) => Math.floor(first / 2 ** shift) % 256).join('.');
 }
 
-/** Builds the guard from Bullpen's own interfaces (os.networkInterfaces()) and BULLPEN_TRUSTED_PROXY. */
-export function createConnectionGuard(trustedProxies: readonly string[], interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>): ConnectionGuard {
+type Interfaces = NodeJS.Dict<NetworkInterfaceInfo[]>;
+
+/** The peers to refuse and the ones always let through, from the interfaces as they are now. */
+function buildLists(trustedProxies: readonly string[], interfaces: Interfaces): { refused: BlockList; allowed: BlockList } {
   const refused = new BlockList();
   const allowed = new BlockList();
   refused.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -54,10 +57,16 @@ export function createConnectionGuard(trustedProxies: readonly string[], interfa
     refused.addSubnet(info.address, prefix, kind);
     if (kind === 'ipv4' && prefix < IPV4_BITS) allowed.addAddress(firstAddressV4(info.address, prefix), 'ipv4');
   }
+  return { refused, allowed };
+}
+
+/** Builds the guard from Bullpen's own interfaces (os.networkInterfaces, read per connection) and BULLPEN_TRUSTED_PROXY. */
+export function createConnectionGuard(trustedProxies: readonly string[], interfaces: () => Interfaces): ConnectionGuard {
   return (remoteAddress) => {
     const address = plainAddress(remoteAddress ?? '');
     const kind = family(address);
     if (kind === undefined) return false;
+    const { refused, allowed } = buildLists(trustedProxies, interfaces());
     if (allowed.check(address, kind)) return true;
     return !refused.check(address, kind);
   };

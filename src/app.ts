@@ -835,7 +835,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     startedAt: STARTED_AT,
     now: () => Date.now(),
     // BULLPEN-89: other containers and Bullpen's own coordinators are dropped before a request is read.
-    allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces()),
+    allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
     web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });

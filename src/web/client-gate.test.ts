@@ -37,14 +37,17 @@ test('BULLPEN-89: the gate admits the home network and Tailscale and refuses con
   assert.equal(createClientGate(DEFAULT_WEB_CLIENT_NETS, [])(request(PROXY, '192.168.0.42')), false, 'no proxy configured');
 });
 
-test('BULLPEN-89 (directive #23): the connection guard drops other containers and Bullpen itself, and lets the host through', () => {
+test('BULLPEN-89 (directive #23): the connection guard drops other containers and Bullpen itself, also on networks attached later, and lets the host through', () => {
   const v4 = (address: string, cidr: string): NetworkInterfaceInfo => ({ address, cidr, netmask: '', family: 'IPv4', mac: '', internal: false });
   const interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = {
     lo: [{ address: '127.0.0.1', cidr: '127.0.0.1/8', netmask: '', family: 'IPv4', mac: '', internal: true }],
     eth0: [v4('172.27.0.2', '172.27.0.2/16'), { address: 'fe80::1', cidr: 'fe80::1/64', netmask: '', family: 'IPv6', mac: '', internal: false, scopeid: 2 }],
     eth1: [v4('172.24.0.3', '172.24.0.3/16')],
   };
-  const allow = createConnectionGuard(['172.27.0.9'], interfaces);
+  let current: NodeJS.Dict<NetworkInterfaceInfo[]> = { lo: interfaces['lo'] ?? [] };
+  const allow = createConnectionGuard(['172.27.0.9'], () => current);
+  assert.equal(allow('172.24.0.2'), true, 'before the networks are attached');
+  current = interfaces;
   const cases: [string, string | undefined, boolean][] = [
     ['the host through keg-bullpen\'s gateway (Caddy, Keg, botkit)', '::ffff:172.27.0.1', true],
     ['the host through the other network\'s gateway', '172.24.0.1', true],
