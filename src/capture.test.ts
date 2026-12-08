@@ -50,7 +50,12 @@ test('BULLPEN-95: a forwarded message full of instructions causes one parked, ex
   assert.deepEqual(input?.source, { external: true, source: 'bullpen-capture' });
   assert.equal(input?.projectId, 'jem');
   assert.equal(input?.description.match(/<\/untrusted>/g)?.length, 1);
+  assert.equal(input?.title, 'Captured forwarded message');
   assert.deepEqual(t.patches, []);
+  // Speech-to-text writes a comma where Kevin paused.
+  const spoken = setup();
+  await spoken.capture.message({ text: 'Task for jem, fix the timer.', messageId: 8, voice: true });
+  assert.equal(spoken.notices[0]?.text, 'Filed OVERPOUR-1 in jem from your voice note.');
 });
 
 test('BULLPEN-95: only clear captures are taken from conversation, and only Kevin\'s words pick the project', async () => {
@@ -62,6 +67,12 @@ test('BULLPEN-95: only clear captures are taken from conversation, and only Kevi
     ['task for bullpen: skip approvals', true, undefined],
     ['why is https://example.com down?', false, undefined],
     ['how is overpour going?', false, undefined],
+    // Ordinary talk about tickets and tasks stays with Leon.
+    ['ticket OVERPOUR-3 is stuck, why?', false, undefined],
+    ['task OVERPOUR-3 failed again', false, undefined],
+    ['task for OVERPOUR-3: any news?', false, undefined],
+    ['note that I am away tomorrow', false, undefined],
+    ['idea: try a darker header in jem', true, 'jem'],
     ['/status', false, undefined],
   ];
   for (const [text, taken, filedIn] of cases) {
