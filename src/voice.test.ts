@@ -10,7 +10,7 @@ import { createVoiceHandler, VOICE_EMPTY_REPLY, VOICE_FAILED_REPLY } from './voi
 
 const OWNER = 42;
 
-test('BULLPEN-88: only Kevin\'s voice message is passed on, so no one else\'s is ever downloaded', async () => {
+test('BULLPEN-88: only Kevin\'s voice message is passed on, and a forwarded one is marked as not his', async () => {
   const seen: OwnerVoice[] = [];
   const update = (id: number, from: number) => ({ update_id: id, message: { message_id: id, from: { id: from }, chat: { type: 'private' }, voice: { file_id: `f${id}` } } });
   const telegram = createTelegram({
@@ -22,7 +22,8 @@ test('BULLPEN-88: only Kevin\'s voice message is passed on, so no one else\'s is
     log: () => {},
   });
   await telegram.pollOnce();
-  assert.deepEqual(seen, [{ fileId: 'f2', messageId: 2 }]);
+  // BULLPEN-95: a forwarded voice note is captured, flagged as someone else speaking.
+  assert.deepEqual(seen, [{ fileId: 'f2', messageId: 2 }, { fileId: 'f3', messageId: 3, forwarded: true }]);
 });
 
 test('BULLPEN-88: a transcript is echoed and marked voice; failure and silence get a short reply', async () => {

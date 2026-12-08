@@ -1285,6 +1285,15 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   as ids) and `pause_triage` (pause only; logs `triage_paused`). Leon never triages and never moves
   tickets to Ready himself.
 
+## Captures from Telegram (BULLPEN-95)
+
+A picture, a forwarded message (or forwarded voice note), a message that is just a link, or one starting with
+"task", "ticket", "note", "idea", "capture" or "file this" (typed or spoken) is filed as one ticket by code, with an
+Undo button; Leon's model never sees it. If Kevin's own words do not name exactly one project, Bullpen asks with
+buttons. The ticket is `needs_spec` with `source.external`, so Tess asks "Work it?" before any work. Captures never
+go into a protected project. Links are not opened. Pictures (JPEG, PNG, WebP, up to 5 MB) are held in memory and
+attached to the ticket. Albums become one capture per picture; files and videos are ignored.
+
 ## Web access
 
 Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` and `/readyz`. Since

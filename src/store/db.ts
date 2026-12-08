@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS heartbeat_state (
   snapshot TEXT NOT NULL,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS captures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL,
+  ticket TEXT
+);
 CREATE TABLE IF NOT EXISTS blog_posts (
   id INTEGER PRIMARY KEY,
   title TEXT,
