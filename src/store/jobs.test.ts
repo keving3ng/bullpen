@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './db.js';
-import { insertJob, isReservedJobName, listJobs, markFired, seedBuiltinJobs, setJobActive, syncBlogJob } from './jobs.js';
+import { insertJob, isReservedJobName, jobReports, listJobs, markFired, seedBuiltinJobs, setJobActive, syncBlogJob } from './jobs.js';
 
 const HEARTBEAT_MINUTES = 30;
 
@@ -120,4 +120,17 @@ test('isReservedJobName covers every built-in job name', () => {
 
 test('backlog-triage is a reserved built-in name', () => {
   assert.equal(isReservedJobName('backlog-triage'), true);
+});
+
+test('INFRA-103: job reports carry only active built-in jobs, with epoch ms and status', () => {
+  const db = openDatabase(':memory:');
+  seedBuiltinJobs(db, HEARTBEAT_MINUTES);
+  insertJob(db, { name: 'my private reminder', kind: 'prompt', schedule: 'daily 09:00', prompt: 'x', delivery: 'telegram', active: true, directiveId: undefined });
+  const [heartbeat, brief] = listJobs(db, false);
+  assert.ok(heartbeat !== undefined && brief !== undefined);
+  setJobActive(db, heartbeat.id, false);
+  markFired(db, brief.id, new Date('2026-01-02T08:00:00.000Z'), 'ok');
+  const reports = jobReports(db);
+  assert.deepEqual(reports[0], { name: 'morning-brief', last_fire_at: Date.parse('2026-01-02T08:00:00.000Z'), last_status: 'ok' });
+  assert.equal(reports.some((report) => report.name === 'heartbeat' || report.name === 'my private reminder'), false);
 });

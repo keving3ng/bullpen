@@ -74,7 +74,7 @@ import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
+import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText, parseAskTap } from './messaging/ask-buttons.js';
@@ -830,6 +830,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     isDbOk: () => isDbOk(db),
     lastPollOkAt: () => telegram.lastPollOkAt(),
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
+    jobReports: () => jobReports(db),
     startedAt: STARTED_AT,
     now: () => Date.now(),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
