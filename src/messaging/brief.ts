@@ -69,6 +69,8 @@ export interface BriefInput {
   readings: WindowReading[];
   /** Ready tickets across projects; undefined when Workbench could not be asked. Mentioned only on a day nothing ran. */
   readyCount: number | undefined;
+  /** BULLPEN-93: Ready tickets in projects no worker runs, so none waits unseen. */
+  unstaffed?: readonly UnstaffedProject[];
   held: Notice[];
   /** Leon's open questions that are not ticket decisions. */
   openQuestions: number;
@@ -490,6 +492,17 @@ function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[],
   return needs([need(parkedLine(parked, now, titleOf), parked.length), ...blocked]);
 }
 
+export interface UnstaffedProject {
+  name: string;
+  count: number;
+}
+
+function unstaffedLine(unstaffed: readonly UnstaffedProject[]): string | undefined {
+  if (unstaffed.length === 0) return undefined;
+  const listed = unstaffed.map((project) => `${project.name} (${project.count})`).join(', ');
+  return `Ready work in projects I don't run: ${listed}.`;
+}
+
 // ---- the brief ---------------------------------------------------------------------------------
 
 /** The morning brief, built from the event log in code (no model call). */
@@ -519,6 +532,7 @@ export function buildBrief(input: BriefInput): string {
     ...stuck,
     ...fyiSection([
       selfDeployTrouble(input.selfDeploys ?? []),
+      unstaffedLine(input.unstaffed ?? []),
       highUsageLine(input.readings, input.tz),
       weeklyPaceNews(input.readings, input.now),
       triageStuckLine(input.db, input.now),
@@ -595,6 +609,8 @@ export interface BriefRunnerDeps {
   now: () => Date;
   /** Ready tickets across projects (Workbench). A failure only omits the Queue count. */
   readyCount: () => Promise<number>;
+  /** Ready tickets in projects Bullpen does not run. A failure only omits the sentence. */
+  unstaffed?: () => Promise<UnstaffedProject[]>;
   /** Keg services whose token is missing from the vault. A failure only omits the Skipped line. */
   missingKegTokens: () => Promise<string[]>;
   /** The latest weekly audit summary, when there is one. */
@@ -619,6 +635,16 @@ async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | un
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_ready_count', message } });
     return undefined;
+  }
+}
+
+async function unstaffedOrEmpty(deps: BriefRunnerDeps): Promise<UnstaffedProject[]> {
+  try {
+    return (await deps.unstaffed?.()) ?? [];
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_unstaffed', message } });
+    return [];
   }
 }
 
@@ -757,6 +783,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       tz: deps.tz,
       readings: latestReadings(deps.db, now),
       readyCount,
+      unstaffed: await unstaffedOrEmpty(deps),
       held: held.notices,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,

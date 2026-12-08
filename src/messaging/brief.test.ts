@@ -554,3 +554,8 @@ test('the runner reads each ticket from Workbench once, for both its title and w
   assert.equal(new Set(asked).size, asked.length);
   assert.match(h.sent[0] ?? '', /^- bullpen: Title of BULLPEN-8 is waiting for your input/m);
 });
+
+test('BULLPEN-93: Ready work in a project with no worker is named in the brief', () => {
+  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), unstaffed: [{ name: 'jonas-config', count: 13 }, { name: 'coffer', count: 1 }] });
+  assert.match(text, /Ready work in projects I don't run: jonas-config \(13\), coffer \(1\)\./);
+});

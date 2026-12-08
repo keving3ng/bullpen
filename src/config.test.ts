@@ -47,8 +47,11 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
     kegrun: 'none',
     'icloud-mover': 'none',
     'tv-but-better': 'none',
+    gauntlet: 'none',
+    'workbench-intake': 'none',
   };
-  const docsProjects = ['kegclaude', 'tv-but-better'];
+  // BULLPEN-93: gauntlet is docs, so it stays design-only until Kevin approves its design.
+  const docsProjects = ['kegclaude', 'tv-but-better', 'gauntlet', 'workbench-intake'];
   const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
   assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
   for (const project of projects) {
