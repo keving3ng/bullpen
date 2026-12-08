@@ -802,6 +802,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       return late.telegram.downloadFile(fileId, maxBytes);
     },
     notify: (notice) => notifier.notify(notice),
+    now,
   });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {
     if (!(await capture.message(message))) await routeMessage(message);

@@ -19,6 +19,8 @@ export function createWorkbenchArtifactUploader(opts: { baseUrl: string; agent: 
         task_id: artifact.taskId,
         filename: artifact.filename,
         mime_type: artifact.mimeType,
+        // A captured picture is outside content.
+        source: { external: true, source: 'bullpen-capture' },
         content_base64: Buffer.from(artifact.bytes).toString('base64'),
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

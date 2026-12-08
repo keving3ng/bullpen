@@ -1,17 +1,20 @@
 /**
  * BULLPEN-95: a link, screenshot or forwarded message Kevin sends (or a message he starts with "task", "note", ...)
- * is filed as one Workbench ticket, with an Undo button. All of it is code: the content never reaches a model here.
+ * is filed as one Workbench ticket, with an Undo button. Filing is code: no model is called here. Tess's read-only
+ * triage reads the ticket later and can only ask Kevin whether to work it.
  *
  * Only Kevin's own words pick the project. A captured ticket is always needs_spec with `source.external`, so triage
  * asks Kevin before any work and dispatch refuses it until he says so; it is never filed in a protected project.
  * Links are not opened. A screenshot is held in memory and attached to the ticket; Bullpen writes no file.
  */
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient } from './clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ArtifactUploader } from './clients/workbench-artifacts.js';
 import type { ProjectConfig } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
 import { isProtectedProject } from './dispatch-authority.js';
+import { openTicketAsks } from './leon/ticket-decisions.js';
 import type { Notice, NoticeButton, NotifyResult } from './messaging/notifier.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -23,8 +26,14 @@ const MAX_TITLE_CHARS = 90;
 const ACTOR = 'bullpen';
 
 /** A message is a capture only when it is clearly one: anything else stays a normal Leon turn. */
-// "task", "note" and "idea" are everyday words, so they count only before a separator or "for <project>".
-const CAPTURE_WORD = /^(capture\b|file this\b|(task|note|idea)(\s*[:,.]|\s+[-–—]|\s+for\b))/i;
+// Everyday words, so they count only before a separator or "for" ("capture" and "file this": "for <project>").
+const SEPARATOR = String.raw`\s*[:,.]|\s+[-–—]`;
+const SHORT_WORD = new RegExp(String.raw`^(task|note|idea)(${SEPARATOR}|\s+for\b)`, 'i');
+const CAPTURE_PHRASE = new RegExp(String.raw`^(capture|file this)(${SEPARATOR})`, 'i');
+const CAPTURE_PHRASE_FOR = /^(capture|file this)\s+for\s+/i;
+/** A link's label that says nothing more than "file it". */
+const BARE_LABELS: readonly string[] = ['', 'task', 'note', 'idea', 'capture', 'file this'];
+const CAPTURE_LABEL = 'capture';
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
 const LINK = /\bhttps?:\/\/\S+/gi;
 const BUTTON = /^cap:(to|undo):(\d+)(?::(\d+))?$/;
@@ -37,6 +46,8 @@ interface Capture {
   messageId: number;
   /** Kevin's own typed or spoken words. */
   own: string;
+  /** Random, so no one can have used it first; a retried tap reuses it. */
+  key?: string;
   /** Someone else's words or a link: fenced in the ticket. */
   outside: string;
   photoFileId?: string;
@@ -53,6 +64,7 @@ export interface CaptureDeps {
   attach: ArtifactUploader;
   download: (fileId: string, maxBytes: number) => Promise<Uint8Array>;
   notify: (notice: Notice) => Promise<NotifyResult>;
+  now: () => Date;
 }
 
 export interface CaptureHandler {
@@ -78,17 +90,29 @@ function namesProject(words: string, project: ProjectConfig): boolean {
   });
 }
 
+function isAsked(words: string, projects: readonly ProjectConfig[]): boolean {
+  if (TICKET_ID.test(words)) return false;
+  if (SHORT_WORD.test(words)) return true;
+  // A bare "capture" or "file this" counts only with a link (see BARE_LABELS).
+  if (CAPTURE_PHRASE.test(words)) return true;
+  const phrase = CAPTURE_PHRASE_FOR.exec(words);
+  if (phrase === null) return false;
+  const rest = words.slice(phrase[0].length).toLowerCase();
+  return projects.some((p) => [p.name, p.workbenchProject].some((n) => rest.startsWith(n.toLowerCase()) && !/^[\w-]/.test(rest.slice(n.length))));
+}
+
 /** What a message from Kevin is, or undefined when it is conversation. */
-function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Capture | undefined {
+function classify(message: OwnerMessage, projects: readonly ProjectConfig[], questionOpen: () => boolean): Capture | undefined {
   const { text, messageId } = message;
   if (message.askTap !== undefined) return undefined;
   if (message.forwarded === true) return { kind: 'forwarded message', messageId, own: '', outside: text };
   const links = text.match(LINK) ?? [];
   const words = text.replace(LINK, ' ').trim();
-  const asked = CAPTURE_WORD.test(words) && !TICKET_ID.test(words);
+  const asked = isAsked(words, projects);
   const rest = words.replace(/^(for|to|in)\s+/i, '').toLowerCase();
-  const onlyLink = links.length > 0 && (['', 'task', 'note', 'idea'].includes(rest) || projects.some((p) => [p.name, p.workbenchProject].some((n) => n.toLowerCase() === rest)));
-  if (!asked && !onlyLink) return undefined;
+  const onlyLink = links.length > 0 && (BARE_LABELS.includes(rest) || projects.some((p) => [p.name, p.workbenchProject].some((n) => n.toLowerCase() === rest)));
+  // A link sent while a ticket question is open may be the answer, so Leon gets it.
+  if (!asked && (!onlyLink || questionOpen())) return undefined;
   const kind: Kind = links.length > 0 ? 'link' : message.voice === true ? 'voice note' : 'note';
   return { kind, messageId, own: words, outside: links.join('\n') };
 }
@@ -130,6 +154,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   const save = (capture: Capture): number =>
     Number(deps.db.prepare("INSERT INTO captures (payload, state) VALUES (?, 'asking')").run(JSON.stringify(capture)).lastInsertRowid);
 
+  const isOurs = (ticket: WorkbenchTicket): boolean => ticket.externalSource === true && ticket.labels.includes(CAPTURE_LABEL);
+
   /** Creates the one ticket a capture can cause. */
   async function file(id: number, capture: Capture, project: ProjectConfig): Promise<void> {
     if (isProtectedProject(project)) return say("Captures can't go into a protected project.");
@@ -138,15 +164,16 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       title: titleOf(capture),
       description: descriptionOf(capture),
       acceptance: 'Kevin says what should be done with this capture.',
-      labels: ['capture'],
+      labels: [CAPTURE_LABEL],
       status: 'needs_spec',
       source: { external: true, source: 'bullpen-capture' },
-      idempotencyKey: `capture-${capture.messageId}`,
+      idempotencyKey: capture.key ?? `capture-${randomUUID()}`,
     });
-    deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ? WHERE id = ?").run(ticket.id, id);
+    if (ticket.status !== 'needs_spec' || !isOurs(ticket)) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
+    deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = '{}' WHERE id = ?").run(ticket.id, id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);
-    await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${missing}`, [{ label: 'Undo', data: `cap:undo:${id}` }]);
+    await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${missing}`, [undoButton(id)]);
   }
 
   /** Returns what to add to the reply: nothing when the picture is attached. */
@@ -164,7 +191,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   }
 
   async function take(raw: Capture): Promise<void> {
-    const capture = { ...raw, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside) };
+    const capture = { ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside) };
     const eligible = eligibleProjects(deps.projects);
     const named = eligible.filter((project) => namesProject(capture.own, project));
     const only = named.length === 1 ? named[0] : undefined;
@@ -172,12 +199,25 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     const offered = eligible.map((project) => project.name);
     if (offered.length === 0) return say('There is no project I can file that in.');
     const id = save({ ...capture, offered });
-    await say(`Which project is this ${capture.kind} for?`, offered.map((name, index) => ({ label: name, data: `cap:to:${id}:${index}` })));
+    await say(`Which project is this ${capture.kind} for?`, projectButtons(id, offered));
+  }
+
+  const projectButtons = (id: number, offered: readonly string[]): NoticeButton[] => offered.map((name, index) => ({ label: name, data: `cap:to:${id}:${index}` }));
+  const undoButton = (id: number): NoticeButton => ({ label: 'Undo', data: `cap:undo:${id}` });
+
+  /** Telegram removes the buttons on a tap, so a tap that failed gets them again. */
+  async function offerAgain(data: string): Promise<void> {
+    const id = Number(BUTTON.exec(data)?.[2]);
+    const row = deps.db.prepare('SELECT payload, state FROM captures WHERE id = ?').get(id);
+    if (row?.['state'] === 'filed') return say("I couldn't do that just now. Tap to try again.", [undoButton(id)]);
+    if (row?.['state'] !== 'asking') return;
+    const capture = JSON.parse(String(row['payload'])) as Capture;
+    await say("I couldn't file that just now. Tap to try again.", projectButtons(id, capture.offered ?? []));
   }
 
   async function undo(id: number, ticketId: string): Promise<void> {
     const ticket = await deps.workbench.getTicket(ticketId);
-    if (!UNDOABLE_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`);
+    if (!isOurs(ticket) || !UNDOABLE_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`);
     await deps.workbench.updateTicket(ticketId, ticket.version, { status: 'cancelled', cancellation: { resolution: 'requester_withdrew', reason: 'Kevin tapped Undo on the capture.' } });
     deps.db.prepare("UPDATE captures SET state = 'undone' WHERE id = ?").run(id);
     await say(`Undone: ${ticketId} is cancelled.`);
@@ -197,7 +237,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     const capture = JSON.parse(String(row['payload'])) as Capture;
     const name = capture.offered?.[Number(match[3])];
     const project = deps.projects.find((candidate) => candidate.name === name);
-    if (project !== undefined) await file(id, capture, project);
+    if (project === undefined) throw new Error(`project ${name} is no longer managed`);
+    await file(id, capture, project);
   }
 
   /** A capture never falls through to Leon, so a failure is answered here. */
@@ -212,7 +253,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   return {
     async message(message) {
-      const capture = classify(message, deps.projects);
+      const capture = classify(message, deps.projects, () => openTicketAsks(deps.db, deps.now()).length > 0);
       if (capture === undefined) return false;
       await guarded(() => take(capture));
       return true;
@@ -224,6 +265,13 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       const outside = photo.forwarded === true ? caption : '';
       await guarded(() => take({ kind: 'screenshot', messageId, own, outside, photoFileId: fileId }));
     },
-    tap: (data) => guarded(() => handleTap(data)),
+    async tap(data) {
+      try {
+        await handleTap(data);
+      } catch (error) {
+        logFailure(error);
+        await offerAgain(data);
+      }
+    },
   };
 }
