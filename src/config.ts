@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
 import { parseSchedule } from './scheduler/schedule.js';
@@ -190,6 +191,8 @@ export interface AppConfig {
   publicUrl: string;
   /** BULLPEN_WEB_CLIENT_NETS (comma-separated CIDRs): where the open web UI may be read from (BULLPEN-89). */
   webClientNets: string[];
+  /** BULLPEN_TRUSTED_PROXY (comma-separated IPs): Keg's proxy, the only peer the web UI answers. Empty: none. */
+  trustedProxies: string[];
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
   /** BULLPEN_PUBLIC_PROJECTS: Bullpen project names the public office snapshot may name. Empty: none. `all`: every project in projects.json. */
@@ -278,7 +281,11 @@ function isValidSchedule(value: string): boolean {
   }
 }
 
-/** An https origin only (no path, query or credentials): publish paths are appended to it. */
+function isIpList(value: string): boolean {
+  const addresses = parseCommaList(value);
+  return addresses.length > 0 && addresses.every((address) => isIP(address) !== 0);
+}
+
 function isNetList(value: string): boolean {
   const nets = parseCommaList(value);
   try {
@@ -289,6 +296,7 @@ function isNetList(value: string): boolean {
   }
 }
 
+/** An https origin only (no path, query or credentials): publish paths are appended to it. */
 function isHttpsOrigin(value: string): boolean {
   if (!isHttpsUrl(value)) return false;
   const url = new URL(value);
@@ -328,6 +336,7 @@ const envSchema = z.object({
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
   BULLPEN_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').default(DEFAULT_PUBLIC_URL)),
   BULLPEN_WEB_CLIENT_NETS: z.preprocess(emptyToUndefined, z.string().refine(isNetList, 'must be a comma-separated list of address/prefix networks').optional()),
+  BULLPEN_TRUSTED_PROXY: z.preprocess(emptyToUndefined, z.string().refine(isIpList, 'must be a comma-separated list of IP addresses').optional()),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
   BULLPEN_PUBLIC_PROJECTS: z.string().optional(),
@@ -593,6 +602,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
     webClientNets: values.BULLPEN_WEB_CLIENT_NETS === undefined ? [...DEFAULT_WEB_CLIENT_NETS] : parseCommaList(values.BULLPEN_WEB_CLIENT_NETS),
+    trustedProxies: values.BULLPEN_TRUSTED_PROXY === undefined ? [] : parseCommaList(values.BULLPEN_TRUSTED_PROXY),
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     publicProjects: resolvePublicProjects(values.BULLPEN_PUBLIC_PROJECTS, projects),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),

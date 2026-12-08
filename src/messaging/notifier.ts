@@ -23,7 +23,7 @@ export interface Notice {
   buttons?: NoticeButton[];
   /** Saved in `notices.text` instead of `text`, for text that carries a secret. `text` is still sent. */
   storedText?: string;
-  /** Send with Telegram link previews off: a preview fetch would open (and burn) a single-use link. */
+  /** Send with Telegram link previews off. */
   noLinkPreview?: boolean;
 }
 

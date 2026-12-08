@@ -123,7 +123,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
+  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'trustedProxies', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -244,9 +244,12 @@ test('BULLPEN_PUBLIC_URL defaults to the Keg route and must be an https origin',
 });
 
 test('BULLPEN-89: BULLPEN_WEB_CLIENT_NETS defaults to the home network and Tailscale and must list networks', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).webClientNets, ['192.168.0.0/16', '100.64.0.0/10', 'fd7a:115c:a1e0::/48']);
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).webClientNets, ['192.168.0.0/24', '100.64.0.0/10', 'fd7a:115c:a1e0::/48']);
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).trustedProxies, []);
+  assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_TRUSTED_PROXY: '172.24.0.9' }, PROJECTS_JSON).trustedProxies, ['172.24.0.9']);
+  assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_TRUSTED_PROXY: '172.24.0.0/16' }, PROJECTS_JSON), ConfigError);
   assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_WEB_CLIENT_NETS: ' 10.0.0.0/8, fd00::/8 ' }, PROJECTS_JSON).webClientNets, ['10.0.0.0/8', 'fd00::/8']);
-  for (const bad of ['10.0.0.0', '10.0.0.0/33', 'home/24', ',', '10.0.0.0/8,nope/1']) {
+  for (const bad of ['10.0.0.0', '10.0.0.0/33', 'home/24', ',', '10.0.0.0/8,nope/1', '10.0.0.0/8/junk']) {
     assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_WEB_CLIENT_NETS: bad }, PROJECTS_JSON), ConfigError, bad);
   }
 });

@@ -3,7 +3,6 @@ import type { IncomingMessage } from 'node:http';
 import { test } from 'node:test';
 import { createClientGate, DEFAULT_WEB_CLIENT_NETS } from './client-gate.js';
 
-const OWN = ['127.0.0.1', '::1', '172.27.0.2', '172.24.0.3'];
 const PROXY = '172.24.0.9';
 
 function request(peer: string | undefined, forwardedFor?: string): IncomingMessage {
@@ -12,26 +11,26 @@ function request(peer: string | undefined, forwardedFor?: string): IncomingMessa
 }
 
 test('BULLPEN-89: the gate admits the home network and Tailscale and refuses containers, loopback and forged headers', () => {
-  const allow = createClientGate(DEFAULT_WEB_CLIENT_NETS, OWN);
+  const allow = createClientGate(DEFAULT_WEB_CLIENT_NETS, [PROXY]);
   const cases: [string, string | undefined, string | undefined, boolean][] = [
     ['phone on the home network, via the proxy', PROXY, '192.168.0.42', true],
-    ['Mac on Tailscale, via the proxy', PROXY, '100.101.102.103', true],
+    ['Mac on Tailscale, via the proxy', `::ffff:${PROXY}`, '100.101.102.103', true],
     ['Tailscale IPv6, via the proxy', PROXY, 'fd7a:115c:a1e0::1', true],
-    ['home network, direct, IPv4-mapped', '::ffff:192.168.0.42', undefined, true],
     ['only the proxy\'s last entry counts', PROXY, '172.27.0.2, 192.168.0.42', true],
     ['a container through the proxy (coordinator, prototype)', PROXY, '172.27.0.2', false],
+    ['a Docker 192.168 pool through the proxy', PROXY, '192.168.16.2', false],
     ['a container claiming the home network before the proxy\'s entry', PROXY, '192.168.0.42, 172.30.0.5', false],
     ['the public internet through the proxy', PROXY, '203.0.113.9', false],
     ['the proxy with no forwarded address', PROXY, undefined, false],
     ['a garbage forwarded address', PROXY, 'unknown', false],
-    ['coordinator on loopback forging the home network', '127.0.0.1', '192.168.0.42', false],
-    ['coordinator on another loopback address', '127.0.0.2', '192.168.0.42', false],
-    ['coordinator on IPv6 loopback', '::1', '192.168.0.42', false],
-    ['coordinator on this container\'s own address', '172.27.0.2', '192.168.0.42', false],
-    ['coordinator on this container\'s own mapped address', '::ffff:172.24.0.3', '100.101.102.103', false],
+    ['another container forging the home network', '172.24.0.7', '192.168.0.42', false],
+    ['the Docker bridge gateway (userland proxy) forging it', '172.24.0.1', '192.168.0.42', false],
+    ['a coordinator on loopback forging it', '127.0.0.1', '192.168.0.42', false],
+    ['a direct home-network peer, not the proxy', '192.168.0.42', undefined, false],
     ['a socket with no address', undefined, '192.168.0.42', false],
   ];
   for (const [label, peer, forwardedFor, expected] of cases) {
     assert.equal(allow(request(peer, forwardedFor)), expected, label);
   }
+  assert.equal(createClientGate(DEFAULT_WEB_CLIENT_NETS, [])(request(PROXY, '192.168.0.42')), false, 'no proxy configured');
 });

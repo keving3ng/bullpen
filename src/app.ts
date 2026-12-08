@@ -718,7 +718,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     startedAt: STARTED_AT,
     now: () => Date.now(),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
-    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets), api: webApi, stream: eventStream, site: webSite },
+    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), api: webApi, stream: eventStream, site: webSite },
   });
   const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();

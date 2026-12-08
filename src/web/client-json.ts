@@ -7,7 +7,8 @@ const NOSNIFF = 'nosniff';
 const REDACTED_MARKER = '[redacted]';
 /**
  * BULLPEN-89: the page is open on the home network, so beyond the registered secrets the redactor knows, any
- * text shaped like a credential is cut too: Anthropic keys and OAuth tokens, GitHub tokens, Vault tokens,
+ * text shaped like a credential is cut too: Anthropic keys and OAuth tokens, GitHub tokens, Vault tokens, Telegram bot tokens,
+ * Tailscale and AWS keys,
  * Bearer headers and old one-time `/login?t=` links. None of these patterns can match a JSON quote or
  * backslash, so the JSON stays valid.
  */
@@ -16,6 +17,9 @@ const CREDENTIAL_SHAPES = [
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
   /\bhv[sbr]\.[A-Za-z0-9_-]{20,}/g,
+  /\b\d{8,12}:[A-Za-z0-9_-]{35}/g,
+  /\btskey-[A-Za-z0-9-]{10,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
   /\/login\?t=[0-9a-f]{64}/g,
 ];

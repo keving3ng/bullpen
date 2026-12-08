@@ -23,7 +23,8 @@
 | `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
-| `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the open web UI may be read from, default `192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48` (home network and Tailscale). Anything else refuses to start. See "Web access" |
+| `BULLPEN_TRUSTED_PROXY` | for the web page | Comma-separated IP addresses Bullpen sees Keg's proxy (Caddy) connect from. Unset: the web page is refused to everyone |
+| `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the open web UI may be read from, default `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48` (home network and Tailscale). Anything else refuses to start. See "Web access" |
 | `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. The web UI's address: the only `Host` the web answers and the stream's only `Origin`; `/web` replies with it. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
@@ -1255,19 +1256,16 @@ startup). The UI is read-only (Plan C): nothing in it changes state or sends to 
   address) and through Tailscale; public DNS has no record for it (checked 2026-12-08). Keg's route (Caddy)
   must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default).
 - **Client gate** (`src/web/client-gate.ts`): the page shows Kevin's chats with Leon, and containers on Jonas
-  can reach the route (checked 2026-12-08 from a coordinator: `/healthz` answered). So every web request and
-  stream upgrade (not `/healthz`, `/readyz`) is refused with a plain `403` when its socket peer is loopback or
-  one of Bullpen's own container addresses (a coordinator here could forge headers), or when the browser's
-  address (the last `X-Forwarded-For` entry, which Caddy sets; else the socket peer) is outside
-  `BULLPEN_WEB_CLIENT_NETS` (default `192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and
-  Tailscale). Containers come from Docker networks (`172.16.0.0/12`) and are refused, which also keeps
-  prototype containers out if INFRA-95's network isolation ever fails. A container on Keg's network that
-  connects to port 8410 directly and forges `X-Forwarded-For` is not caught by this; INFRA-95's isolation
-  must stop that.
+  can reach Bullpen. So every web request and stream upgrade (not `/healthz`, `/readyz`) is refused with a plain
+  `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`) and the browser's address that proxy
+  reports (the last `X-Forwarded-For` entry) is inside `BULLPEN_WEB_CLIENT_NETS` (default
+  `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and Tailscale). Another container
+  connecting directly is refused whatever headers it sends; one going through the proxy is reported with its
+  Docker address and refused. With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
 - **What it shows:** events and chat are redacted when written, and every API and stream body goes through
   the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
   an Anthropic key or token (`sk-ant-`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-  `github_pat_`), a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or an old `/login?t=` link
+  `github_pat_`), a Telegram bot token, a `tskey-` or `AKIA` key, a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or an old `/login?t=` link
   becomes `[redacted]`. Unapproved prompt jobs show no prompt.
 - **`/web`:** Bullpen (code, not Leon) replies `Bullpen is at <BULLPEN_PUBLIC_URL>`.
 - **Read API** (BULLPEN-6): `GET` only, JSON (`application/json`, `Cache-Control: no-store`,
