@@ -46,10 +46,10 @@ async function setup(token: string | undefined | null = TOKEN) {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/botkit`;
-  const call = async (path: string, body?: unknown, bearer = TOKEN) => {
+  const call = async (path: string, body?: unknown, bearer = TOKEN, extra: Record<string, string> = {}) => {
     const response = await fetch(`${base}/${path}`, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { authorization: `Bearer ${bearer}` },
+      headers: { authorization: `Bearer ${bearer}`, ...extra },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
@@ -65,6 +65,12 @@ test('botkit endpoints refuse a wrong secret, and every secret while none is sto
     assert.equal(app.filed.length, 0);
     app.close();
   }
+});
+
+test('botkit endpoints refuse a request from a browser page, even with the secret', async () => {
+  const app = await setup();
+  assert.equal((await app.call('outbox', undefined, TOKEN, { origin: 'https://gut-check.protos.keglab.dev' })).status, 403);
+  app.close();
 });
 
 test('a reply acts only on its bot\'s prototype, whatever the text says', async () => {

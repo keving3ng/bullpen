@@ -20,6 +20,7 @@ const BEARER_PREFIX = 'Bearer ';
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_FORBIDDEN = 403;
 const HTTP_NOT_FOUND = 404;
 const HTTP_UNPROCESSABLE = 422;
 const HTTP_UNAVAILABLE = 503;
@@ -112,6 +113,8 @@ async function post(path: string, body: unknown, deps: BotkitRouteDeps): Promise
 }
 
 async function serve(req: IncomingMessage, res: ServerResponse, path: string, deps: BotkitRouteDeps): Promise<void> {
+  // botkit is not a browser: a request with an Origin comes from a page (a prototype's is same-site), so it is refused.
+  if (req.headers.origin !== undefined) return sendClientJson(res, deps.redactor, HTTP_FORBIDDEN, { error: 'forbidden' });
   if (!(await isAuthorized(req, deps))) return sendClientJson(res, deps.redactor, HTTP_UNAUTHORIZED, { error: 'unauthorized' });
   if (req.method === 'GET' && path === `${BOTKIT_PREFIX}outbox`) return sendClientJson(res, deps.redactor, HTTP_OK, outbox(deps));
   if (req.method !== 'POST') return sendClientJson(res, deps.redactor, HTTP_NOT_FOUND, { error: 'not_found' });
