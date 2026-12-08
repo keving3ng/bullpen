@@ -20,9 +20,11 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
+import { HistorySource } from './history/source.js';
+import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { DEFAULT_GITHUB_TOKEN_SECRET, githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isProtectedProject } from './dispatch-authority.js';
@@ -849,6 +851,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // The web read API and live event stream (BULLPEN-6): data Bullpen already holds, redacted again before sending.
   const eventStream = new EventStream({ db, redactor });
   const ticketStatuses = createTicketStatusCache((id) => leonWorkbench.getTicketState(id), now, (error) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_ticket_status', message: error instanceof Error ? error.message : String(error) } }));
+  // BULLPEN-96: the daily shipped history, private like the rest of the web; never part of the public snapshot.
+  const history = new HistorySource({
+    db,
+    workbench: createWorkbenchHistoryReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    timeZone: config.tz,
+    now,
+    onError: (error) => logWebError(db, redactor, 'history', error),
+  });
   const webApi = new ApiRouter({
     db,
     redactor,
@@ -859,6 +869,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,
     ticketStatus: (ticket) => ticketStatuses.statusOf(ticket),
+    history: () => history.read(),
   });
   const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
   if (webSite.index === undefined) {

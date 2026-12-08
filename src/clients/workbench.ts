@@ -450,6 +450,48 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
   };
 }
 
+/** Workbench's largest page of GET /api/events. */
+const EVENT_PAGE_SIZE = 500;
+/** Stops paging a runaway event log: 400 pages is 200,000 events. */
+const MAX_EVENT_PAGES = 400;
+
+/** BULLPEN-96: the raw reads behind the history feed. Off WorkbenchClient for the same reason as the auth info reader. */
+export interface WorkbenchHistoryReader {
+  /** Every done task, every page, as Workbench returns it. */
+  listDoneTasks(): Promise<unknown[]>;
+  /** The whole event log, oldest first. */
+  listEvents(): Promise<unknown[]>;
+}
+
+export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): WorkbenchHistoryReader {
+  return {
+    async listDoneTasks() {
+      const tasks: unknown[] = [];
+      for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
+        const query = new URLSearchParams({ status: 'done', limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE) });
+        const items = itemsOf(await workbenchRequest(opts, 'GET', `/api/tasks?${query.toString()}`), 'task');
+        tasks.push(...items);
+        if (items.length < TASK_PAGE_SIZE) return tasks;
+      }
+      throw new WorkbenchError(`workbench done task list exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+    },
+    async listEvents() {
+      const events: unknown[] = [];
+      let after = 0;
+      for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+        const payload = await workbenchRequest(opts, 'GET', `/api/events?after=${after}`);
+        const items = itemsOf(payload, 'event');
+        events.push(...items);
+        if (items.length < EVENT_PAGE_SIZE) return events;
+        const next = isRecord(payload) ? payload['next_cursor'] : undefined;
+        if (typeof next !== 'number' || next <= after) throw new WorkbenchError('workbench event page had no next cursor', STATUS_BAD_RESPONSE);
+        after = next;
+      }
+      throw new WorkbenchError(`workbench event log exceeded ${MAX_EVENT_PAGES} pages`, STATUS_BAD_RESPONSE);
+    },
+  };
+}
+
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);

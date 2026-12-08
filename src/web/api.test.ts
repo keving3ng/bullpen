@@ -39,6 +39,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: U
     usage: () => usage,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
     tz: 'America/Toronto',
+    history: () => undefined,
   };
 }
 
