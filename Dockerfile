@@ -34,7 +34,7 @@ RUN touch /tmp/tests-passed
 FROM node:24-bookworm-slim
 
 # gh (Debian's package): PR-mode coordinators (BULLPEN-61) open pull requests and turn on auto-merge with it.
-# chromium (BULLPEN-90): headless before and after screenshots of a live page for Kevin, run as coord in a fresh profile.
+# chromium (BULLPEN-90): headless before and after screenshots of a live page for Kevin, run as coordshot in a fresh profile.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 ca-certificates tini gh chromium fonts-dejavu-core \
  && apt-get clean
@@ -60,6 +60,12 @@ RUN groupadd -g 1002 coordg \
 RUN groupadd -g 1003 coordp \
  && useradd -u 1003 -g 1003 -M -d /nonexistent -s /usr/sbin/nologin coordp
 
+# Directive #27: the live check's headless browser runs as its own user. Chromium's sandbox cannot start in this
+# container (no user namespaces, no CAP_SYS_ADMIN), so this uid, shared with no coordinator, is its sandbox.
+# Without it no screenshot is taken; the browser never runs as coord or as root.
+RUN groupadd -g 1004 coordshot \
+ && useradd -u 1004 -g 1004 -M -d /nonexistent -s /usr/sbin/nologin coordshot
+
 WORKDIR /app
 COPY --from=test /tmp/tests-passed /tmp/tests-passed
 COPY --from=build /src/package.json /src/package-lock.json ./
@@ -72,6 +78,7 @@ ENV NODE_ENV=production
 ENV BULLPEN_COORD_UID=1001 BULLPEN_COORD_GID=1001
 ENV BULLPEN_GUARDED_COORD_UID=1002 BULLPEN_GUARDED_COORD_GID=1002
 ENV BULLPEN_PROTOTYPE_COORD_UID=1003 BULLPEN_PROTOTYPE_COORD_GID=1003
+ENV BULLPEN_SCREENSHOT_UID=1004 BULLPEN_SCREENSHOT_GID=1004
 VOLUME /data
 EXPOSE 8410
 # tini as PID 1 reaps orphaned coordinator subprocesses and forwards signals to node.

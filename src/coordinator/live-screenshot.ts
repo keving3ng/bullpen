@@ -1,25 +1,38 @@
 import { chownSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CoordUser } from '../config.js';
+import { KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
 
 /**
- * BULLPEN-90: a PNG of a live page from headless Chromium (the image's `chromium` package), run as the coord user in a
- * fresh profile: no cookies, no sign-in, no Bullpen credential in its env (CoordExec passes PATH only, plus HOME here).
- * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called.
+ * BULLPEN-90: a PNG of a live page from headless Chromium (the image's `chromium` package), in a fresh profile: no
+ * cookies, no sign-in, no Bullpen credential in its env (CoordExec passes PATH only, plus HOME here).
+ *
+ * Directive #27, the browser's sandbox: Chromium's own sandbox needs user namespaces (or CAP_SYS_ADMIN for its setuid
+ * helper), which the container's seccomp profile and capabilities refuse, so it runs with `--no-sandbox`. That is
+ * only ever done as the dedicated screenshot user (BULLPEN_SCREENSHOT_UID/GID): it shares no uid or gid with a
+ * coordinator, so a page that took over the browser cannot read, signal or ptrace a coordinator, its token-bearing
+ * environment or its files. Without that user no browser runs at all; never as coord, never as Bullpen.
+ * Every process of that user is killed before and after each shot, and shots run one at a time.
+ *
+ * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called. The
+ * rendered DOM and the PNG come from ONE page load, so the DOM that is checked is the page that was photographed.
  */
 
 const MAX_SHOT_BYTES = 8 * 1024 * 1024;
 const WINDOW_SIZE = '1280,900';
 const SHOT_FILE = 'shot.png';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const NO_SUCH_PROCESS = 'No such process';
 
-/** `--dump-dom` (the rendered DOM on stdout) or `--screenshot`, in the same fresh profile. */
-export function chromiumArgs(dir: string, url: string, mode: 'dom' | 'shot'): string[] {
+export const NO_SCREENSHOT_USER = 'no dedicated screenshot user is configured (BULLPEN_SCREENSHOT_UID/GID): the browser never runs as a coordinator or as Bullpen';
+
+/** One load: `--dump-dom` (the rendered DOM on stdout) and `--screenshot` of the same page, in a fresh profile. */
+export function chromiumArgs(dir: string, url: string): string[] {
   return [
     'env', `HOME=${dir}`, 'chromium', '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
     '--disable-extensions', '--incognito', `--user-data-dir=${join(dir, 'profile')}`, `--window-size=${WINDOW_SIZE}`,
-    mode === 'dom' ? '--dump-dom' : `--screenshot=${join(dir, SHOT_FILE)}`, url,
+    '--dump-dom', `--screenshot=${join(dir, SHOT_FILE)}`, url,
   ];
 }
 
@@ -41,19 +54,44 @@ function failure(result: { code: number; spawnError?: string }): Error {
   return new Error(`chromium exited ${result.code}${result.spawnError === undefined ? '' : ` (${result.spawnError})`}`);
 }
 
-/** The rendered DOM (over 1 MiB fails: no screenshot), then the PNG. */
+/** Kills every process of the screenshot user (the exec runs as that user). Nothing left to kill is fine. */
+async function killAll(exec: CoordExec, dir: string): Promise<void> {
+  const result = await exec([...KILL_ALL_COORD_PROCESSES], dir);
+  if (result.spawnError !== undefined) throw new Error(`could not stop the screenshot user's processes: ${result.spawnError}`);
+  const unexpected = result.stderr.split('\n').filter((line) => line.trim() !== '' && !line.includes(NO_SUCH_PROCESS));
+  if (unexpected.length > 0) throw new Error(`could not stop the screenshot user's processes: ${unexpected.join('; ')}`);
+}
+
+/**
+ * The rendered DOM and the PNG of one load. `exec` must run as `user`, the dedicated screenshot user; with no user
+ * every call fails and nothing runs. Over 1 MiB of DOM fails (the exec's buffer): no screenshot.
+ */
 export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec }): (url: string) => Promise<{ png: Uint8Array; dom: string }> {
-  return async (url) => {
+  let queue: Promise<unknown> = Promise.resolve();
+  const shoot = async (url: string, user: CoordUser): Promise<{ png: Uint8Array; dom: string }> => {
     const dir = mkdtempSync(join(opts.dataDir, 'live-shot-'));
     try {
-      if (opts.user !== undefined) chownSync(dir, opts.user.uid, opts.user.gid);
-      const dom = await opts.exec(chromiumArgs(dir, url, 'dom'), dir);
-      if (dom.code !== 0) throw failure(dom);
-      const shot = await opts.exec(chromiumArgs(dir, url, 'shot'), dir);
-      if (shot.code !== 0) throw failure(shot);
-      return { png: readShot(join(dir, SHOT_FILE)), dom: dom.stdout };
+      chownSync(dir, user.uid, user.gid);
+      await killAll(opts.exec, dir);
+      let dom: string;
+      try {
+        const run = await opts.exec(chromiumArgs(dir, url), dir);
+        if (run.code !== 0) throw failure(run);
+        dom = run.stdout;
+      } finally {
+        // Nothing of the browser outlives the shot, and nothing of it runs while the directory is read and removed.
+        await killAll(opts.exec, dir);
+      }
+      return { png: readShot(join(dir, SHOT_FILE)), dom };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  };
+  return (url) => {
+    const user = opts.user;
+    if (user === undefined) return Promise.reject(new Error(NO_SCREENSHOT_USER));
+    const next = queue.then(() => shoot(url, user));
+    queue = next.catch(() => undefined);
+    return next;
   };
 }

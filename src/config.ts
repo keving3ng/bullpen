@@ -188,6 +188,12 @@ export interface AppConfig {
    * Undefined: every prototype run is refused (prototypeRunRefusal).
    */
   prototypeCoordUser: CoordUser | undefined;
+  /**
+   * BULLPEN-90: the uid/gid the live check's headless browser runs as (BULLPEN_SCREENSHOT_UID/GID), shared with no
+   * coordinator. Chromium's own sandbox cannot start in the container, so this user is the browser's sandbox.
+   * Undefined: no screenshots are taken (the browser never runs as a coordinator or as Bullpen).
+   */
+  screenshotUser: CoordUser | undefined;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
@@ -340,6 +346,8 @@ const envSchema = z.object({
   BULLPEN_GUARDED_COORD_GID: optionalIdSchema,
   BULLPEN_PROTOTYPE_COORD_UID: optionalIdSchema,
   BULLPEN_PROTOTYPE_COORD_GID: optionalIdSchema,
+  BULLPEN_SCREENSHOT_UID: optionalIdSchema,
+  BULLPEN_SCREENSHOT_GID: optionalIdSchema,
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -588,6 +596,22 @@ function parsePrototypeCoordUser(
   return user;
 }
 
+/** BULLPEN-90: the browser's user shares no uid or gid with any coordinator user. */
+function parseScreenshotUser(
+  uid: string | undefined,
+  gid: string | undefined,
+  coordinators: ReadonlyArray<CoordUser | undefined>,
+  problems: string[],
+): CoordUser | undefined {
+  const user = parseCoordUser(uid, gid, problems, 'BULLPEN_SCREENSHOT');
+  if (user === undefined) return undefined;
+  if (coordinators.some((other) => other !== undefined && (other.uid === user.uid || other.gid === user.gid))) {
+    problems.push('BULLPEN_SCREENSHOT_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)');
+    return undefined;
+  }
+  return user;
+}
+
 /**
  * BULLPEN-62, fail closed: why a run of this project must be refused, or undefined. A denied_paths project runs only
  * as the dedicated guarded user, so without BULLPEN_GUARDED_COORD_UID/GID (or without isolation) it never runs.
@@ -632,6 +656,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
   const prototypeCoordUser = envResult.success
     ? parsePrototypeCoordUser(envResult.data.BULLPEN_PROTOTYPE_COORD_UID, envResult.data.BULLPEN_PROTOTYPE_COORD_GID, [coordUser, guardedCoordUser], problems)
     : undefined;
+  const screenshotUser = envResult.success
+    ? parseScreenshotUser(envResult.data.BULLPEN_SCREENSHOT_UID, envResult.data.BULLPEN_SCREENSHOT_GID, [coordUser, guardedCoordUser, prototypeCoordUser], problems)
+    : undefined;
 
   if (!envResult.success || problems.length > 0) {
     throw new ConfigError(`Invalid configuration:\n${problems.join('\n')}`);
@@ -650,6 +677,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     coordUser,
     guardedCoordUser,
     prototypeCoordUser,
+    screenshotUser,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),

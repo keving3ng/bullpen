@@ -524,6 +524,7 @@ function makeHarness(options: FakeOptions): Harness {
     coordUser: options.coordUser,
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
+    screenshotUser: undefined,
     allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,

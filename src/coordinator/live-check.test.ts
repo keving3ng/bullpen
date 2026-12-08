@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -8,6 +8,8 @@ import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
 import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
+import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.js';
+import type { CoordExec } from './coord-exec.js';
 
 const COMMIT = 'a'.repeat(40);
 const ORIGIN = 'https://overpour.keglab.dev';
@@ -226,4 +228,32 @@ test('BULLPEN-90: no screenshot of a sign-in page or a secret, whether the raw p
     assert.deepEqual(f.sent, [], label);
     if (logged !== '') assert.ok(f.logs.some((line) => line.includes(logged)), label);
   }
+});
+
+test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, one load per shot, one shot at a time, its processes killed around it', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'live-shot-test-'));
+  const calls: string[] = [];
+  const exec: CoordExec = async (args) => {
+    const shot = args.find((arg) => arg.startsWith('--screenshot='));
+    if (shot === undefined) {
+      calls.push(args.join(' '));
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    calls.push(`chromium ${args.at(-1)} dom=${args.includes('--dump-dom')}`);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (args.at(-1)?.endsWith('/broken') === true) return { code: 1, stdout: '', stderr: '' };
+    writeFileSync(shot.slice('--screenshot='.length), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
+    return { code: 0, stdout: `<p>${args.at(-1)}</p>`, stderr: '' };
+  };
+  // No dedicated user: nothing runs (never coord, never Bullpen itself).
+  await assert.rejects(createChromiumScreenshot({ dataDir, user: undefined, exec })(`${ORIGIN}/`), { message: NO_SCREENSHOT_USER });
+  assert.deepEqual(calls, []);
+
+  const user = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+  const screenshot = createChromiumScreenshot({ dataDir, user, exec });
+  const [first, broken] = await Promise.allSettled([screenshot(`${ORIGIN}/a`), screenshot(`${ORIGIN}/broken`)]);
+  assert.equal(first.status === 'fulfilled' ? first.value.dom : '', `<p>${ORIGIN}/a</p>`, 'the DOM checked is from the load that was photographed');
+  assert.equal(broken.status, 'rejected');
+  const kill = 'sh -c kill -KILL -1';
+  assert.deepEqual(calls, [kill, `chromium ${ORIGIN}/a dom=true`, kill, kill, `chromium ${ORIGIN}/broken dom=true`, kill]);
 });

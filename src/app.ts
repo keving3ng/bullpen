@@ -373,7 +373,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       redactor.register(token);
       return githubDeploymentProblem({ fetch: deps.fetch }, slug, commit, token);
     },
-    screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.coordUser, exec: createCoordExec(config.coordUser) }),
+    // Directive #27: the browser runs only as its own user (never coord); without it no screenshot is taken.
+    screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.screenshotUser, exec: createCoordExec(config.screenshotUser) }),
     sendScreenshots: async ({ caption, before, after }) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
       await late.telegram.sendPhotos(caption, [before, after]);

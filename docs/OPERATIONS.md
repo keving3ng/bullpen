@@ -492,9 +492,16 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    sends Kevin both as one Telegram album with one plain line (`Live now: <the run's plain "what", else the ticket
    title>`; the run's own words as stored for Kevin's notices, codes cut), unless the two images are identical. A page is photographed only after an anonymous read of it answers
    a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token, and
-   the DOM the browser rendered (`--dump-dom`, scripts run, at most 1 MiB) passes the same test. Screenshots come
-   from headless `chromium` run as coord in a fresh profile (no cookies, PATH and HOME only). Prototype sites are
-   never opened in a browser (they are built by web-reading prototype coordinators, and the browser runs as coord).
+   the DOM the browser rendered (`--dump-dom`, scripts run, at most 1 MiB) passes the same test; the DOM and the
+   PNG come from one page load, so the checked page is the photographed one. Screenshots come from headless
+   `chromium` in a fresh profile (no cookies, PATH and HOME only), run only as the dedicated screenshot user
+   `coordshot` (`BULLPEN_SCREENSHOT_UID/GID`, 1004 in the image), which shares no uid or gid with any coordinator.
+   Chromium's own sandbox cannot start in the container (it needs user namespaces or `CAP_SYS_ADMIN`, both refused),
+   so it runs with `--no-sandbox` and that user is its sandbox: a page that takes over the browser cannot read,
+   signal or trace a coordinator, its token-bearing environment or its files. Without the user no browser runs and
+   every screenshot is skipped (never as coord, never as Bullpen). Shots run one at a time, and every process of
+   that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
+   web-reading prototype coordinators).
    A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.
 
 Every outcome is a `health` event with `stage: live_check` and `result` `passed` or `blocked`. A pass adds its
