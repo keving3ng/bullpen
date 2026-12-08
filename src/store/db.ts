@@ -182,6 +182,14 @@ CREATE TABLE IF NOT EXISTS prototype_told (
   key TEXT PRIMARY KEY,
   at TEXT NOT NULL
 );
+-- Bots Leon proposed (src/store/bot-proposals.ts). AUTOINCREMENT: botkit remembers ids, so none is reused.
+CREATE TABLE IF NOT EXISTS bot_proposals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  spec_yaml TEXT NOT NULL,
+  persona TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  acked_at TEXT
+);
 -- Tickets that carry a change Kevin typed himself: they never count against a prototype's run budget.
 CREATE TABLE IF NOT EXISTS prototype_changes (
   ticket TEXT PRIMARY KEY,

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
+import { buildBotTools } from '../leon/tools-bots.js';
+import type { LeonToolDeps } from '../leon/tool-kit.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
 import { createHealthServer } from '../health.js';
 import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
@@ -109,5 +112,25 @@ test('stage messages wait for a connected bot and leave the outbox once acked; a
   await app.call('ack', { messages: [id], bot_proposals: [] });
   await app.call('bot', { prototype: 'old-one', status: 'released' });
   assert.deepEqual((await outbox()).map((p) => [p.name, p.messages.length]), [['gut-check', 0]]);
+  app.close();
+});
+
+test('BULLPEN-75: a bot Leon proposes in Kevin\'s turn reaches botkit until acked; no other turn proposes', async () => {
+  const app = await setup();
+  const propose = async (origin: TurnOrigin, id: string) => {
+    const deps = { db: app.db, redactor: new Redactor(), turn: { current: () => origin } } as unknown as LeonToolDeps;
+    await buildBotTools(deps)[0]?.handler({ id, name: 'Run Coach', purpose: 'Plans runs', persona: 'Short.', read: ['intervals.fitness'] }, {});
+  };
+  const proposals = async () => (await app.call('outbox')).body['bot_proposals'] as { id: string; spec_yaml: string; persona: string }[];
+  await propose({ kind: 'heartbeat' }, 'sneaky');
+  assert.deepEqual(await proposals(), []);
+  await propose({ kind: 'kevin_telegram', messageId: 1, text: 'make me a run coach bot' }, 'run-coach');
+  const [sent] = await proposals();
+  assert.deepEqual(JSON.parse(sent?.spec_yaml ?? '{}'), {
+    id: 'run-coach', name: 'Run Coach', purpose: 'Plans runs', tools: { read: ['intervals.fitness'], confirm: [], confirm_twice: [] },
+  });
+  assert.equal(sent?.persona, 'Short.');
+  await app.call('ack', { bot_proposals: [sent?.id] });
+  assert.deepEqual(await proposals(), []);
   app.close();
 });
