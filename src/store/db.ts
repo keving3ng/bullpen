@@ -248,6 +248,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'runs', column: 'model', definition: 'TEXT' },
   { table: 'runs', column: 'retry_model', definition: 'TEXT' },
   { table: 'runs', column: 'cost_usd', definition: 'REAL' },
+  // BULLPEN-96: 1 while every started attempt has reported its cost, 0 once one has not (or is still running). NULL on
+  // rows from before this column, which cannot be told apart: the history reads their cost as unknown.
+  { table: 'runs', column: 'cost_complete', definition: 'INTEGER' },
   // BULLPEN-55: a notice whose send failed with a retryable error: JSON send state (buttons, layout, delivered bubbles)
   // until it is delivered (then NULL, sent = 1) or fails for good (then NULL, sent = 0).
   { table: 'notices', column: 'pending_send', definition: 'TEXT' },

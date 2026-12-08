@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
+import type { HistoryFeed } from '../history/feed.js';
 import type { Directive } from '../directives.js';
 import { isJobApproved } from '../job-approval.js';
 import { readEventsAfter, readLatestEvents, readLatestMessages } from '../store/events.js';
@@ -30,11 +31,12 @@ const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_NOT_FOUND = 404;
 const HTTP_INTERNAL_ERROR = 500;
+const HTTP_UNAVAILABLE = 503;
 const ERROR_STAGE = 'web_api';
 /** /api/runs is cached this long: it is the heaviest read and the UI may poll it. */
 export const RUNS_CACHE_MS = 5_000;
 
-/** What the read API reads. Every source is data Bullpen already holds: no network call is made for a request. */
+/** What the read API reads. Every source is data Bullpen already holds: no request waits on a network call. */
 export interface ApiDeps {
   db: DatabaseSync;
   redactor: Redactor;
@@ -43,6 +45,8 @@ export interface ApiDeps {
   usage(): UsageStatus;
   /** Health keys of the configured services (`healthServiceKey` per project), in config order. */
   serviceKeys: string[];
+  /** BULLPEN-96: the daily shipped history, undefined until first built. */
+  history(): HistoryFeed | undefined;
 }
 
 interface ApiResult {
@@ -145,6 +149,12 @@ function jobsRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
   return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job)));
 }
 
+/** 503 until the first build finishes, so a caller never mistakes "not built yet" for an empty history. */
+function historyRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
+  const feed = deps.history();
+  return feed === undefined ? { status: HTTP_UNAVAILABLE, body: { error: 'not_ready' } } : ok(feed);
+}
+
 const ROUTES = new Map<string, ApiRoute>([
   ['/api/events', eventsRoute],
   ['/api/queue', (_query, deps) => ok(queueView(deps.db))],
@@ -154,6 +164,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', (_query, deps) => ok(listActiveHolds(deps.db, deps.now()))],
   ['/api/chat', chatRoute],
+  ['/api/history', historyRoute],
 ]);
 
 function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps): ApiResult {

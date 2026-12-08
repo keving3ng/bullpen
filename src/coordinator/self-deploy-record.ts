@@ -15,9 +15,12 @@ export const SELF_DEPLOY_OVERALL_LIMIT_MS = 2 * 60 * 60 * 1000;
 /** A self-deploy waiting this long for Kevin's tap after the ticket was blocked for it is given up (verification). */
 export const SELF_DEPLOY_APPROVAL_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** In every blocker reason that waits on Kevin's keg-stamper tap (also read by the history feed, BULLPEN-96). */
+export const APPROVAL_WAIT_MARKER = "waiting for Kevin's approval (keg-stamper)";
+
 /** The blocker reason of a ticket parked on Kevin's approval; also how Bullpen recognises its own park later. */
 export function approvalWaitReason(selfDeployId: string): string {
-  return `self-deploy waiting for Kevin's approval (keg-stamper): ${selfDeployId}`;
+  return `self-deploy ${APPROVAL_WAIT_MARKER}: ${selfDeployId}`;
 }
 
 /** What `npm run self-deploy` recorded in the run dir. Coordinator-written: checked against Keg's own view. */

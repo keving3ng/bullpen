@@ -16,7 +16,7 @@ import type { ApiDeps } from './api.js';
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
-const ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/chat'];
+const ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/chat', '/api/history'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
 
 interface Harness {
@@ -34,6 +34,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date): ApiDeps
     activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }],
     usage: () => USAGE,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
+    history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [] }),
   };
 }
 
