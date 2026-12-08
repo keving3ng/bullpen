@@ -5,8 +5,9 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
+import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
-import { defineTool, requireManagedTicket, resolveProject } from './tool-kit.js';
+import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
@@ -176,6 +177,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const current = await requireManagedTicket(deps, input.id);
       const origin = deps.turn.current();
       if (input.status === 'cancelled' && origin.kind === 'kevin_telegram' && origin.voice === true) {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'voice' } });
         return 'refused: a voice message cannot close a ticket; ask Kevin to type it';
       }
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;

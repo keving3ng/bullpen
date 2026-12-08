@@ -1230,6 +1230,29 @@ test('list_holds works in any turn and lists only active holds, fenced', async (
   assert.deepEqual(holds.map((hold) => [hold['ticket'], hold['reason'], hold['until']]), [['VIVI-73', 'hold on the kickoff', 'until released']]);
 });
 
+test('BULLPEN-88: in a voice turn a hold can be placed but not changed or released', async () => {
+  const h = harness();
+  h.setTicketProject('vivi');
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold VIVI-73', voice: true });
+  assert.match((await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'wait' })).text, /^held/);
+  for (const [tool, input] of [['hold_ticket', { ticket: 'VIVI-73', reason: 'shorter', until: '23:00' }], ['release_hold', { ticket: 'VIVI-73' }]] as const) {
+    assert.match((await call(h, tool, input)).text, /^refused: a voice message/, tool);
+  }
+  h.turn.end();
+  assert.equal(listActiveHolds(h.db, new Date())[0]?.reason, 'wait');
+});
+
+test('BULLPEN-88: a voice turn cannot start protected work unapproved or close a ticket', async () => {
+  const h = harness(PROTECTED_MANAGED);
+  h.deps.ticketStarts = { status: async () => 'waiting' };
+  h.setTicketProject('bench');
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1', voice: true });
+  assert.equal((await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, `refused: ${START_UNAPPROVED_REASON}`);
+  assert.match((await call(h, 'update_ticket', { id: 'BENCH-1', version: 1, status: 'cancelled' })).text, /^refused: a voice message/);
+  h.turn.end();
+  assert.deepEqual(h.dispatched, []);
+});
+
 test('release_hold refuses a hold Kevin set with /hold, even in Kevin\'s turn', async () => {
   const h = harness();
   placeHold(h.db, new Redactor(), { ticket: 'VIVI-73', reason: 'set with /hold', actor: 'kevin', until: undefined, now: new Date() });

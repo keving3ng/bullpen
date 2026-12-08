@@ -142,7 +142,8 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const text = typeof message['text'] === 'string' ? message['text'] : undefined;
   const messageId = typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
   const voice = message['voice'];
-  const voiceFileId = isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
+  // A forwarded voice note is someone else speaking, not Kevin.
+  const voiceFileId = message['forward_origin'] === undefined && isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
   return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }) };
 }
 

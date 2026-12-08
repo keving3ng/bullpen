@@ -120,7 +120,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // BULLPEN-88: a voice message starts ordinary work like a typed one, but never protected work on its own word.
       const origin = deps.turn.current();
       const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));
-      const externalRefusal = autonomous ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
+      // A transcript is never an approval of a ticket from outside, in any project.
+      const unapproved = autonomous || (origin.kind === 'kevin_telegram' && origin.voice === true);
+      const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       const dependencyRefusal = refuseUnmetDependencies(ticket);
       if (dependencyRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, dependencyRefusal);

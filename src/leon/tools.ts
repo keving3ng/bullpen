@@ -74,12 +74,14 @@ function directiveForLeon(directive: Directive): Directive {
 }
 
 /** Kind direct: active only when the turn's origin (never the tool input) is Kevin's Telegram message. */
-function createDirect(deps: LeonToolDeps, text: string): string {
+function createDirect(deps: LeonToolDeps, text: string): string | Promise<string> {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram') {
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: DIRECT_NEEDS_KEVIN } });
     return `refused: ${DIRECT_NEEDS_KEVIN}`;
   }
+  // BULLPEN-88: a transcript cannot give lasting authority; it is only proposed.
+  if (origin.voice === true) return proposeStanding(deps, text);
   const source = { messageId: origin.messageId, text: origin.text };
   return JSON.stringify(recordDirectDirective(deps.db, deps.redactor, text, source));
 }

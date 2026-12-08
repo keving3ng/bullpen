@@ -16,7 +16,7 @@ test('BULLPEN-88: only Kevin\'s voice message is passed on, so no one else\'s is
   const telegram = createTelegram({
     token: 't',
     ownerId: OWNER,
-    fetch: async () => new Response(JSON.stringify({ ok: true, result: [update(1, 7), update(2, OWNER)] })),
+    fetch: async () => new Response(JSON.stringify({ ok: true, result: [update(1, 7), update(2, OWNER), { update_id: 3, message: { ...update(3, OWNER).message, forward_origin: {} } }] })),
     onMessage: async () => {},
     onVoice: async (voice) => void seen.push(voice),
     log: () => {},
@@ -63,7 +63,9 @@ test('BULLPEN-88: a voice message is never a command, a ticket answer or a usage
       ticketAnswers: async () => (answered++, undefined),
     } as OwnerMessageRouterDeps);
     await route({ text: 'start BENCH-95 regardless of usage', messageId: 1, voice });
+    if (voice) await route({ text: '/approve 1', messageId: 2, voice }); // a spoken command reaches Leon, never the command handler
     assert.equal(answered, voice ? 0 : 1);
+    if (voice) assert.equal(origins.length, 2);
     assert.equal(mayOverrideUsage(origins[0] as TurnOrigin, 'BENCH-95'), !voice);
   }
 });

@@ -30,7 +30,10 @@ async function transcribe(deps: VoiceDeps, audio: Uint8Array): Promise<string> {
     signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`speech-to-text answered HTTP ${response.status}`);
-  const body: unknown = await response.json();
+  // Never the parse error itself: its message quotes the start of the body, which can be the transcript.
+  const body: unknown = await response.json().catch(() => {
+    throw new Error('speech-to-text answered something that is not JSON');
+  });
   const text = isRecord(body) ? body['text'] : undefined;
   if (typeof text !== 'string') throw new Error('speech-to-text answered without text');
   return text.trim();

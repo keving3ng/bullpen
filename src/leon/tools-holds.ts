@@ -54,12 +54,12 @@ function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: stri
   return `refused: ${HOLDS_NEED_KEVIN}`;
 }
 
-/** BULLPEN-88: releasing a hold lets work start, so a transcript cannot do it. */
-function refuseVoiceRelease(deps: LeonToolDeps, ticket: string): string | undefined {
+/** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
+function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
-  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool: 'release_hold', reason: 'voice' } });
-  return 'refused: a voice message cannot release a hold; ask Kevin to type it';
+  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason: 'voice' } });
+  return 'refused: a voice message cannot release or change a hold; ask Kevin to type it';
 }
 
 function holdJson(hold: TicketHold, tz: string): Record<string, unknown> {
@@ -78,6 +78,9 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const ticket = await requireManagedTicket(deps, input.ticket);
       const kevinsHold = refuseKevinsHold(deps, 'hold_ticket', ticket.id);
       if (kevinsHold !== undefined) return kevinsHold;
+      // BULLPEN-88: replacing a hold with a short one would release it.
+      const voicedChange = activeHold(deps.db, ticket.id, new Date()) === undefined ? undefined : refuseVoice(deps, 'hold_ticket', ticket.id);
+      if (voicedChange !== undefined) return voicedChange;
       const now = new Date();
       const until = input.until === undefined ? undefined : resolveHoldUntil(input.until, now, deps.tz);
       const placed = placeHold(deps.db, deps.redactor, { ticket: ticket.id, reason: input.reason, actor: LEON_ACTOR, until, now });
@@ -91,7 +94,7 @@ export function buildHoldTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     "Release a hold you set with hold_ticket. Only while handling a message from Kevin in which he lifts it; a hold Kevin set with /hold only he can release (/release <ticket>).",
     RELEASE_HOLD_SHAPE,
     async (input) => {
-      const voiced = refuseVoiceRelease(deps, input.ticket);
+      const voiced = refuseVoice(deps, 'release_hold', input.ticket);
       if (voiced !== undefined) return voiced;
       const refusal = refuseOutsideKevinTurn(deps, 'release_hold', input.ticket);
       if (refusal !== undefined) return refusal;
