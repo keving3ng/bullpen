@@ -5,7 +5,7 @@
  */
 
 /** Where fenced text came from. A fixed set: untrusted text never reaches the attribute. */
-export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive' | 'memory' | 'events' | 'transcript' | 'repo' | 'telegram';
+export type UntrustedSource = 'workbench' | 'keg' | 'coordinator' | 'leon' | 'directive' | 'memory' | 'events' | 'transcript' | 'repo' | 'telegram' | 'live';
 
 const UNTRUSTED_TAG = 'untrusted';
 const TAG_NAME_PATTERN = /^[a-z][a-z-]*$/;

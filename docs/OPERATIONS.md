@@ -453,6 +453,48 @@ and `BULLPEN_TICKET_ACCEPTANCE` (at most 4000), control characters other than ne
 which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.
 It never calls Workbench.
 
+## Independent live check (BULLPEN-90, Factory 1)
+
+A run that changes a live app is not done on its builder's word (`src/coordinator/live-check.ts`). Every `done` of a
+code project that deploys (`keg` or `push`, Bullpen's own project and prototypes included) passes this check before
+Bullpen writes it; anything else blocks the ticket (cause `verification`, reason starting `Independent live check:`).
+It applies to a live run's end, to a bullpen self-deploy Keg finishes later (after Kevin's tap), and to a merged
+pull request of a PR-mode project. Docs projects and `none` projects are never checked.
+
+1. **Baseline.** After setup and before the coordinator starts, Bullpen lists main's head (ls-remote, as Bullpen) and,
+   when the page may be photographed (below), takes a before screenshot of the live site
+   (`${data}/live-check/<runId>/before.png`, root-only; removed when the run ends, kept across a self-deploy wait,
+   swept after 8 days).
+2. **Live.** The result must name a full 40-character `evidence.commit`. Keg projects: Keg's newest release of the
+   service (`GET /api/services/<service>/releases`, `items[0]`, read with the run's Keg token, else the minter
+   token) must name that commit and not be in a failed state (`failed`, `rolled_back`, `rejected`, `superseded`,
+   `unhealthy`, `error`). Bullpen's own project is tied by its self-deploy record instead (ticket, commit, release id,
+   passed watch: see Self-deploy). Push projects: the commit must be on main (Bullpen walks base..commit in a fresh
+   repo it owns) and Bullpen waits 5 minutes for CI or Pages before checking. Then the health URL must answer 2xx.
+   The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`, `status` too); a release record
+   Bullpen cannot read blocks the ticket.
+3. **Checker.** Unless every path the run's commits changed on main (base..commit, as in the docs check) is
+   documentation (`isDocPath`) or test-only (test directories such as `test/`, `__tests__/`, `fixtures/`, or files
+   such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`), a separate checker runs: a fresh SDK query on
+   `claude-sonnet-5-5` (at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
+   no write access anywhere. Its only tools are `fetch_live` (an anonymous GET of a path on the project's live origin,
+   the origin of its `health_url`; redirects not followed, at most 25 fetches, body fenced as untrusted and redacted)
+   and `submit_check` (each criterion `met`, `not_met` or `not_observable`, plus `visible_change`). Any `not_met`
+   blocks. A checker that cannot start, errors, times out, submits nothing, or submits without fetching anything is
+   an error and blocks, never a pass. When every criterion is `not_observable` the done stands, labelled "only the
+   release and health were checked". An unknown path list or an empty change always runs the checker. A project
+   with no `health_url` cannot be checked, so its dones block until one is set.
+4. **Screenshots.** When the checker passes and says the change is visible, Bullpen takes an after screenshot and
+   sends Kevin both as one Telegram album with one plain line (`Live now: <the run's plain "what", else the ticket
+   title>`; the run's own words as stored for Kevin's notices, codes cut), unless the two images are identical. A page is photographed only after an anonymous read of it answers
+   a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token.
+   Screenshots come from headless `chromium` run as coord in a fresh profile (no cookies, PATH and HOME only).
+   A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.
+
+Every outcome is a `health` event with `stage: live_check` and `result` `passed` or `blocked`. A pass adds its
+note (commit, what was seen, each criterion) to the summary Workbench records. This checks the result; the
+self-deploy reviewer (and the Gauntlet, when it lands) reviews the code before it ships, so the two do not overlap.
+
 ## Coordinator isolation (Ruling R16)
 
 The Bullpen main process runs as root inside its container (still no Docker socket; `keg.json`

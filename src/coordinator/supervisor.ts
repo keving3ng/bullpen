@@ -20,7 +20,7 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
-import { recordTicketSummary } from '../store/ticket-summaries.js';
+import { recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
@@ -72,6 +72,8 @@ import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
+import { needsLiveCheck } from './live-check.js';
+import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
@@ -183,6 +185,11 @@ export interface SupervisorDeps {
    * credential. None: such a run is blocked before anything is pushed.
    */
   githubPullOpener?: GitHubPullOpener;
+  /**
+   * BULLPEN-90: the independent live check every done of a Keg or push project passes before it is written
+   * (src/coordinator/live-check.ts). Absent: such a done is blocked, never written unchecked.
+   */
+  liveCheck?: Pick<LiveCheckGate, 'captureBefore' | 'verify' | 'discard'>;
   /** Bullpen's checked push for denied_paths projects (src/coordinator/guarded-push.ts); replaced in tests. */
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
   /** Bullpen's fetch of a guarded project's main into a bundle (guarded-push.ts seedMainBundle); replaced in tests. */
@@ -386,6 +393,8 @@ interface ActiveRun {
   modelRetryNote: string | undefined;
   /** BULLPEN-71: sum of the `total_cost_usd` the run's attempts reported; undefined until one reports a cost. */
   reportedCostUsd: number | undefined;
+  /** BULLPEN-90: main's head (ls-remote, as Bullpen) before the coordinator ran; the base of the live check's path list. */
+  liveBase: string | undefined;
 }
 
 /** BULLPEN-71: a coordinator pass on one model, and whether its block is one a stronger model could fix. */
@@ -1141,6 +1150,7 @@ export class Supervisor {
       model: undefined,
       modelRetryNote: undefined,
       reportedCostUsd: undefined,
+      liveBase: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key;
@@ -1320,8 +1330,127 @@ export class Supervisor {
       await this.deliverPullRequest(run, delivered);
       return;
     }
-    await this.finish(run, delivered);
-    this.afterPushDeploy(run, delivered);
+    const checked = delivered.kind === 'done' && needsLiveCheck(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
+    await this.finish(run, checked);
+    this.afterPushDeploy(run, checked);
+  }
+
+  // ---- BULLPEN-90: the independent live check ---------------------------------------------------
+
+  /** Before the coordinator starts: main's head (the path list's base) and the before screenshot. Never throws. */
+  private async recordLiveBaseline(run: ActiveRun): Promise<void> {
+    if (!needsLiveCheck(run.project)) return;
+    // A prototype's repo is read only with its own Keg-issued token, never Bullpen's GitHub token: no base, so the checker runs.
+    if (run.project.prototype !== undefined) {
+      await this.deps.liveCheck?.captureBefore(run.runId, run.project);
+      return;
+    }
+    try {
+      run.liveBase = await this.mainHead(run.project);
+    } catch (error) {
+      // No base: the check then runs the checker whatever the change (never skips it).
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'live_check_base', message: errorMessage(error) });
+    }
+    await this.deps.liveCheck?.captureBefore(run.runId, run.project);
+  }
+
+  /** Every path the run's commits changed on main (base..commit, walked by Bullpen); undefined when it cannot tell. */
+  private async liveChangedPaths(project: ProjectConfig, base: string | undefined, commit: string | undefined): Promise<string[] | undefined> {
+    const head = commit?.trim().toLowerCase();
+    if (base === undefined || head === undefined || !/^[0-9a-f]{40}$/.test(head) || project.prototype !== undefined) return undefined;
+    try {
+      return (await this.changesOnMain(project, base, head)).map((change) => change.path);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The live run's check, with its claim kept alive; a lease lost meanwhile wins over the outcome. */
+  private async checkLiveRun(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+    const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
+    heartbeat.unref();
+    let checked: Decision;
+    try {
+      const changedPaths = await this.liveChangedPaths(run.project, run.liveBase, decision.result.evidence.commit);
+      const tokens = async (): Promise<string[]> => [run.kegToken, ...(await this.minterTokenIfAny())].filter((token) => token !== '');
+      checked = await this.applyLiveCheck({ project: run.project.name, ticket: run.ticketId, runId: run.runId }, decision, async (gate) => gate.verify({
+        runId: run.runId,
+        project: run.project,
+        ticket: this.checkTicketOf(run.ticketId, run.ticket),
+        commit: decision.result.evidence.commit,
+        changedPaths,
+        kegTokens: tokens,
+        releaseVerified: this.isSelfDeployProject(run.project.name),
+        plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
+      }));
+    } finally {
+      clearInterval(heartbeat);
+    }
+    await run.heartbeatInFlight;
+    return run.leaseLost ? { kind: 'lost_claim' } : checked;
+  }
+
+  /** The check of a done decided after the run (a merged PR, a self-deploy Keg finished later); the ticket is read afresh. */
+  private async checkLiveLater(projectName: string, ticketId: string, runId: string, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
+    if (project === undefined || !needsLiveCheck(project)) return decision;
+    const context = { project: projectName, ticket: ticketId, runId };
+    return this.applyLiveCheck(context, decision, async (gate) => {
+      const ticket = (await this.deps.workbench(coordinatorAgent(projectName, ticketId)).getTicketState(ticketId)).ticket;
+      return gate.verify({
+        runId,
+        project,
+        ticket: this.checkTicketOf(ticketId, ticket),
+        commit: decision.result.evidence.commit,
+        // No base was kept past the run: the checker runs whatever the change.
+        changedPaths: undefined,
+        kegTokens: async () => this.minterTokenIfAny(),
+        releaseVerified: this.isSelfDeployProject(projectName),
+        plainLine: this.plainLineFor(ticketId, runId, ticket.title),
+      });
+    });
+  }
+
+  /** Runs the gate and logs its outcome: a pass keeps the done (its note added to the summary), anything else blocks. */
+  private async applyLiveCheck(
+    context: { project: string; ticket: string; runId: string },
+    decision: Extract<Decision, { kind: 'done' }>,
+    verify: (gate: NonNullable<SupervisorDeps['liveCheck']>) => Promise<LiveCheckOutcome>,
+  ): Promise<Decision> {
+    const gate = this.deps.liveCheck;
+    let outcome: LiveCheckOutcome;
+    try {
+      outcome = gate === undefined
+        ? { kind: 'blocked', reason: 'Independent live check: no checker is configured, so the live result was not checked' }
+        : await verify(gate);
+    } catch (error) {
+      outcome = { kind: 'blocked', reason: `Independent live check: the check could not run: ${errorMessage(error)}` };
+    }
+    const payload = outcome.kind === 'pass' ? { runId: context.runId, stage: 'live_check', result: 'passed', note: outcome.note } : { runId: context.runId, stage: 'live_check', result: 'blocked', reason: outcome.reason };
+    this.event('health', { project: context.project, ticket: context.ticket, payload });
+    if (outcome.kind === 'blocked') return { kind: 'blocked', reason: outcome.reason, cause: 'verification' };
+    return { kind: 'done', result: { ...decision.result, summary: `${decision.result.summary}\n\n${outcome.note}` } };
+  }
+
+  private async minterTokenIfAny(): Promise<string[]> {
+    try {
+      const token = await this.kegTokens.readMinterToken();
+      return token === undefined ? [] : [token];
+    } catch {
+      return [];
+    }
+  }
+
+  private checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
+    return { id: ticketId, title: ticket?.title ?? '', description: ticket?.description ?? '', acceptance: ticket?.acceptance ?? '' };
+  }
+
+  /**
+   * The one plain line under Kevin's screenshots: the run's "what" as BULLPEN-80 stored it (codes cut, redacted),
+   * else the Workbench title (which the run cannot edit).
+   */
+  private plainLineFor(ticketId: string, runId: string, title: string | undefined): string {
+    return ticketSummary(this.deps.db, ticketId, runId)?.what ?? title ?? 'a change went live';
   }
 
   /**
@@ -1511,7 +1640,7 @@ export class Supervisor {
    * A watched PR merged or failed: the ticket is written only while it is still in review (anyone who moved it
    * on decided already; logged, not overwritten). It holds no claim, so a done is a retroactive completion.
    */
-  private async finishPrWatch(row: PrWatchRow, decision: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<boolean> {
+  private async finishPrWatch(row: PrWatchRow, merged: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<boolean> {
     const context = { project: row.project, ticket: row.ticket };
     const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
     let status: string;
@@ -1526,6 +1655,9 @@ export class Supervisor {
       this.endRow(row.run_id, TICKET_CHANGED_STATUS, TICKET_CHANGED_STATUS);
       return true;
     }
+    // BULLPEN-90: a merged PR is done only once the live check passes; a failed check blocks (the watch then ends).
+    const decision = merged.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.run_id, merged) : merged;
+    if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
     const target = {
       wb,
       ticketId: row.ticket,
@@ -1662,6 +1794,8 @@ export class Supervisor {
    */
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
     const env = await this.prepareRun(run);
+    // BULLPEN-90: after setup (a guarded run's kill-all comes first), before any coordinator starts.
+    await this.recordLiveBaseline(run);
     const first = await this.runModelPass(run, env);
     const from = run.model;
     if (!first.modelFixable || first.decision.kind !== 'blocked' || from === undefined || isOpusModel(from)) return first.decision;
@@ -2358,6 +2492,7 @@ export class Supervisor {
   private async cleanup(run: ActiveRun, decision: Decision, finalizeFailed: boolean, end?: { status: string; outcome: string }): Promise<void> {
     const context = this.contextOf(run);
     this.unlinkIfPresent(run.paths.kegTokenFile, context);
+    this.deps.liveCheck?.discard(run.runId);
     // I1: nothing the coordinator started may outlive its run (other runs' processes share the uid).
     // Killed first so stragglers cannot write while their files are removed...
     await this.killCoordProcessesIfOnlyRun(run.runId);
@@ -2590,8 +2725,12 @@ export class Supervisor {
   }
 
   /** Finishes an awaiting run as the coordinator would have: Workbench, events, cleanup, revoke, run-end hook. */
-  private async finishAwaiting(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
+  private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
+    // BULLPEN-90: Keg's passed release is not enough on its own: the live check decides the done.
+    const checked = keg.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.id, keg) : keg;
+    const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
+    this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };
     const written = await this.writeFinish(row, decision);
     const failure = written === 'skipped' ? undefined : written;
@@ -2616,6 +2755,7 @@ export class Supervisor {
     const runId = row.id;
     const context = { project: row.project, ticket: row.ticket };
     this.endRow(runId, 'interrupted', 'interrupted');
+    this.deps.liveCheck?.discard(runId);
     if (row.claim_token !== null) {
       try {
         await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).release(row.ticket, row.claim_token, INTERRUPTED_RELEASE_REASON);

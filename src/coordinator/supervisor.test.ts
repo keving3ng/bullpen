@@ -38,6 +38,7 @@ import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
+import type { LiveCheckInput, LiveCheckOutcome } from './live-check.js';
 import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
@@ -183,6 +184,8 @@ interface FakeOptions {
   onOverflowCap?: SupervisorDeps['onOverflowCap'];
   /** BULLPEN-56: the notifier send for self-deploy park/resolution notices. */
   notify?: SupervisorDeps['notify'];
+  /** BULLPEN-90: what the fake live check answers (default: a pass); `null` wires no live check at all. */
+  liveCheck?: LiveCheckOutcome | null;
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
@@ -225,6 +228,8 @@ interface GitCall {
   args: string[];
   cwd: string;
   env: Record<string, string> | undefined;
+  /** Git as Bullpen itself (SupervisorDeps.trustedGit), never as a coordinator user. */
+  trusted?: boolean;
 }
 
 interface SpawnRecord {
@@ -247,6 +252,8 @@ interface FsCall {
 }
 
 interface Harness {
+  /** BULLPEN-90: every input the fake live check was asked to verify. */
+  liveChecks: LiveCheckInput[];
   guardedInputs: GuardedPushInput[];
   /** Git run as the guarded user (its clone, worktree, bundle and held branch). */
   guardedGitCalls: GitCall[];
@@ -375,9 +382,9 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
   };
 }
 
-function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOptions['onGit'], gitResult?: FakeOptions['gitResult']): GitRunner {
+function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOptions['onGit'], gitResult?: FakeOptions['gitResult'], trusted = false): GitRunner {
   return async (args, cwd, env) => {
-    calls.push({ args, cwd, env });
+    calls.push({ args, cwd, env, ...(trusted ? { trusted } : {}) });
     await onGit?.(args, cwd);
     const scripted = gitResult?.(args);
     if (scripted !== undefined) return { ...scripted, stderr: '' };
@@ -658,7 +665,17 @@ function makeHarness(options: FakeOptions): Harness {
       return answer;
     },
   };
+  const liveChecks: LiveCheckInput[] = [];
+  const liveCheck: NonNullable<SupervisorDeps['liveCheck']> = {
+    captureBefore: async () => undefined,
+    verify: async (input) => {
+      liveChecks.push(input);
+      return options.liveCheck ?? { kind: 'pass', note: 'Independent live check: passed.' };
+    },
+    discard: () => undefined,
+  };
   const sup = new Supervisor({
+    ...(options.liveCheck === null ? {} : { liveCheck }),
     guardedPush,
     guardedSeed,
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
@@ -681,6 +698,8 @@ function makeHarness(options: FakeOptions): Harness {
       return SECRETS[name] ?? 'unknown-secret-value';
     },
     git: makeFakeGit(gitCalls, options.failToolClone === true, options.onGit, options.gitResult),
+    // Git as Bullpen itself (ls-remote, the fresh-repo walks): the same record, marked trusted.
+    trustedGit: makeFakeGit(gitCalls, false, options.onGit, options.gitResult, true),
     spawnClaude,
     now: () => options.now ?? new Date('2026-12-01T12:00:00Z'),
     heartbeatMs: options.heartbeatMs ?? 60_000,
@@ -702,6 +721,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
   });
   return {
+    liveChecks,
     guardedInputs,
     guardedGitCalls,
     guardedExecCalls,
@@ -784,6 +804,39 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     '--strict-mcp-config',
   ]);
   assert.deepEqual(h.sup.activeRuns(), []);
+});
+
+test('BULLPEN-90: a Keg or push done is written only after a passing live check; a failed or missing check blocks it, a `none` project is never checked', async () => {
+  const failed: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: the checker found the live release does not meet the ticket: not_met: Counts' };
+  const keg = undefined;
+  const cases: Array<[string, FakeOptions, string, number]> = [
+    ['keg, pass', { overpourDeploy: keg }, 'done', 1],
+    ['push, pass', { overpourDeploy: { kind: 'push' } }, 'done', 1],
+    ['keg, broken change caught', { liveCheck: failed }, 'blocked', 1],
+    ['keg, no checker configured', { liveCheck: null }, 'blocked', 0],
+    ['none project', { overpourDeploy: { kind: 'none' } }, 'done', 0],
+  ];
+  for (const [label, options, status, checks] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ...options });
+    await dispatchAndWait(h);
+    const patch = (h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] ?? {}) as Record<string, unknown>;
+    assert.equal(patch['status'], status, label);
+    assert.equal(h.liveChecks.length, checks, label);
+    if (status === 'blocked') {
+      const blocker = patch['blocker'] as Record<string, unknown>;
+      assert.equal(blocker['cause'], 'verification', label);
+      assert.match(String(blocker['reason']), /^Independent live check: /, label);
+    } else if (checks > 0) {
+      assert.match(String(patch['result']), /Independent live check: passed\./, label);
+    }
+  }
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(h);
+  const checked = h.liveChecks[0];
+  assert.deepEqual(checked?.ticket, { id: TICKET_ID, title: 'Add pour timer', description: 'Timer', acceptance: 'Counts' });
+  assert.equal(checked?.commit, 'abc123');
+  assert.equal(checked?.releaseVerified, false);
+  assert.equal(checked?.plainLine, 'Add pour timer');
 });
 
 test('refuses without directive and logs refused', async () => {
@@ -1255,7 +1308,7 @@ test('token-bearing git runs only as Bullpen in its own fresh repositories, hard
   }
   // Every git call in the coord-writable clone and tool cache carries no credential and never talks to GitHub.
   assert.ok(h.gitCalls.length > 0);
-  for (const call of h.gitCalls) {
+  for (const call of h.gitCalls.filter((c) => c.trusted !== true)) {
     assert.equal(call.env?.['GITHUB_TOKEN'], undefined, `token in coord git ${call.args.join(' ')}`);
     assert.equal(call.env?.['GIT_CONFIG_COUNT'], undefined);
     assert.ok(!(call.args[0] === 'fetch' && call.args.includes('origin')), 'no fetch of origin in a coord-writable clone');

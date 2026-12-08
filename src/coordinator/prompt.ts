@@ -13,7 +13,7 @@ const RESULT_SCHEMA = `{
   "status": "done" | "blocked",
   "summary": "<one paragraph: what changed and why>",
   "evidence": {
-    "commit": "<sha pushed to main>",
+    "commit": "<full 40-character sha pushed to main>",
     "release_id": "<Keg release id>",
     "image": "<immutable image reference>",
     "job_id": "<Keg job id>",

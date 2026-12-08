@@ -204,3 +204,17 @@ test('sendTyping posts sendChatAction typing to the owner chat; failures name th
   assert.deepEqual(JSON.parse(String(t.calls[0]?.init?.body)), { chat_id: OWNER, action: 'typing' });
   await assert.rejects(t.telegram.sendTyping(new AbortController().signal), (e: Error) => e.message === 'sendChatAction failed: HTTP 429' && !e.message.includes('SECRET'));
 });
+
+test('BULLPEN-90: sendPhotos posts one album to the owner chat, caption on the first photo; failures name the status only', async () => {
+  const t = setup((_c, i) => (i === 0 ? new Response(JSON.stringify({ ok: true, result: [] })) : new Response('no', { status: 500 })));
+  await t.telegram.sendPhotos('Live now: a timer', [new Uint8Array([1]), new Uint8Array([2])]);
+  assert.match(t.calls[0]?.url ?? '', /\/sendMediaGroup$/);
+  const form = t.calls[0]?.init?.body as FormData;
+  assert.equal(form.get('chat_id'), String(OWNER));
+  assert.deepEqual(JSON.parse(String(form.get('media'))), [
+    { type: 'photo', media: 'attach://photo0', caption: 'Live now: a timer' },
+    { type: 'photo', media: 'attach://photo1' },
+  ]);
+  assert.ok(form.get('photo1') instanceof Blob);
+  await assert.rejects(t.telegram.sendPhotos('x', [new Uint8Array([1])]), (e: Error) => e.message === 'sendMediaGroup failed: HTTP 500' && !e.message.includes('SECRET'));
+});

@@ -1,0 +1,208 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import type { ProjectConfig } from '../config.js';
+import type { QueryFn } from '../leon/agent.js';
+import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, releaseProblem, screenshotRefusal } from './live-check.js';
+import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
+
+const COMMIT = 'a'.repeat(40);
+const ORIGIN = 'https://overpour.keglab.dev';
+const SECRET = 'held-secret-value-123';
+const PNG_BEFORE = new Uint8Array([1, 2, 3]);
+const PNG_AFTER = new Uint8Array([4, 5, 6]);
+
+const KEG_PROJECT: ProjectConfig = {
+  name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'https://github.com/keving3ng/overpour.git', testCommand: ['npm', 'test'],
+  deploy: { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: `${ORIGIN}/healthz`,
+};
+
+const redact = (text: string): string => text.split(SECRET).join('[redacted]');
+
+test('BULLPEN-90: only a docs-only or test-only change skips the checker; unknown or empty path lists never do', () => {
+  const cases: Array<[string[] | undefined, boolean]> = [
+    [['README.md', 'docs/guide.md'], false],
+    [['src/timer.test.ts', 'tests/test_api.py', 'web/__snapshots__/a.snap'], false],
+    [['docs/a.md', 'src/x.spec.tsx'], false],
+    [['src/timer.ts', 'README.md'], true],
+    [['.github/workflows/test.yml'], true],
+    [['CLAUDE.md'], true],
+    [undefined, true],
+    [[], true],
+  ];
+  for (const [paths, expected] of cases) assert.equal(needsChecker(paths), expected, JSON.stringify(paths));
+});
+
+test('BULLPEN-90: Keg\'s newest release must name the commit and not be a failed state', () => {
+  const cases: Array<[Parameters<typeof releaseProblem>[0], boolean]> = [
+    [{ id: 'r1', commit: COMMIT, state: 'live' }, true],
+    [{ id: 'r1', commit: COMMIT, state: undefined }, true],
+    [{ id: 'r1', commit: 'b'.repeat(40), state: 'live' }, false],
+    [{ id: 'r1', commit: COMMIT, state: 'rolled_back' }, false],
+    [undefined, false],
+  ];
+  for (const [release, ok] of cases) assert.equal(releaseProblem(release, COMMIT) === undefined, ok, JSON.stringify(release));
+});
+
+test('BULLPEN-90: screenshots are refused for sign-in pages, redirects, error pages and anything showing a secret', () => {
+  const page = (status: number, body: string): Parameters<typeof screenshotRefusal>[0] => ({ status, location: undefined, body });
+  const cases: Array<[Parameters<typeof screenshotRefusal>[0], boolean]> = [
+    [page(200, '<html><title>Pour timer</title><p>Timer</p></html>'), true],
+    [page(302, ''), false],
+    [page(401, 'nope'), false],
+    [page(200, '<form><input name="p" type="password"></form>'), false],
+    [page(200, '<title>Sign in to Overpour</title>'), false],
+    [page(200, `<pre>${SECRET}</pre>`), false],
+    [page(200, '<pre>token: abcdefghijklmnopqrstuvwxyz012345</pre>'), false],
+    [page(200, '<p>ghp_abcdefghijklmnopqrstuvwxyz0123456789</p>'), false],
+  ];
+  for (const [input, allowed] of cases) assert.equal(screenshotRefusal(input, redact) === undefined, allowed, input.body || String(input.status));
+});
+
+test('BULLPEN-90: the checker may fetch only paths on the live site\'s own origin', () => {
+  const cases: Array<[string, string | undefined]> = [
+    ['/timer?x=1', `${ORIGIN}/timer?x=1`],
+    ['https://evil.example/', undefined],
+    ['//evil.example/', undefined],
+    ['timer', undefined],
+    ['/\\evil.example', undefined],
+  ];
+  for (const [path, expected] of cases) assert.equal(liveUrlFor(ORIGIN, path), expected, path);
+});
+
+interface Script {
+  /** Tool calls the fake checker makes, in order. */
+  calls: Array<[string, unknown]>;
+  /** The query throws instead of running. */
+  throws?: boolean;
+}
+
+interface Fixture {
+  deps: LiveCheckDeps;
+  queries: Array<Options | undefined>;
+  sent: ScreenshotPair[];
+  logs: string[];
+  fetched: string[];
+}
+
+/** A fake page per URL path: `/` and `/healthz` answer 200, Keg's release names COMMIT, screenshots differ. */
+function fixture(script: Script, overrides: { home?: string; release?: unknown; shots?: Uint8Array[] } = {}): Fixture {
+  const queries: Array<Options | undefined> = [];
+  const sent: ScreenshotPair[] = [];
+  const logs: string[] = [];
+  const fetched: string[] = [];
+  let tools: SdkMcpToolDefinition[] = [];
+  const shots = [...(overrides.shots ?? [PNG_BEFORE, PNG_AFTER])];
+  const query: QueryFn = (params) => {
+    queries.push(params.options);
+    return (async function* (): AsyncGenerator<SDKMessage> {
+      if (script.throws === true) throw new Error('claude would not start');
+      for (const [name, input] of script.calls) {
+        const found = tools.find((candidate) => candidate.name === name);
+        assert.ok(found, `tool ${name}`);
+        await found.handler(input as Record<string, unknown>, {});
+      }
+      yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's' } as unknown as SDKMessage;
+    })();
+  };
+  const fakeFetch = (async (url: string | URL | Request) => {
+    const text = String(url);
+    fetched.push(text);
+    const path = new URL(text).pathname;
+    const body = path === '/' ? overrides.home ?? '<title>Pour</title><p>Timer: 3:00</p>' : path === '/healthz' ? 'ok' : 'not found';
+    return new Response(body, { status: path === '/' || path === '/healthz' ? 200 : 404 });
+  }) as typeof fetch;
+  const deps: LiveCheckDeps = {
+    query,
+    fetch: fakeFetch,
+    redact,
+    buildServer: (list) => {
+      tools = list;
+      return {} as McpSdkServerConfigWithInstance;
+    },
+    dataDir: mkdtempSync(join(tmpdir(), 'bullpen-live-')),
+    now: () => Date.now(),
+    sleep: async () => undefined,
+    releases: async () => overrides.release ?? { items: [{ id: 'rel-1', commit: COMMIT, state: 'live' }] },
+    screenshot: async () => shots.shift() ?? PNG_AFTER,
+    sendScreenshots: async (pair) => {
+      sent.push(pair);
+    },
+    log: (_runId, stage, message) => logs.push(`${stage}: ${message}`),
+  };
+  return { deps, queries, sent, logs, fetched };
+}
+
+function input(overrides: Partial<LiveCheckInput> = {}): LiveCheckInput {
+  return {
+    runId: 'run-1',
+    project: KEG_PROJECT,
+    ticket: { id: 'POUR-7', title: 'Add pour timer', description: 'Timer', acceptance: 'The home page shows a timer' },
+    commit: COMMIT,
+    changedPaths: ['src/timer.ts'],
+    kegTokens: async () => ['keg-token'],
+    releaseVerified: false,
+    plainLine: 'The pour page shows a countdown timer',
+    ...overrides,
+  };
+}
+
+const MET = ['submit_check', { criteria: [{ criterion: 'The home page shows a timer', result: 'met', evidence: 'GET / shows Timer: 3:00' }], visible_change: true }] as [string, unknown];
+const NOT_MET = ['submit_check', { criteria: [{ criterion: 'The home page shows a timer', result: 'not_met', evidence: 'GET / has no timer' }], visible_change: false }] as [string, unknown];
+const FETCH_HOME = ['fetch_live', { path: '/' }] as [string, unknown];
+
+test('BULLPEN-90: a passing check sends Kevin before and after screenshots with one plain line; the checker is fresh, tool-less and on the cheap model', async () => {
+  const f = fixture({ calls: [FETCH_HOME, MET] });
+  const gate = new LiveCheckGate(f.deps);
+  await gate.captureBefore('run-1', KEG_PROJECT);
+  const outcome = await gate.verify(input());
+  assert.equal(outcome.kind, 'pass');
+  assert.match(outcome.kind === 'pass' ? outcome.note : '', new RegExp(`commit ${COMMIT} is live and healthy; acceptance met`));
+  const options = f.queries[0];
+  assert.equal(options?.model, LIVE_CHECK_MODEL);
+  assert.deepEqual(options?.tools, [], 'no built-in tools: no repo, no shell, no writes');
+  assert.deepEqual(options?.settingSources, []);
+  assert.equal(options?.persistSession, false);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]?.caption, 'Live now: The pour page shows a countdown timer');
+  assert.deepEqual([...(f.sent[0]?.before ?? [])], [...PNG_BEFORE]);
+  assert.deepEqual([...(f.sent[0]?.after ?? [])], [...PNG_AFTER]);
+});
+
+test('BULLPEN-90: a broken change, a checker that cannot run, and a release that is not the commit all block; none is a pass', async () => {
+  const cases: Array<[string, Script, Parameters<typeof fixture>[1], RegExp]> = [
+    // The acceptance's deliberately broken change: the checker sees the live page does not meet the ticket.
+    ['broken change', { calls: [FETCH_HOME, NOT_MET] }, {}, /does not meet the ticket: not_met: The home page shows a timer/],
+    ['checker cannot start', { calls: [], throws: true }, {}, /could not give a verdict \(the checker could not run: claude would not start\); this is an error, not a pass/],
+    ['no verdict', { calls: [FETCH_HOME] }, {}, /the checker gave no verdict/],
+    ['verdict without looking', { calls: [MET] }, {}, /never read the live site/],
+    ['another commit live', { calls: [FETCH_HOME, MET] }, { release: { items: [{ id: 'rel-0', commit: 'b'.repeat(40) }] } }, /newest release is commit b{40}, not a{40}/],
+  ];
+  for (const [label, script, overrides, reason] of cases) {
+    const f = fixture(script, overrides);
+    const outcome = await new LiveCheckGate(f.deps).verify(input());
+    assert.equal(outcome.kind, 'blocked', label);
+    assert.match(outcome.kind === 'blocked' ? outcome.reason : '', reason, label);
+    assert.deepEqual(f.sent, [], `${label}: no screenshots`);
+  }
+});
+
+test('BULLPEN-90: docs-only changes skip the checker but still need the release live and healthy', async () => {
+  const f = fixture({ calls: [] });
+  const outcome = await new LiveCheckGate(f.deps).verify(input({ changedPaths: ['README.md'] }));
+  assert.equal(outcome.kind, 'pass');
+  assert.equal(f.queries.length, 0, 'no checker ran');
+  assert.ok(f.fetched.includes(`${ORIGIN}/healthz`), 'health still checked');
+});
+
+test('BULLPEN-90: no screenshot of a sign-in page, before or after', async () => {
+  const f = fixture({ calls: [FETCH_HOME, MET] }, { home: '<title>Log in</title><input type="password">' });
+  const gate = new LiveCheckGate(f.deps);
+  await gate.captureBefore('run-1', KEG_PROJECT);
+  assert.equal((await gate.verify(input())).kind, 'pass');
+  assert.deepEqual(f.sent, []);
+  assert.ok(f.logs.some((line) => line.includes('sign-in page')));
+});

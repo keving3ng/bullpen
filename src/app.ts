@@ -12,7 +12,7 @@ import { latestAuditLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
-import { createKegClient, createKegMinterClient } from './clients/keg.js';
+import { createKegClient, createKegMinterClient, createKegRequester } from './clients/keg.js';
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
@@ -25,6 +25,8 @@ import { isProtectedProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
+import { LiveCheckGate } from './coordinator/live-check.js';
+import { createChromiumScreenshot } from './coordinator/live-screenshot.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
@@ -350,7 +352,28 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       return minterToken;
     },
   });
+  // BULLPEN-90: the independent live check of every done of a Keg or push project (a fresh, tool-less checker on
+  // the live site; Keg's release record; before and after screenshots for Kevin).
+  const kegReleases = createKegRequester(config.kegUrl, KEG_MINTER_AGENT, deps.fetch);
+  const liveCheck = new LiveCheckGate({
+    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer }),
+    fetch: deps.fetch,
+    redact: (text) => redactor.redact(text),
+    dataDir: config.dataDir,
+    now: () => Date.now(),
+    sleep: (ms) => sleepUnref(ms, pushWatchAbort.signal),
+    releases: (service, token) => kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token }),
+    screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.coordUser, exec: createCoordExec(config.coordUser) }),
+    sendScreenshots: async ({ caption, before, after }) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      await late.telegram.sendPhotos(caption, [before, after]);
+    },
+    log: (runId, stage, message) => {
+      appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { runId, stage, message } });
+    },
+  });
   const supervisor = new Supervisor({
+    liveCheck,
     prototypeRepoToken: async (name, mintedToken) => {
       const token = await prototypeKeg.repoToken(name, mintedToken);
       redactor.register(token);

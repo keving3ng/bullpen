@@ -75,6 +75,8 @@ export interface Telegram {
   downloadFile(fileId: string, maxBytes: number): Promise<Uint8Array>;
   /** sendChatAction "typing" to Kevin's chat. Throws on failure (HTTP status or error name only, never the URL). */
   sendTyping(signal: AbortSignal): Promise<void>;
+  /** BULLPEN-90: two or more PNGs as one album, `caption` on the first. Throws on failure (status or error name only, never the URL). */
+  sendPhotos(caption: string, photos: readonly Uint8Array[]): Promise<void>;
   run(signal: AbortSignal): Promise<void>;
   lastPollOkAt(): number | undefined;
 }
@@ -424,6 +426,18 @@ export function createTelegram(opts: TelegramOptions): Telegram {
         body: JSON.stringify({ chat_id: opts.ownerId, action: 'typing' }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(TYPING_TIMEOUT_MS)]),
       });
+    },
+    async sendPhotos(caption, photos) {
+      const form = new FormData();
+      form.append('chat_id', String(opts.ownerId));
+      const media = photos.map((_, index) => ({ type: 'photo', media: `attach://photo${index}`, ...(index === 0 ? { caption } : {}) }));
+      form.append('media', JSON.stringify(media));
+      photos.forEach((photo, index) => form.append(`photo${index}`, new Blob([Buffer.from(photo)], { type: 'image/png' }), `photo${index}.png`));
+      try {
+        await callApi('sendMediaGroup', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
+      } catch (cause) {
+        throw new Error(describeFailure('sendMediaGroup', cause));
+      }
     },
     async run(signal) {
       while (!signal.aborted) {
