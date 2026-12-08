@@ -12,7 +12,6 @@ import { Redactor } from '../store/redact.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
 import type { ApiDeps } from './api.js';
-import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
@@ -24,7 +23,6 @@ interface Harness {
   db: DatabaseSync;
   redactor: Redactor;
   base: string;
-  cookie: string;
   setNow(at: Date): void;
 }
 
@@ -39,38 +37,34 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date): ApiDeps
   };
 }
 
-function sessionCookie(db: DatabaseSync): string {
-  const sessionId = exchangeLoginToken(db, issueLoginToken(db, NOW), NOW);
-  if (sessionId === undefined) throw new Error('no session');
-  return `bullpen_session=${sessionId}`;
-}
-
 async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSync, redactor: Redactor) => void = () => undefined): Promise<void> {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   seed(db, redactor);
   let clock = NOW;
   const now = (): Date => clock;
+  const web = { publicOrigin: '', allowClient: () => true, api: new ApiRouter(apiDeps(db, redactor, now)) };
   const server = createHealthServer({
     startedAt: NOW_MS,
     isDbOk: () => true,
     lastPollOkAt: () => undefined,
     lastSchedulerTickAt: () => undefined,
     now: () => NOW_MS,
-    web: { db, now, api: new ApiRouter(apiDeps(db, redactor, now)) },
+    web,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
+  web.publicOrigin = `http://127.0.0.1:${port}`;
   try {
     const setNow = (at: Date): void => { clock = at; };
-    await run({ db, redactor, base: `http://127.0.0.1:${port}`, cookie: sessionCookie(db), setNow });
+    await run({ db, redactor, base: web.publicOrigin, setNow });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 }
 
 async function getJson(h: Harness, path: string): Promise<{ status: number; body: unknown; headers: Headers }> {
-  const res = await fetch(`${h.base}${path}`, { headers: { cookie: h.cookie } });
+  const res = await fetch(`${h.base}${path}`);
   const text = await res.text();
   return { status: res.status, body: text === '' ? undefined : JSON.parse(text), headers: res.headers };
 }
@@ -84,13 +78,9 @@ function appendMany(db: DatabaseSync, redactor: Redactor, count: number): void {
   for (let index = 0; index < count; index += 1) appendEvent(db, redactor, { actor: 'bullpen', kind: 'notice', payload: { index } });
 }
 
-test('each api route is 401 without a session and 200 JSON with one', async () => {
+test('BULLPEN-89: each api route answers 200 JSON with no login', async () => {
   await withApi(async (h) => {
     for (const route of ROUTES) {
-      const anonymous = await fetch(`${h.base}${route}`);
-      assert.equal(anonymous.status, 401, route);
-      const forged = await fetch(`${h.base}${route}`, { headers: { cookie: `bullpen_session=${'a'.repeat(64)}` } });
-      assert.equal(forged.status, 401, route);
       const signedIn = await getJson(h, route);
       assert.equal(signedIn.status, 200, route);
       assert.equal(signedIn.headers.get('content-type'), 'application/json; charset=utf-8', route);
@@ -100,11 +90,12 @@ test('each api route is 401 without a session and 200 JSON with one', async () =
   });
 });
 
-test('unknown api path is 404 with a session and 401 without', async () => {
+test('unknown api path is 404 and no method but GET is served', async () => {
   await withApi(async (h) => {
-    assert.equal((await fetch(`${h.base}/api/nope`)).status, 401);
     assert.equal((await getJson(h, '/api/nope')).status, 404);
-    assert.equal((await fetch(`${h.base}/api/events`, { method: 'POST', headers: { cookie: h.cookie } })).status, 404);
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      assert.equal((await fetch(`${h.base}/api/events`, { method })).status, 404, method);
+    }
   });
 });
 
@@ -135,7 +126,7 @@ test('payloads are redacted before sending, even data stored before the secret w
   await withApi(async (h) => {
     h.redactor.register(SECRET);
     for (const route of ['/api/events', '/api/directives', '/api/jobs', '/api/chat', '/api/holds']) {
-      const res = await fetch(`${h.base}${route}`, { headers: { cookie: h.cookie } });
+      const res = await fetch(`${h.base}${route}`);
       const text = await res.text();
       assert.equal(text.includes(SECRET), false, route);
       assert.match(text, /\[redacted\]/, route);
@@ -145,6 +136,31 @@ test('payloads are redacted before sending, even data stored before the secret w
     db.prepare("INSERT INTO directives (kind, text, created_at, active) VALUES ('direct', ?, ?, 1)").run(`use ${SECRET}`, NOW.toISOString());
     insertJob(db, { name: 'leaky', kind: 'heartbeat', schedule: 'every 10m', prompt: `call ${SECRET}`, delivery: 'none', active: true, directiveId: undefined });
     upsertHold(db, { ticket: 'ALPHA-2', reason: `waiting on ${SECRET}`, setBy: 'kevin', setAt: NOW.toISOString(), untilIso: undefined });
+  });
+});
+
+test('BULLPEN-89: credential-shaped text no redactor knows is cut from the open page, and the JSON stays valid', async () => {
+  const unknownCredentials = [
+    `sk-ant-oat01-${'A1b2'.repeat(6)}`,
+    `ghp_${'a1B2'.repeat(9)}`,
+    `github_pat_${'11ABC_'.repeat(5)}`,
+    `hvs.${'CAESI'.repeat(6)}`,
+    `Bearer ${'eyJhbGciOi'.repeat(3)}`,
+    `/login?t=${'0f'.repeat(32)}`,
+  ];
+  await withApi(async (h) => {
+    const res = await fetch(`${h.base}/api/chat`);
+    const text = await res.text();
+    const shown = (JSON.parse(text) as { events: { payload: { text: string } }[] }).events.map((event) => event.payload.text);
+    assert.equal(shown.length, unknownCredentials.length);
+    for (const [index, credential] of unknownCredentials.entries()) {
+      assert.equal(text.includes(credential), false, credential);
+      assert.match(shown[index] ?? '', /\[redacted\]/, credential);
+    }
+  }, (db) => {
+    for (const credential of unknownCredentials) {
+      db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: `here: ${credential}` }));
+    }
   });
 });
 

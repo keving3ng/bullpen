@@ -21,7 +21,7 @@ export interface Notice {
   ref?: string;
   /** Inline buttons under the message (ask_kevin options). */
   buttons?: NoticeButton[];
-  /** Saved in `notices.text` instead of `text`, for text that carries a secret (the `/web` login link). `text` is still sent. */
+  /** Saved in `notices.text` instead of `text`, for text that carries a secret. `text` is still sent. */
   storedText?: string;
   /** Send with Telegram link previews off: a preview fetch would open (and burn) a single-use link. */
   noLinkPreview?: boolean;

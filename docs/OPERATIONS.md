@@ -23,7 +23,8 @@
 | `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
-| `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. Only the base of the `/web` login link. Anything but an https origin (no path) refuses to start. See "Web access" |
+| `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the open web UI may be read from, default `192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48` (home network and Tailscale). Anything else refuses to start. See "Web access" |
+| `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. The web UI's address: the only `Host` the web answers and the stream's only `Origin`; `/web` replies with it. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
@@ -574,7 +575,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
     miss gets `Use exactly /triage on or /triage off.`
-  - `/web` replies with a one-time login link (see "Web access"). A near miss (`/web now`) gets
+  - `/web` replies `Bullpen is at <BULLPEN_PUBLIC_URL>` (see "Web access"). A near miss (`/web now`) gets
     `Use exactly /web.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Directive #0 covers every Ready ticket**, whether it was created in Ready or Kevin or Tess (triage) moved it there.
@@ -780,7 +781,7 @@ the Telegram client.
   retry), so a new notice waits at most one try behind the queue. A resend refused for good (4xx) deletes the
   notice (so its ref dedupes nothing) with an `error` event (stage `notice_resend`). At most 100 wait; past that a failed send, or a new notice behind them, throws as before. A queued
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
-  stored text differs from the sent text (the `/web` link) is never queued. A send that timed out after Telegram
+  stored text differs from the sent text is never queued. A send that timed out after Telegram
   accepted it may still arrive twice: Telegram has no idempotency key.
 - **Silent overnight:** every send from 23:00 to 07:00 `BULLPEN_TZ` (the overnight band) sets Telegram
   `disable_notification`. Nothing is held for being overnight.
@@ -1237,34 +1238,40 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 
 ## Web access
 
-Bullpen's HTTP server (port `8410`) serves a Kevin-only web UI beside `/healthz` and `/readyz`, which stay
-open and need no session. Everything else needs a session, including every `/api/*` route and the
-`/api/stream` WebSocket. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
+Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` and `/readyz`. Since
+BULLPEN-89 (Kevin's decision, 2026-12-07) the page, its assets, every `GET /api/*` read and the
+`/api/stream` WebSocket are open with no login: `https://bullpen.keglab.dev` opens straight to the live page.
+There is no login link, sign-in page, session cookie or `web_sessions` table any more (the table is dropped at
+startup). The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
-- **Getting in:** send `/web` in Telegram. Bullpen (code, not Leon) replies
-  `Open <BULLPEN_PUBLIC_URL>/login?t=<token> within 10 minutes.` Open it and tap **Sign in**.
-- **Login token:** 32 random bytes, valid 10 minutes, single-use. `GET /login?t=` only shows a no-store
-  page with a **Sign in** button and never burns the token, because link prefetchers (Telegram's crawler,
-  iOS) fetch the link before Kevin taps it (BULLPEN-41). The button's `POST /login` (form body `t=`) burns
-  it, sets the cookie and answers 303 to `/`. A bad, used or expired token gets a plain 401 page on either.
-- **Session cookie:** `bullpen_session`, a random 32-byte id, `Path=/; HttpOnly; Secure; SameSite=Strict`,
-  12 hours (`Max-Age=43200`). Without a valid cookie, `GET /` is a 401 page saying
-  `Send /web to Leon's bot to get a login link.`
-- **Storage:** table `web_sessions` in `bullpen.db` holds only SHA-256 hashes, never a raw token or id, so
-  a session survives a restart (and a self-deploy). Expired rows are deleted lazily when a token or session
-  is issued or exchanged. To end every session now, delete the rows
-  (`DELETE FROM web_sessions`; open event streams close before their next event or ping); otherwise they lapse after 12 h.
-- **Token hygiene:** the raw token is only in the Telegram message. The notice is stored as
-  `[web login link sent]`, so the token is never in `notices` or the events, and Leon never sees it. The
-  message goes out with link previews off (a preview fetch would burn the single-use token). A login token
-  must be 64 lowercase hex characters or the request is refused before the database is touched. Every path
-  except `/login` (and `/healthz`, `/readyz`) needs a session.
-- **Known behaviour:** `SameSite=Strict` is set on the 303 login response, so some browsers may not send
-  the new cookie on the very first navigation to `/` after the redirect; reload if `/` shows the 401 page.
-- **Reach:** the link needs `BULLPEN_PUBLIC_URL` to point at the route that fronts port 8410 over https; the
-  `Secure` cookie is not sent over plain http.
+- **Read-only:** only `GET` is served (any other method is a JSON 404), and no route writes anything.
+  Anything added later that changes state or speaks to Leon as Kevin needs its own login; it must not be
+  added to the open routes.
+- **Host check:** every web request (everything but `/healthz` and `/readyz`, which stay open to any `Host`
+  for Keg) must carry `BULLPEN_PUBLIC_URL`'s host as `Host` (case-insensitive), else a plain `403 Wrong host.`
+  before routing. This stops DNS rebinding: a hostile website that points its own name at Jonas makes the
+  browser send that name. No CORS headers are sent, so other sites cannot read responses either.
+- **Who can reach it:** `bullpen.keglab.dev` resolves only on the home network's DNS (to Jonas, a LAN
+  address) and through Tailscale; public DNS has no record for it (checked 2026-12-08). Keg's route (Caddy)
+  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default).
+- **Client gate** (`src/web/client-gate.ts`): the page shows Kevin's chats with Leon, and containers on Jonas
+  can reach the route (checked 2026-12-08 from a coordinator: `/healthz` answered). So every web request and
+  stream upgrade (not `/healthz`, `/readyz`) is refused with a plain `403` when its socket peer is loopback or
+  one of Bullpen's own container addresses (a coordinator here could forge headers), or when the browser's
+  address (the last `X-Forwarded-For` entry, which Caddy sets; else the socket peer) is outside
+  `BULLPEN_WEB_CLIENT_NETS` (default `192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and
+  Tailscale). Containers come from Docker networks (`172.16.0.0/12`) and are refused, which also keeps
+  prototype containers out if INFRA-95's network isolation ever fails. A container on Keg's network that
+  connects to port 8410 directly and forges `X-Forwarded-For` is not caught by this; INFRA-95's isolation
+  must stop that.
+- **What it shows:** events and chat are redacted when written, and every API and stream body goes through
+  the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
+  an Anthropic key or token (`sk-ant-`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+  `github_pat_`), a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or an old `/login?t=` link
+  becomes `[redacted]`. Unapproved prompt jobs show no prompt.
+- **`/web`:** Bullpen (code, not Leon) replies `Bullpen is at <BULLPEN_PUBLIC_URL>`.
 - **Read API** (BULLPEN-6): `GET` only, JSON (`application/json`, `Cache-Control: no-store`,
-  `X-Content-Type-Options: nosniff`). Without a session each answers the 401 page; an unknown `/api/` path is
+  `X-Content-Type-Options: nosniff`). An unknown `/api/` path is
   a JSON 404, a bad query parameter a JSON 400, and a failure a JSON 500 plus an `error` event
   (stage `web_api <path>`). Every body passes through the redactor again before it is sent. No route makes a
   network call: all data is what Bullpen already holds.
@@ -1288,24 +1295,24 @@ open and need no session. Everything else needs a session, including every `/api
   - `/api/holds`: the ticket holds in force.
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
     clamped to 1..500; at most 1 MB, then `truncated: true`). Read-only: nothing in the UI sends to Telegram.
-- **Event stream:** WebSocket `/api/stream`. On the HTTP upgrade the `Origin` header must equal
-  `BULLPEN_PUBLIC_URL`'s origin exactly (else a bare `403`; this blocks cross-site WebSocket hijacking), then
-  the session cookie is checked before the path (else a bare `401`). Either way the socket is closed before
-  any frame is sent. A direct client (curl, a script) must send that `Origin` too. At most 10 streams are
-  open in total and 3 per session; one more gets a bare `503`. On connect
+- **Event stream:** WebSocket `/api/stream`. On the HTTP upgrade the `Host` must be `BULLPEN_PUBLIC_URL`'s host
+  and the `Origin` header must equal its origin exactly, and the client must pass the client gate (else a bare
+  `403`; this blocks DNS rebinding, cross-site WebSocket hijacking and containers), then the path is checked (else a bare `404`). Either way the socket is closed
+  before any frame is sent. A direct client (curl, a script) must send that `Origin` too. At most 10 streams
+  are open in total and 5 per client; one more gets a bare `503`. A client is the browser's address as the
+  client gate reads it (the last `X-Forwarded-For` entry, which Caddy sets), so each phone or Mac counts
+  separately (BULLPEN-89; it replaced the per-session cap). On connect
   the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
   row after that id. One server-side loop polls the events table every second for all clients (at most 500
   rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the
   last one leaves and at shutdown (before the database closes). A client with more than 1 MB of unsent data
   is dropped (it can reconnect and catch up with `/api/events?after=`). The server pings every 30 s and drops
-  a client that did not answer the previous ping. The stream keeps each client's session hash and expiry
-  from the upgrade and re-checks them against `web_sessions` before every batch of events and at every
-  ping: a client whose session expired or was deleted is closed with code `4401` and gets no further event.
+  a client that did not answer the previous ping.
   Messages from clients are ignored (1 KB max frame). A corrupt event row is skipped and logged once with its
   id (`error` event, stage `web_stream bad_event`). If the event log cannot be read when the loop starts, no
   hello is sent and the client is closed with `1011`; the next client retries. Nothing in the loop can throw
   out of its timer: a failure is logged once as an `error` event (stage `web_stream`).
-- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; both need a session.
+- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89).
   - **Layout:** the office on the left (`#office`, see **Office** below); on the right, the chat with Leon (a read-only mirror of `/api/chat`, oldest at the top,
     newest at the bottom, Kevin's messages right-aligned in blue and Leon's left-aligned with a gold edge) and
     "Now / recent events" (the newest 50, newest first, live from the stream). Below both, tabs: Coordinators
@@ -1356,13 +1363,9 @@ open and need no session. Everything else needs a session, including every `/api
   - **Live updates:** on load the page reads `/api/events?limit=500` and `/api/chat`, then opens
     `/api/stream`. After each `hello` it pages `/api/events?after=<newest id held>` (at most 5 pages; a `hello` during a
     catch-up runs one more pass after it) so a reconnect leaves no gap; events are de-duplicated by id. If the
-    first history load fails (other than 401) it is retried after 2 s, doubling to at most 60 s. A dropped stream reconnects after 1 s, doubling to
+    first history load fails it is retried after 2 s, doubling to at most 60 s. A dropped stream reconnects after 1 s, doubling to
     at most 30 s, reset by the next `hello`. The status pill in the header reads connecting, live or
     reconnecting.
-  - **Session end:** on close code `4401`, or when any API call answers 401 (a refused upgrade reaches the
-    browser only as a 1006 close, so after every drop the page probes `/api/holds` first; a
-    probe that fails or takes over 5 s counts as still signed in), the page stops the
-    stream and the tab refresh and shows `Session ended — send /web for a new link`.
   - **Text only:** every value from the API or stream is put on the page with `textContent` or text nodes
     through one helper (`web/escape.ts`); no markup-parsing DOM API (`innerHTML` and the like) appears in `web/`,
     and a test fails the build if one does.
@@ -1371,7 +1374,7 @@ open and need no session. Everything else needs a session, including every `/api
     (the `wss://` host is built once at startup from `BULLPEN_PUBLIC_URL`; no other WebSocket host is allowed),
     `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `X-Frame-Options: DENY`.
     `index.html` is `Cache-Control: private, no-cache`; assets carry a content hash in their name and are
-    `private, max-age=31536000, immutable` (private: they sit behind the session).
+    `private, max-age=31536000, immutable` (private: no shared cache keeps them).
   - **Build:** `npm run build` runs `tsc`, type-checks `web/` (`web/tsconfig.json`, DOM types) and bundles it
     with esbuild (`scripts/build-web.mjs`) into `dist/web/index.html` and `dist/web/assets/` (no source maps).
     `three` (pinned, a dev dependency like esbuild: it is only bundled, never loaded at runtime from

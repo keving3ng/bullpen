@@ -3,8 +3,8 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { API_PREFIX } from './web/api.js';
 import type { ApiRouter } from './web/api.js';
-import { handleLoginPage, handleLoginSubmit, requireSession } from './web/auth.js';
-import type { WebAuthDeps } from './web/auth.js';
+import type { ClientGate } from './web/client-gate.js';
+import { isPublicHost } from './web/host-check.js';
 import { isStaticPath, serveStatic } from './web/static.js';
 import type { StaticSite } from './web/static.js';
 import type { EventStream } from './web/stream.js';
@@ -21,10 +21,12 @@ const READY_PATH = '/readyz';
 const DEEP_PARAM = 'deep';
 const DEEP_VALUE = '1';
 const QUERY_SEPARATOR = '?';
-const LOGIN_PATH = '/login';
+const HTTP_FORBIDDEN = 403;
 const HOME_PATH = '/';
-/** Served at `/` only when no built site is wired (tests that exercise auth alone). */
-const HOME_PAGE = 'Bullpen web UI: signed in.\n';
+/** Served at `/` only when no built site is wired (tests that exercise routing alone). */
+const HOME_PAGE = 'Bullpen web UI.\n';
+const WRONG_HOST_PAGE = 'Wrong host.\n';
+const NOT_ALLOWED_PAGE = 'Open Bullpen from the home network or Tailscale.\n';
 
 export interface HealthDeps {
   isDbOk(): boolean;
@@ -35,24 +37,26 @@ export interface HealthDeps {
   /** Epoch ms when this process started (reported by /readyz?deep=1). */
   startedAt: number;
   now(): number;
-  /** Web session auth. Absent: the server serves only the health routes. */
+  /** The read-only web. Absent: the server serves only the health routes. */
   web?: WebDeps;
 }
 
-/** The session-gated web: auth, plus the read API and the event stream when they are wired. */
-export interface WebDeps extends WebAuthDeps {
-  /** The /api/* read routes. Absent: /api/* paths are 404 (after the session check). */
+/**
+ * The open, read-only web (BULLPEN-89: no login on the home network). Every web request must carry
+ * BULLPEN_PUBLIC_URL's host. Anything that changes state or speaks to Leon as Kevin must not be added here
+ * without its own login.
+ */
+export interface WebDeps {
+  /** BULLPEN_PUBLIC_URL's origin: the only Host the web answers and the only Origin a stream may carry. */
+  publicOrigin: string;
+  /** BULLPEN-89: refuses containers and anything outside the home network and Tailscale (client-gate.ts). */
+  allowClient: ClientGate;
+  /** The /api/* read routes. Absent: /api/* paths are 404. */
   api?: ApiRouter;
   /** The /api/stream WebSocket. Absent: upgrades are refused. */
-  stream?: WebStreamDeps;
-  /** The built web UI at `/` and `/assets/*`. Absent: `/` is a plain signed-in page and `/assets/*` is 404. */
+  stream?: EventStream;
+  /** The built web UI at `/` and `/assets/*`. Absent: `/` is a plain page and `/assets/*` is 404. */
   site?: StaticSite;
-}
-
-export interface WebStreamDeps {
-  events: EventStream;
-  /** The exact Origin an upgrade must carry (BULLPEN_PUBLIC_URL's origin). */
-  allowedOrigin: string;
 }
 
 /** The /readyz?deep=1 body (keg-config SELF-DEPLOY.md): epoch ms, null before the first tick or poll. */
@@ -115,22 +119,24 @@ function sendReadiness(deps: HealthDeps, res: ServerResponse, deep: boolean): vo
   return sendJson(res, body.ready ? HTTP_OK : HTTP_UNAVAILABLE, { ...body });
 }
 
-function serveHome(res: ServerResponse): void {
-  res.writeHead(HTTP_OK, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-  res.end(HOME_PAGE);
+function sendPlain(res: ServerResponse, status: number, body: string): void {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  res.end(body);
 }
 
 /**
- * The web routes. Deny by default: every path except /login (GET shows the sign-in page; POST is routed above)
- * needs a session before it is routed, so a route added later cannot forget the check. Unknown paths with a
- * session fall through to the 404.
+ * The web routes. Deny by default: every path is refused (403) before it is routed unless the Host is
+ * BULLPEN_PUBLIC_URL's and the client passes the gate, so a route added later cannot forget the checks. Unknown paths fall through to the 404.
  */
 function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query: URLSearchParams, web: WebDeps): boolean {
-  if (path === LOGIN_PATH) {
-    handleLoginPage(query, res, web);
+  if (!isPublicHost(req, web.publicOrigin)) {
+    sendPlain(res, HTTP_FORBIDDEN, WRONG_HOST_PAGE);
     return true;
   }
-  if (!requireSession(req, res, web)) return true;
+  if (!web.allowClient(req)) {
+    sendPlain(res, HTTP_FORBIDDEN, NOT_ALLOWED_PAGE);
+    return true;
+  }
   if (path.startsWith(API_PREFIX) && web.api !== undefined) {
     web.api.serve(res, path, query);
     return true;
@@ -140,19 +146,18 @@ function routeWeb(req: IncomingMessage, res: ServerResponse, path: string, query
     return true;
   }
   if (path !== HOME_PATH) return false;
-  serveHome(res);
+  sendPlain(res, HTTP_OK, HOME_PAGE);
   return true;
 }
 
 /**
- * Serves GET /healthz and GET /readyz (and /readyz?deep=1), open to all, plus the session-gated web routes
- * (and the /api/stream WebSocket upgrade) when `deps.web` is set. Routes on the path; the caller calls `listen`.
+ * Serves GET /healthz and GET /readyz (and /readyz?deep=1), open to any Host for Keg, plus the host-checked,
+ * read-only web routes (and the /api/stream WebSocket upgrade) when `deps.web` is set. Only GET is served:
+ * no request changes anything. Routes on the path; the caller calls `listen`.
  */
 export function createHealthServer(deps: HealthDeps): Server {
   const server = createServer((req, res) => {
     const url = splitTarget(req.url);
-    // POST /login is the one non-GET route: it is the only request that uses up a login token.
-    if (req.method === 'POST' && url.path === LOGIN_PATH && deps.web !== undefined) return handleLoginSubmit(req, res, deps.web);
     if (req.method !== 'GET') return sendJson(res, HTTP_NOT_FOUND, { error: 'not_found' });
     if (url.path === HEALTH_PATH) {
       const ok = safeDbOk(deps);
@@ -166,8 +171,7 @@ export function createHealthServer(deps: HealthDeps): Server {
   const stream = web?.stream;
   // Without an `upgrade` listener Node destroys every upgrade request's socket.
   if (web !== undefined && stream !== undefined) {
-    const upgradeDeps = { auth: web, stream: stream.events, allowedOrigin: stream.allowedOrigin };
-    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head, upgradeDeps));
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head, { stream, publicOrigin: web.publicOrigin, allowClient: web.allowClient }));
   }
   return server;
 }

@@ -3,7 +3,7 @@
  * passes through `plainRefs` on its way to Telegram, so text a coordinator, reviewer, Keg or Leon wrote cannot
  * carry them either: a file or path becomes "a file" (a list of them "3 files"), a folder "a folder", and a
  * commit hash or hash range is dropped (Keg ids of the same shape too: Kevin approves in keg-stamper, not by id).
- * Links (http/https, or a domain with a path) are kept whole: the /web login link and keg-stamper's
+ * Links (http/https, or a domain with a path) are kept whole: the /web address and keg-stamper's
  * address are links Kevin taps. Bot commands (/hold, /approve 12) are kept: one leading-slash word is not a path.
  */
 

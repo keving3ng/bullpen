@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import type { IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createHealthServer } from '../health.js';
 import type { HealthDeps } from '../health.js';
-import { openDatabase } from '../store/db.js';
-import { exchangeLoginToken, issueLoginToken, SESSION_COOKIE_NAME } from './sessions.js';
 import {
   ASSET_CACHE_CONTROL,
   contentSecurityPolicy,
@@ -17,13 +16,16 @@ import {
   loadStaticSite,
 } from './static.js';
 import type { StaticSite } from './static.js';
+import { clientAddress } from './client-gate.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
 const STATUS_OK = 200;
-const STATUS_UNAUTHORIZED = 401;
+const STATUS_FORBIDDEN = 403;
 const STATUS_NOT_FOUND = 404;
 const STATUS_UNAVAILABLE = 503;
 const PUBLIC_URL = 'https://bullpen.example.test';
+/** The test gate refuses this forwarded address (the real gate is tested in client-gate.test.ts). */
+const REFUSED_CLIENT = '172.27.0.2';
 const EXPECTED_CSP =
   "default-src 'self'; connect-src 'self' wss://bullpen.example.test; img-src 'self'; style-src 'self'; script-src 'self'; object-src 'none'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
 const INDEX_BODY = '<!doctype html><title>fixture index</title>';
@@ -33,7 +35,6 @@ const APP_BODY = 'console.log("app");';
 
 interface Harness {
   base: string;
-  cookie: string;
 }
 
 /** A site directory like dist/web: index.html, assets/ with a script, a stylesheet and files that must not be served. */
@@ -51,21 +52,21 @@ function makeSiteDir(): string {
 }
 
 async function withSite(site: StaticSite, run: (harness: Harness) => Promise<void>): Promise<void> {
-  const db = openDatabase(':memory:');
+  const web = { publicOrigin: '', allowClient: (req: IncomingMessage) => clientAddress(req) !== REFUSED_CLIENT, site };
   const deps: HealthDeps = {
     startedAt: NOW.getTime(),
     isDbOk: () => true,
     lastPollOkAt: () => undefined,
     lastSchedulerTickAt: () => undefined,
     now: () => NOW.getTime(),
-    web: { db, now: () => NOW, site },
+    web,
   };
   const server = createHealthServer(deps);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
-  const sessionId = exchangeLoginToken(db, issueLoginToken(db, NOW), NOW) ?? '';
+  web.publicOrigin = `http://127.0.0.1:${port}`;
   try {
-    await run({ base: `http://127.0.0.1:${port}`, cookie: `${SESSION_COOKIE_NAME}=${sessionId}` });
+    await run({ base: web.publicOrigin });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -81,10 +82,10 @@ async function withFixtureSite(run: (harness: Harness) => Promise<void>): Promis
 }
 
 /** A GET with the raw target as written (fetch would normalise `..` and `%2e`). */
-async function rawGet(base: string, path: string, cookie: string): Promise<{ status: number; body: string }> {
+async function rawGet(base: string, path: string, host = new URL(base).host, forwardedFor?: string): Promise<{ status: number; body: string }> {
   const { port } = new URL(base);
   return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port: Number(port), path, method: 'GET', headers: { cookie } }, (res) => {
+    const req = request({ host: '127.0.0.1', port: Number(port), path, method: 'GET', headers: forwardedFor === undefined ? { host } : { host, 'x-forwarded-for': forwardedFor } }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
@@ -95,8 +96,8 @@ async function rawGet(base: string, path: string, cookie: string): Promise<{ sta
 }
 
 test('static serves with CSP: index has CSP, nosniff and no-cache', async () => {
-  await withFixtureSite(async ({ base, cookie }) => {
-    const response = await fetch(`${base}/`, { headers: { cookie } });
+  await withFixtureSite(async ({ base }) => {
+    const response = await fetch(`${base}/`);
     assert.equal(response.status, STATUS_OK);
     assert.equal(await response.text(), INDEX_BODY);
     assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
@@ -110,8 +111,8 @@ test('static serves with CSP: index has CSP, nosniff and no-cache', async () => 
 });
 
 test('static serves hashed assets with long cache and their content type', async () => {
-  await withFixtureSite(async ({ base, cookie }) => {
-    const script = await fetch(`${base}/assets/${APP_NAME}`, { headers: { cookie } });
+  await withFixtureSite(async ({ base }) => {
+    const script = await fetch(`${base}/assets/${APP_NAME}`);
     assert.equal(script.status, STATUS_OK);
     assert.equal(await script.text(), APP_BODY);
     assert.equal(script.headers.get('content-type'), 'text/javascript; charset=utf-8');
@@ -119,16 +120,16 @@ test('static serves hashed assets with long cache and their content type', async
     assert.equal(ASSET_CACHE_CONTROL, 'private, max-age=31536000, immutable');
     assert.equal(script.headers.get('content-security-policy'), EXPECTED_CSP);
     assert.equal(script.headers.get('x-content-type-options'), 'nosniff');
-    const styles = await fetch(`${base}/assets/${STYLES_NAME}`, { headers: { cookie } });
+    const styles = await fetch(`${base}/assets/${STYLES_NAME}`);
     assert.equal(styles.status, STATUS_OK);
     assert.equal(styles.headers.get('content-type'), 'text/css; charset=utf-8');
   });
 });
 
 test('unknown path 404 not index', async () => {
-  await withFixtureSite(async ({ base, cookie }) => {
+  await withFixtureSite(async ({ base }) => {
     for (const path of ['/assets/missing.js', '/assets/', `/assets/${APP_NAME}.map`, '/assets/notes.txt', '/assets/nested/deep.js', '/index.html', '/app', '/static.js']) {
-      const response = await fetch(`${base}${path}`, { headers: { cookie } });
+      const response = await fetch(`${base}${path}`);
       assert.equal(response.status, STATUS_NOT_FOUND, path);
       assert.notEqual(await response.text(), INDEX_BODY, path);
     }
@@ -136,7 +137,7 @@ test('unknown path 404 not index', async () => {
 });
 
 test('static rejects path traversal', async () => {
-  await withFixtureSite(async ({ base, cookie }) => {
+  await withFixtureSite(async ({ base }) => {
     const attempts = [
       '/assets/../index.html',
       '/assets/../static.js',
@@ -150,7 +151,7 @@ test('static rejects path traversal', async () => {
       `/assets/./${APP_NAME}`,
     ];
     for (const path of attempts) {
-      const response = await rawGet(base, path, cookie);
+      const response = await rawGet(base, path);
       assert.equal(response.status, STATUS_NOT_FOUND, path);
       assert.notEqual(response.body, INDEX_BODY, path);
       assert.notEqual(response.body, 'server code', path);
@@ -158,24 +159,34 @@ test('static rejects path traversal', async () => {
   });
 });
 
-test('static requires a session', async () => {
+test('BULLPEN-89: a request with any Host but the public one, or from a client the gate refuses, is refused before routing; /healthz stays open', async () => {
   await withFixtureSite(async ({ base }) => {
-    for (const path of ['/', `/assets/${APP_NAME}`, '/assets/missing.js']) {
-      const response = await fetch(`${base}${path}`);
-      assert.equal(response.status, STATUS_UNAUTHORIZED, path);
-      assert.notEqual(await response.text(), INDEX_BODY, path);
+    const port = new URL(base).port;
+    const hostile = ['rebind.attacker.example', `rebind.attacker.example:${port}`, `localhost:${port}`, `127.0.0.1:${port}.evil`];
+    for (const host of hostile) {
+      for (const path of ['/', `/assets/${APP_NAME}`, '/api/events', '/nope']) {
+        const response = await rawGet(base, path, host);
+        assert.equal(response.status, STATUS_FORBIDDEN, `${host} ${path}`);
+        assert.notEqual(response.body, INDEX_BODY, `${host} ${path}`);
+      }
+      assert.equal((await rawGet(base, '/healthz', host)).status, STATUS_OK, `${host} /healthz`);
     }
-    const forged = await fetch(`${base}/`, { headers: { cookie: `${SESSION_COOKIE_NAME}=${'a'.repeat(64)}` } });
-    assert.equal(forged.status, STATUS_UNAUTHORIZED);
+    for (const path of ['/', `/assets/${APP_NAME}`, '/api/events', '/nope']) {
+      const refused = await rawGet(base, path, undefined, REFUSED_CLIENT);
+      assert.equal(refused.status, STATUS_FORBIDDEN, `gate ${path}`);
+      assert.notEqual(refused.body, INDEX_BODY, `gate ${path}`);
+    }
+    assert.equal((await rawGet(base, '/healthz', undefined, REFUSED_CLIENT)).status, STATUS_OK, 'gate /healthz');
+    assert.equal((await rawGet(base, '/', new URL(base).host.toUpperCase())).status, STATUS_OK, 'host names are case-insensitive');
   });
 });
 
 test('an unbuilt site answers 503 at / and 404 for assets', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-static-empty-'));
   try {
-    await withSite(loadStaticSite(dir, PUBLIC_URL), async ({ base, cookie }) => {
-      assert.equal((await fetch(`${base}/`, { headers: { cookie } })).status, STATUS_UNAVAILABLE);
-      assert.equal((await fetch(`${base}/assets/${APP_NAME}`, { headers: { cookie } })).status, STATUS_NOT_FOUND);
+    await withSite(loadStaticSite(dir, PUBLIC_URL), async ({ base }) => {
+      assert.equal((await fetch(`${base}/`)).status, STATUS_UNAVAILABLE);
+      assert.equal((await fetch(`${base}/assets/${APP_NAME}`)).status, STATUS_NOT_FOUND);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

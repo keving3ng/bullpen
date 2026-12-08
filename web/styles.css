@@ -42,10 +42,8 @@ h4 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); }
 .status { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: var(--panel-edge); }
 .status--live { background: var(--ok); }
 .status--reconnecting { background: var(--warn); }
-.status--ended { background: var(--bad); }
 
 .banner { padding: 10px 16px; font-weight: 600; }
-.banner--ended { background: var(--bad); }
 .banner--error { background: var(--warn); color: #1a1a1a; }
 
 .layout {

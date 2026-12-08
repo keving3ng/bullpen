@@ -1,4 +1,4 @@
-import { SessionEndedError, getJson, sessionStillValid } from './api-client.js';
+import { getJson } from './api-client.js';
 import { el, replaceContent } from './escape.js';
 import { EventLog } from './event-log.js';
 import { toWebEvents } from './events.js';
@@ -25,15 +25,12 @@ import type { StreamStatus } from './stream-client.js';
 const INITIAL_EVENTS_PATH = '/api/events?limit=500';
 const CHAT_PATH = '/api/chat';
 const EVENTS_AFTER_PATH = '/api/events?limit=500&after=';
-/** A cheap read used to tell "session over" (401) from "network blip" after the stream drops. */
-const SESSION_PROBE_PATH = '/api/holds';
 /** Catch-up after a reconnect pages forward at most this many times (2,500 events); the stream carries on from there. */
 const MAX_CATCH_UP_PAGES = 5;
-/** A failed history load (not a 401) is retried after 2 s, doubling to at most 60 s. */
+/** A failed history load is retried after 2 s, doubling to at most 60 s. */
 const HISTORY_RETRY_INITIAL_MS = 2_000;
 const HISTORY_RETRY_MAX_MS = 60_000;
 const HISTORY_RETRY_FACTOR = 2;
-const SESSION_ENDED_TEXT = 'Session ended — send /web for a new link';
 const STATUS_TEXT = new Map<StreamStatus, string>([
   ['connecting', 'connecting…'],
   ['live', 'live'],
@@ -61,7 +58,7 @@ function byId(id: string): HTMLElement {
 
 function findElements(): PageElements {
   return {
-    banner: byId('session-banner'),
+    banner: byId('banner'),
     status: byId('stream-status'),
     chat: byId('chat'),
     recent: byId('recent'),
@@ -92,7 +89,6 @@ class BullpenApp {
   private readonly stream: StreamClient;
   private readonly office: OfficeView;
   private selectedRun: CoordinatorRun | undefined;
-  private sessionEnded = false;
   private catchingUp = false;
   /** A hello arrived during a catch-up: run one more pass when it finishes. */
   private catchUpAgain = false;
@@ -101,13 +97,11 @@ class BullpenApp {
   constructor(private readonly page: PageElements) {
     this.chat = new ChatPanel(page.chat);
     this.office = new OfficeView(page.office, (run) => this.showDetail(run));
-    this.tabs = new TabView(page.tabs, page.tabPanel, this.tabSpecs(), () => this.endSession());
+    this.tabs = new TabView(page.tabs, page.tabPanel, this.tabSpecs());
     this.stream = new StreamClient({
       onHello: () => void this.catchUp(),
       onEvent: (event) => this.ingest([event]),
       onStatus: (status) => this.showStatus(status),
-      onSessionEnded: () => this.endSession(),
-      sessionStillValid: () => sessionStillValid(SESSION_PROBE_PATH),
     });
     page.detailClose.addEventListener('click', () => this.closeDetail());
   }
@@ -115,7 +109,7 @@ class BullpenApp {
   async start(): Promise<void> {
     this.tabs.start();
     await this.loadHistory();
-    if (!this.sessionEnded) this.stream.start();
+    this.stream.start();
   }
 
   private tabSpecs(): TabSpec[] {
@@ -145,7 +139,6 @@ class BullpenApp {
 
   /** Retries the history load with backoff, so a failed first load does not leave the page empty for good. */
   private scheduleHistoryRetry(): void {
-    if (this.sessionEnded) return;
     const delay = this.historyRetryMs;
     this.historyRetryMs = Math.min(HISTORY_RETRY_MAX_MS, this.historyRetryMs * HISTORY_RETRY_FACTOR);
     window.setTimeout(() => void this.loadHistory(), delay);
@@ -164,7 +157,7 @@ class BullpenApp {
     do {
       this.catchUpAgain = false;
       await this.catchUpOnce();
-    } while (this.catchUpAgain && !this.sessionEnded);
+    } while (this.catchUpAgain);
     this.catchingUp = false;
   }
 
@@ -225,28 +218,13 @@ class BullpenApp {
   }
 
   private handleError(error: unknown, context: string): void {
-    if (error instanceof SessionEndedError) return this.endSession();
     replaceContent(this.page.banner, [el('span', { text: `${context}: ${String(error)}` })]);
     this.page.banner.className = 'banner banner--error';
     this.page.banner.hidden = false;
   }
 
   private hideError(): void {
-    if (this.sessionEnded) return;
     this.page.banner.hidden = true;
-  }
-
-  /** The session is over (stream close 4401 or any 401): stop everything and say how to get back in. */
-  private endSession(): void {
-    if (this.sessionEnded) return;
-    this.sessionEnded = true;
-    this.stream.stop();
-    this.tabs.stop();
-    this.page.status.textContent = 'signed out';
-    this.page.status.className = 'status status--ended';
-    replaceContent(this.page.banner, [SESSION_ENDED_TEXT]);
-    this.page.banner.className = 'banner banner--ended';
-    this.page.banner.hidden = false;
   }
 }
 

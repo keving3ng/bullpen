@@ -28,7 +28,7 @@ export function contentSecurityPolicy(publicUrl: string): string {
 }
 /** index.html is revalidated on every load, so a deploy's new asset names are picked up at once. */
 export const INDEX_CACHE_CONTROL = 'private, no-cache';
-/** Asset names carry a content hash, so a given name never changes. `private`: they sit behind the session. */
+/** Asset names carry a content hash, so a given name never changes. `private`: no shared cache keeps them. */
 export const ASSET_CACHE_CONTROL = 'private, max-age=31536000, immutable';
 const ASSET_CONTENT_TYPES = new Map<string, string>([
   ['.js', 'text/javascript; charset=utf-8'],
@@ -116,7 +116,7 @@ function serveAsset(res: ServerResponse, site: StaticSite, name: string): void {
 }
 
 /**
- * Answers a GET for `/` or `/assets/<name>` for a caller that has already checked the session. An asset is
+ * Answers a GET for `/` or `/assets/<name>` for a caller that has already checked the Host. An asset is
  * found only by exact name in the loaded whitelist, so `..`, encoded or nested names are a plain 404, never
  * index.html.
  */

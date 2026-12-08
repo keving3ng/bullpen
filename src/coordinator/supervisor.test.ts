@@ -494,6 +494,7 @@ function makeHarness(options: FakeOptions): Harness {
     blogSchedule: undefined,
     blogPublishUrl: undefined,
     publicUrl: 'https://bullpen.keglab.dev',
+    webClientNets: [],
     blogPrivateTerms: [],
     publicProjects: [],
     selfTrustedCreators: [],

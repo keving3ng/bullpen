@@ -1,4 +1,4 @@
-import { SessionEndedError, getJson } from '../api-client.js';
+import { getJson } from '../api-client.js';
 import { el, replaceContent } from '../escape.js';
 import { emptyNote } from './table.js';
 
@@ -17,7 +17,6 @@ export interface TabSpec {
 export class TabView {
   private activeId: string;
   private readonly buttons = new Map<string, HTMLButtonElement>();
-  private timer: number | undefined;
   /** Bumped on each load, so a slow response for a tab no longer open is dropped. */
   private loadSeq = 0;
 
@@ -25,7 +24,6 @@ export class TabView {
     private readonly nav: HTMLElement,
     private readonly panel: HTMLElement,
     private readonly tabs: readonly TabSpec[],
-    private readonly onSessionEnded: () => void,
   ) {
     this.activeId = tabs[0]?.id ?? '';
   }
@@ -33,12 +31,7 @@ export class TabView {
   start(): void {
     replaceContent(this.nav, this.tabs.map((tab) => this.tabButton(tab)));
     this.select(this.activeId);
-    this.timer = window.setInterval(() => void this.refresh(), TAB_REFRESH_MS);
-  }
-
-  stop(): void {
-    window.clearInterval(this.timer);
-    this.loadSeq += 1;
+    window.setInterval(() => void this.refresh(), TAB_REFRESH_MS);
   }
 
   select(id: string): void {
@@ -61,7 +54,6 @@ export class TabView {
       const data = await getJson(tab.path);
       if (seq === this.loadSeq) replaceContent(this.panel, [tab.render(data)]);
     } catch (error) {
-      if (error instanceof SessionEndedError) return this.onSessionEnded();
       if (seq === this.loadSeq) replaceContent(this.panel, [el('p', { className: 'error-text', text: `Could not load ${tab.label}: ${String(error)}` })]);
     }
   }

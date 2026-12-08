@@ -11,7 +11,8 @@ Status: **design in progress** — no code yet. Design decisions will land in `d
 - **Self-deploy through Keg's gate:** `npm run self-deploy` asks Keg to deploy the main commit; routine
   changes ship, protected ones wait for Kevin's tap on keg-stamper. See
   [Self-deploy](docs/OPERATIONS.md#self-deploy).
-- **Web UI login:** a Kevin-only web UI; send `/web` in Telegram for a single-use login link. See
+- **Web UI:** a read-only page open with no login at `https://bullpen.keglab.dev`, on the home network and
+  Tailscale only; `/web` in Telegram replies with the address. See
   [Web access](docs/OPERATIONS.md#web-access).
 - **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
   [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).

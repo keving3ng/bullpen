@@ -4,6 +4,7 @@ import { parseSchedule } from './scheduler/schedule.js';
 import { deniedPatternProblem } from './coordinator/denied-paths.js';
 import { CONDITION_IDS } from './healing/healer.js';
 import type { ConditionId } from './healing/healer.js';
+import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const ALLOW_UNISOLATED_VALUE = '1';
@@ -185,8 +186,10 @@ export interface AppConfig {
   blogSchedule: string | undefined;
   /** Origin of BULLPEN_BLOG_PUBLISH_URL (kgeng.dev). Undefined: `/publish` only approves (SITE-31 pending). */
   blogPublishUrl: string | undefined;
-  /** Origin of BULLPEN_PUBLIC_URL: the base of the `/web` login link. */
+  /** Origin of BULLPEN_PUBLIC_URL: the web UI's address, the only Host it answers and the stream's only Origin. */
   publicUrl: string;
+  /** BULLPEN_WEB_CLIENT_NETS (comma-separated CIDRs): where the open web UI may be read from (BULLPEN-89). */
+  webClientNets: string[];
   /** BULLPEN_BLOG_PRIVATE_TERMS: extra terms checkDraft rejects. */
   blogPrivateTerms: string[];
   /** BULLPEN_PUBLIC_PROJECTS: Bullpen project names the public office snapshot may name. Empty: none. `all`: every project in projects.json. */
@@ -276,6 +279,16 @@ function isValidSchedule(value: string): boolean {
 }
 
 /** An https origin only (no path, query or credentials): publish paths are appended to it. */
+function isNetList(value: string): boolean {
+  const nets = parseCommaList(value);
+  try {
+    parseClientNets(nets);
+    return nets.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function isHttpsOrigin(value: string): boolean {
   if (!isHttpsUrl(value)) return false;
   const url = new URL(value);
@@ -314,6 +327,7 @@ const envSchema = z.object({
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
   BULLPEN_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').default(DEFAULT_PUBLIC_URL)),
+  BULLPEN_WEB_CLIENT_NETS: z.preprocess(emptyToUndefined, z.string().refine(isNetList, 'must be a comma-separated list of address/prefix networks').optional()),
   BULLPEN_BLOG_PRIVATE_TERMS: z.string().optional(),
   BULLPEN_SELF_TRUSTED_CREATORS: z.string().optional(),
   BULLPEN_PUBLIC_PROJECTS: z.string().optional(),
@@ -578,6 +592,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,
+    webClientNets: values.BULLPEN_WEB_CLIENT_NETS === undefined ? [...DEFAULT_WEB_CLIENT_NETS] : parseCommaList(values.BULLPEN_WEB_CLIENT_NETS),
     blogPrivateTerms: parsePrivateTerms(values.BULLPEN_BLOG_PRIVATE_TERMS),
     publicProjects: resolvePublicProjects(values.BULLPEN_PUBLIC_PROJECTS, projects),
     selfTrustedCreators: parseCommaList(values.BULLPEN_SELF_TRUSTED_CREATORS),

@@ -179,7 +179,7 @@ export class ApiRouter {
   constructor(private readonly deps: ApiDeps) {}
 
   /**
-   * Answers a GET under /api/ for a caller that has already checked the session. Unknown /api/ paths get a
+   * Answers a GET under /api/ for a caller that has already checked the Host. Unknown /api/ paths get a
    * JSON 404. Every body goes through the redactor.
    */
   serve(res: ServerResponse, path: string, query: URLSearchParams): void {

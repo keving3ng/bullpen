@@ -1,21 +1,22 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { WebAuthDeps } from './auth.js';
-import { findSession } from './sessions.js';
+import { clientAddress } from './client-gate.js';
+import type { ClientGate } from './client-gate.js';
+import { isPublicHost } from './host-check.js';
 import type { EventStream } from './stream.js';
 
 export const STREAM_PATH = '/api/stream';
 const QUERY_SEPARATOR = '?';
-const UNAUTHORIZED_RESPONSE = 'HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
 const FORBIDDEN_RESPONSE = 'HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
 const UNAVAILABLE_RESPONSE = 'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
 const NOT_FOUND_RESPONSE = 'HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n';
 
 export interface UpgradeDeps {
-  auth: WebAuthDeps;
   stream: EventStream;
-  /** The only Origin a browser upgrade may carry: BULLPEN_PUBLIC_URL's origin (blocks cross-site WebSocket hijacking). */
-  allowedOrigin: string;
+  /** BULLPEN_PUBLIC_URL's origin: the only Host and the only Origin an upgrade may carry. */
+  publicOrigin: string;
+  /** Refuses containers and anything outside the home network and Tailscale (client-gate.ts). */
+  allowClient: ClientGate;
 }
 
 function targetPath(target: string | undefined): string {
@@ -31,17 +32,17 @@ function reject(socket: Duplex, response: string): void {
 }
 
 /**
- * The HTTP `upgrade` event. Deny by default, like the web router: the Origin must be BULLPEN_PUBLIC_URL's (else
- * 403), then the session cookie is checked before the path (else 401), then the stream caps (else 503: at most
- * 10 streams, 3 per session), each before any WebSocket frame is sent.
+ * The HTTP `upgrade` event. Deny by default, like the web router: the Host and the Origin must both be
+ * BULLPEN_PUBLIC_URL's and the client must pass the gate (else 403; DNS rebinding, cross-site WebSocket
+ * hijacking, containers), then the path (else 404),
+ * then the stream caps (else 503: at most 10 streams, 5 per client), each before any WebSocket frame is sent.
  */
 export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, deps: UpgradeDeps): void {
   socket.on('error', () => socket.destroy());
-  if (req.headers.origin !== deps.allowedOrigin) return reject(socket, FORBIDDEN_RESPONSE);
-  const session = findSession(deps.auth.db, req.headers.cookie, deps.auth.now());
-  if (session === undefined) return reject(socket, UNAUTHORIZED_RESPONSE);
+  if (!isPublicHost(req, deps.publicOrigin) || !deps.allowClient(req)) return reject(socket, FORBIDDEN_RESPONSE);
+  if (req.headers.origin !== deps.publicOrigin) return reject(socket, FORBIDDEN_RESPONSE);
   if (targetPath(req.url) !== STREAM_PATH) return reject(socket, NOT_FOUND_RESPONSE);
-  if (!deps.stream.hasRoom(session.idHash)) return reject(socket, UNAVAILABLE_RESPONSE);
-  // The stream keeps the session's hash and expiry and re-checks them before each batch and ping.
-  deps.stream.acceptUpgrade(req, socket, head, session);
+  const key = clientAddress(req);
+  if (!deps.stream.hasRoom(key)) return reject(socket, UNAVAILABLE_RESPONSE);
+  deps.stream.acceptUpgrade(req, socket, head, key);
 }

@@ -124,7 +124,7 @@ test('rejects duplicate project names', () => {
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
   'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'telegramOwnerId', 'tz',
-  'workbenchUrl',
+  'webClientNets', 'workbenchUrl',
 ];
 
 test('unknown and retired env vars are ignored silently, whatever their value', () => {
@@ -240,6 +240,14 @@ test('BULLPEN_PUBLIC_URL defaults to the Keg route and must be an https origin',
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: 'https://bullpen.example.test/' }, PROJECTS_JSON).publicUrl, 'https://bullpen.example.test');
   for (const bad of ['http://bullpen.example.test', 'https://bullpen.example.test/ui', 'https://user:pw@bullpen.example.test', 'bullpen.example.test']) {
     assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: bad }, PROJECTS_JSON), ConfigError, bad);
+  }
+});
+
+test('BULLPEN-89: BULLPEN_WEB_CLIENT_NETS defaults to the home network and Tailscale and must list networks', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).webClientNets, ['192.168.0.0/16', '100.64.0.0/10', 'fd7a:115c:a1e0::/48']);
+  assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_WEB_CLIENT_NETS: ' 10.0.0.0/8, fd00::/8 ' }, PROJECTS_JSON).webClientNets, ['10.0.0.0/8', 'fd00::/8']);
+  for (const bad of ['10.0.0.0', '10.0.0.0/33', 'home/24', ',', '10.0.0.0/8,nope/1']) {
+    assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_WEB_CLIENT_NETS: bad }, PROJECTS_JSON), ConfigError, bad);
   }
 });
 
