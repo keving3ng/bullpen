@@ -78,7 +78,7 @@ export function needsLiveCheck(project: ProjectConfig): boolean {
 
 /**
  * Prototype sites are built by web-reading prototype coordinators: no browser ever opens them (Chromium runs
- * unsandboxed as coord, which must not be reachable from a prototype's page).
+ * without its own sandbox, as the dedicated screenshot user; a prototype's page gets no browser at all).
  */
 export function mayPhotograph(project: ProjectConfig): boolean {
   return needsLiveCheck(project) && project.prototype === undefined;

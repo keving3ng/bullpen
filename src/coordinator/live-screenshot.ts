@@ -24,6 +24,8 @@ const WINDOW_SIZE = '1280,900';
 const SHOT_FILE = 'shot.png';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NO_SUCH_PROCESS = 'No such process';
+/** A page that never finishes loading fails here (then every process is killed), so it never holds a run or the queue. */
+export const SHOT_TIMEOUT_MS = 45_000;
 
 export const NO_SCREENSHOT_USER = 'no dedicated screenshot user is configured (BULLPEN_SCREENSHOT_UID/GID): the browser never runs as a coordinator or as Bullpen';
 
@@ -66,7 +68,7 @@ async function killAll(exec: CoordExec, dir: string): Promise<void> {
  * The rendered DOM and the PNG of one load. `exec` must run as `user`, the dedicated screenshot user; with no user
  * every call fails and nothing runs. Over 1 MiB of DOM fails (the exec's buffer): no screenshot.
  */
-export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec }): (url: string) => Promise<{ png: Uint8Array; dom: string }> {
+export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec; timeoutMs?: number }): (url: string) => Promise<{ png: Uint8Array; dom: string }> {
   let queue: Promise<unknown> = Promise.resolve();
   const shoot = async (url: string, user: CoordUser): Promise<{ png: Uint8Array; dom: string }> => {
     const dir = mkdtempSync(join(opts.dataDir, 'live-shot-'));
@@ -75,7 +77,11 @@ export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUse
       await killAll(opts.exec, dir);
       let dom: string;
       try {
-        const run = await opts.exec(chromiumArgs(dir, url), dir);
+        let timer: NodeJS.Timeout | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`chromium took longer than ${SHOT_TIMEOUT_MS / 1000} s`)), opts.timeoutMs ?? SHOT_TIMEOUT_MS);
+        });
+        const run = await Promise.race([opts.exec(chromiumArgs(dir, url), dir), deadline]).finally(() => clearTimeout(timer));
         if (run.code !== 0) throw failure(run);
         dom = run.stdout;
       } finally {

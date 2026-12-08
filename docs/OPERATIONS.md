@@ -499,8 +499,8 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    Chromium's own sandbox cannot start in the container (it needs user namespaces or `CAP_SYS_ADMIN`, both refused),
    so it runs with `--no-sandbox` and that user is its sandbox: a page that takes over the browser cannot read,
    signal or trace a coordinator, its token-bearing environment or its files. Without the user no browser runs and
-   every screenshot is skipped (never as coord, never as Bullpen). Shots run one at a time, and every process of
-   that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
+   every screenshot is skipped (never as coord, never as Bullpen). Shots run one at a time, each fails after 45 s,
+   and every process of that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
    web-reading prototype coordinators).
    A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.
 

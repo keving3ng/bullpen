@@ -242,6 +242,7 @@ test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, 
     calls.push(`chromium ${args.at(-1)} dom=${args.includes('--dump-dom')}`);
     await new Promise((resolve) => setImmediate(resolve));
     if (args.at(-1)?.endsWith('/broken') === true) return { code: 1, stdout: '', stderr: '' };
+    if (args.at(-1)?.endsWith('/hangs') === true) return new Promise(() => undefined);
     writeFileSync(shot.slice('--screenshot='.length), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
     return { code: 0, stdout: `<p>${args.at(-1)}</p>`, stderr: '' };
   };
@@ -250,10 +251,11 @@ test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, 
   assert.deepEqual(calls, []);
 
   const user = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
-  const screenshot = createChromiumScreenshot({ dataDir, user, exec });
-  const [first, broken] = await Promise.allSettled([screenshot(`${ORIGIN}/a`), screenshot(`${ORIGIN}/broken`)]);
+  const screenshot = createChromiumScreenshot({ dataDir, user, exec, timeoutMs: 20 });
+  const [first, broken, hangs] = await Promise.allSettled([screenshot(`${ORIGIN}/a`), screenshot(`${ORIGIN}/broken`), screenshot(`${ORIGIN}/hangs`)]);
   assert.equal(first.status === 'fulfilled' ? first.value.dom : '', `<p>${ORIGIN}/a</p>`, 'the DOM checked is from the load that was photographed');
   assert.equal(broken.status, 'rejected');
+  assert.match(hangs.status === 'rejected' ? String(hangs.reason) : '', /took longer/, 'a page that never loads fails instead of holding the run');
   const kill = 'sh -c kill -KILL -1';
-  assert.deepEqual(calls, [kill, `chromium ${ORIGIN}/a dom=true`, kill, kill, `chromium ${ORIGIN}/broken dom=true`, kill]);
+  assert.deepEqual(calls, [kill, `chromium ${ORIGIN}/a dom=true`, kill, kill, `chromium ${ORIGIN}/broken dom=true`, kill, kill, `chromium ${ORIGIN}/hangs dom=true`, kill]);
 });
