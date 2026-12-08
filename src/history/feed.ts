@@ -19,10 +19,10 @@ export interface Week {
   shipped: number;
   /** Median hours from ticket filed to shipped. */
   idea_to_live_hours: Measure;
-  /** Total hours the week's changes waited on Kevin. */
-  waiting_on_kevin_hours: Measure;
-  /** Changes sent back after being handed in. */
-  reworked: Measure;
+  /** Average hours a change waited on Kevin, over the changes whose record says. */
+  waiting_on_kevin_hours_per_change: Measure;
+  /** Share (0 to 1) of changes that needed rework, over the changes whose record says. */
+  reworked_share: Measure;
   /** Average reported Claude cost (USD) per change. */
   claude_cost_usd_per_change: Measure;
 }
@@ -59,6 +59,10 @@ function sum(values: number[]): number {
   return values.reduce((total, value) => total + value, 0);
 }
 
+function average(values: number[]): number {
+  return sum(values) / values.length;
+}
+
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const upper = sorted[Math.floor(sorted.length / 2)] ?? 0;
@@ -72,9 +76,9 @@ function weekOf(from: string, to: string, changes: ShippedChange[]): Week {
     to,
     shipped: changes.length,
     idea_to_live_hours: measure(changes.map((change) => change.idea_to_live_hours), median),
-    waiting_on_kevin_hours: measure(changes.map((change) => change.waiting_on_kevin_hours), sum),
-    reworked: measure(changes.map((change) => (change.reworked === UNKNOWN ? UNKNOWN : Number(change.reworked))), sum),
-    claude_cost_usd_per_change: measure(changes.map((change) => change.claude_cost_usd), (known) => sum(known) / known.length),
+    waiting_on_kevin_hours_per_change: measure(changes.map((change) => change.waiting_on_kevin_hours), average),
+    reworked_share: measure(changes.map((change) => (change.reworked === UNKNOWN ? UNKNOWN : Number(change.reworked))), average),
+    claude_cost_usd_per_change: measure(changes.map((change) => change.claude_cost_usd), average),
   };
 }
 
