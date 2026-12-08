@@ -146,6 +146,12 @@ CREATE TABLE IF NOT EXISTS ticket_own_versions (
   version INTEGER NOT NULL,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ticket_summaries (
+  ticket TEXT PRIMARY KEY,
+  what TEXT NOT NULL,
+  why TEXT,
+  at TEXT NOT NULL
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

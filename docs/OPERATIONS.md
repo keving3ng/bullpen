@@ -388,11 +388,12 @@ Other projects get neither the file nor the variable.
      a failed block keeps renewing the claim and is retried), the in-progress clock is cleared,
      and the row waits up to 7 days, then is blocked "self-deploy approval not given in 7 days".
      The morning brief lists each parked self-deploy. Right after the park Bullpen also sends one
-     `approval_request` notice (ref `selfdeploy:<id>`): the ticket title (quoted on its own line as
-     Workbench data), the diff size (from `git diff --shortstat` of the range the reviewer saw, recorded by
-     `npm run self-deploy` in the coordinator-written record, so the notice labels it "not verified" and
-     points at keg-stamper's own classification) and a link to @KegStampBot. When that parked self-deploy resolves (succeeded, rejected, rolled back, or given up)
-     one short `job_report` line follows (ref `selfdeploy:<id>:resolved`). Each ref is sent once ever
+     `approval_request` notice (ref `selfdeploy:<id>`): what the change is and why (see "Ticket notices" under
+     Messaging), a link to @KegStampBot, and a last line saying whose words those are, with the diff size (from
+     `git diff --shortstat` of the range the reviewer saw, recorded by `npm run self-deploy` in the
+     coordinator-written record, so it is labelled as the run's own and points at keg-stamper's own check). When
+     that parked self-deploy resolves (succeeded, rejected, rolled back, superseded, given up or failed) one short
+     `job_report` note follows (ref `selfdeploy:<id>:resolved`). Each ref is sent once ever
      (BULLPEN-56; checked against the `notices` table by kind and ref). After Kevin's tap the ticket is finished when
      Keg decides. Before any write, Bullpen re-reads the ticket and writes only if it is still blocked
      with that exact `user_input` reason; otherwise it logs, writes nothing and ends the row
@@ -782,9 +783,26 @@ the Telegram client.
   accepted it may still arrive twice: Telegram has no idempotency key.
 - **Silent overnight:** every send from 23:00 to 07:00 `BULLPEN_TZ` (the overnight band) sets Telegram
   `disable_notification`. Nothing is held for being overnight.
+- **Ticket notices (BULLPEN-80):** a notice about a ticket reads like a short note from a colleague to someone
+  who has forgotten the ticket: what changed and why, then what Kevin needs to do. No ticket code, release,
+  deploy or run id, or commit hash (Kevin acts in keg-stamper or with buttons, never by id). The "what and why"
+  is the ticket's stored plain summary: each coordinator writes `plain: {what, why}` in its result file, and
+  Bullpen keeps the latest per ticket (table `ticket_summaries`, cleaned to one line without quotes or ticket
+  codes). Templates never call a model; with no summary they quote the Workbench title. Examples (the BULLPEN-71
+  deploy):
+  - `Bullpen update ready, needs your OK: Simple tickets now run on Sonnet instead of Opus, to stretch the
+    weekly usage budget.` / `Approve or reject it in @KegStampBot: https://t.me/KegStampBot` / `As the run
+    describes it (3 files, +120 -14 lines); keg-stamper shows what Keg checked.`
+  - `Live now: Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget. Nothing for
+    you to do.`
+  - `Rolled back: … It failed its health check after going live, so Keg put the previous version back. Nothing
+    for you to do.`; `Not shipped: … It was rejected in keg-stamper, so nothing changed.`; other failures say
+    what went wrong in a plain phrase and point at Workbench.
+  The brief names tickets by title only. Blocked, stuck, exception and dispatch-cap notices are Leon's
+  (notify_kevin): his persona carries the same rule, and `recent_runs` gives him each ticket's `plain` summary.
 - **Standing-rule notice:** the first successful dispatch of a ticket under a standing directive other
-  than #0 sends `Standing rule #<id> started work: <project> <ticket> "<title>"` (title on one line,
-  capped), deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
+  than #0 sends `Standing rule #<id> started work on <project>: <plain summary, else the quoted title>. Nothing
+  for you to do.`, deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
 - **Overflow cap:** the first refusal by the monthly overflow cap in a local month (the `overflow_cap`
   event) also sends one `question` notice to Kevin.
 - **Plain words (BULLPEN-79):** after redaction, every notice has file names, paths and commit hashes

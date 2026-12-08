@@ -1,10 +1,14 @@
 import type { OverflowCapInfo } from '../coordinator/supervisor.js';
-import { flattenDirectiveText } from '../directive-notice.js';
+import { ticketPhrase } from '../store/ticket-summaries.js';
+import type { TicketSummary } from '../store/ticket-summaries.js';
 import type { Notice } from './notifier.js';
 
-/** The notice Kevin gets the first time a ticket is dispatched under a standing directive (never #0). */
-export function ruleFiredNotice(directiveId: number, project: string, ticket: string, title: string): string {
-  return `Standing rule #${directiveId} started work: ${project} ${ticket} "${flattenDirectiveText(title)}"`;
+/**
+ * The notice Kevin gets the first time a ticket is dispatched under a standing directive (never #0). BULLPEN-80: the
+ * work is named by its plain summary, else its title, never by ticket code; the rule's number stays (/revoke uses it).
+ */
+export function ruleFiredNotice(directiveId: number, project: string, summary: TicketSummary | undefined, title: string): string {
+  return `Standing rule #${directiveId} started work on ${project}: ${ticketPhrase(summary, title, 'a ticket with no title')}. Nothing for you to do.`;
 }
 
 /** Sent once per local month, when the monthly overflow cap first refuses an urgent dispatch. */

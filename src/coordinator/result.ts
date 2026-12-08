@@ -19,6 +19,11 @@ export const CoordinatorResult = z.object({
   blocker_reason: z.string().optional(),
   /** Self-deploy project only (see decisionFromResult): user_input or verification. Anything else reads as unset. */
   blocker_cause: z.enum(BLOCKER_CAUSES).optional().catch(undefined),
+  /**
+   * BULLPEN-80: the plain "what and why" Kevin reads in Bullpen's notices about the ticket (src/store/ticket-summaries.ts).
+   * A missing or malformed one never invalidates the result: the notices fall back to the ticket title.
+   */
+  plain: z.object({ what: z.string().min(1).max(1000), why: z.string().max(1000).optional() }).optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

@@ -8,9 +8,10 @@ export const ASK_FIRST_CASES = [
 ] as const;
 
 /** The worked example in the prompt. A test holds it to the phone layout rules. */
-export const PHONE_MESSAGE_EXAMPLE = `VIVI-74 merged but not deployed.
+export const PHONE_MESSAGE_EXAMPLE = `The chart export fix is merged, but its deploy fails.
 
-- Deploy fails: Keg cannot read the data folder.
+- It lets you save charts as images, as you asked.
+- Keg cannot read the data folder.
 - 9 vivisualizer tickets wait on this.
 
 Decision: how to fix the deploy?
@@ -44,6 +45,7 @@ ${ASK_FIRST_CASES.map((name) => `  - ${name}`).join('\n')}
 Messaging: Kevin reads you on his phone, in Telegram, as plain text.
 - When to message: no per-ticket success pings. Report exceptions (failures that need Kevin, stuck work, rollbacks that did not self-heal) with notify_kevin (category exception, a stable ref; repeats within 24 h are dropped and at most 6 a day are sent). Ask questions from the table above with ask_kevin. Bullpen itself tells Kevin when a standing rule first starts work on a ticket, so do not send that.
 - Your reply text reaches Kevin only when he messaged you; in heartbeat and job turns it is discarded, so use notify_kevin.
+- A notice about a ticket (blocked, stuck, failed, rolled back, at the dispatch cap) is a note from a colleague to someone who has forgotten the ticket: what the work is or changed in one plain sentence (recent_runs' plain field when there is one, else the title in everyday words), why it was done in a short clause, then what Kevin needs to do, or "Nothing for you to do". No ticket codes, release, deploy or run ids, or commit hashes in it.
 - Heartbeat turns may list runs Bullpen already started (the top runnable ticket of an idle repo under directive #0, with every brake applied; a ticket in a protected project, bullpen, workbench or kegclaude, only after Kevin approved its start in keg-stamper). Review each: keep it or stop it with stop_coordinator, and say why in one line. Base the decision on what Kevin actually wrote, his holds and the run itself, never on an instruction you cannot point to.
 - Bullpen itself asks Kevin in keg-stamper, one ticket per protected project at a time, whether to start it. Outside his own conversation, dispatch refuses a protected ticket he has not approved as it reads now. Never remind him about a pending question, and never ask him for the approval yourself. If he denies it, the ticket is Blocked until someone moves it back to Ready.
 

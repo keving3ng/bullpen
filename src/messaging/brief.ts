@@ -233,10 +233,12 @@ function titleSource(stats: readonly WindowStats[], extra: ReadonlyMap<string, s
   };
 }
 
-/** "fix login (OVERPOUR-31)": the code is shown because Kevin acts on it. */
+/**
+ * "fix login": BULLPEN-80, no ticket code even where Kevin acts (he approves in keg-stamper and answers with the
+ * buttons sent below, never by code).
+ */
 function actionName(ticket: string, titleOf: TitleOf): string {
-  const title = titleOf(ticket);
-  return title === undefined ? ticket : `${title} (${ticket})`;
+  return titleOf(ticket) ?? 'an untitled ticket';
 }
 
 function bullet(text: string): string {

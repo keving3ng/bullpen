@@ -20,8 +20,10 @@ const RESULT_SCHEMA = `{
     "url": "<live URL checked>",
     "health": "<health check result, e.g. HTTP 200>"
   },
-  "blocker_reason": "<only when status is blocked: first line, a plain summary of what stopped you and what a human must do; then, only if needed, a line \"Details:\" followed by file paths, commit hashes and log lines>"
-}`;
+  "blocker_reason": "<only when status is blocked: first line, a plain summary of what stopped you and what a human must do; then, only if needed, a line \"Details:\" followed by file paths, commit hashes and log lines>",
+  "plain": {"what": "<what this work changes for its users, one plain sentence>", "why": "<why it was done, a short clause>"}
+}
+"plain" is what Kevin reads in Bullpen's notices about this ticket (waiting for approval, live, failed). Write it for someone who has forgotten the ticket: everyday words, no ticket codes, ids, hashes, file names or paths. Example: {"what": "Simple tickets now run on Sonnet instead of Opus", "why": "to stretch the weekly usage budget"}.`;
 
 /**
  * BULLPEN-70: Bullpen's resource guard (src/coordinator/resource-guard.ts) stops a command that runs too long or pushes

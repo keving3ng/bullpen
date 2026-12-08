@@ -3,6 +3,8 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
 import type { Notice } from '../messaging/notifier.js';
 import { parkNotice, resolutionNotice } from '../messaging/self-deploy-notices.js';
+import type { TicketAbout } from '../messaging/self-deploy-notices.js';
+import { ticketSummary } from '../store/ticket-summaries.js';
 import type { SelfDeployResolution } from '../messaging/self-deploy-notices.js';
 import { evaluateSelfDeploy, parseDiffStat } from './self-deploy-record.js';
 import type { SelfDeployFacts, SelfDeployRecord, SelfDeployStep } from './self-deploy-record.js';
@@ -210,15 +212,18 @@ export class AwaitingDeploys {
   private async finishRow(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
     await this.host.finish(row, decision);
     if (row.self_deploy_parked_at === null) return;
-    await this.noticeOnce(row, () => Promise.resolve(resolutionNotice(row.ticket, row.self_deploy_id, resolutionOf(decision))));
+    await this.noticeOnce(row, async () => resolutionNotice(await this.aboutTicket(row), row.self_deploy_id, resolutionOf(decision)));
   }
 
   /** BULLPEN-56: the one-tap notice for Kevin, sent right after the ticket was parked for his approval. */
   private async notifyParked(row: AwaitingRow): Promise<void> {
-    await this.noticeOnce(row, async () => {
-      const title = await this.titleOf(row);
-      return parkNotice({ ticket: row.ticket, title, selfDeployId: row.self_deploy_id, diff: diffOf(row) });
-    });
+    await this.noticeOnce(row, async () => parkNotice({ ...(await this.aboutTicket(row)), selfDeployId: row.self_deploy_id, diff: diffOf(row) }));
+  }
+
+  /** BULLPEN-80: the run's plain what-and-why; Workbench's title only when the run recorded none. */
+  private async aboutTicket(row: AwaitingRow): Promise<TicketAbout> {
+    const summary = ticketSummary(this.host.db, row.ticket);
+    return { summary, title: summary === undefined ? await this.titleOf(row) : undefined };
   }
 
   private async titleOf(row: AwaitingRow): Promise<string | undefined> {
@@ -272,10 +277,7 @@ function diffOf(row: AwaitingRow): SelfDeployRecord['diff'] {
 }
 
 function resolutionOf(decision: AwaitingDecision): SelfDeployResolution {
-  if (decision.kind === 'done') {
-    const releaseId: unknown = decision.result.evidence.release_id;
-    return { kind: 'done', releaseId: typeof releaseId === 'string' && releaseId !== '' ? releaseId : undefined };
-  }
+  if (decision.kind === 'done') return { kind: 'done' };
   if (decision.kind === 'blocked') return { kind: 'blocked', reason: decision.reason };
   return { kind: 'lost_claim' };
 }

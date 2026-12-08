@@ -17,6 +17,7 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
+import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
@@ -1654,6 +1655,12 @@ export class Supervisor {
       }
       if (outcome.kind === 'ok') {
         const result = readResult(run.paths.resultFile);
+        // BULLPEN-80: the run's plain "what and why" for Kevin's notices about this ticket (approval, live, failed), redacted like events.
+        const plain = result?.plain;
+        if (plain !== undefined) {
+          const why = plain.why === undefined ? undefined : this.deps.redactor.redact(plain.why);
+          recordTicketSummary(this.deps.db, run.ticketId, this.deps.redactor.redact(plain.what), why, this.deps.now());
+        }
         return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
       }
       lastError = outcome.message;

@@ -17,6 +17,7 @@ import type { GuardResult } from '../directives.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, protectedUnauthenticatedReason, protectedUntrustedReason, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
+import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
@@ -614,11 +615,14 @@ test('recent_runs returns ended runs with the reason, filtered by project', asyn
   insert.run('r2', 'vivisualizer', 'VIVI-1', 'done', '2026-12-01T00:00:00Z', '2026-12-01T02:00:00Z', 'done');
   h.db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES ('t', 'bullpen', 'blocked', ?)")
     .run(JSON.stringify({ runId: 'r1', reason: 'tests fail on main' }));
+  // BULLPEN-80: the ticket's plain what-and-why comes along, so Leon can name the work to Kevin without its code.
+  recordTicketSummary(h.db, 'POUR-1', 'The pour timer shows seconds', 'to make pours repeatable', new Date());
   const result = await call(h, 'recent_runs', { project: 'overpour' });
   assert.equal(result.isError, false, result.text);
   assert.deepEqual(JSON.parse(unfence(result.text, 'coordinator')), [{
     runId: 'r1', project: 'overpour', ticket: 'POUR-1', directive: 0, status: 'blocked', outcome: 'blocked',
     startedAt: '2026-12-01T00:00:00Z', endedAt: '2026-12-01T01:00:00Z', reason: 'tests fail on main',
+    plain: 'The pour timer shows seconds, to make pours repeatable',
   }]);
   const all = await call(h, 'recent_runs', {});
   assert.deepEqual(JSON.parse(unfenceFrom(all.text, 'coordinator')).map((run: { runId: string }) => run.runId), ['r2', 'r1']);
@@ -760,7 +764,7 @@ test('first dispatch under a standing directive sends a rule_fired notice; #0 an
   h.setGuard({ ok: true, directiveId: standing.id, runId: 'run-1' });
   const dispatched = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: standing.id });
   assert.equal(dispatched.isError, false, dispatched.text);
-  assert.deepEqual(h.notices, [{ kind: 'rule_fired', ref: `${standing.id}:POUR-1`, text: `Standing rule #${standing.id} started work: overpour POUR-1 "t"` }]);
+  assert.deepEqual(h.notices, [{ kind: 'rule_fired', ref: `${standing.id}:POUR-1`, text: `Standing rule #${standing.id} started work on overpour: “t”. Nothing for you to do.` }]);
 
   h.setGuard({ ok: true, directiveId: 0, runId: 'run-2' });
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-2', directive_id: 0 });

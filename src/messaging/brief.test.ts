@@ -273,14 +273,14 @@ function parkRun(db: DatabaseSync, id: string, ticket: string, parkedAt: string 
   ).run(id, ticket, id.repeat(32).slice(0, 32), 'e'.repeat(40), parkedAt);
 }
 
-test('a self-deploy waiting for Kevin\'s keg-stamper tap leads the brief, with its code', () => {
+test('a self-deploy waiting for Kevin\'s keg-stamper tap leads the brief, named without its code (BULLPEN-80)', () => {
   const db = openDatabase(':memory:');
   parkRun(db, 'd', 'BULLPEN-31', '2026-12-01T10:00:00Z');
   parkRun(db, 'c', 'BULLPEN-32', null);
   const text = buildBrief({ ...BASE, db, titles: new Map([['BULLPEN-31', 'Push health checks']]) });
   assert.equal(text, [
     'Morning brief: 1 thing needs you.',
-    '- Approve the deploy of Push health checks (BULLPEN-31) in keg-stamper; it has waited 3 h.',
+    '- Approve the deploy of Push health checks in keg-stamper; it has waited 3 h.',
     'Nothing ran since Mon 08:00. 9 tickets are Ready.',
   ].join('\n'));
 });
@@ -295,7 +295,7 @@ test('several parked self-deploys share one line, and their blocked events are n
   const text = buildBrief({ ...BASE, db });
   assert.equal(text, [
     'Morning brief: 2 things need you.',
-    '- Approve 2 deploys in keg-stamper: Workbench Bearer token (BULLPEN-48) and BULLPEN-49. The oldest has waited 17 h.',
+    '- Approve 2 deploys in keg-stamper: Workbench Bearer token and an untitled ticket. The oldest has waited 17 h.',
   ].join('\n'));
 });
 
@@ -407,8 +407,8 @@ test('a busy day fits on one phone screen, leads with what needs Kevin, and grou
   });
   assert.equal(text, [
     'Morning brief: 3 things need you.',
-    '- Approve the deploy of Done clears the park reason (BULLPEN-51) in keg-stamper; it has waited 4 h.',
-    '- bullpen: Pick the brief schedule (BULLPEN-55) is waiting for your input (details in Workbench).',
+    '- Approve the deploy of Done clears the park reason in keg-stamper; it has waited 4 h.',
+    '- bullpen: Pick the brief schedule is waiting for your input (details in Workbench).',
     '- Answer 1 ticket decision; it is sent below with buttons.',
     'Done since Mon 08:00:',
     '- bullpen: Self-deploy README section, Reject oversized login bodies early, Done clears the blocker and 2 more.',
@@ -436,8 +436,8 @@ test('the busy week digest follows the same style', () => {
   const text = buildDigest({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0, titles: new Map() });
   assert.equal(text, [
     'Weekly digest: 2 things need you.',
-    '- Approve the deploy of BULLPEN-51 in keg-stamper; it has waited 4 h.',
-    '- bullpen: Pick the brief schedule (BULLPEN-55) is waiting for your input (details in Workbench).',
+    '- Approve the deploy of an untitled ticket in keg-stamper; it has waited 4 h.',
+    '- bullpen: Pick the brief schedule is waiting for your input (details in Workbench).',
     'Done this week (since Tue 08:00):',
     '- bullpen: Self-deploy README section, Reject oversized login bodies early, Done clears the blocker and 2 more.',
     '- vivoot: Dark mode for the settings page.',
@@ -498,7 +498,7 @@ function kevinBlock(db: DatabaseSync, ts: string, ticket: string, title: string)
 test('a ticket blocked on Kevin before the window still leads the brief and digest until it moves', () => {
   const db = openDatabase(':memory:');
   kevinBlock(db, '2026-11-20T06:00:00.000Z', 'BULLPEN-8', 'Pick a color');
-  const line = '- bullpen: Pick a color (BULLPEN-8) is waiting for your input (details in Workbench).';
+  const line = '- bullpen: Pick a color is waiting for your input (details in Workbench).';
   assert.equal(buildBrief({ ...BASE, db }), `Morning brief: 1 thing needs you.\n${line}\nNothing ran since Mon 08:00. 9 tickets are Ready.`);
   assert.ok(buildDigest({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }).startsWith(`Weekly digest: 1 thing needs you.\n${line}`));
   // Read as no longer blocked in Workbench: dropped.
@@ -517,7 +517,7 @@ test('the brief runner drops a Kevin block that Workbench reads as no longer blo
     blocker: undefined,
   });
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.match(h.sent[0] ?? '', /^Morning brief: 1 thing needs you\.\n- bullpen: Pick a font \(BULLPEN-9\)/);
+  assert.match(h.sent[0] ?? '', /^Morning brief: 1 thing needs you\.\n- bullpen: Pick a font is waiting/);
   assert.doesNotMatch(h.sent[0] ?? '', /BULLPEN-8/);
 });
 
@@ -530,7 +530,7 @@ test('a ticket blocked on Kevin without a run in the window does not read as a q
   const db = openDatabase(':memory:');
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-12-01T06:00:00.000Z', 'bullpen', 'blocked', 'bullpen', 'BULLPEN-9', ?)").run(JSON.stringify({ reason: 'pick one', cause: 'user_input', title: 'Pick a name' }));
   const text = buildBrief({ ...BASE, db });
-  assert.equal(text, 'Morning brief: 1 thing needs you.\n- bullpen: Pick a name (BULLPEN-9) is waiting for your input (details in Workbench).');
+  assert.equal(text, 'Morning brief: 1 thing needs you.\n- bullpen: Pick a name is waiting for your input (details in Workbench).');
 });
 
 test('a self-deploy that went out but failed its health watch is mentioned', () => {
@@ -549,5 +549,5 @@ test('the runner reads each ticket from Workbench once, for both its title and w
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(asked.filter((id) => id === 'BULLPEN-8').length, 1);
   assert.equal(new Set(asked).size, asked.length);
-  assert.match(h.sent[0] ?? '', /^- bullpen: Title of BULLPEN-8 \(BULLPEN-8\) is waiting for your input/m);
+  assert.match(h.sent[0] ?? '', /^- bullpen: Title of BULLPEN-8 is waiting for your input/m);
 });

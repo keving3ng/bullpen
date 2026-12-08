@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
+import { ticketSummary } from '../store/ticket-summaries.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -798,11 +799,13 @@ test('BULLPEN-54: a dispatch that reads a version past Bullpen\'s own last write
 test('blocked result → ticket blocked with the coordinator reason', async () => {
   const h = makeHarness({
     fixture: 'stream-ok.jsonl',
-    result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' },
+    result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main', plain: { what: 'The pour timer shows seconds (POUR-1)', why: 'To make pours repeatable.' } },
   });
   const runId = await dispatchAndWait(h);
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((patch['blocker'] as Record<string, unknown>)['reason'], 'tests fail on main');
+  // BULLPEN-80: the run's plain what-and-why is stored, cleaned, for Kevin's notices about the ticket.
+  assert.deepEqual(ticketSummary(h.db, TICKET_ID), { what: 'The pour timer shows seconds', why: 'to make pours repeatable' });
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
   // BULLPEN-54: the dispatch logs the version it read; Bullpen never wrote this ticket before, so it is no reset.
   assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['version'], 5);
@@ -832,10 +835,13 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
     // lists such a ticket under "needs you" from a coordinator's word.
     assert.equal('cause' in (other.events().find((e) => e.kind === 'blocked')?.payload ?? { cause: 'missing event' }), false, cause);
   }
-  const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail' } });
+  // BULLPEN-80: a malformed plain summary never invalidates the result; nothing is stored.
+  const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', plain: 'not an object' } });
   await dispatchAndWait(plain);
   const plainPatch = plain.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.equal((plainPatch['blocker'] as Record<string, unknown>)['cause'], 'verification');
+  assert.equal((plainPatch['blocker'] as Record<string, unknown>)['reason'], 'tests fail');
+  assert.equal(ticketSummary(plain.db, TICKET_ID), undefined);
 });
 
 test('limit fixture → released, usage_pause with resetsAt', async () => {
@@ -1038,10 +1044,13 @@ test('Workbench finalize text is redacted', async () => {
 
 test('a blocked reason containing a secret is redacted before Workbench', async () => {
   const secret = SECRETS['keg-token-overpour'] ?? '';
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 's', evidence: {}, blocker_reason: `bad ${secret}` } });
+  const plain = { what: `Uses ${secret}`, why: `to leak ${secret}` };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 's', evidence: {}, blocker_reason: `bad ${secret}`, plain } });
   await dispatchAndWait(h);
   const patch = h.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>;
   assert.ok(!JSON.stringify(patch).includes(secret), 'secret sent to Workbench');
+  // BULLPEN-80: the stored plain summary is redacted too.
+  assert.ok(!JSON.stringify(ticketSummary(h.db, TICKET_ID)).includes(secret), 'secret stored in the ticket summary');
 });
 
 test('stop with reason shutdown leaves the row running and does not touch Workbench', async () => {
@@ -2508,7 +2517,9 @@ test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_in
 });
 
 test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once and one line when Keg resolves it', async () => {
-  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
+  // BULLPEN-80: both say what the run's plain summary says, not the ticket code or release id.
+  const plain = { what: 'Pours show a timer', why: 'so baristas can time them' };
+  const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input', plain };
   const views = [selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), selfDeployView('pending_approval', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)];
   const notices: Notice[] = [];
   const record = { ...recordFor(TICKET_ID), diff: { files: 2, insertions: 30, deletions: 4 } };
@@ -2516,14 +2527,15 @@ test('BULLPEN-56: a live run parked for Kevin sends one approval notice at once 
   const runId = await dispatchAndWait(h);
   assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
   assert.deepEqual(notices.map((n) => n.ref), [`selfdeploy:${SELF_DEPLOY_ID}`]);
-  assert.match(notices[0]?.text ?? '', /Diff: 2 files, \+30 -4 lines/);
+  assert.match(notices[0]?.text ?? '', /^Bullpen update ready, needs your OK: Pours show a timer, so baristas can time them\.\n/);
+  assert.match(notices[0]?.text ?? '', /\(2 files, \+30 -4 lines\)/);
   assert.match(notices[0]?.text ?? '', /@KegStampBot/);
   await h.sup.recheckSelfDeploys();
   assert.equal(notices.length, 1, 'still pending: no second notice');
   await h.sup.recheckSelfDeploys();
   assert.equal(h.runRow(runId)?.['status'], 'done');
   assert.deepEqual(notices.map((n) => n.ref), [`selfdeploy:${SELF_DEPLOY_ID}`, `selfdeploy:${SELF_DEPLOY_ID}:resolved`]);
-  assert.match(notices[1]?.text ?? '', /succeeded and is live \(release rel-77\)/);
+  assert.equal(notices[1]?.text, 'Live now: Pours show a timer, so baristas can time them. Nothing for you to do.');
 });
 
 test('M-d: a parked ticket someone moved on is not overwritten when Keg decides', async () => {
