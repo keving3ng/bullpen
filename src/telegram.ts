@@ -186,7 +186,8 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   // A forwarded voice note is someone else speaking, not Kevin.
   const voiceFileId = message['forward_origin'] === undefined && isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
   const photo = parsePhoto(message['photo'], message['caption']);
-  const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined;
+  // BULLPEN-95: a message sent through an inline bot carries that bot's words, so it counts as forwarded.
+  const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined || message['via_bot'] !== undefined;
   return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };
 }
 

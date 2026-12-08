@@ -1331,8 +1331,7 @@ Undo button; no Leon turn runs on it. If Kevin's own words do not name exactly o
 buttons. The ticket is `needs_spec` with `source.external`, so Tess asks "Work it?" before any work. Captures never
 go into a protected project. Links are not opened. Pictures (JPEG, PNG, WebP, up to 5 MB) are held in memory and
 attached to the ticket. Albums become one capture per picture; files and videos are ignored.
-Tess's read-only triage does read capture tickets; she can only ask "Work it?", never mark one a duplicate. While a
-ticket question is open, a message that is just a link goes to Leon. Undo cancels the ticket but keeps its attached
+Tess's read-only triage does read capture tickets; she can only ask "Work it?", never mark one a duplicate. Undo cancels the ticket but keeps its attached
 picture (marked external) in Workbench.
 
 ## Web access
