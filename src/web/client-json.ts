@@ -10,7 +10,8 @@ const REDACTED_MARKER = '[redacted]';
  * text shaped like a credential is cut too: Anthropic keys and OAuth tokens, GitHub tokens, Vault tokens, Telegram bot tokens,
  * Tailscale and AWS keys,
  * Bearer headers and old one-time `/login?t=` links. They run on each string before JSON escapes it, so a
- * token after a newline or tab is still found.
+ * token after a newline or tab is still found, and again on the finished JSON. No pattern can match a JSON
+ * quote or backslash, so the JSON stays valid.
  */
 const CREDENTIAL_SHAPES = [
   /sk-ant-[A-Za-z0-9_-]{8,}/g,
@@ -24,14 +25,15 @@ const CREDENTIAL_SHAPES = [
   /\/login\?t=[0-9a-f]{64}/g,
 ];
 
-function cutCredentialShapes(_key: string, value: unknown): unknown {
-  if (typeof value !== 'string') return value;
-  return CREDENTIAL_SHAPES.reduce((text, shape) => text.replace(shape, REDACTED_MARKER), value);
+function cutCredentialShapes(text: string): string {
+  return CREDENTIAL_SHAPES.reduce((cut, shape) => cut.replace(shape, REDACTED_MARKER), text);
 }
 
 /** The one way web data leaves Bullpen: JSON, passed through the redactor again (events are redacted at write too). */
 export function serializeForClient(redactor: Redactor, body: unknown): string {
-  return redactor.redact(JSON.stringify(body, cutCredentialShapes));
+  const json = JSON.stringify(body, (_key, value: unknown) => (typeof value === 'string' ? cutCredentialShapes(value) : value));
+  // The second pass over the whole text covers object keys, which the replacer never rewrites.
+  return cutCredentialShapes(redactor.redact(json));
 }
 
 /** Writes a redacted JSON response that is never cached or content-sniffed. */

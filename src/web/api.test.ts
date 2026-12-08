@@ -165,7 +165,7 @@ test('BULLPEN-89: credential-shaped text no redactor knows is cut from the open 
     }
   }, (db) => {
     for (const credential of unknownCredentials) {
-      db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: `here: ${credential}` }));
+      db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'leon', 'message', ?)").run(NOW.toISOString(), JSON.stringify({ text: `here: ${credential}`, [credential]: 'as a key' }));
     }
   });
 });
