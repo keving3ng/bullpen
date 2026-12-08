@@ -34,6 +34,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date): ApiDeps
     activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }],
     usage: () => USAGE,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
+    history: () => undefined,
   };
 }
 

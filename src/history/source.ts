@@ -1,0 +1,70 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkbenchHistoryReader } from '../clients/workbench.js';
+import { historyFeed } from './feed.js';
+import type { HistoryFeed } from './feed.js';
+import { doneTaskFromJson, taskEventFromJson } from './records.js';
+import { shippedChanges } from './shipped.js';
+import type { BullpenRecords } from './shipped.js';
+
+/** The history is daily; an hourly rebuild keeps today's changes close enough. */
+const REFRESH_MS = 60 * 60 * 1000;
+/** After a failed rebuild, wait this long before the next try. */
+const RETRY_MS = 60 * 1000;
+
+export interface HistorySourceDeps {
+  db: DatabaseSync;
+  workbench: WorkbenchHistoryReader;
+  timeZone: string;
+  now(): Date;
+  onError(error: unknown): void;
+}
+
+function bullpenRecords(db: DatabaseSync): BullpenRecords {
+  const runCosts = new Map<string, (number | null)[]>();
+  for (const row of db.prepare('SELECT ticket, cost_usd FROM runs').all()) {
+    const ticket = String(row['ticket']);
+    const cost = typeof row['cost_usd'] === 'number' ? row['cost_usd'] : null;
+    runCosts.set(ticket, [...(runCosts.get(ticket) ?? []), cost]);
+  }
+  const starts = db.prepare('SELECT DISTINCT ticket FROM ticket_starts').all();
+  return { runCosts, startApprovals: new Set(starts.map((row) => String(row['ticket']))) };
+}
+
+/**
+ * Holds the last built feed. Reading it never waits: a stale one starts a rebuild in the background and the old feed
+ * (undefined before the first build) is returned.
+ */
+export class HistorySource {
+  private feed: HistoryFeed | undefined;
+  private nextBuildMs = 0;
+  private building: Promise<void> | undefined;
+
+  constructor(private readonly deps: HistorySourceDeps) {}
+
+  read(): HistoryFeed | undefined {
+    if (this.deps.now().getTime() >= this.nextBuildMs) void this.refresh();
+    return this.feed;
+  }
+
+  /** Rebuilds the feed, or joins the rebuild already running. Never rejects: failures go to `onError`. */
+  refresh(): Promise<void> {
+    this.building ??= this.build().finally(() => {
+      this.building = undefined;
+    });
+    return this.building;
+  }
+
+  private async build(): Promise<void> {
+    try {
+      const [rawTasks, rawEvents] = await Promise.all([this.deps.workbench.listDoneTasks(), this.deps.workbench.listEvents()]);
+      const tasks = rawTasks.flatMap((raw) => doneTaskFromJson(raw) ?? []);
+      const events = rawEvents.flatMap((raw) => taskEventFromJson(raw) ?? []);
+      const now = this.deps.now();
+      this.feed = historyFeed(shippedChanges(tasks, events, bullpenRecords(this.deps.db)), now, this.deps.timeZone);
+      this.nextBuildMs = now.getTime() + REFRESH_MS;
+    } catch (error) {
+      this.nextBuildMs = this.deps.now().getTime() + RETRY_MS;
+      this.deps.onError(error);
+    }
+  }
+}
