@@ -103,22 +103,27 @@ test('BULLPEN-96: weekly numbers summarise the same changes, as far back as the 
       { id: 'A-1', steps: [CREATED, CLAIM, done(2)] },
       // Sent back after the hand-in: ships at the final done.
       { id: 'A-2', steps: [CREATED, [1, 'updated', { status: 'review' }], [2, 'review_decided', { to: 'ready' }], done(6)] },
-      { id: 'A-3', steps: [CREATED, done(10)] },
+      // Approved after review: ships at the hand-in, not at the approval.
+      { id: 'A-3', steps: [CREATED, [10, 'updated', { status: 'review' }], [14, 'review_decided', { to: 'done' }]] },
       // A failed verification may or may not have meant rework.
       { id: 'A-4', steps: [CREATED, [1, 'updated', { status: 'blocked', blocker: { cause: 'verification', resolution: { owner: 'agent', action: 'retry' } } }], done(6)] },
+      // Claimed again after failing verification: rework.
+      { id: 'A-5', steps: [CREATED, [1, 'updated', { status: 'blocked', blocker: { cause: 'verification', resolution: { owner: 'agent', action: 'retry' } } }], [2, 'updated', { status: 'ready' }], [3, 'claim', 'claim'], done(6)] },
     ],
     [['A-1', 3]],
   );
   assert.deepEqual(feed.weeks, [
     {
       from: '2026-12-02', to: '2026-12-08', shipped: 0,
-      idea_to_live_hours: { value: 'unknown', known: 0 }, waiting_on_kevin_hours: { value: 'unknown', known: 0 },
-      reworked: { value: 'unknown', known: 0 }, claude_cost_usd_per_change: { value: 'unknown', known: 0 },
+      idea_to_live_hours: { value: 'unknown', known: 0 }, waiting_on_kevin_hours_per_change: { value: 'unknown', known: 0 },
+      reworked_share: { value: 'unknown', known: 0 }, claude_cost_usd_per_change: { value: 'unknown', known: 0 },
     },
     {
-      from: '2026-11-25', to: '2026-12-01', shipped: 4,
-      idea_to_live_hours: { value: 6, known: 4 }, waiting_on_kevin_hours: { value: 1, known: 4 },
-      reworked: { value: 1, known: 3 }, claude_cost_usd_per_change: { value: 3, known: 1 },
+      from: '2026-11-25', to: '2026-12-01', shipped: 5,
+      // A-2 waited 1 h and A-3 4 h; A-4 and A-5 were blocked on an agent.
+      idea_to_live_hours: { value: 6, known: 5 }, waiting_on_kevin_hours_per_change: { value: 1, known: 5 },
+      // A-4's record cannot say.
+      reworked_share: { value: 0.5, known: 4 }, claude_cost_usd_per_change: { value: 3, known: 1 },
     },
   ]);
 });

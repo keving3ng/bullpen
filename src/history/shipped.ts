@@ -5,9 +5,10 @@ import type { DoneTask, TaskEvent } from './records.js';
 import { secondsWaitingOnKevin } from './waiting.js';
 
 /**
- * BULLPEN-96: one shipped change per ticket, dated when it landed (kgeng.dev src/lib/outputCity/history.ts), with the
- * SITE-36 preview's exclusions: imported or historical tickets, research and proposals, read-only audits, umbrella
- * tickets (their parts count) and tickets whose log shows no finish.
+ * BULLPEN-96: one shipped change per ticket, dated when it landed, as kgeng.dev src/lib/outputCity/history.ts groups
+ * commits. That file reads git only; the ticket exclusions are the SITE-36 preview's: imported or historical tickets,
+ * research and proposals, read-only audits, umbrella tickets (their parts count) and tickets whose log shows no
+ * finish. The preview also dropped a hand-picked list of tickets, which is not repeated here.
  */
 const IMPORT_LABELS = new Set(['imported', 'historical']);
 const NOT_A_CHANGE_TYPES = new Set(['research', 'proposal']);
@@ -55,16 +56,22 @@ function failedVerification(event: TaskEvent): boolean {
   return statusSetBy(event) === 'blocked' && isRecord(blocker) && blocker['cause'] === 'verification';
 }
 
-/** True when sent back after being handed in or called done; unknown when only a verification block hints at it. */
+/**
+ * True when sent back after being handed in or called done, or picked up again after failing verification. Unknown
+ * when it failed verification and nothing shows whether more work followed.
+ */
 function reworkOf(events: TaskEvent[]): Known<boolean> {
   let handedIn = false;
+  let failed = false;
   for (const event of events) {
+    if (failed && event.kind === 'claim') return true;
+    failed ||= failedVerification(event);
     const status = statusSetBy(event);
     if (status === undefined) continue;
     if (handedIn && !FINISHED.has(status)) return true;
     handedIn = FINISHED.has(status) && event.kind !== 'created';
   }
-  return events.some(failedVerification) ? UNKNOWN : false;
+  return failed ? UNKNOWN : false;
 }
 
 /** Claude spend on a ticket, unknown unless every piece of work on it is a Bullpen run that reported a cost. */
