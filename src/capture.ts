@@ -14,7 +14,6 @@ import type { ArtifactUploader } from './clients/workbench-artifacts.js';
 import type { ProjectConfig } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
 import { isProtectedProject } from './dispatch-authority.js';
-import { openTicketAsks } from './leon/ticket-decisions.js';
 import type { Notice, NoticeButton, NotifyResult } from './messaging/notifier.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -64,7 +63,6 @@ export interface CaptureDeps {
   attach: ArtifactUploader;
   download: (fileId: string, maxBytes: number) => Promise<Uint8Array>;
   notify: (notice: Notice) => Promise<NotifyResult>;
-  now: () => Date;
 }
 
 export interface CaptureHandler {
@@ -102,7 +100,7 @@ function isAsked(words: string, projects: readonly ProjectConfig[]): boolean {
 }
 
 /** What a message from Kevin is, or undefined when it is conversation. */
-function classify(message: OwnerMessage, projects: readonly ProjectConfig[], questionOpen: () => boolean): Capture | undefined {
+function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Capture | undefined {
   const { text, messageId } = message;
   if (message.askTap !== undefined) return undefined;
   if (message.forwarded === true) return { kind: 'forwarded message', messageId, own: '', outside: text };
@@ -111,8 +109,7 @@ function classify(message: OwnerMessage, projects: readonly ProjectConfig[], que
   const asked = isAsked(words, projects);
   const rest = words.replace(/^(for|to|in)\s+/i, '').toLowerCase();
   const onlyLink = links.length > 0 && (BARE_LABELS.includes(rest) || projects.some((p) => [p.name, p.workbenchProject].some((n) => n.toLowerCase() === rest)));
-  // A link sent while a ticket question is open may be the answer, so Leon gets it.
-  if (!asked && (!onlyLink || questionOpen())) return undefined;
+  if (!asked && !onlyLink) return undefined;
   const kind: Kind = links.length > 0 ? 'link' : message.voice === true ? 'voice note' : 'note';
   return { kind, messageId, own: words, outside: links.join('\n') };
 }
@@ -169,7 +166,9 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       source: { external: true, source: 'bullpen-capture' },
       idempotencyKey: capture.key ?? `capture-${randomUUID()}`,
     });
-    if (ticket.status !== 'needs_spec' || !isOurs(ticket)) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
+    // A retried tap may find the ticket already blocked: Tess asks "Work it?" about it.
+    const parked = ticket.status === 'needs_spec' || ticket.status === 'blocked';
+    if (!parked || !isOurs(ticket) || ticket.projectId !== project.workbenchProject) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
     deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = '{}' WHERE id = ?").run(ticket.id, id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);
@@ -253,7 +252,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   return {
     async message(message) {
-      const capture = classify(message, deps.projects, () => openTicketAsks(deps.db, deps.now()).length > 0);
+      const capture = classify(message, deps.projects);
       if (capture === undefined) return false;
       await guarded(() => take(capture));
       return true;

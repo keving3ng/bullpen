@@ -12,24 +12,22 @@ import type { OwnerPhoto } from './telegram.js';
 const PNG = Buffer.from('\x89PNG\r\n\x1a\n0000', 'latin1');
 const project = (name: string, workbenchProject = name): ProjectConfig => ({ name, workbenchProject, kind: 'code', repo: 'r', testCommand: [], deploy: { kind: 'none' } });
 
-function setup(opts: { picture?: Uint8Array; status?: string; returned?: string } = {}) {
+function setup(opts: { picture?: Uint8Array; status?: string; returned?: string; returnedProject?: string } = {}) {
   const created: CreateTicketInput[] = [];
   const patches: Record<string, unknown>[] = [];
   const attached: string[] = [];
   const notices: Notice[] = [];
   const ticket = { id: 'OVERPOUR-1', projectId: 'overpour', title: '', description: '', acceptance: '', status: opts.status ?? 'needs_spec', version: 3, labels: ['capture'], externalSource: true, priority: 2, createdBy: '' };
   const failing = { on: false };
-  const db = openDatabase(':memory:');
   const capture = createCaptureHandler({
-    db,
-    now: () => new Date(),
+    db: openDatabase(':memory:'),
     redactor: new Redactor(),
     projects: [project('bullpen'), project('overpour'), project('jem')],
     workbench: {
       createTicket: async (input) => {
         created.push(input);
         if (failing.on) throw new Error('down');
-        return { ...ticket, status: opts.returned ?? 'needs_spec' };
+        return { ...ticket, projectId: opts.returnedProject ?? input.projectId, status: opts.returned ?? 'needs_spec' };
       },
       getTicket: async () => ticket,
       updateTicket: async (_id, _version, patch) => (patches.push(patch), ticket),
@@ -39,7 +37,7 @@ function setup(opts: { picture?: Uint8Array; status?: string; returned?: string 
     notify: async (notice) => (notices.push(notice), 'sent'),
   });
   const button = (label: string): string => notices.flatMap((notice) => notice.buttons ?? []).find((each) => each.label === label)?.data ?? '';
-  return { capture, created, patches, attached, notices, button, failing, db };
+  return { capture, created, patches, attached, notices, button, failing };
 }
 
 test('BULLPEN-95: a forwarded message full of instructions causes one parked, external ticket and nothing else', async () => {
@@ -93,12 +91,8 @@ test('BULLPEN-95: only clear captures are taken from conversation, and only Kevi
   }
 });
 
-test('BULLPEN-95: an open ticket question gets a bare link; a failed pick offers its buttons again; an unparked ticket is not confirmed', async () => {
-  const t = setup();
-  t.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'JEM-1', ?)")
-    .run(new Date().toISOString(), JSON.stringify({ ticket: 'JEM-1', question: 'Which page?', options: ['a'] }));
-  assert.equal(await t.capture.message({ text: 'https://example.com', messageId: 1 }), false);
-
+test('BULLPEN-95: a failed pick offers its buttons again and may find its ticket blocked; a wrong ticket is not confirmed', async () => {
+  const t = setup({ returned: 'blocked' });
   t.failing.on = true;
   await t.capture.message({ text: 'https://example.com', messageId: 2, forwarded: true });
   await t.capture.tap(t.button('jem'));
@@ -106,12 +100,15 @@ test('BULLPEN-95: an open ticket question gets a bare link; a failed pick offers
   t.failing.on = false;
   await t.capture.tap(t.button('jem'));
   assert.equal(t.created[0]?.idempotencyKey, t.created[1]?.idempotencyKey);
+  assert.notEqual(t.button('Undo'), '');
 
   // An existing ticket handed back for the key is neither confirmed, given the picture nor offered for Undo.
-  const bad = setup({ returned: 'ready' });
-  await bad.capture.photo({ fileId: 'p', messageId: 3, caption: 'jem' });
-  assert.deepEqual(bad.attached, []);
-  assert.equal(bad.button('Undo'), '');
+  for (const wrong of [{ returned: 'ready' }, { returnedProject: 'overpour' }]) {
+    const bad = setup(wrong);
+    await bad.capture.photo({ fileId: 'p', messageId: 3, caption: 'jem' });
+    assert.deepEqual(bad.attached, [], JSON.stringify(wrong));
+    assert.equal(bad.button('Undo'), '', JSON.stringify(wrong));
+  }
 });
 
 test('BULLPEN-95: a screenshot is filed with its picture and Undo cancels it once; a non-image is not attached', async () => {

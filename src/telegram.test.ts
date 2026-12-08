@@ -60,9 +60,11 @@ test('owner message calls onMessage', async () => {
 test('BULLPEN-92: a forwarded owner message is marked forwarded', async () => {
   const seen: (boolean | undefined)[] = [];
   const update = { update_id: 1, message: { message_id: 2, from: { id: OWNER }, chat: { type: 'private' }, text: '/approve 1', forward_origin: {} } };
-  const telegram = createTelegram({ token: 't', ownerId: OWNER, fetch: async () => updatesResponse([update]), onMessage: async (message) => { seen.push(message.forwarded); }, log: () => undefined });
+  // BULLPEN-95: so is one sent through an inline bot.
+  const viaBot = { update_id: 2, message: { message_id: 3, from: { id: OWNER }, chat: { type: 'private' }, text: '/approve 1', via_bot: { id: 9 } } };
+  const telegram = createTelegram({ token: 't', ownerId: OWNER, fetch: async () => updatesResponse([update, viaBot]), onMessage: async (message) => { seen.push(message.forwarded); }, log: () => undefined });
   await telegram.pollOnce();
-  assert.deepEqual(seen, [true]);
+  assert.deepEqual(seen, [true, true]);
 });
 
 test('non-owner message dropped and logged telegram_rejected with sender id only', async () => {
