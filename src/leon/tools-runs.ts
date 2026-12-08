@@ -16,6 +16,7 @@ import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { untypedSource } from './turn-context.js';
 
 const DEFAULT_RECENT_RUNS = 10;
 const MAX_RECENT_RUNS = 50;
@@ -119,9 +120,11 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // Autonomous means not started by Kevin: capped, and never on a ticket from outside that he has not approved.
       // BULLPEN-88: a voice message starts ordinary work like a typed one, but never protected work on its own word.
       const origin = deps.turn.current();
-      const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));
+      // A forwarded message is someone else's words: it starts nothing on its own authority.
+      const source = untypedSource(origin);
+      const autonomous = origin.kind !== 'kevin_telegram' || source === 'forwarded' || (source === 'voice' && isProtectedProject(project));
       // A transcript is never an approval of a ticket from outside, in any project.
-      const unapproved = autonomous || (origin.kind === 'kevin_telegram' && origin.voice === true);
+      const unapproved = autonomous || source !== undefined;
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
       const dependencyRefusal = refuseUnmetDependencies(ticket);

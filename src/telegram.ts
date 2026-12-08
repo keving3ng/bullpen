@@ -16,12 +16,25 @@ export interface OwnerMessage {
    * typed text for anything risky (isTypedByKevin).
    */
   voice?: boolean;
+  /** BULLPEN-92: Kevin forwarded it, so the words are someone else's: never a command, answer or approval. */
+  forwarded?: boolean;
 }
 
 /** A voice message from Kevin (already past the owner gate), not yet downloaded. */
 export interface OwnerVoice {
   fileId: string;
   messageId: number;
+  /** BULLPEN-95: someone else speaking, forwarded by Kevin. */
+  forwarded?: boolean;
+}
+
+/** BULLPEN-95: a picture from Kevin (already past the owner gate), not yet downloaded. */
+export interface OwnerPhoto {
+  /** Undefined when every size Telegram offers is over MAX_PHOTO_BYTES. */
+  fileId: string | undefined;
+  messageId: number;
+  caption: string;
+  forwarded?: boolean;
 }
 
 /** Kevin tapped an inline button (already past the owner gate). `data` is the button's callback_data. */
@@ -44,6 +57,8 @@ export interface TelegramOptions {
   onMessage: (message: OwnerMessage) => Promise<void>;
   /** Called for Kevin's voice messages only. Ignored when not set. */
   onVoice?: (voice: OwnerVoice) => Promise<void>;
+  /** Called for Kevin's pictures only. Ignored when not set. */
+  onPhoto?: (photo: OwnerPhoto) => Promise<void>;
   /** Called for Kevin's button taps only. Taps are ignored when it is not set. */
   onButton?: (tap: OwnerButtonTap) => Promise<void>;
   log: (e: NewEvent) => void;
@@ -82,6 +97,7 @@ export interface Telegram {
 }
 
 const API_BASE = 'https://api.telegram.org';
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const LONG_POLL_SECONDS = 50;
 // The first poll after startup must not block, so lastPollOkAt() is set (and /readyz goes ready) immediately.
 const INITIAL_POLL_TIMEOUT_S = 0;
@@ -111,6 +127,8 @@ interface TelegramUpdate {
   messageId: number | undefined;
   /** The file_id of a voice message. */
   voiceFileId?: string;
+  photo?: { fileId: string | undefined; caption: string };
+  forwarded?: boolean;
   /** Set for a button tap (callback_query): its id and callback_data. */
   callback?: { id: string; data: string | undefined };
 }
@@ -129,6 +147,14 @@ function parseCallback(updateId: number, query: Record<string, unknown>): Telegr
   return { updateId, senderId, chatType, text: undefined, messageId, callback: { id, data } };
 }
 
+/** Telegram lists a photo's sizes smallest first: the largest one within the limit is taken. */
+function parsePhoto(sizes: unknown, caption: unknown): { fileId: string | undefined; caption: string } | undefined {
+  if (!Array.isArray(sizes) || sizes.length === 0) return undefined;
+  const fits = sizes.filter(isRecord).filter((size) => typeof size['file_size'] !== 'number' || size['file_size'] <= MAX_PHOTO_BYTES);
+  const fileId = fits.at(-1)?.['file_id'];
+  return { fileId: typeof fileId === 'string' ? fileId : undefined, caption: typeof caption === 'string' ? caption : '' };
+}
+
 function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   if (!isRecord(raw)) return undefined;
   const updateId = raw['update_id'];
@@ -144,9 +170,11 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const text = typeof message['text'] === 'string' ? message['text'] : undefined;
   const messageId = typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
   const voice = message['voice'];
-  // A forwarded voice note is someone else speaking, not Kevin.
-  const voiceFileId = message['forward_origin'] === undefined && isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
-  return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }) };
+  const voiceFileId = isRecord(voice) && typeof voice['file_id'] === 'string' ? voice['file_id'] : undefined;
+  const photo = parsePhoto(message['photo'], message['caption']);
+  // BULLPEN-95: a message sent through an inline bot carries that bot's words, so it counts as forwarded.
+  const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined || message['via_bot'] !== undefined;
+  return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };
 }
 
 function parseUpdates(payload: unknown): TelegramUpdate[] {
@@ -302,9 +330,17 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     }
     if (update.voiceFileId !== undefined && update.messageId !== undefined) {
       try {
-        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId });
+        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
       } catch (cause) {
         logError(`onVoice failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+      return;
+    }
+    if (update.photo !== undefined && update.messageId !== undefined) {
+      try {
+        await opts.onPhoto?.({ ...update.photo, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
+      } catch (cause) {
+        logError(`onPhoto failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
       return;
     }
@@ -314,7 +350,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     try {
-      await opts.onMessage({ text: update.text, messageId: update.messageId });
+      await opts.onMessage({ text: update.text, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
     } catch (cause) {
       logError(`onMessage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

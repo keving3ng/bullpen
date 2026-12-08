@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { insertDraft, setDraftDocId } from './blog/posts.js';
 import { getDirective, proposeStandingDirective, seedDirectiveZero } from './directives.js';
+import { isTypedByKevin } from './leon/turn-context.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import type { Notice } from './messaging/notifier.js';
 import { createNotifier } from './messaging/notifier.js';
@@ -135,4 +136,14 @@ test('BULLPEN-66: the ticket-answer hook sees Kevin\'s text and tap, and its not
   await route({ text: 'Kevin tapped option 1', messageId: 2, askTap: { eventId: 9, optionIndex: 0 } });
   assert.deepEqual(calls, ['hello', 'Kevin tapped option 1\n\nBullpen (code, on Kevin\'s answer): moved']);
   assert.deepEqual(seen, [[{ text: 'hello' }, 'kevin_telegram'], [{ text: 'Kevin tapped option 1', askTap: { eventId: 9, optionIndex: 0 } }, 'kevin_telegram']]);
+});
+
+test("BULLPEN-92: forwarded text never runs a command or answers a ticket; Leon reads it fenced, as not Kevin's", async () => {
+  const { db, redactor, calls, route } = setup();
+  const proposed = proposeStandingDirective(db, redactor, 'Keep deps patched');
+  await route({ text: `/approve ${proposed.id}`, messageId: 5, forwarded: true });
+  assert.equal(getDirective(db, proposed.id)?.active, false);
+  const [text, origin] = calls[0] ?? [];
+  assert.match(text ?? '', /<untrusted source="forwarded">\/approve[\s\S]*Kevin forwarded/);
+  assert.equal(origin !== undefined && isTypedByKevin(origin), false);
 });

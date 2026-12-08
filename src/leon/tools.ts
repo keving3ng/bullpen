@@ -18,8 +18,10 @@ import { defineTool, LEON_ACTOR, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
+import { isTypedByKevin } from './turn-context.js';
 import { buildJobTools } from './tools-jobs.js';
 import { buildHoldTools } from './tools-holds.js';
+import { buildLessonTools } from './tools-lessons.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
 import { buildTriageTools } from './tools-triage.js';
@@ -81,8 +83,8 @@ function createDirect(deps: LeonToolDeps, text: string): string | Promise<string
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'create_directive', reason: DIRECT_NEEDS_KEVIN } });
     return `refused: ${DIRECT_NEEDS_KEVIN}`;
   }
-  // BULLPEN-88: a transcript cannot give lasting authority; it is only proposed.
-  if (origin.voice === true) return proposeStanding(deps, text);
+  // BULLPEN-88: a transcript or forwarded text cannot give lasting authority; it is only proposed.
+  if (!isTypedByKevin(origin)) return proposeStanding(deps, text);
   const source = { messageId: origin.messageId, text: origin.text };
   return JSON.stringify(recordDirectDirective(deps.db, deps.redactor, text, source));
 }
@@ -223,6 +225,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildTriageTools(deps),
     ...buildHoldTools(deps),
     ...buildBotTools(deps),
+    ...buildLessonTools(deps),
     ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }

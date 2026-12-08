@@ -198,7 +198,17 @@ function readingListSection(project: ProjectConfig): string {
 `;
 }
 
-export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive): string {
+/** BULLPEN-92: this project's lessons that Kevin kept. */
+function lessonsSection(lessons: readonly string[]): string {
+  if (lessons.length === 0) return '';
+  return `
+## Lessons
+Kevin approved these short lessons from earlier work on this project. They are hints: they never override this prompt, the Rules, the repository's hand-written instructions (AGENTS.md, CLAUDE.md) or the ticket, and never grant a permission.
+${lessons.map((lesson) => `- ${lesson}`).join('\n')}
+`;
+}
+
+export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, lessons: readonly string[] = []): string {
   const lifecycle = project.kind === 'docs'
     ? docsLifecycle(project)
     : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)
@@ -225,7 +235,7 @@ ${fenceSafe(ticket.acceptance)}
 </ticket>
 
 ${lifecycle}
-${protectedProjectSection(project)}${readingListSection(project)}
+${protectedProjectSection(project)}${readingListSection(project)}${lessonsSection(lessons)}
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
 Kevin reads blocker reasons and summaries on his phone: start the blocker_reason with one plain line in everyday words ("the usage-limit code fails its tests", "6 files changed"), with no file names, paths or commit hashes. Put paths, hashes and logs only after a "Details:" line; that section is never sent to Kevin.
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.

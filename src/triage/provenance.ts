@@ -7,7 +7,7 @@ import type { TriageDecision } from './decision.js';
 /**
  * Provenance rule for triage. A Ready ticket is dispatchable under directive #0, so a ticket whose content
  * came from outside Kevin never becomes Ready through triage, whatever the model decided: it is blocked
- * with a question for Kevin instead. A duplicate decision may still cancel it. Dispatch applies the same test to
+ * with a question for Kevin instead. A duplicate decision may still cancel it, except a Telegram capture (BULLPEN-95). Dispatch applies the same test to
  * tickets that were created in Ready (approval.ts).
  *
  * A ticket has external provenance when its Workbench `source` has `external: true`, or when its
@@ -76,7 +76,9 @@ export function provenanceQuestion(ticket: WorkbenchTicket, cutover: AuthCutover
  * the provenance question, and none of the model's field changes (they were steered by outside text).
  */
 export function enforceProvenance(ticket: WorkbenchTicket, decision: TriageDecision, cutover: AuthCutover): TriageDecision {
-  if (decision.action === 'duplicate' || !hasExternalProvenance(ticket, cutover)) return decision;
+  if (!hasExternalProvenance(ticket, cutover)) return decision;
+  // BULLPEN-95: a capture's outside text must not be able to get it cancelled behind Kevin's back.
+  if (decision.action === 'duplicate' && !ticket.labels.includes('capture')) return decision;
   return {
     action: 'blocked',
     fields: { acceptance: undefined, workType: undefined, addDependsOn: [] },

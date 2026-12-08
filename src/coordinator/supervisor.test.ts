@@ -3317,9 +3317,12 @@ test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR with 
 
 test('push mode is unchanged: the prompt pushes main, done closes the ticket, no PR is read', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pullViews: [pullView()] });
+  // BULLPEN-92: a kept lesson of this project reaches the spawned coordinator.
+  h.db.prepare("INSERT INTO lessons (project, text, evidence, source, state, created_at) VALUES ('overpour', 'Check the timer on a phone.', 'e', 'correction', 'active', 'now')").run();
   await dispatchAndWait(h);
   const prompt = h.spawns[0]?.args[1] ?? '';
   assert.match(prompt, /git push origin HEAD:main/);
+  assert.match(prompt, /- Check the timer on a phone\./);
   assert.ok(!prompt.includes('gh pr'));
   assert.deepEqual(patches(h).map((p) => p['status']), ['done']);
   assert.equal(h.pullReads.length, 0);

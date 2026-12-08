@@ -1,4 +1,6 @@
 import { createVoiceHandler } from './voice.js';
+import { createCaptureHandler, isCaptureTap } from './capture.js';
+import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
@@ -8,6 +10,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createAuditRunner, runAudit } from './audit/agent.js';
+import { createLessonBatchRunner, noteRepeatedFailure } from './lessons.js';
 import { latestAuditLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
@@ -421,6 +424,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {
       void late.officePush?.();
+      // BULLPEN-92: two runs blocked the same way draft a lesson. It must never cost the heartbeat its run-end hook.
+      try {
+        const lessonProject = config.projects.find((project) => project.name === run.project);
+        if (lessonProject !== undefined) noteRepeatedFailure(db, redactor, lessonProject);
+      } catch (error) {
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'repeat_failure_lesson', message: error instanceof Error ? error.message : String(error) } });
+      }
       const heartbeat = late.heartbeat;
       if (heartbeat === undefined) return;
       void heartbeat.afterRunEnd(run);
@@ -712,6 +722,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       prompt: createPromptRunner({ leon, notifier, db }),
       audit,
       triage,
+      lessons: createLessonBatchRunner({ db, notifier }),
       ...blogRunners,
     },
   });
@@ -740,12 +751,29 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: config.projects, workbench: leonWorkbench, now });
   const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl }, typing, ticketAnswers });
 
+  // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
+  const capture = createCaptureHandler({
+    db,
+    redactor,
+    projects: config.projects,
+    workbench: leonWorkbench,
+    attach: createWorkbenchArtifactUploader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    download: async (fileId, maxBytes) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      return late.telegram.downloadFile(fileId, maxBytes);
+    },
+    notify: (notice) => notifier.notify(notice),
+  });
+  const routeInbound = async (message: OwnerMessage): Promise<void> => {
+    if (!(await capture.message(message))) await routeMessage(message);
+  };
+
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
   const enqueueMessage = (message: OwnerMessage): void => {
     turns = turns.then(async () => {
       try {
-        await routeMessage(message);
+        await routeInbound(message);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message: reason } });
@@ -756,6 +784,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const handleTriageTap = createTriageTapHandler({ db, redactor, workbench: triageWorkbench, notifier });
   const enqueueTriageTap = (tap: TriageTap): void => {
     turns = turns.then(() => handleTriageTap(tap));
+  };
+  const enqueueCapture = (stage: string, work: () => Promise<void>): void => {
+    turns = turns.then(async () => {
+      try {
+        await work();
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: reason } });
+      }
+    });
   };
   const telegram = createTelegram({
     token: telegramToken,
@@ -773,12 +811,17 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         }
       });
     },
+    onPhoto: async (photo) => enqueueCapture('capture_photo', () => capture.photo(photo)),
     // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
     // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
         enqueueTriageTap(triageTap);
+        return;
+      }
+      if (isCaptureTap(tap.data)) {
+        enqueueCapture('capture_tap', () => capture.tap(tap.data));
         return;
       }
       const text = buttonTapText(db, tap.data);
@@ -797,7 +840,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     sttUrl: config.sttUrl,
     fetch: deps.fetch,
     notify: (notice) => notifier.notify(notice),
-    route: routeMessage,
+    route: routeInbound,
     logFailure: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'voice', message } }),
   });
 

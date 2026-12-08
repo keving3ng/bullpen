@@ -241,7 +241,7 @@ test('tool list names match exactly', () => {
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
     'triage_status', 'pause_triage',
-    'hold_ticket', 'release_hold', 'list_holds', 'propose_bot',
+    'hold_ticket', 'release_hold', 'list_holds', 'propose_bot', 'propose_lesson',
   ]);
 });
 
@@ -1234,25 +1234,25 @@ test('list_holds works in any turn and lists only active holds, fenced', async (
   assert.deepEqual(holds.map((hold) => [hold['ticket'], hold['reason'], hold['until']]), [['VIVI-73', 'hold on the kickoff', 'until released']]);
 });
 
-test('BULLPEN-88: in a voice turn a hold can be placed but not changed or released', async () => {
+for (const source of ['voice', 'forwarded'] as const) test(`BULLPEN-88/92: in a ${source} turn a hold can be placed but not changed or released`, async () => {
   const h = harness();
   h.setTicketProject('vivi');
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold VIVI-73', voice: true });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold VIVI-73', [source]: true });
   assert.match((await call(h, 'hold_ticket', { ticket: 'VIVI-73', reason: 'wait' })).text, /^held/);
   for (const [tool, input] of [['hold_ticket', { ticket: 'VIVI-73', reason: 'shorter', until: '23:00' }], ['release_hold', { ticket: 'VIVI-73' }]] as const) {
-    assert.match((await call(h, tool, input)).text, /^refused: a voice message/, tool);
+    assert.match((await call(h, tool, input)).text, new RegExp(`^refused: a ${source} message`), tool);
   }
   h.turn.end();
   assert.equal(listActiveHolds(h.db, new Date())[0]?.reason, 'wait');
 });
 
-test('BULLPEN-88: a voice turn cannot start protected work unapproved or close a ticket', async () => {
+for (const source of ['voice', 'forwarded'] as const) test(`BULLPEN-88/92: a ${source} turn cannot start protected work unapproved or close a ticket`, async () => {
   const h = harness(PROTECTED_MANAGED);
   h.deps.ticketStarts = { status: async () => 'waiting' };
   h.setTicketProject('bench');
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1', voice: true });
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1', [source]: true });
   assert.equal((await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 })).text, `refused: ${START_UNAPPROVED_REASON}`);
-  assert.match((await call(h, 'update_ticket', { id: 'BENCH-1', version: 1, status: 'cancelled' })).text, /^refused: a voice message/);
+  assert.match((await call(h, 'update_ticket', { id: 'BENCH-1', version: 1, status: 'cancelled' })).text, new RegExp(`^refused: a ${source} message`));
   h.turn.end();
   assert.deepEqual(h.dispatched, []);
 });

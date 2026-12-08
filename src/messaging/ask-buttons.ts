@@ -22,10 +22,19 @@ export function approveButton(directiveId: number): NoticeButton {
   return { label: `Approve #${directiveId}`, data: `${APPROVE_PREFIX}:${directiveId}` };
 }
 
-/** The message a tap stands for: /approve <id> for an Approve button, else the ask answer (askTapText). */
+const LESSON_PATTERN = /^lesson:(keep|drop):(\d+)$/;
+
+/** BULLPEN-92: Keep and Drop under an offered lesson; a tap is Kevin sending /lesson keep|drop <id>. */
+export function lessonButtons(lessonId: number): NoticeButton[] {
+  return [{ label: `Keep #${lessonId}`, data: `lesson:keep:${lessonId}` }, { label: `Drop #${lessonId}`, data: `lesson:drop:${lessonId}` }];
+}
+
+/** The message a tap stands for: /approve <id> or /lesson keep|drop <id> for Bullpen's own buttons, else the ask answer (askTapText). */
 export function buttonTapText(db: DatabaseSync, data: string): string | undefined {
   const approve = APPROVE_PATTERN.exec(data);
   if (approve !== null) return `/approve ${Number(approve[1])}`;
+  const lesson = LESSON_PATTERN.exec(data);
+  if (lesson !== null) return `/lesson ${lesson[1]} ${Number(lesson[2])}`;
   return askTapText(db, data);
 }
 

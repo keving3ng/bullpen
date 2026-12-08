@@ -63,6 +63,7 @@ import {
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
+import { activeLessonTexts } from '../lessons.js';
 import type { Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
@@ -2353,7 +2354,7 @@ export class Supervisor {
 
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive);
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, activeLessonTexts(this.deps.db, run.project.name));
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.

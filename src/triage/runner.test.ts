@@ -281,6 +281,14 @@ test('provenance: a duplicate decision still cancels an untrusted ticket', async
   });
   await runTriage(h.deps);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'cancelled']]);
+
+  // BULLPEN-95: a Telegram capture is never cancelled as a duplicate; Kevin is asked.
+  const captured = harness({
+    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2, { externalSource: true, labels: ['capture'] })] },
+    decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'duplicate', duplicate_of: 'POUR-1' } : { action: 'ready' }, failure: undefined }),
+  });
+  await runTriage(captured.deps);
+  assert.deepEqual(captured.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'blocked']]);
 });
 
 test('a ticket cancelled as a duplicate leaves the other-tickets list for the rest of the run', async () => {

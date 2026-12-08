@@ -86,6 +86,12 @@ CREATE TABLE IF NOT EXISTS heartbeat_state (
   snapshot TEXT NOT NULL,
   at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS captures (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  payload TEXT NOT NULL,
+  state TEXT NOT NULL,
+  ticket TEXT
+);
 CREATE TABLE IF NOT EXISTS blog_posts (
   id INTEGER PRIMARY KEY,
   title TEXT,
@@ -115,6 +121,17 @@ CREATE TABLE IF NOT EXISTS docs_check_base (
   project TEXT PRIMARY KEY,
   refs TEXT NOT NULL,
   at TEXT NOT NULL
+);
+-- BULLPEN-92: lessons (src/lessons.ts). Only state 'active', set by Kevin's /lesson keep, reaches a coordinator.
+CREATE TABLE IF NOT EXISTS lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project TEXT NOT NULL,
+  text TEXT NOT NULL,
+  evidence TEXT NOT NULL,
+  source TEXT NOT NULL,
+  state TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (project, text)
 );
 -- BULLPEN-61: open pull requests of PR-mode projects, watched until GitHub merges or closes them (src/coordinator/pr-watch.ts).
 CREATE TABLE IF NOT EXISTS pr_watches (

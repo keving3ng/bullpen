@@ -9,6 +9,7 @@ import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
+import { untypedSource } from './turn-context.js';
 
 const IDEMPOTENCY_PREFIX = 'leon-';
 const DEFAULT_NEW_STATUS = 'ready';
@@ -163,7 +164,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       });
       linkTicket(deps.db, ticket.id, input.directive_id);
       // A change Kevin asks Leon for counts like one sent to the prototype's own bot: no run limit, and it is announced.
-      if (project.prototype !== undefined && deps.turn.current().kind === 'kevin_telegram') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());
+      if (project.prototype !== undefined && deps.turn.current().kind === 'kevin_telegram' && untypedSource(deps.turn.current()) !== 'forwarded') recordPrototypeChange(deps.db, ticket.id, project.prototype, new Date());
       return summarize(ticket);
     },
   );
@@ -175,10 +176,10 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
-      const origin = deps.turn.current();
-      if (input.status === 'cancelled' && origin.kind === 'kevin_telegram' && origin.voice === true) {
-        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: 'voice' } });
-        return 'refused: a voice message cannot close a ticket; ask Kevin to type it';
+      const source = untypedSource(deps.turn.current());
+      if (input.status === 'cancelled' && source !== undefined) {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.id, payload: { tool: 'update_ticket', reason: source } });
+        return `refused: a ${source} message cannot close a ticket; ask Kevin to type it`;
       }
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const protectedName = protectedProjectOfTicket(current, deps.projects);
