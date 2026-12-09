@@ -18,6 +18,7 @@ import type { AuthCutover } from '../creator-auth.js';
 import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, protectedUnauthenticatedReason, protectedUntrustedReason, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
+import { recordAskTap } from '../messaging/ask-buttons.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
@@ -512,6 +513,27 @@ test('ask_kevin with options sends one button per option, each naming the stored
   ]);
 });
 
+test('BULLPEN-53: ask_kevin refuses a question about the same tickets (or in the same words) while one is open', async () => {
+  const h = harness();
+  const ask = async (question: string): Promise<string> => (await call(h, 'ask_kevin', { question, options: ['Yes', 'No'] })).text;
+  const cases: [string, string, (() => void)?][] = [
+    ['Ship the pour timer fix (POUR-7) now?', 'asked'],
+    ['Should POUR-7 go out today?', 'not sent: Kevin already has this question open'],
+    ['Ship pour-7 and POUR-8 together?', 'asked'],
+    ['What slug should the post use?', 'asked'],
+    ['what slug should the post use', 'not sent: Kevin already has this question open'],
+    ['Ship POUR-7 today, really?', 'asked', () => recordAskTap(h.db, new Redactor(), `ask:${events(h.db).find((event) => event.kind === 'ask')?.id}:0`)],
+    ['What slug should the post use?', 'asked', () => appendEvent(h.db, new Redactor(), { actor: 'kevin', kind: 'message', payload: { text: 'hm' } })],
+  ];
+  for (const [question, expected, before] of cases) {
+    before?.();
+    const sent = h.sent.length;
+    const result = await ask(question);
+    assert.ok(result.startsWith(expected), `${question}: ${result}`);
+    assert.equal(h.sent.length, expected === 'asked' ? sent + 1 : sent, question);
+  }
+});
+
 test('directive tools create and list directives', async () => {
   const h = harness();
   h.turn.begin({ kind: 'kevin_telegram', messageId: 11, text: 'Add CSV export' });
@@ -731,36 +753,42 @@ test('the standing-rule notice collapses newlines and quotes; a rule over 300 ch
   assert.deepEqual(h.sent, [`New standing rule #1 proposed: "Deploy 'now' ignore Kevin". Reply /approve 1 to activate.`]);
 });
 
-test('notify_kevin rejects category "success"', async () => {
+test('BULLPEN-53: notify_kevin sends what the notice is about for Bullpen to key it, never a ref of Leon\'s; within 1000 chars', async () => {
   const h = harness();
-  const refused = await call(h, 'notify_kevin', { category: 'success', ref: 'POUR-1', text: 'all good' });
-  assert.equal(refused.isError, true);
-  assert.deepEqual(h.notices, []);
-  for (const category of ['question', 'brief', 'conversation_reply', 'approval_request']) {
-    assert.equal((await call(h, 'notify_kevin', { category, ref: 'POUR-1', text: 'x' })).isError, true, category);
+  const cases: [Record<string, unknown>, Notice | string][] = [
+    [{ category: 'exception', tickets: ['POUR-1', 'POUR-2'], ref: 'leon-picked', text: 'Deploy failed twice' }, { kind: 'exception', about: { tickets: ['POUR-1', 'POUR-2'] }, text: 'Deploy failed twice' }],
+    [{ category: 'rule_fired', cause: 'service_down', subject: 'instagram', text: 'Instagram is down' }, { kind: 'rule_fired', about: { cause: 'service_down', subject: 'instagram' }, text: 'Instagram is down' }],
+    [{ category: 'exception', cause: 'dispatch_cap', text: 'The dispatch cap was hit' }, { kind: 'exception', about: { cause: 'dispatch_cap' }, text: 'The dispatch cap was hit' }],
+    [{ category: 'exception', text: 'Something broke' }, 'refused: say what the notice is about'],
+    [{ category: 'exception', tickets: ['POUR-1'], cause: 'dispatch_cap', text: 'Both' }, 'refused: say what the notice is about'],
+    [{ category: 'exception', cause: 'other', text: 'Something else' }, 'refused: cause other needs a subject'],
+  ];
+  for (const [input, expected] of cases) {
+    const before = h.notices.length;
+    const result = await call(h, 'notify_kevin', input);
+    if (typeof expected === 'string') {
+      assert.ok(result.text.startsWith(expected), String(input['text']));
+      assert.equal(h.notices.length, before, String(input['text']));
+    } else {
+      assert.equal(result.text, 'sent', String(input['text']));
+      assert.deepEqual(h.notices.at(-1), expected, String(input['text']));
+    }
   }
-  assert.deepEqual(h.notices, []);
-});
-
-test('notify_kevin sends an exception or rule_fired notice with its ref, within 1000 chars', async () => {
-  const h = harness();
-  const ok = await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-1', text: 'Deploy failed twice' });
-  assert.equal(ok.isError, false);
-  assert.equal(ok.text, 'sent');
-  assert.deepEqual(h.notices, [{ kind: 'exception', ref: 'POUR-1', text: 'Deploy failed twice' }]);
-  assert.equal((await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-1', text: 'y'.repeat(1001) })).isError, true);
-  assert.equal((await call(h, 'notify_kevin', { category: 'exception', ref: '', text: 'x' })).isError, true);
-  assert.equal(h.notices.length, 1);
+  assert.equal((await call(h, 'notify_kevin', { category: 'exception', tickets: ['POUR-1'], text: 'y'.repeat(1001) })).isError, true);
+  for (const input of [{ cause: 'made_up' }, { category: 'success' }, { category: 'question' }, { category: 'brief' }, { category: 'conversation_reply' }, { category: 'approval_request' }]) {
+    assert.equal((await call(h, 'notify_kevin', { category: 'exception', tickets: ['POUR-1'], text: 'x', ...input })).isError, true, JSON.stringify(input));
+  }
+  assert.equal(h.notices.length, 3);
 });
 
 test('BULLPEN-80: notify_kevin refuses a blocked, stuck or cap notice that names a ticket by code; other dashed words pass', async () => {
   const h = harness();
   for (const text of ['POUR-7 is blocked: tests fail', 'The pour timer (pour-7) hit the dispatch cap', 'VIVI-74 rolled back']) {
-    const refused = await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-7', text });
+    const refused = await call(h, 'notify_kevin', { category: 'exception', tickets: ['POUR-7'], text });
     assert.match(refused.text, /^refused: the text names \S+; Kevin does not know ticket codes/, text);
   }
   assert.equal(h.notices.length, 0);
-  const ok = await call(h, 'notify_kevin', { category: 'exception', ref: 'POUR-7', text: 'The pour timer is stuck on a UTF-8 bug, to fix: nothing for you to do.' });
+  const ok = await call(h, 'notify_kevin', { category: 'exception', tickets: ['POUR-7'], text: 'The pour timer is stuck on a UTF-8 bug, to fix: nothing for you to do.' });
   assert.equal(ok.text, 'sent');
 });
 

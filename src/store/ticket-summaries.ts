@@ -48,6 +48,12 @@ export function findTicketCode(text: string, prefixes: readonly string[]): strin
   return codePattern(prefixes, 'i')?.exec(text)?.[0];
 }
 
+/** BULLPEN-53: every ticket code with one of these prefixes in `text`, upper-cased, unique and sorted. */
+export function findTicketCodes(text: string, prefixes: readonly string[]): string[] {
+  const found = text.match(codePattern(prefixes, 'gi') ?? /$^/g) ?? [];
+  return [...new Set(found.map((code) => code.toUpperCase()))].sort();
+}
+
 /**
  * Untrusted text as one plain line for a notice: control characters and whitespace runs become one space,
  * quotes, angle brackets and backticks become single quotes, links, @handles and the given projects' ticket

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { approveButton, askButtons, askTapText, buttonTapText } from './ask-buttons.js';
+import { approveButton, askButtons, askTapText, buttonTapText, recordAskTap } from './ask-buttons.js';
 
 test('a tap resolves to the stored option and question, never to a command', () => {
   const db = openDatabase(':memory:');
@@ -42,4 +42,21 @@ test("Bullpen's Approve button stands for /approve <id>; ask buttons still resol
   assert.equal(buttonTapText(db, 'approve:3;x'), undefined);
   const id = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Q?', options: ['A', 'B'] } });
   assert.match(buttonTapText(db, `ask:${id}:0`) ?? '', /^Kevin tapped option 1/);
+});
+
+test('BULLPEN-53: only the first tap on a question counts; a repeat tap, or one on an answered question, is a no-op', () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const id = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Ship it?', options: ['Yes', 'No'] } });
+  const answered = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', ticket: 'POUR-7', payload: { ticket: 'POUR-7', question: 'POUR-7: ship?', options: ['Yes', 'No'] } });
+  appendEvent(db, redactor, { actor: 'bullpen', kind: 'ticket_decision', ticket: 'POUR-7', payload: { askEventId: answered } });
+  const cases: [string, 'first' | 'repeat' | undefined][] = [
+    [`ask:${id}:0`, 'first'],
+    [`ask:${id}:0`, 'repeat'],
+    [`ask:${id}:1`, 'repeat'],
+    [`ask:${answered}:0`, 'repeat'],
+    ['approve:3', undefined],
+  ];
+  for (const [data, expected] of cases) assert.equal(recordAskTap(db, redactor, data), expected, data);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'answer'").get()?.['n'], 1);
 });

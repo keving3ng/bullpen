@@ -77,6 +77,24 @@ test('exception deduped within 24h', async () => {
   assert.equal(t.sent.length, 3);
 });
 
+test('BULLPEN-53: one notice per category and tickets (or cause) in the dedupe window, whatever the wording, order or ref', async () => {
+  const t = setup();
+  const about = (text: string, ref: string, extra: Partial<Notice>): Notice => ({ kind: 'exception', text, ref, ...extra });
+  const cases: [Notice, string][] = [
+    [about('The pour timer is stuck', 'stuck-1', { about: { tickets: ['POUR-7', 'POUR-3'] } }), 'sent'],
+    [about('Pour timer still stuck, please look', 'stuck-2', { about: { tickets: ['pour-3', 'POUR-7', 'POUR-7'] } }), 'deduped'],
+    [about('Pour timer still stuck', 'stuck-3', { kind: 'rule_fired', about: { tickets: ['POUR-3', 'POUR-7'] } }), 'sent'],
+    [about('Only one of them is stuck', 'stuck-4', { about: { tickets: ['POUR-7'] } }), 'sent'],
+    [about('Instagram is down', 'ig-1', { about: { cause: 'service_down', subject: 'Instagram' } }), 'sent'],
+    [about('Instagram still down', 'ig-2', { about: { cause: 'service_down', subject: 'instagram', tickets: ['POUR-1'] } }), 'deduped'],
+    [about('The dispatch cap was hit', 'cap-1', { about: { cause: 'dispatch_cap', tickets: ['POUR-1'] } }), 'sent'],
+    [about('The dispatch cap was hit again', 'cap-2', { about: { cause: 'dispatch_cap', tickets: ['POUR-2'] } }), 'deduped'],
+  ];
+  for (const [notice, expected] of cases) assert.equal(await t.notifier.notify(notice), expected, notice.text);
+  t.setNow(new Date(DAYTIME.getTime() + 25 * HOUR_MS));
+  assert.equal(await t.notifier.notify(about('Instagram down again', 'ig-3', { about: { cause: 'service_down', subject: 'instagram' } })), 'sent', 'a new window');
+});
+
 test('7th exception of the day held, returned by takeHeld', async () => {
   const t = setup();
   for (let i = 1; i <= MAX_ALERTS_PER_LOCAL_DAY; i += 1) assert.equal(await t.notifier.notify(exception(`T-${i}`)), 'sent');

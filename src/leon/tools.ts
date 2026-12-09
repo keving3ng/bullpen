@@ -6,10 +6,11 @@ import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { resolveAskOptions } from './ask-options.js';
 import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
-import type { Notice } from '../messaging/notifier.js';
+import type { Notice, NoticeAbout } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
-import { findTicketCode } from '../store/ticket-summaries.js';
+import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
+import { repeatedAsk } from './repeat-ask.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
@@ -61,9 +62,17 @@ export const ASK_KEVIN_SHAPE = {
 export const USAGE_STATUS_SHAPE = {};
 
 /** Only these may be raised by Leon: every other kind is sent by code or by Kevin's own turn. */
+/** BULLPEN-53: conditions not about particular tickets. With tickets, they key a notice's dedupe ref (noticeRef). */
+export const NOTICE_CAUSES = ['service_down', 'dispatch_cap', 'usage_limit', 'telegram_down', 'workbench_down', 'keg_down', 'other'] as const;
+
 export const NOTIFY_KEVIN_SHAPE = {
   category: z.enum(['exception', 'rule_fired']).describe('exception: something broke or needs Kevin; rule_fired: a standing rule did something'),
-  ref: z.string().min(1).describe('Stable id of what this is about (e.g. a ticket id); repeats within 24 h are dropped'),
+  tickets: z.array(z.string().min(1).max(64)).min(1).max(20).optional()
+    .describe('The ticket ids this notice is about. Give tickets or cause, not both. Bullpen builds the dedupe key from the category and these ids: the same tickets again within 24 h are dropped, whatever the wording'),
+  cause: z.enum(NOTICE_CAUSES).optional()
+    .describe('For a condition not about particular tickets (an outside service down, the dispatch cap, the usage limit). Every notice with this cause (and subject) within 24 h is one notice'),
+  subject: z.string().min(1).max(64).optional()
+    .describe('With cause: what it is about in one word, e.g. the service that is down (instagram). Required with cause other'),
   text: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
 };
 
@@ -146,6 +155,11 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
         ({ question, ticket, deferred } = planned.plan);
         extra = planned.plan.payload;
       }
+      // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
+      const prefixes = deps.projects.map(ticketPrefixOf);
+      const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
+      const repeated = repeatedAsk(deps.db, (deps.now ?? (() => new Date()))(), question, ticket, ticketsOf);
+      if (repeated !== undefined) return `not sent: Kevin already has this question open (ask ${repeated}) and has not replied since; its buttons still work, so wait for his answer`;
       // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
       const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra } };
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
@@ -163,14 +177,19 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'notify_kevin',
-    'Send Kevin a short notice on Telegram, in plain words with no file names, paths or commit hashes (Bullpen strips them). Only for an exception (something broke or needs him) or a standing rule that acted. Repeats of the same ref within 24 h are dropped and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
+    'Send Kevin a short notice on Telegram, in plain words with no file names, paths or commit hashes (Bullpen strips them). Only for an exception (something broke or needs him) or a standing rule that acted. Say what it is about with tickets (the ids) or cause: Bullpen builds the dedupe key from that, so a repeat about the same tickets or cause within 24 h is dropped however it is worded, and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
       // BULLPEN-80: blocked, stuck, failure and cap notices are Leon's; a ticket code in one means nothing to Kevin.
       const code = findTicketCode(input.text, deps.projects.map(ticketPrefixOf));
-      if (code !== undefined) return `refused: the text names ${code}; Kevin does not know ticket codes. Say what the work is in plain words (recent_runs' plain field, or the title), why it was done, and what he needs to do, then send it again. The code can stay in ref.`;
-      const result = await deps.notify({ kind: input.category, ref: input.ref, text: input.text });
+      if (code !== undefined) return `refused: the text names ${code}; Kevin does not know ticket codes. Say what the work is in plain words (recent_runs' plain field, or the title), why it was done, and what he needs to do, then send it again. The code belongs in tickets.`;
+      // BULLPEN-53: the dedupe ref is built in code from what the notice is about; Leon never picks it.
+      if ((input.tickets === undefined) === (input.cause === undefined)) return 'refused: say what the notice is about with tickets (the ticket ids) or cause, exactly one of them, then send it again.';
+      if (input.cause === 'other' && input.subject === undefined) return 'refused: cause other needs a subject (one word for what it is about), then send it again.';
+      const about: NoticeAbout = input.cause === undefined ? { tickets: input.tickets ?? [] } : { cause: input.cause, ...(input.subject === undefined ? {} : { subject: input.subject }) };
+      const result = await deps.notify({ kind: input.category, about, text: input.text });
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
+      if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;
     },
   );

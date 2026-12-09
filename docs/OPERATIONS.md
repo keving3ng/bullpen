@@ -865,6 +865,18 @@ the Telegram client.
   reply text is discarded. They reach Kevin only through `notify_kevin` or a code-sent notice.
 - **Dedupe:** an `exception` with the same `ref` is sent once per 24 h. A `rule_fired` notice is sent
   once per `ref` forever. A notice without a `ref` is deduped on its text.
+  BULLPEN-53: Leon never picks the ref. `notify_kevin` takes `tickets` (the ticket ids) or a fixed `cause`
+  (`service_down`, `dispatch_cap`, `usage_limit`, `telegram_down`, `workbench_down`, `keg_down`, `other`, with an
+  optional one-word `subject`, required for `other`), and the notifier builds the ref in code (`noticeRef`):
+  `<kind>:cause:<cause>[:<subject>]`, else `<kind>:tickets:<sorted ids>`. The same outage or cap reported in other
+  words, or the same tickets in another order, is one notice.
+- **Repeated questions (BULLPEN-53):** `ask_kevin` refuses a question while one about the same tickets (the
+  ticket field plus ticket codes in the text; for none, the same words) is open: asked since Kevin's last message,
+  under 7 days old, not answered and not tapped.
+- **Taps (BULLPEN-53):** acknowledging a tap (`answerCallbackQuery`, then removing the buttons) is retried like a
+  send, and the buttons are removed even when the spinner could not be stopped. Only Kevin's first tap on a
+  question counts (recorded as an `answer` event, command `ask_tap`); a later tap on it, or on a question already
+  answered, is logged as a `warn` (`ask_tap_repeat`) and starts no Leon turn.
 - **Cap:** at most 6 `exception` plus `rule_fired` notices are sent per local day (`BULLPEN_TZ`).
   Further ones are held (`notices.held = 1`) for the next brief, which collects them with `takeHeld()`.
 - **Retry and resend (BULLPEN-55):** `telegram.ts` retries a failed `sendMessage` after 1 s, 3 s and 9 s
@@ -909,7 +921,7 @@ the Telegram client.
     what went wrong in a plain phrase and point at Workbench.
   Blocked, stuck, exception and dispatch-cap notices are Leon's
   (notify_kevin): his persona carries the same rule, `recent_runs` gives him each ticket's `plain` summary, and
-  notify_kevin refuses text that names a ticket of a Bullpen project by its code (the code may stay in `ref`).
+  notify_kevin refuses text that names a ticket of a Bullpen project by its code (the code belongs in `tickets`).
   The brief names a ticket by its title, else its stored summary.
 - **Standing-rule notice:** the first successful dispatch of a ticket under a standing directive other
   than #0 sends `Standing rule #<id> started work on <project>: “<title, without ticket codes>”. Nothing for you

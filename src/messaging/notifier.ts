@@ -15,10 +15,24 @@ export interface NoticeButton {
   data: string;
 }
 
+/**
+ * BULLPEN-53: what a deduped notice is about. The notifier builds its ref from the kind plus this, so the same thing
+ * reported twice (in other words, or with the tickets in another order) is one notice. `cause` names a condition that
+ * is not about particular tickets (the dispatch cap, an outside service down) and wins over `tickets`; `subject` narrows it
+ * (which service).
+ */
+export interface NoticeAbout {
+  tickets?: readonly string[];
+  cause?: string;
+  subject?: string;
+}
+
 export interface Notice {
   kind: NoticeKind;
   text: string;
+  /** Code-chosen ref. Ignored when `about` is set: the ref is then built from it (noticeRef). */
   ref?: string;
+  about?: NoticeAbout;
   /** Inline buttons under the message (ask_kevin options). */
   buttons?: NoticeButton[];
   /** Saved in `notices.text` instead of `text`, for text that carries a secret. `text` is still sent. */
@@ -117,6 +131,24 @@ interface PendingSend {
   deliveredChunks: number;
 }
 
+function keyPart(text: string): string {
+  return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+}
+
+/**
+ * BULLPEN-53: the dedupe ref of a notice about `about`: `<kind>:cause:<cause>[:<subject>]`, else
+ * `<kind>:tickets:<ids upper-cased, unique, sorted>`. Undefined when it names neither.
+ */
+export function noticeRef(kind: NoticeKind, about: NoticeAbout): string | undefined {
+  const cause = keyPart(about.cause ?? '');
+  if (cause !== '') {
+    const subject = keyPart(about.subject ?? '');
+    return subject === '' ? `${kind}:cause:${cause}` : `${kind}:cause:${cause}:${subject}`;
+  }
+  const tickets = [...new Set((about.tickets ?? []).map((id) => id.trim().toUpperCase()).filter((id) => id !== ''))].sort();
+  return tickets.length === 0 ? undefined : `${kind}:tickets:${tickets.join(',')}`;
+}
+
 function isCapped(kind: NoticeKind): boolean {
   return CAPPED_KINDS.includes(kind);
 }
@@ -180,7 +212,9 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   const text = plainMessage(redacted);
   const silent = bandAt(deps.now(), deps.tz) === 'overnight';
   // Deduped kinds always carry a ref: the caller's, else the redacted text before plainRefs, so notices that differ only in a file still differ.
-  const notice: Notice = isCapped(original.kind) ? { ...original, ref: original.ref ?? redacted } : original;
+  // BULLPEN-53: a notice that says what it is about gets its ref from that, never from the caller.
+  const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
+  const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
   if (isCapped(notice.kind) && notice.ref !== undefined) {
     if (isDuplicate(deps, notice.kind, notice.ref)) {
       logNotice(deps, notice, 'deduped', silent);

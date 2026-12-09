@@ -1,4 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { isAnswered } from '../leon/ticket-decisions.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { NoticeButton } from './notifier.js';
 
@@ -65,4 +68,31 @@ export function askTapText(db: DatabaseSync, data: string): string | undefined {
   if (ask === undefined || option === undefined) return undefined;
   const detail = JSON.stringify({ question: ask.question, option });
   return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}`;
+}
+
+/** BULLPEN-53: the `answer` event command that records Kevin's first tap on an ask's buttons. */
+const ASK_TAP_COMMAND = 'ask_tap';
+
+/** BULLPEN-53: true once Kevin tapped one of this ask's buttons. */
+export function askTapped(db: DatabaseSync, askEventId: number): boolean {
+  const row = db
+    .prepare("SELECT 1 AS hit FROM events WHERE kind = 'answer' AND json_extract(payload, '$.command') = ? AND json_extract(payload, '$.askEventId') = ? LIMIT 1")
+    .get(ASK_TAP_COMMAND, askEventId);
+  return row !== undefined;
+}
+
+/**
+ * BULLPEN-53: Kevin's tap on an ask button. The first tap on a question is recorded and returns `first`; a tap on a
+ * question already tapped or answered returns `repeat` and must do nothing more (Kevin taps again when the
+ * acknowledgement did not reach his phone). Undefined for data that is no ask button.
+ */
+export function recordAskTap(db: DatabaseSync, redactor: Redactor, data: string): 'first' | 'repeat' | undefined {
+  const tap = parseAskTap(data);
+  if (tap === undefined) return undefined;
+  if (askTapped(db, tap.eventId) || isAnswered(db, tap.eventId)) {
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'warn', payload: { stage: 'ask_tap_repeat', askEventId: tap.eventId, optionIndex: tap.optionIndex } });
+    return 'repeat';
+  }
+  appendEvent(db, redactor, { actor: 'kevin', kind: 'answer', payload: { command: ASK_TAP_COMMAND, askEventId: tap.eventId, optionIndex: tap.optionIndex } });
+  return 'first';
 }

@@ -80,7 +80,7 @@ import type { NewEvent } from './store/events.js';
 import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
-import { buttonTapText, parseAskTap } from './messaging/ask-buttons.js';
+import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
@@ -794,6 +794,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_button', message: 'unknown button' } });
         return;
       }
+      // BULLPEN-53: a second tap on a question already tapped or answered is a no-op (no second Leon turn).
+      if (recordAskTap(db, redactor, tap.data) === 'repeat') return;
       const askTap = parseAskTap(tap.data);
       enqueueMessage(askTap === undefined ? { text, messageId: tap.messageId } : { text, messageId: tap.messageId, askTap });
     },

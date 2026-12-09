@@ -9,12 +9,15 @@ const OWNER = 42;
 
 interface Call { url: string; body: Record<string, unknown> | undefined }
 
-function setup(updates: unknown[]) {
+/** `failures`: per Bot API method, the HTTP statuses its next calls fail with (then it succeeds). */
+function setup(updates: unknown[], failures: Record<string, number[]> = {}) {
   const calls: Call[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
     calls.push({ url: String(input), body });
     if (String(input).includes('getUpdates')) return new Response(JSON.stringify({ ok: true, result: updates }));
+    const status = failures[String(input).split('/').at(-1) ?? '']?.shift();
+    if (status !== undefined) return new Response(JSON.stringify({ ok: false }), { status });
     return new Response(JSON.stringify({ ok: true, result: true }));
   }) as typeof fetch;
   const events: NewEvent[] = [];
@@ -28,6 +31,7 @@ function setup(updates: unknown[]) {
     onButton: async (tap) => { taps.push(tap); },
     log: (e) => events.push(e),
     backoffMs: 1,
+    sendRetryDelaysMs: [0, 0],
   });
   return { telegram, calls, events, taps, messages };
 }
@@ -36,14 +40,22 @@ function tap(updateId: number, fromId: number, data: string, chatType = 'private
   return { update_id: updateId, callback_query: { id: `cb${updateId}`, from: { id: fromId }, data, message: { message_id: 500, chat: { id: fromId, type: chatType } } } };
 }
 
-test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton", async () => {
-  const t = setup([tap(1, OWNER, 'ask:7:1')]);
-  await t.telegram.pollOnce();
-  assert.deepEqual(t.taps, [{ data: 'ask:7:1', messageId: 500 }]);
-  assert.deepEqual(t.messages, []);
-  const methods = t.calls.map((call) => call.url.split('/').at(-1)?.split('?')[0]);
-  assert.deepEqual(methods, ['getUpdates', 'answerCallbackQuery', 'editMessageReplyMarkup']);
-  assert.deepEqual(t.calls[2]?.body, { chat_id: OWNER, message_id: 500, reply_markup: { inline_keyboard: [] } });
+test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton; BULLPEN-53: a failed acknowledgement is retried while retryable, and the buttons are removed even if it never succeeds", async () => {
+  const cases: [Record<string, number[]>, string[]][] = [
+    [{}, ['answerCallbackQuery', 'editMessageReplyMarkup']],
+    [{ answerCallbackQuery: [502, 500] }, ['answerCallbackQuery', 'answerCallbackQuery', 'answerCallbackQuery', 'editMessageReplyMarkup']],
+    [{ answerCallbackQuery: [400], editMessageReplyMarkup: [429] }, ['answerCallbackQuery', 'editMessageReplyMarkup', 'editMessageReplyMarkup']],
+    [{ answerCallbackQuery: [502, 502, 502] }, ['answerCallbackQuery', 'answerCallbackQuery', 'answerCallbackQuery', 'editMessageReplyMarkup']],
+  ];
+  for (const [failures, expected] of cases) {
+    const t = setup([tap(1, OWNER, 'ask:7:1')], failures);
+    await t.telegram.pollOnce();
+    const methods = t.calls.slice(1).map((call) => call.url.split('/').at(-1));
+    assert.deepEqual(methods, expected, JSON.stringify(failures));
+    assert.deepEqual(t.taps, [{ data: 'ask:7:1', messageId: 500 }], JSON.stringify(failures));
+    assert.deepEqual(t.messages, []);
+    assert.deepEqual(t.calls.at(-1)?.body, { chat_id: OWNER, message_id: 500, reply_markup: { inline_keyboard: [] } });
+  }
 });
 
 test('a tap from anyone else, or from a group chat, is rejected and never routed', async () => {

@@ -273,13 +273,36 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return response.json();
   }
 
-  /** Best effort: stops the button's spinner and removes the buttons so a choice is tapped once. */
+  /** BULLPEN-53: one Bot API POST, tried again after each of `sendRetryDelaysMs` while the failure is retryable. */
+  async function postWithRetry(method: string, body: Record<string, unknown>): Promise<void> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+        return;
+      } catch (cause) {
+        const delay = sendRetryDelaysMs[attempt];
+        const retryAfterMs = cause instanceof TelegramApiError && cause.retryAfterS !== undefined ? cause.retryAfterS * 1000 : 0;
+        if (!isRetryable(cause) || delay === undefined || retryAfterMs > MAX_RETRY_AFTER_MS) throw cause;
+        const waitMs = Math.max(delay, retryAfterMs);
+        logError(`${describeFailure(method, cause)}; retry ${attempt + 1} of ${sendRetryDelaysMs.length} in ${waitMs} ms`);
+        await sleep(waitMs);
+      }
+    }
+  }
+
+  /**
+   * Best effort: stops the button's spinner and removes the buttons so a choice is tapped once. BULLPEN-53: each step is
+   * retried on a network error, 429 or 5xx, and the buttons are removed even when the spinner could not be stopped.
+   */
   async function acknowledgeTap(callbackId: string, messageId: number | undefined): Promise<void> {
-    const post = (method: string, body: Record<string, unknown>): Promise<unknown> =>
-      callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
     try {
-      await post('answerCallbackQuery', { callback_query_id: callbackId });
-      if (messageId !== undefined) await post('editMessageReplyMarkup', { chat_id: opts.ownerId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+      await postWithRetry('answerCallbackQuery', { callback_query_id: callbackId });
+    } catch (cause) {
+      logError(describeFailure('acknowledgeTap', cause));
+    }
+    if (messageId === undefined) return;
+    try {
+      await postWithRetry('editMessageReplyMarkup', { chat_id: opts.ownerId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (cause) {
       logError(describeFailure('acknowledgeTap', cause));
     }
