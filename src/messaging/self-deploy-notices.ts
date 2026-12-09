@@ -118,6 +118,28 @@ function blockedText(phrase: string, reason: string): string {
   return `Didn't go live: ${phrase}. What went wrong: ${what}. Details are in Workbench; ask Leon to retry if you still want it.`;
 }
 
+/** BULLPEN-100: the park notice's status label once the self-deploy resolved. Labels only. */
+function resolvedLabel(resolution: SelfDeployResolution): string {
+  if (resolution.kind === 'done') return 'live';
+  if (resolution.kind === 'lost_claim') return 'outcome unknown';
+  const reason = resolution.reason;
+  if (/^self-deploy rolled_back\b/.test(reason)) return 'rolled back';
+  if (/^self-deploy rejected\b/.test(reason)) return 'rejected';
+  if (/^self-deploy superseded\b/.test(reason)) return 'replaced by a newer deploy';
+  if (/^self-deploy approval not given/.test(reason)) return 'not approved within 7 days';
+  return 'did not go live';
+}
+
+/**
+ * BULLPEN-100: the park notice as sent, edited once the self-deploy resolved: its "needs your OK" lead and the
+ * keg-stamper step are replaced by one status line; the title, words and size lines stay as Kevin saw them.
+ */
+export function resolvedParkText(sent: string, resolution: SelfDeployResolution): string {
+  const lines = sent.split('\n');
+  const kept = lines.filter((line, index) => !(index === 0 && line.startsWith('Bullpen update ready')) && !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
+  return [`Bullpen update: ${resolvedLabel(resolution)}.`, ...kept].join('\n');
+}
+
 export function resolutionNotice(about: TicketAbout, selfDeployId: string, resolution: SelfDeployResolution): Notice {
   const phrase = phraseOf(about);
   let text: string;

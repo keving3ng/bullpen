@@ -197,3 +197,37 @@ test('BULLPEN-79: no notice kind or button label reaches Telegram with a file pa
   await notifier.notify({ kind: 'question', text: 'Which?', buttons: [{ label: 'Revert 771276d', data: 'ask:2:0' }, { label: 'Revert abc1234', data: 'ask:2:1' }, { label: '771276d', data: 'ask:2:2' }] });
   assert.deepEqual(calls.at(-1)?.opts.buttons?.map((button) => button.label), ['Revert (option 1)', 'Revert (option 2)', 'Option 3']);
 });
+
+test('BULLPEN-100: editByRef edits a sent one-bubble message once and drops its buttons; one Kevin tapped or older than 48 h is left alone', async () => {
+  const db = openDatabase(':memory:');
+  let now = DAYTIME;
+  let ids: number[] = [];
+  const edits: [number, string][] = [];
+  const notifier = createNotifier({
+    db, redactor: new Redactor(), tz: TZ, now: () => now,
+    send: async () => ids,
+    edit: async (messageId, text) => {
+      if (messageId === 13) throw new Error('editMessageText failed: HTTP 400');
+      edits.push([messageId, text]);
+    },
+  });
+  const question = (ref: string, messageIds: number[]): Promise<unknown> => {
+    ids = messageIds;
+    return notifier.notify({ kind: 'question', ref, text: 'POUR-1: Ship it?', buttons: [{ label: 'Yes', data: 'ask:1:0' }] });
+  };
+  await question('fresh', [10]);
+  await question('tapped', [11]);
+  await question('split', [14, 15]);
+  await question('broken', [13]);
+  notifier.markAnswered(11);
+  now = new Date(DAYTIME.getTime() + 47 * HOUR_MS);
+  const update = (sent: string): string => `${sent}\nStatus: done`;
+  for (const [ref, expected] of [['fresh', ['edited']], ['tapped', ['answered']], ['split', []], ['broken', ['failed']], ['fresh', []], ['broken', []]] as const) {
+    assert.deepEqual(await notifier.editByRef(ref, update), expected, ref);
+  }
+  assert.deepEqual(edits, [[10, 'POUR-1: Ship it?\nStatus: done']], 'only the fresh one, once; the tapped one keeps Kevin\'s answer');
+  await question('old', [16]);
+  now = new Date(now.getTime() + 48 * HOUR_MS);
+  assert.deepEqual(await notifier.editByRef('old', update), ['too_old'], 'Telegram refuses edits after 48 h: nothing is sent');
+  assert.equal(edits.length, 1);
+});

@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
 import type { Notice } from '../messaging/notifier.js';
-import { parkNotice, resolutionNotice } from '../messaging/self-deploy-notices.js';
+import { parkNotice, parkNoticeRef, resolutionNotice, resolvedParkText } from '../messaging/self-deploy-notices.js';
 import type { TicketAbout } from '../messaging/self-deploy-notices.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import type { SelfDeployResolution } from '../messaging/self-deploy-notices.js';
@@ -62,6 +62,8 @@ export interface AwaitingDeployHost {
   logError: (row: AwaitingRow | undefined, stage: string, message: string) => void;
   /** BULLPEN-56: sends a notice to Kevin (the notifier). Absent: no park or resolution notices. May reject. */
   notify?: (notice: Notice) => Promise<unknown>;
+  /** BULLPEN-100: edits the sent notices with this ref in place (Notifier.editByRef). Absent: nothing is edited. */
+  editNotice?: (ref: string, update: (sentText: string) => string) => Promise<unknown>;
   /** BULLPEN-56: the ticket's title for the park notice; undefined when it cannot be read. May reject. */
   ticketTitle?: (row: AwaitingRow) => Promise<string | undefined>;
   /** BULLPEN-80: ticket prefixes of Bullpen's projects, whose codes notices take out of a title. */
@@ -214,7 +216,18 @@ export class AwaitingDeploys {
   private async finishRow(row: AwaitingRow, decision: AwaitingDecision): Promise<void> {
     await this.host.finish(row, decision);
     if (row.self_deploy_parked_at === null) return;
+    await this.editParkNotice(row, resolutionOf(decision));
     await this.noticeOnce(row, async () => resolutionNotice(await this.aboutTicket(row, false), row.self_deploy_id, resolutionOf(decision)));
+  }
+
+  /** BULLPEN-100: the park notice no longer asks for an OK once the self-deploy resolved; it shows how it ended. */
+  private async editParkNotice(row: AwaitingRow, resolution: SelfDeployResolution): Promise<void> {
+    if (this.host.editNotice === undefined) return;
+    try {
+      await this.host.editNotice(parkNoticeRef(row.self_deploy_id), (sent) => resolvedParkText(sent, resolution));
+    } catch (error) {
+      this.host.logError(row, 'self_deploy_notice', `could not edit the approval notice: ${errorMessage(error)}`);
+    }
   }
 
   /** BULLPEN-56: the one-tap notice for Kevin, sent right after the ticket was parked for his approval. */

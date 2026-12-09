@@ -863,6 +863,17 @@ the Telegram client.
   `exception` or `rule_fired` notice is checked against the daily cap again when resent, and held for the brief past it. A notice whose
   stored text differs from the sent text is never queued. A send that timed out after Telegram
   accepted it may still arrive twice: Telegram has no idempotency key.
+- **Stale messages are edited in place (BULLPEN-100):** the notifier keeps the Telegram `message_id` of every notice
+  sent as one bubble (`notices.message_id`). An unanswered ticket question (ask_kevin with a ticket, or the brief's
+  "Decision waiting", ref `ask:<id>`) is checked every 5 minutes (`stale-asks.ts`, one Workbench read per open
+  question): once its ticket is no longer blocked, is blocked on something else, or was asked again, a status line
+  (`Status: done`, `Status: replaced by a newer question`, ...) is added under the question and its buttons are
+  removed (`editMessageText`). A self-deploy approval notice gets `Bullpen update: <how it ended>.` in place of its
+  "needs your OK" lead and keg-stamper step when the self-deploy resolves (the resolution line is still sent).
+  Never edited: a message Kevin tapped a button on (`notices.settled = 'answered'`), an answered ticket question, a
+  message sent 48 h ago or earlier (Telegram refuses; nothing is sent), and a notice sent in several bubbles. Each
+  message is edited at most once (`settled = 'edited'`); a failed edit is logged (`error`, stage `notice_edit`) and
+  not retried (`settled = 'edit_failed'`).
 - **Silent overnight:** every send from 23:00 to 07:00 `BULLPEN_TZ` (the overnight band) sets Telegram
   `disable_notification`. Nothing is held for being overnight.
 - **Ticket notices (BULLPEN-80):** a notice about a ticket reads like a short note from a colleague to someone

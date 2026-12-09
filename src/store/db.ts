@@ -231,6 +231,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-55: a notice whose send failed with a retryable error: JSON send state (buttons, layout, delivered bubbles)
   // until it is delivered (then NULL, sent = 1) or fails for good (then NULL, sent = 0).
   { table: 'notices', column: 'pending_send', definition: 'TEXT' },
+  // BULLPEN-100: the Telegram message_id of a one-bubble notice (NULL otherwise), so a stale message can be edited in place,
+  // and why Bullpen stopped tracking it: 'answered' (Kevin tapped it), 'edited', or 'edit_failed'. NULL while tracked.
+  { table: 'notices', column: 'message_id', definition: 'INTEGER' },
+  { table: 'notices', column: 'settled', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

@@ -70,7 +70,14 @@ export interface TelegramSendOptions {
 
 export interface Telegram {
   pollOnce(): Promise<void>;
-  send(text: string, opts?: TelegramSendOptions): Promise<void>;
+  /** Returns the message_id of each bubble this call delivered, in order (BULLPEN-100: kept so a stale message can be edited). */
+  send(text: string, opts?: TelegramSendOptions): Promise<number[]>;
+  /**
+   * BULLPEN-100: replaces the text of one of the bot's own messages in Kevin's chat (editMessageText) and sets its
+   * buttons (none when `buttons` is empty or absent, so dead buttons go). One try. Throws on failure (status or error
+   * name only, never the URL).
+   */
+  edit(messageId: number, text: string, buttons?: TelegramButton[], layout?: boolean): Promise<void>;
   /** The bytes of a file Kevin sent, held in memory only. Throws over `maxBytes` (message never carries the URL). */
   downloadFile(fileId: string, maxBytes: number): Promise<Uint8Array>;
   /** sendChatAction "typing" to Kevin's chat. Throws on failure (HTTP status or error name only, never the URL). */
@@ -345,29 +352,34 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return true;
   }
 
-  async function sendChunkOnce(body: Record<string, unknown>): Promise<void> {
-    await callApi('sendMessage', '', {
+  async function sendChunkOnce(body: Record<string, unknown>): Promise<number | undefined> {
+    const payload = await callApi('sendMessage', '', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
+    const result = isRecord(payload) ? payload['result'] : undefined;
+    return isRecord(result) && typeof result['message_id'] === 'number' ? result['message_id'] : undefined;
+  }
+
+  function inlineKeyboard(buttons: TelegramButton[] | undefined): { inline_keyboard: { text: string; callback_data: string }[][] } {
+    return { inline_keyboard: (buttons ?? []).map((button) => [{ text: button.label, callback_data: button.data }]) };
   }
 
   /**
    * BULLPEN-55: a retryable failure is tried again after each of `sendRetryDelaysMs` (longer when a 429 asks for it,
    * up to MAX_RETRY_AFTER_MS). Each retry is logged. Throws the last failure (message only, never the URL).
    */
-  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean, retryDelaysMs: readonly number[]): Promise<void> {
+  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean, retryDelaysMs: readonly number[]): Promise<number | undefined> {
     const body: Record<string, unknown> = { chat_id: opts.ownerId, text: chunk, disable_notification: silent };
     if (noLinkPreview) body['link_preview_options'] = { is_disabled: true };
     if (buttons !== undefined && buttons.length > 0) {
-      body['reply_markup'] = { inline_keyboard: buttons.map((button) => [{ text: button.label, callback_data: button.data }]) };
+      body['reply_markup'] = inlineKeyboard(buttons);
     }
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await sendChunkOnce(body);
-        return;
+        return await sendChunkOnce(body);
       } catch (cause) {
         const message = describeFailure('sendMessage', cause);
         const retryable = isRetryable(cause);
@@ -392,15 +404,33 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       }
       const chunks = sendOptions?.layout === true ? phoneChunks(text) : splitMessage(text);
       const skip = Math.max(0, Math.floor(sendOptions?.skipChunks ?? 0));
+      const messageIds: number[] = [];
       for (let index = skip; index < chunks.length; index += 1) {
         const chunk = chunks[index] ?? '';
         try {
-          await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs);
+          const messageId = await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs);
+          if (messageId !== undefined) messageIds.push(messageId);
         } catch (cause) {
           // Bubbles before `index` were delivered: a resend skips them.
           if (cause instanceof SendChunkError) throw new SendFailure(cause.message, cause.retryable, index);
           throw cause;
         }
+      }
+      return messageIds;
+    },
+    async edit(messageId, rawText, buttons, layout) {
+      // Laid out like the send (Leon-written kinds), and only ever one bubble: an edit replaces exactly one message.
+      const chunks = layout === true ? phoneChunks(rawText) : splitMessage(rawText);
+      const text = chunks[0] ?? '';
+      if (chunks.length !== 1) throw new Error('editMessageText: text does not fit one message');
+      for (const button of buttons ?? []) {
+        if (Buffer.byteLength(button.data) > MAX_CALLBACK_DATA_BYTES) throw new Error(`button data over ${MAX_CALLBACK_DATA_BYTES} bytes`);
+      }
+      const body = { chat_id: opts.ownerId, message_id: messageId, text, reply_markup: inlineKeyboard(buttons) };
+      try {
+        await callApi('editMessageText', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+      } catch (cause) {
+        throw new Error(describeFailure('editMessageText', cause));
       }
     },
     async downloadFile(fileId, maxBytes) {

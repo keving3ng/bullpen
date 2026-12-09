@@ -44,7 +44,17 @@ interface Options {
 function setup(options: Options) {
   const db = openDatabase(':memory:');
   const sent: { text: string; silent: boolean }[] = [];
-  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => NOW, send: async (text, opts) => { sent.push({ text, silent: opts.silent }); } });
+  const edits: { messageId: number; text: string }[] = [];
+  const notifier = createNotifier({
+    db, redactor: new Redactor(), tz: 'America/Toronto', now: () => NOW,
+    send: async (text, opts) => {
+      sent.push({ text, silent: opts.silent });
+      return [500 + sent.length];
+    },
+    edit: async (messageId, text) => {
+      edits.push({ messageId, text });
+    },
+  });
   const notified: Notice[] = [];
   const errors: string[] = [];
   const finished: string[] = [];
@@ -74,6 +84,7 @@ function setup(options: Options) {
     },
   };
   if (options.noNotify !== true) {
+    host.editNotice = (ref, update) => notifier.editByRef(ref, update);
     host.notify = async (notice) => {
       notified.push(notice);
       if (options.notifyFails === true) throw new Error('telegram down for good');
@@ -81,7 +92,7 @@ function setup(options: Options) {
     };
   }
   const awaiting = new AwaitingDeploys(host);
-  return { db, awaiting, sent, notified, errors, finished, titleReads };
+  return { db, awaiting, sent, notified, errors, finished, titleReads, edits };
 }
 
 function refsOf(db: ReturnType<typeof openDatabase>): string[] {
@@ -125,13 +136,13 @@ test('while it stays pending no second notice goes out, and a second park of the
 });
 
 const PHRASE = 'Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget';
-for (const [name, resolved, expected] of [
-  ['succeeded', view('succeeded', { release_id: RELEASE, watch_result: 'passed' }), `Live now: ${PHRASE}. Nothing for you to do.`],
-  ['rejected', view('rejected', { error: 'Kevin said no' }), `Not shipped: ${PHRASE}. It was rejected in keg-stamper, so nothing changed.`],
-  ['rolled back', view('rolled_back', { code: 'health_failed' }), `Rolled back: ${PHRASE}. It failed its health check after going live, so Keg put the previous version back. Nothing for you to do.`],
-  ['failed', view('failed', { error: 'the image build failed' }), `Didn't go live: ${PHRASE}. What went wrong: build failing. Details are in Workbench; ask Leon to retry if you still want it.`],
+for (const [name, resolved, expected, label] of [
+  ['succeeded', view('succeeded', { release_id: RELEASE, watch_result: 'passed' }), `Live now: ${PHRASE}. Nothing for you to do.`, 'live'],
+  ['rejected', view('rejected', { error: 'Kevin said no' }), `Not shipped: ${PHRASE}. It was rejected in keg-stamper, so nothing changed.`, 'rejected'],
+  ['rolled back', view('rolled_back', { code: 'health_failed' }), `Rolled back: ${PHRASE}. It failed its health check after going live, so Keg put the previous version back. Nothing for you to do.`, 'rolled back'],
+  ['failed', view('failed', { error: 'the image build failed' }), `Didn't go live: ${PHRASE}. What went wrong: build failing. Details are in Workbench; ask Leon to retry if you still want it.`, 'did not go live'],
 ] as const) {
-  test(`a parked self-deploy that ${name} gets one plain resolution line, ref selfdeploy:<id>:resolved`, async () => {
+  test(`a parked self-deploy that ${name} gets one plain resolution line, ref selfdeploy:<id>:resolved, and its approval notice is edited in place`, async () => {
     const s = setup({ views: [view('pending_approval'), resolved] });
     await s.awaiting.recheck();
     await s.awaiting.recheck();
@@ -140,8 +151,12 @@ for (const [name, resolved, expected] of [
     assert.equal(s.sent[1]?.text, expected);
     assertNoIds(s.sent[1]?.text ?? '');
     assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)]);
+    // BULLPEN-100: the approval notice no longer asks for an OK: a status label replaces the lead and the keg-stamper step.
+    const parkLines = (s.sent[0]?.text ?? '').split('\n');
+    assert.deepEqual(s.edits, [{ messageId: 501, text: [`Bullpen update: ${label}.`, ...parkLines.slice(1, -1)].join('\n') }]);
     await s.awaiting.recheck();
     assert.equal(s.sent.length, 2, 'nothing more once the row ended');
+    assert.equal(s.edits.length, 1, 'edited once');
   });
 }
 

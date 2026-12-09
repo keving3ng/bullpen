@@ -27,6 +27,12 @@ export interface Notice {
   noLinkPreview?: boolean;
 }
 
+/**
+ * BULLPEN-100: what `editByRef` did with one message: `edited`; left alone because Kevin answered it (`answered`) or it is
+ * past Telegram's 48 h edit window (`too_old`); or the edit `failed` (logged; never retried).
+ */
+export type EditResult = 'edited' | 'answered' | 'too_old' | 'failed';
+
 /** `queued`: Telegram kept failing after its retries; the notice is kept and resent once Telegram recovers (BULLPEN-55). */
 export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued';
 
@@ -63,6 +69,17 @@ export interface Notifier {
    * Serialised with `notify`. Returns how many are still queued.
    */
   resendPending(): Promise<number>;
+  /**
+   * BULLPEN-100: Kevin tapped a button on this message: it counts as answered, so it is never edited (his choice stays
+   * as he made it).
+   */
+  markAnswered(messageId: number): void;
+  /**
+   * BULLPEN-100: edits in place every sent one-bubble notice with this ref that Bullpen still tracks: its text becomes
+   * `update(text as sent)` and its buttons are removed. A message Kevin answered, or one sent more than 48 h ago
+   * (Telegram refuses older edits), is left alone and nothing is sent. Each message is edited at most once.
+   */
+  editByRef(ref: string, update: (sentText: string) => string): Promise<EditResult[]>;
 }
 
 export interface NotifierDeps {
@@ -70,7 +87,10 @@ export interface NotifierDeps {
   redactor: Redactor;
   tz: string;
   now: () => Date;
-  send: (text: string, opts: SendOptions) => Promise<void>;
+  /** Returns the message_id of each bubble delivered (BULLPEN-100); a send that returns none is simply never editable. */
+  send: (text: string, opts: SendOptions) => Promise<readonly number[] | void>;
+  /** BULLPEN-100: editMessageText with no buttons. Absent: nothing is ever edited. */
+  edit?: (messageId: number, text: string, opts: { layout: boolean }) => Promise<void>;
 }
 
 /** An exception with the same ref is sent once per this window. */
@@ -79,6 +99,9 @@ const EXCEPTION_DEDUPE_MS = 24 * 60 * 60 * 1000;
 export const MAX_ALERTS_PER_LOCAL_DAY = 6;
 /** Rows older than this cannot belong to the current local day, whatever the zone offset. */
 const DAY_LOOKBACK_MS = 48 * 60 * 60 * 1000;
+/** BULLPEN-100: Telegram does not edit a message older than 48 h. */
+export const EDIT_WINDOW_MS = 48 * 60 * 60 * 1000;
+const MAX_EDIT_LENGTH = 4096;
 const NOTIFIER_ACTOR = 'bullpen';
 const CAPPED_KINDS: NoticeKind[] = ['exception', 'rule_fired'];
 /** BULLPEN-55: at most this many notices wait for Telegram; past it a failed send throws as before. */
@@ -122,10 +145,15 @@ function alertsSentToday(deps: NotifierDeps): number {
   return rows.filter((row) => sameLocalDay(new Date(String(row['ts'])), now, deps.tz)).length;
 }
 
-function record(deps: NotifierDeps, notice: Notice, text: string, outcome: { sent: boolean; held: boolean }): void {
+/** BULLPEN-100: only a notice delivered whole as one bubble can be edited (an edit would replace one bubble of several). */
+function singleMessageId(ids: readonly number[] | void): number | null {
+  return ids !== undefined && ids.length === 1 && ids[0] !== undefined ? ids[0] : null;
+}
+
+function record(deps: NotifierDeps, notice: Notice, text: string, outcome: { sent: boolean; held: boolean; messageId?: number | null }): void {
   deps.db
-    .prepare('INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(deps.now().toISOString(), notice.kind, notice.ref ?? null, outcome.sent ? 1 : 0, outcome.held ? 1 : 0, text);
+    .prepare('INSERT INTO notices (ts, kind, ref, sent, held, text, message_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(deps.now().toISOString(), notice.kind, notice.ref ?? null, outcome.sent ? 1 : 0, outcome.held ? 1 : 0, text, outcome.messageId ?? null);
 }
 
 function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, silent: boolean): void {
@@ -178,14 +206,17 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
     if (waiting >= MAX_PENDING_NOTICES) throw new Error(`notice not sent: ${waiting} notices already wait for Telegram`);
     if (waiting > 0) return queueNotice(deps, notice, text, pending, silent);
   }
+  let messageIds: readonly number[] | void;
   try {
-    await deps.send(text, sendOptionsFor(pending, silent));
+    messageIds = await deps.send(text, sendOptionsFor(pending, silent));
   } catch (cause) {
     // A permanent failure throws before anything is recorded, so a retry is not treated as a duplicate.
     if (!queueable || !isSendFailure(cause) || !cause.retryable || pendingCount(deps) >= MAX_PENDING_NOTICES) throw cause;
     return queueNotice(deps, notice, text, { ...pending, deliveredChunks: cause.deliveredChunks }, silent);
   }
-  record(deps, notice, original.storedText ?? text, { sent: true, held: false });
+  // A notice whose stored text differs from what Kevin saw (a secret link) is never edited: the edit would show the stored text.
+  const messageId = original.storedText === undefined ? singleMessageId(messageIds) : null;
+  record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
 }
@@ -258,8 +289,9 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
       continue;
     }
     const silent = bandAt(deps.now(), deps.tz) === 'overnight';
+    let messageIds: readonly number[] | void;
     try {
-      await deps.send(notice.text, sendOptionsFor(pending, silent, true));
+      messageIds = await deps.send(notice.text, sendOptionsFor(pending, silent, true));
     } catch (cause) {
       if (isSendFailure(cause) && cause.retryable) {
         const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, cause.deliveredChunks) };
@@ -270,7 +302,8 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
       continue;
     }
     // Delivered: from now on it counts like any sent notice (daily cap, status preface), at its delivery time.
-    deps.db.prepare('UPDATE notices SET sent = 1, pending_send = NULL, ts = ? WHERE id = ?').run(deps.now().toISOString(), id);
+    const messageId = pending.deliveredChunks === 0 ? singleMessageId(messageIds) : null;
+    deps.db.prepare('UPDATE notices SET sent = 1, pending_send = NULL, ts = ?, message_id = ? WHERE id = ?').run(deps.now().toISOString(), messageId, id);
     logNotice(deps, notice, 'sent', silent);
   }
   return pendingCount(deps);
@@ -280,6 +313,45 @@ function toNotice(row: Record<string, unknown>): Notice {
   const notice: Notice = { kind: String(row['kind']) as NoticeKind, text: String(row['text']) };
   if (row['ref'] !== null) notice.ref = String(row['ref']);
   return notice;
+}
+
+function markAnsweredNow(deps: NotifierDeps, messageId: number): void {
+  deps.db.prepare("UPDATE notices SET settled = 'answered' WHERE message_id = ? AND sent = 1").run(messageId);
+}
+
+function settle(deps: NotifierDeps, id: number, settled: 'edited' | 'edit_failed'): void {
+  deps.db.prepare('UPDATE notices SET settled = ? WHERE id = ?').run(settled, id);
+}
+
+async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update: (sentText: string) => string): Promise<EditResult> {
+  const id = Number(row['id']);
+  if (row['settled'] === 'answered') return 'answered';
+  if (deps.now().getTime() - Date.parse(String(row['ts'])) >= EDIT_WINDOW_MS) return 'too_old';
+  const ref = String(row['ref']);
+  // The same doors as a send: redacted, and no file names, paths or commit hashes.
+  const text = plainMessage(deps.redactor.redact(update(String(row['text']))));
+  try {
+    if (deps.edit === undefined) throw new Error('editing is not available');
+    if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
+    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(String(row['kind']) as NoticeKind) });
+  } catch (cause) {
+    // Never retried: a message that cannot be edited now (deleted, unchanged) will not be editable later.
+    settle(deps, id, 'edit_failed');
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_edit', ref, message: cause instanceof Error ? cause.message : String(cause) } });
+    return 'failed';
+  }
+  settle(deps, id, 'edited');
+  appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'notice_edit', payload: { ref } });
+  return 'edited';
+}
+
+async function editByRefNow(deps: NotifierDeps, ref: string, update: (sentText: string) => string): Promise<EditResult[]> {
+  const rows = deps.db
+    .prepare("SELECT id, ts, kind, ref, text, message_id, settled FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND (settled IS NULL OR settled = 'answered') ORDER BY id")
+    .all(ref);
+  const results: EditResult[] = [];
+  for (const row of rows) results.push(await editOne(deps, row, update));
+  return results;
 }
 
 function takeHeldNotices(deps: NotifierDeps): HeldNotices {
@@ -313,6 +385,14 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     },
     resendPending() {
       const result = queue.then(() => resendPendingNow(deps));
+      queue = result.catch(() => undefined);
+      return result;
+    },
+    markAnswered(messageId) {
+      markAnsweredNow(deps, messageId);
+    },
+    editByRef(ref, update) {
+      const result = queue.then(() => editByRefNow(deps, ref, update));
       queue = result.catch(() => undefined);
       return result;
     },

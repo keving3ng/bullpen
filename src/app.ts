@@ -49,6 +49,7 @@ import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
+import { runStaleAskSweep } from './messaging/stale-asks.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
@@ -462,6 +463,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (late.notifier === undefined) throw new Error('notifier is not started');
       return late.notifier.notify(notice);
     },
+    // BULLPEN-100: the park notice is edited in place once its self-deploy resolved.
+    editNotice: async (ref, update) => {
+      if (late.notifier === undefined) throw new Error('notifier is not started');
+      return late.notifier.editByRef(ref, update);
+    },
     onOverflowCap: overflowCapHandler(
       async (notice) => {
         if (late.notifier === undefined) throw new Error('notifier is not started');
@@ -498,7 +504,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (opts.noLinkPreview === true) sendOptions.noLinkPreview = true;
       if (opts.skipChunks !== undefined) sendOptions.skipChunks = opts.skipChunks;
       if (opts.noRetry === true) sendOptions.noRetry = true;
-      await late.telegram.send(text, sendOptions);
+      return late.telegram.send(text, sendOptions);
+    },
+    edit: async (messageId, text, opts) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      await late.telegram.edit(messageId, text, [], opts.layout);
     },
   });
   late.notifier = notifier;
@@ -772,6 +782,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
     // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
+      // BULLPEN-100: a tapped message is answered: it is never edited after this.
+      notifier.markAnswered(tap.messageId);
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
         enqueueTriageTap(triageTap);
@@ -855,6 +867,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const scheduling = new RestartableLoop((signal) => scheduler.run(signal), abort.signal, loopCrash('scheduler_loop'));
   // BULLPEN-55: notices Telegram refused after its retries are resent every minute until delivered.
   let resending: Promise<void> = Promise.resolve();
+  let staleAsks: Promise<void> = Promise.resolve();
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
     config,
@@ -890,6 +903,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
       polling.start();
       resending = runPendingResend(notifier, abort.signal, loopCrash('notice_resend'));
+      // BULLPEN-100: unanswered ticket questions whose ticket moved on are edited in place.
+      staleAsks = runStaleAskSweep({ db, redactor, notifier, ticketState: (id) => leonWorkbench.getTicketState(id), now: () => new Date() }, abort.signal, loopCrash('stale_ask'));
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();
@@ -911,7 +926,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks]), SHUTDOWN_WAIT_MS);
     // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
     eventStream.close();
     await closeServer(server);

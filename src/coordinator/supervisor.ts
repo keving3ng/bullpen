@@ -157,6 +157,8 @@ export interface SupervisorDeps {
    * keg-stamper approval, and one line when it resolves. Deduped by self-deploy id in awaiting-deploy.ts. None: no notices.
    */
   notify?: (notice: Notice) => Promise<unknown>;
+  /** BULLPEN-100: edits sent notices with a ref in place (the park notice once its self-deploy resolved). */
+  editNotice?: (ref: string, update: (sentText: string) => string) => Promise<unknown>;
   /** Where each run's redacted stream lines are teed (`<run-id>.jsonl`, root-only) for the self-audit. None: no tee. */
   transcriptsDir?: string;
   /**
@@ -2588,6 +2590,7 @@ export class Supervisor {
       park: (row, decision) => this.parkAwaiting(row, decision),
       renewClaim: (row) => this.renewAwaitingClaim(row),
       ...(this.deps.notify === undefined ? {} : { notify: this.deps.notify }),
+      ...(this.deps.editNotice === undefined ? {} : { editNotice: this.deps.editNotice }),
       ticketTitle: async (row) => (await this.deps.workbench(coordinatorAgent(row.project, row.ticket)).getTicketState(row.ticket)).ticket.title,
       codePrefixes: this.deps.config.projects.map(ticketPrefixOf),
       logError: (row, stage, message) => {

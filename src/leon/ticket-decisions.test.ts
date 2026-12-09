@@ -8,8 +8,10 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromTap, answerFromTyped, applyTicketAnswer, createTicketAnswerHandler, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
+  answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
 } from './ticket-decisions.js';
+import { createNotifier } from '../messaging/notifier.js';
+import { refreshStaleAsks } from '../messaging/stale-asks.js';
 import type { DecisionWorkbench, TicketDecisionDeps } from './ticket-decisions.js';
 import type { TurnOrigin } from './turn-context.js';
 
@@ -422,4 +424,26 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
   assert.ok(answer !== undefined);
   assert.match(await applyTicketAnswer(guarded.deps, KEVIN, answer) ?? '', /not closed as done \(the ticket is labelled human-step or human-only\)/);
   assert.deepEqual(guarded.calls.updates, []);
+});
+
+test('BULLPEN-100: an unanswered ticket question is edited in place once its ticket moves on; an answered or still-waiting one is not', async () => {
+  for (const [name, options, before, label] of [
+    ['finished', { status: 'done' }, undefined, 'Status: done'],
+    ['unblocked elsewhere', { status: 'ready' }, undefined, 'Status: ready'],
+    ['still waiting', {}, undefined, undefined],
+    ['blocked on something else', { blocker: { cause: 'user_input', reason: 'Another question', resolutionOwner: 'user' } }, undefined, 'Status: blocked on something else'],
+    ['asked again', {}, 'supersede', 'Status: replaced by a newer question'],
+    ['answered by Kevin', { status: 'ready' }, 'answer', undefined],
+  ] as const) {
+    const { db, calls, deps } = setup(options);
+    const edits: [number, string][] = [];
+    const notifier = createNotifier({ db, redactor: deps.redactor, tz: 'UTC', now: () => NOW, send: async () => [90], edit: async (id, text) => { edits.push([id, text]); } });
+    const askId = storeAsk(db);
+    await notifier.notify({ kind: 'question', text: QUESTION, ref: askNoticeRef(askId), buttons: [{ label: 'Container', data: `ask:${askId}:1` }] });
+    if (before === 'supersede') storeAsk(db, { question: 'BULLPEN-62: Newer question?' });
+    if (before === 'answer') appendEvent(db, deps.redactor, { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-62', payload: { askEventId: askId } });
+    await refreshStaleAsks({ db, redactor: deps.redactor, notifier, ticketState: (id) => deps.workbench.getTicketState(id), now: () => NOW });
+    assert.deepEqual(edits, label === undefined ? [] : [[90, `${QUESTION}\n${label}`]], name);
+    if (before === 'answer') assert.deepEqual(calls.reads, [], 'an answered question never reads its ticket');
+  }
 });

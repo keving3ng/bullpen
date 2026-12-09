@@ -5,7 +5,7 @@ import { healthServiceKey, ticketPrefixOf } from '../config.js';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { resolveAskOptions } from './ask-options.js';
-import { planTicketAsk } from './ticket-decisions.js';
+import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
@@ -151,6 +151,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
       const notice: Notice = options.length === 0 ? { kind: 'question', text: question } : { kind: 'question', text: question, buttons: askButtons(askId, options) };
+      // BULLPEN-100: a ticket question carries its ask's ref, so it is edited in place once the ticket moves on (stale-asks.ts).
+      if (ticket !== undefined) notice.ref = askNoticeRef(askId);
       await deps.notify(notice);
       return ticket === undefined ? 'asked' : `asked; Kevin's answer is recorded on ${ticket} and, if it resolves the blocker, moves it to Ready`;
     },

@@ -204,13 +204,13 @@ export function storedTicketAsk(db: DatabaseSync, eventId: number): TicketAsk | 
   return row === undefined ? undefined : askFromRow(row);
 }
 
-function isAnswered(db: DatabaseSync, eventId: number): boolean {
+export function isAnswered(db: DatabaseSync, eventId: number): boolean {
   const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ?").get(eventId);
   return row !== undefined;
 }
 
 /** A later question about the same ticket supersedes this one. */
-function isSuperseded(db: DatabaseSync, ask: TicketAsk): boolean {
+export function isSuperseded(db: DatabaseSync, ask: TicketAsk): boolean {
   const row = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'ask' AND ticket = ?").get(ask.ticket);
   return Number(row?.['id'] ?? 0) !== ask.eventId;
 }

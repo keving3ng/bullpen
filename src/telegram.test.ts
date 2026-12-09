@@ -197,6 +197,19 @@ test('send disables link previews only when asked', async () => {
   assert.deepEqual(bodies[1]?.link_preview_options, { is_disabled: true });
 });
 
+test('BULLPEN-100: send returns each bubble\'s message_id; edit replaces the text and drops the buttons; a failed edit names the status only', async () => {
+  let nextId = 700;
+  let edits = 0;
+  const t = setup((call) => (call.url.endsWith('/editMessageText') && edits++ > 0
+    ? new Response('{}', { status: 400 })
+    : new Response(JSON.stringify({ ok: true, result: { message_id: nextId++ } }))));
+  assert.deepEqual(await t.telegram.send(`${'a'.repeat(4096)}\nb`), [700, 701]);
+  await t.telegram.edit(700, 'BULLPEN-62: question\nStatus: done');
+  assert.match(t.calls[2]?.url ?? '', /\/editMessageText$/);
+  assert.deepEqual(JSON.parse(String(t.calls[2]?.init?.body)), { chat_id: OWNER, message_id: 700, text: 'BULLPEN-62: question\nStatus: done', reply_markup: { inline_keyboard: [] } });
+  await assert.rejects(t.telegram.edit(700, 'again'), (error: Error) => error.message === 'editMessageText failed: HTTP 400' && !error.message.includes(TOKEN));
+});
+
 test('sendTyping posts sendChatAction typing to the owner chat; failures name the status only (BULLPEN-39)', async () => {
   const t = setup((_c, i) => (i === 0 ? new Response(JSON.stringify({ ok: true, result: true })) : new Response('no', { status: 429 })));
   await t.telegram.sendTyping(new AbortController().signal);
