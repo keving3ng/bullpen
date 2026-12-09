@@ -103,7 +103,14 @@ test('validateDecision never throws on arbitrary model output; it returns a verd
   );
   fc.assert(
     fc.property(fc.oneof(fc.jsonValue(), decisionLike), (raw) => {
-      assert.equal(typeof validateDecision(raw, context).ok, 'boolean');
+      const validation = validateDecision(raw, context);
+      if (!validation.ok) return;
+      // Whatever the model sent, an accepted decision never points the ticket at itself or at a ticket not open here.
+      const targets =
+        validation.decision.action === 'duplicate'
+          ? [validation.decision.duplicateOf]
+          : validation.decision.fields.addDependsOn;
+      for (const target of targets) assert.ok(target !== ticket.id && context.openTickets.has(target), target);
     }),
     RUN_OPTIONS,
   );
@@ -119,6 +126,7 @@ test('a secret with the wrong shape is reported without any part of its value', 
         false,
       );
       const stored = JSON.stringify(listEvents(db, 0, 10));
+      db.close();
       assert.ok(stored.includes('CLAUDE_TOKEN'));
       assert.ok(!stored.includes(secret.slice(0, 8)), stored);
     }),

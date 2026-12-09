@@ -12,15 +12,19 @@ import { globSync } from 'node:fs';
 // registers after an await.)
 const TEST_TIMEOUT_MS = 30_000;
 const SILENCE_LIMIT_MS = 2 * TEST_TIMEOUT_MS;
-const HANG_GUIDANCE = `run-tests: a test timed out (${TEST_TIMEOUT_MS} ms per test) or hung: the last ✖ line above `
-  + 'names it (its file on Node 22) (BULLPEN-107). Do not raise the timeout: the test waits on real time, a real process '
-  + 'or /proc. Inject a clock (node:test mock.timers) or a fake process/proc source so it settles deterministically, '
-  + 'and make sure it stops every timer and process it starts.';
+const HANG_GUIDANCE =
+  `run-tests: a test timed out (${TEST_TIMEOUT_MS} ms per test) or hung: the last ✖ line above ` +
+  'names it (its file on Node 22) (BULLPEN-107). Do not raise the timeout: the test waits on real time, a real process ' +
+  'or /proc. Inject a clock (node:test mock.timers) or a fake process/proc source so it settles deterministically, ' +
+  'and make sure it stops every timer and process it starts.';
 
 // BULLPEN-111: *.linux.test.js files drive real processes through the real /proc, which only Linux has. They run
 // wherever npm test runs on Linux (the Docker build, CI); elsewhere they are named as not run, never skipped silently.
 const LINUX_ONLY_SUFFIX = '.linux.test.js';
-const files = process.argv.slice(2).flatMap((pattern) => globSync(pattern)).sort();
+const files = process.argv
+  .slice(2)
+  .flatMap((pattern) => globSync(pattern))
+  .sort();
 const onLinux = process.platform === 'linux';
 const linuxOnly = files.filter((file) => file.endsWith(LINUX_ONLY_SUFFIX));
 const runnable = onLinux ? files : files.filter((file) => !file.endsWith(LINUX_ONLY_SUFFIX));
@@ -28,11 +32,26 @@ if (runnable.length === 0) {
   console.error(`run-tests: no test files match ${process.argv.slice(2).join(' ')}`);
   process.exit(1);
 }
+// On Linux the real-/proc tests must be there: a renamed or missing file fails the run instead of vanishing.
+if (onLinux && linuxOnly.length === 0) {
+  console.error(
+    `run-tests: no *${LINUX_ONLY_SUFFIX} files found; the real-/proc resource-guard tests did not run (BULLPEN-111)`,
+  );
+  process.exit(1);
+}
 if (!onLinux && linuxOnly.length > 0) {
-  console.error(`run-tests: not run on ${process.platform} (Linux only, real /proc; the Docker build and CI run them): ${linuxOnly.join(', ')}`);
+  console.error(
+    `run-tests: not run on ${process.platform} (Linux only, real /proc; the Docker build and CI run them): ${linuxOnly.join(', ')}`,
+  );
 }
 
-const args = ['--disable-warning=ExperimentalWarning', '--test', '--test-reporter=spec', `--test-timeout=${TEST_TIMEOUT_MS}`, ...runnable];
+const args = [
+  '--disable-warning=ExperimentalWarning',
+  '--test',
+  '--test-reporter=spec',
+  `--test-timeout=${TEST_TIMEOUT_MS}`,
+  ...runnable,
+];
 // Own process group, so a hang kills the per-file test processes too.
 const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
 const killRunner = (signal) => {
@@ -50,6 +69,10 @@ const onSilence = () => {
 };
 let silenceTimer = setTimeout(onSilence, SILENCE_LIMIT_MS);
 let tail = '';
+child.on('error', (error) => {
+  console.error(`run-tests: could not start the test runner: ${error.message}`);
+  process.exitCode = 1;
+});
 child.stdout.setEncoding('utf8');
 child.stdout.on('data', (text) => {
   process.stdout.write(text);

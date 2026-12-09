@@ -13,7 +13,8 @@ permissions:
 
 concurrency:
   group: test-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a PR replaces its run; every push to main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -27,6 +28,9 @@ jobs:
         umask: ['022', '077']
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The tests run repository code; it gets no token.
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           # Same major as the Dockerfile's node:24 image, where self-deploy runs npm test.

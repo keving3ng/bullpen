@@ -71,11 +71,14 @@ const guidedRules = {
 const CAPITAL_MARKER = /\b(?:TODO|HACK|FIXME|XXX)\b/;
 const PHRASE_MARKER =
   /\b(?:for now|good enough|workaround|temporarily|temporary (?:fix|hack|patch|solution|measure|workaround))\b/i;
+/** An eslint-disable directive is a shortcut too: its `--` reason must name the ticket that removes it. */
+const DISABLE_DIRECTIVE = /^\s*eslint-disable/;
+/** Best effort: any PROJECT-123 shape counts (so does SHA-256); the reviewer checks it is a real ticket. */
 const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
 
 /** The ticket id must be on the same line as the marker. */
 function isUnticketedShortcutLine(line) {
-  const hasMarker = CAPITAL_MARKER.test(line) || PHRASE_MARKER.test(line);
+  const hasMarker = CAPITAL_MARKER.test(line) || PHRASE_MARKER.test(line) || DISABLE_DIRECTIVE.test(line);
   return hasMarker && !TICKET_ID.test(line);
 }
 
@@ -85,7 +88,7 @@ const ticketedShortcutComment = {
     schema: [],
     messages: {
       unticketed:
-        'Shortcut comment without a ticket id. Fix it now, or file a Workbench ticket and name it here (e.g. BULLPEN-123); do not justify a shortcut in a comment.',
+        'Shortcut comment or eslint-disable without a ticket id. Fix it now, or file a Workbench ticket and name it on this line (e.g. BULLPEN-123); do not justify a shortcut in a comment.',
     },
   },
   create(context) {
