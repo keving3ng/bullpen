@@ -135,6 +135,12 @@ CREATE TABLE IF NOT EXISTS ticket_starts (
   approved_seen INTEGER NOT NULL DEFAULT 0,
   closed_at TEXT
 );
+-- BULLPEN-91: Kevin's /factory switch for tap-free starts (src/factory/switch.ts); no row means off.
+CREATE TABLE IF NOT EXISTS factory_switch (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  is_on INTEGER NOT NULL CHECK(is_on IN (0, 1)),
+  set_at TEXT NOT NULL
+);
 -- BULLPEN-89: the web page is open on the home network; a session is needed only to see the chat.
 CREATE TABLE IF NOT EXISTS web_sessions (
   id_hash TEXT PRIMARY KEY,

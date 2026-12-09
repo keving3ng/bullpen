@@ -4,6 +4,7 @@ import { getBlogPost, insertDraft, setDraftDocId } from './blog/posts.js';
 import { publishApproved } from './blog/publish.js';
 import type { PublishDeps } from './blog/publish.js';
 import { checkDispatch, createDirective, getDirective, proposeStandingDirective, seedDirectiveZero, setDirectiveActive } from './directives.js';
+import { isFactoryOn } from './factory/switch.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { openDatabase } from './store/db.js';
@@ -380,4 +381,23 @@ test('only the exact /triage on and /triage off act; near misses get the syntax 
 test('/triage without a seeded job says so', async () => {
   const { db, redactor } = setup();
   assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'There is no backlog-triage job, so nothing changed.');
+});
+
+test('BULLPEN-91: /factory is off by default, /factory on and /factory off switch it, near misses change nothing', async () => {
+  const { db, redactor } = setup();
+  const factoryOn = (): boolean => isFactoryOn(db);
+  assert.equal(factoryOn(), false, 'off until Kevin turns it on');
+  assert.match(await handleOwnerCommand(db, redactor, '/factory') ?? '', /^Tap-free starts are off/);
+  assert.match(await handleOwnerCommand(db, redactor, '/factory on') ?? '', /^Tap-free starts are on/);
+  assert.equal(factoryOn(), true);
+  for (const text of ['/factory onn', '/Factory off', '/factory off now', ' /factory off', '/factory  off']) {
+    assert.equal(await handleOwnerCommand(db, redactor, text), 'Use exactly /factory on, /factory off or /factory.', text);
+  }
+  assert.equal(factoryOn(), true, 'a near miss never turns it off (or on)');
+  assert.match(await handleOwnerCommand(db, redactor, '/factory off') ?? '', /^Tap-free starts are off/);
+  assert.equal(factoryOn(), false);
+  const answers = listEvents(db, 0, 20).filter((event) => event.kind === 'answer');
+  assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'factory_on'], ['kevin', 'factory_off']]);
+  db.exec('DROP TABLE factory_switch');
+  assert.equal(factoryOn(), false, 'a switch that cannot be read counts as off');
 });

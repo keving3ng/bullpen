@@ -41,9 +41,14 @@ function isInDotDirectory(directories: readonly string[]): boolean {
   return directories.some((segment) => segment.startsWith('.'));
 }
 
+/** Whether a file name (any case, any extension) is one agents load as instructions, such as CLAUDE.md or agents.override.md. */
+export function isInstructionFileName(fileName: string): boolean {
+  return INSTRUCTION_FILE_PATTERN.test(fileName.toLowerCase());
+}
+
 function isExcludedFile(fileName: string): boolean {
   const lower = fileName.toLowerCase();
-  if (INSTRUCTION_FILE_PATTERN.test(lower)) return true;
+  if (isInstructionFileName(lower)) return true;
   return lower.endsWith('.txt') && BUILD_INPUT_TXT_PATTERN.test(lower);
 }
 

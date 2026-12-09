@@ -3,6 +3,7 @@ import { approveBlogPost } from './blog/publish.js';
 import type { PublishOutcome } from './blog/publish.js';
 import { DEFAULT_TZ } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
+import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
 import type { HoldCommandDeps } from './hold-command.js';
@@ -23,19 +24,21 @@ import type { WebCommandDeps } from './web-command.js';
  * `/triage on` and `/triage off` resume or pause Tess's triage (triage-command.ts).
  * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
  * `/web` replies with the web UI's address and a one-time chat login link (web-command.ts).
+ * `/factory on`, `/factory off` and `/factory` switch tap-free starts or show the switch (factory/switch.ts).
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
 const URGENT_OFF_PATTERN = /^\/urgent (\d+) off$/;
 const PUBLISH_PATTERN = /^\/publish (\d+)$/;
-const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release)/i;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory)/i;
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
 const URGENT_COMMAND_WORD = 'urgent';
 const PUBLISH_COMMAND_WORD = 'publish';
 const TRIAGE_COMMAND_WORD = 'triage';
+const FACTORY_COMMAND_WORD = 'factory';
 const HOLD_COMMAND_WORDS: readonly string[] = ['hold', 'release'];
 /** Used when the caller passes no hold deps (tests); the app always passes BULLPEN_TZ and a Workbench lookup. */
 const DEFAULT_HOLD_DEPS: HoldCommandDeps = { tz: DEFAULT_TZ, now: () => new Date(), lookupTicket: async () => 'unknown' };
@@ -76,6 +79,7 @@ function nearMissReply(text: string): string | undefined {
   if (lower === URGENT_COMMAND_WORD) return URGENT_SYNTAX_REPLY;
   if (lower === PUBLISH_COMMAND_WORD) return PUBLISH_SYNTAX_REPLY;
   if (lower === TRIAGE_COMMAND_WORD) return TRIAGE_SYNTAX_REPLY;
+  if (lower === FACTORY_COMMAND_WORD) return FACTORY_SYNTAX_REPLY;
   if (HOLD_COMMAND_WORDS.includes(lower)) return HOLD_SYNTAX_REPLY;
   return SYNTAX_REPLY;
 }
@@ -178,6 +182,8 @@ export async function handleOwnerCommand(
 ): Promise<string | undefined> {
   const triageReply = handleTriageCommand(db, redactor, text);
   if (triageReply !== undefined) return triageReply;
+  const factoryReply = handleFactoryCommand(db, redactor, text);
+  if (factoryReply !== undefined) return factoryReply;
   const webReply = handleWebCommand(db, text, webDeps);
   if (webReply !== undefined) return webReply;
   const holdReply = await handleHoldCommand(db, redactor, text, holdDeps);

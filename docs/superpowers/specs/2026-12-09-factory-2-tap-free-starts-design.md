@@ -1,7 +1,9 @@
 # Factory 2: small safe changes start without a tap (BULLPEN-91)
 
-Status: design for Kevin's review. Nothing is built yet. The build starts after Kevin has approved the exact
-allowlist below. It ships **off**, and only Kevin's `/factory on` turns it on.
+Status: Kevin approved the allowlist below on 2026-12-09 (directive #32). Build steps 1 and 2 are built: the
+allowlist and its check (`src/factory/allowlist.ts`) and the `/factory` switch (`src/factory/switch.ts`), off by
+default. Nothing reads the switch yet: steps 3 to 5 (the checked-mode start, Bullpen's own push and release, the
+batch) come next, after Keg needs 1 and 2. Until then every protected ticket still asks.
 
 Kevin approved the idea on 2026-12-07 (DOC-5727E631A731): "Small, safe changes start without you, and the rest come in
 one batch. Anything touching security, passwords, deploys, approvals or agent instructions still asks."
