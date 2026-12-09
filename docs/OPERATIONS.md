@@ -34,6 +34,7 @@
 | `BULLPEN_HEALING` | no | BULLPEN-73: `off` (or `0`) turns the self-check off entirely; `on` (or `1`), empty or unset leaves it on; any other value is a config error. See "Self-healing" |
 | `BULLPEN_HEALING_DISABLE` | no | BULLPEN-73: comma-separated conditions the self-check never checks: `memory`, `stalled_run`, `leftovers`, `disk`, `unreachable`, `loop_stalled`, `repeat_failure`. An unknown name is a config error |
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
+| `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. Off until the browser is sandboxed: see "Independent live check" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -495,7 +496,9 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    an error and blocks, never a pass. A pass needs at least one criterion seen `met`: when none could be seen on the
    live site, the ticket is blocked with cause `user_input` for Kevin to decide. An unknown path list or an empty change always runs the checker. A project
    with no `health_url` cannot be checked, so its dones block until one is set.
-4. **Screenshots.** When the checker passes and says the change is visible, Bullpen takes an after screenshot and
+4. **Screenshots (off by default).** Only with `BULLPEN_SCREENSHOTS=on`. Kevin chose to sandbox the browser before
+   turning them on, and today Chromium runs with `--no-sandbox` and shares Bullpen's network. Off, no browser is
+   started and the rest of the check above is unchanged. When on: when the checker passes and says the change is visible, Bullpen takes an after screenshot and
    sends Kevin both as one Telegram album with one plain line (`Live now: <the run's plain "what", else the ticket
    title>`; the run's own words as stored for Kevin's notices, codes cut), unless the two images are identical. A page is photographed only after an anonymous read of it answers
    a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token, and
@@ -1328,7 +1331,7 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   `bullpen_session` cookie (`HttpOnly; Secure; SameSite=Strict`) that opens the chat. Only SHA-256 hashes of
   tokens and sessions are stored (`web_sessions`). `/login` sits behind the same Host check and client gate as
   every other web path. A stream opened with a session carries the chat; when the session expires or its row is
-  deleted, it keeps the rest of the stream but no more chat.
+  deleted, it gets only the public view from then on.
 - **Host check:** every web request (everything but `/healthz` and `/readyz`, which stay open to any `Host`
   for Keg) must carry `BULLPEN_PUBLIC_URL`'s host as `Host` (case-insensitive), else a plain `403 Wrong host.`
   before routing. This stops DNS rebinding: a hostile website that points its own name at Jonas makes the
@@ -1384,11 +1387,12 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
     heartbeat saw it not running), `check_failing` (its check failed 3 times in a row) or `unknown` (no
     heartbeat yet), from the heartbeat state. No Keg call.
   - `/api/directives`: every directive, active or not. An inactive standing directive (Leon's proposal, or a
-    revoked rule) has `untrusted: true`: its text is Leon's, shown so Kevin can approve it.
+    revoked rule) has `untrusted: true`: its text is Leon's, shown (with a chat session) so Kevin can approve it.
+    Without a session there is no `text`, except built-in rule 0.
   - `/api/jobs`: every job. A prompt job whose directive is not active (unapproved or revoked) has no
-    `prompt` field; built-in and approved jobs show theirs.
+    `prompt` field; built-in and approved jobs show theirs. Without a chat session no job has a `prompt`.
   - `/api/usage`: the pacer status (band, latest window readings, pause).
-  - `/api/holds`: the ticket holds in force.
+  - `/api/holds`: the ticket holds in force (`reason` only with a chat session).
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
     clamped to 1..500; at most 1 MB, then `truncated: true`). Needs a chat session (else JSON `401`).
     Read-only: nothing in the UI sends to Telegram.
@@ -1398,8 +1402,8 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   before any frame is sent. A direct client (curl, a script) must send that `Origin` too. At most 10 streams
   are open in total and 5 per client; one more gets a bare `503`. A client is the browser's address as the
   client gate reads it (the last `X-Forwarded-For` entry, which Caddy sets), so each phone or Mac counts
-  separately (BULLPEN-89; it replaced the per-session cap). Chat events go only to streams opened with a chat
-  session (see "Chat login"). On connect
+  separately (BULLPEN-89; it replaced the per-session cap). Only streams opened with a chat session get events
+  whole; the rest get the public view (see "Chat login"). On connect
   the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
   row after that id. One server-side loop polls the events table every second for all clients (at most 500
   rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { CoordUser } from '../config.js';
 import { KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
+import type { LiveCheckDeps } from './live-check.js';
 
 /**
  * BULLPEN-90: a PNG of a live page from headless Chromium (the image's `chromium` package), in a fresh profile: no
@@ -18,6 +19,13 @@ import type { CoordExec } from './coord-exec.js';
  * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called. The
  * rendered DOM and the PNG come from ONE page load, so the DOM that is checked is the page that was photographed.
  */
+
+type ScreenshotDeps = Pick<LiveCheckDeps, 'screenshot' | 'sendScreenshots'>;
+
+/** The live check's screenshot hooks, or none while BULLPEN_SCREENSHOTS is off: then no browser is ever started. */
+export function screenshotDepsWhen(enabled: boolean, deps: ScreenshotDeps): ScreenshotDeps {
+  return enabled ? deps : {};
+}
 
 const MAX_SHOT_BYTES = 8 * 1024 * 1024;
 const WINDOW_SIZE = '1280,900';

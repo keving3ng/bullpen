@@ -23,7 +23,7 @@ import { isDocPath } from './docs-guard.js';
  * Docs-only and test-only changes skip the checker (step 1 still applies). A checker that cannot run, ends
  * without a verdict, or never looks at the live site is an error and blocks the ticket: never a pass.
  * When the checker says the change is visible, Kevin gets a before and an after screenshot with one plain line,
- * unless the page looks like a sign-in page or shows a secret. The Gauntlet reviews code; this checks the result.
+ * unless the page looks like a sign-in page or shows a secret (off unless BULLPEN_SCREENSHOTS=on). The Gauntlet reviews code; this checks the result.
  */
 
 export const LIVE_CHECK_MODEL = 'claude-sonnet-5-5';

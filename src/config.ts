@@ -8,6 +8,7 @@ import type { ConditionId } from './healing/healer.js';
 import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 
 const DEFAULT_DATA_DIR = '/data';
+const SCREENSHOTS_ON_VALUE = 'on';
 const ALLOW_UNISOLATED_VALUE = '1';
 /** BULLPEN_ROTATION_WRITES: on by default (the vault lets Bullpen write only the canary); this value turns it off. */
 const ROTATION_WRITES_OFF_VALUE = '0';
@@ -194,6 +195,11 @@ export interface AppConfig {
    * Undefined: no screenshots are taken (the browser never runs as a coordinator or as Bullpen).
    */
   screenshotUser: CoordUser | undefined;
+  /**
+   * BULLPEN_SCREENSHOTS=on. Off by default: Kevin chose to sandbox the browser first, and Chromium runs with
+   * `--no-sandbox` on Bullpen's own network.
+   */
+  screenshots: boolean;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
@@ -346,6 +352,7 @@ const envSchema = z.object({
   BULLPEN_GUARDED_COORD_GID: optionalIdSchema,
   BULLPEN_PROTOTYPE_COORD_UID: optionalIdSchema,
   BULLPEN_PROTOTYPE_COORD_GID: optionalIdSchema,
+  BULLPEN_SCREENSHOTS: z.string().optional(),
   BULLPEN_SCREENSHOT_UID: optionalIdSchema,
   BULLPEN_SCREENSHOT_GID: optionalIdSchema,
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
@@ -678,6 +685,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     guardedCoordUser,
     prototypeCoordUser,
     screenshotUser,
+    screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),

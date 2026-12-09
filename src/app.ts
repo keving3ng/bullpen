@@ -26,7 +26,7 @@ import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
 import { LiveCheckGate } from './coordinator/live-check.js';
-import { createChromiumScreenshot } from './coordinator/live-screenshot.js';
+import { createChromiumScreenshot, screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
@@ -375,12 +375,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       redactor.register(token);
       return githubDeploymentProblem({ fetch: deps.fetch }, slug, commit, token);
     },
-    // Directive #27: the browser runs only as its own user (never coord); without it no screenshot is taken.
-    screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.screenshotUser, exec: createCoordExec(config.screenshotUser) }),
-    sendScreenshots: async ({ caption, before, after }) => {
-      if (late.telegram === undefined) throw new Error('telegram is not started');
-      await late.telegram.sendPhotos(caption, [before, after]);
-    },
+    // Off unless BULLPEN_SCREENSHOTS=on. Directive #27: the browser runs only as its own user (never coord).
+    ...screenshotDepsWhen(config.screenshots, {
+      screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.screenshotUser, exec: createCoordExec(config.screenshotUser) }),
+      sendScreenshots: async ({ caption, before, after }) => {
+        if (late.telegram === undefined) throw new Error('telegram is not started');
+        await late.telegram.sendPhotos(caption, [before, after]);
+      },
+    }),
     log: (runId, stage, message) => {
       appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { runId, stage, message } });
     },

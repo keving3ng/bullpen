@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
@@ -123,7 +124,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -476,6 +477,16 @@ test('BULLPEN-90 (directive #27): BULLPEN_SCREENSHOT_UID/GID is the browser user
   ];
   for (const [env, message] of cases) {
     assert.throws(() => loadConfig(env, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(env));
+  }
+});
+
+test('release fix: screenshots are off unless BULLPEN_SCREENSHOTS=on, and then the live check gets no browser at all', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_SCREENSHOTS: '1' }, false], [{ BULLPEN_SCREENSHOTS: 'on' }, true]];
+  for (const [env, expected] of cases) {
+    const { screenshots } = loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON);
+    assert.equal(screenshots, expected, JSON.stringify(env));
+    const wired = screenshotDepsWhen(screenshots, { screenshot: async () => ({ png: new Uint8Array(), dom: '' }), sendScreenshots: async () => undefined });
+    assert.deepEqual(Object.keys(wired), expected ? ['screenshot', 'sendScreenshots'] : [], JSON.stringify(env));
   }
 });
 
