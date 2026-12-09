@@ -44,7 +44,8 @@ export function handleFactoryCommand(db: DatabaseSync, redactor: Redactor, text:
   if (match === null) return undefined;
   const wanted = match[1];
   if (wanted === undefined) return statusReply(isFactoryOn(db));
-  appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: `factory_${wanted}` } });
+  // Logged even though it stores nothing, under a name that cannot be read as "turned on".
+  appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: wanted === 'on' ? 'factory_on_refused_not_built' : 'factory_off' } });
   if (wanted === 'on') return NOT_BUILT_REPLY;
   storeOff(db, now);
   return statusReply(isFactoryOn(db));

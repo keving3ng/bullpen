@@ -3,8 +3,12 @@
 Status: directive #32 (2026-12-09) reads: "Kevin approved the tap-free start list for small Bullpen changes: only
 tickets he created, limited to adding tests, editing office-scene and blog-draft tests, and editing plain notes in the
 docs folder. No deleting, renaming or skipping tests; at most 10 files and 400 lines. Build it as designed." Where it is
-narrower than this design, the build follows the directive: docs notes may be edited, not added, and new tests do
-not include new fixtures. `npm test` fails when any test is skipped or todo, since no text check sees a computed name. Build steps 1 and 2 are built: the
+narrower than the first draft, the list below follows the directive: docs notes may be edited, not added, and new
+tests do not include new fixtures.
+
+**This ticket is not finished.** Only build steps 1 and 2 are built; no ticket starts without a tap yet, nothing is
+batched, and the check is not yet wired into a push. Steps 3 to 6 stay open, and Kevin confirms the live list before
+`/factory on` can do anything. Build steps 1 and 2 are built: the
 allowlist and its check (`src/factory/allowlist.ts`) and the `/factory` switch (`src/factory/switch.ts`), off. Until
 checked mode is built, `/factory on` changes nothing and says so, so turning it on stays a fresh decision by Kevin
 (step 6, after he has confirmed the live allowlist). Steps 3 to 5 (the checked-mode start, Bullpen's own push and
@@ -33,17 +37,18 @@ changes itself.
 
 **Bullpen** may do only this without a tap:
 
-1. **Add new tests.** A new `*.test.ts` file in `src/` or `web/`, or a new file in `test/fixtures/`.
+1. **Add new tests.** A new `*.test.ts` file in `src/` or `web/` (no new fixtures: directive #32 names only tests).
 2. **Edit the tests of the office scene and the blog drafts**, nothing else: `src/office/activity.test.ts`,
    `src/office/snapshot-build.test.ts`, `src/office/snapshot-schema.test.ts`, `src/blog/check.test.ts`,
    `src/blog/draft.test.ts`, `web/office/state.test.ts`, `web/office/summary.test.ts`.
-3. **Edit plain notes in `docs/`** (built as edit only, per directive #32): Markdown directly in `docs/` (today `docs/code-size.md` and
+3. **Edit plain notes in `docs/`** (existing ones only; a new note asks, per directive #32): Markdown directly in `docs/` (today `docs/code-size.md` and
    `docs/reading-list-trial.md`), but **not** `docs/OPERATIONS.md` (the runbook for vault, secrets and deploys).
 
 And under these rules, whatever the file:
 
 - no file is deleted or renamed;
-- no added test line skips or narrows tests (`.skip`, `.only`, `.todo`, `skip:`, `only:`, `todo:`);
+- no added test line skips or narrows tests: any added line outside docs notes with the word `skip`, `only` or `todo`
+  asks, and `npm test` fails when any test is skipped or todo;
 - every file is a plain text file before and after (git mode `100644`): no symlinks, submodules, executables or binaries;
 - at most 10 files and 400 changed lines (added plus removed, from git's own count). A bigger change asks.
 

@@ -7,9 +7,10 @@ import { spawn } from 'node:child_process';
 const args = ['--disable-warning=ExperimentalWarning', '--test', '--test-reporter=spec', ...process.argv.slice(2)];
 const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] });
 let tail = '';
-child.stdout.on('data', (chunk) => {
-  process.stdout.write(chunk);
-  tail = (tail + chunk.toString('utf8')).slice(-4096);
+child.stdout.setEncoding('utf8');
+child.stdout.on('data', (text) => {
+  process.stdout.write(text);
+  tail = (tail + text).slice(-4096);
 });
 child.on('close', (code, signal) => {
   if (code !== 0) {

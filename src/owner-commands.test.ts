@@ -396,7 +396,7 @@ test('BULLPEN-91: /factory is off by default, /factory on changes nothing until 
   assert.equal(await handleOwnerCommand(db, redactor, '/factory off'), offReply);
   assert.equal(isFactoryOn(db), false);
   const answers = listEvents(db, 0, 20).filter((event) => event.kind === 'answer');
-  assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'factory_on'], ['kevin', 'factory_off']]);
+  assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'factory_on_refused_not_built'], ['kevin', 'factory_off']]);
   db.prepare("INSERT OR REPLACE INTO factory_switch (id, is_on, set_at) VALUES (1, 1, 'x')").run();
   assert.equal(isFactoryOn(db), true);
   assert.equal(await handleOwnerCommand(db, redactor, '/factory off'), offReply, 'the off command turns a stored on off');
