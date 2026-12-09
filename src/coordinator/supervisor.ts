@@ -1405,7 +1405,7 @@ export class Supervisor {
   }
 
   /** The check of a done decided after the run (a merged PR, a self-deploy Keg finished later); the ticket is read afresh. */
-  private async checkLiveLater(projectName: string, ticketId: string, runId: string, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+  private async checkLiveLater(projectName: string, ticketId: string, runId: string, decision: Extract<Decision, { kind: 'done' }>, releaseVerified: boolean): Promise<Decision> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
     if (project === undefined || !needsLiveCheck(project)) return decision;
     const context = { project: projectName, ticket: ticketId, runId };
@@ -1420,7 +1420,7 @@ export class Supervisor {
         changedPaths: undefined,
         onMain: await this.commitOnMain(project, decision.result.evidence.commit),
         kegTokens: async () => this.minterTokenIfAny(),
-        releaseVerified: this.isSelfDeployProject(projectName),
+        releaseVerified,
         runStartedAtMs: this.runStartedAtMs(runId),
         plainLine: this.plainLineFor(ticketId, runId, ticket.title),
       });
@@ -1678,7 +1678,7 @@ export class Supervisor {
       return true;
     }
     // BULLPEN-90: a merged PR is done only once the live check passes; a failed check blocks (the watch then ends).
-    const decision = merged.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.run_id, merged) : merged;
+    const decision = merged.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.run_id, merged, false) : merged;
     if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
     const target = {
       wb,
@@ -2750,7 +2750,7 @@ export class Supervisor {
   private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
     // BULLPEN-90: Keg's passed release is not enough on its own: the live check decides the done.
-    const checked = keg.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.id, keg) : keg;
+    const checked = keg.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };
