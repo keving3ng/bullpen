@@ -34,7 +34,7 @@
 | `BULLPEN_HEALING` | no | BULLPEN-73: `off` (or `0`) turns the self-check off entirely; `on` (or `1`), empty or unset leaves it on; any other value is a config error. See "Self-healing" |
 | `BULLPEN_HEALING_DISABLE` | no | BULLPEN-73: comma-separated conditions the self-check never checks: `memory`, `stalled_run`, `leftovers`, `disk`, `unreachable`, `loop_stalled`, `repeat_failure`. An unknown name is a config error |
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
-| `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. Off until the browser is sandboxed: see "Independent live check" |
+| `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. The browser runs as its own user and reaches only the page's own site: see "Independent live check" |
 | `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
 | `PORT` | no | Health server port, default `8410` |
 
@@ -468,7 +468,6 @@ denied paths, pull requests, push health watch) still apply. Fix these before tu
    and `keg-discord` have no `health_url`.
 3. A prototype ticket that only checks something and deploys nothing blocks.
 4. The check run later, after a pull request merges, reads Keg with a token Keg refuses.
-5. Screenshots (`BULLPEN_SCREENSHOTS`) need a sandboxed browser.
 
 With it on, the rest of this section applies. A run that changes a live app is not done on its builder's word (`src/coordinator/live-check.ts`). Every `done` of a
 code project that deploys (`keg` or `push`, Bullpen's own project and prototypes included) passes this check before
@@ -511,8 +510,8 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    live site, the ticket is blocked with cause `user_input` for Kevin to decide. An unknown path list or an empty change always runs the checker. A project
    with no `health_url` cannot be checked, so its dones block until one is set.
 4. **Screenshots (off by default).** Only with `BULLPEN_SCREENSHOTS=on`. Kevin chose to sandbox the browser before
-   turning them on, and today Chromium runs with `--no-sandbox` and shares Bullpen's network. Off, no browser is
-   started and the rest of the check above is unchanged. When on: when the checker passes and says the change is visible, Bullpen takes an after screenshot and
+   turning them on (directive #27): it now runs as its own user and does not share Bullpen's network (below). Off,
+   no browser is started and the rest of the check above is unchanged. When on: when the checker passes and says the change is visible, Bullpen takes an after screenshot and
    sends Kevin both as one Telegram album with one plain line (`Live now: <the run's plain "what", else the ticket
    title>`; the run's own words as stored for Kevin's notices, codes cut), unless the two images are identical. A page is photographed only after an anonymous read of it answers
    a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token, and
@@ -523,7 +522,15 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    Chromium's own sandbox cannot start in the container (it needs user namespaces or `CAP_SYS_ADMIN`, both refused),
    so it runs with `--no-sandbox` and that user is its sandbox: a page that takes over the browser cannot read,
    signal or trace a coordinator, its token-bearing environment or its files. Without the user no browser runs and
-   every screenshot is skipped (never as coord, never as Bullpen). Shots run one at a time, each fails after 45 s,
+   every screenshot is skipped (never as coord, never as Bullpen). The browser does not share Bullpen's network:
+   every request it makes (http, https, WebSockets, loopback included: `--proxy-bypass-list=<-loopback>`) goes
+   through a proxy Bullpen opens on `127.0.0.1` for that one shot, which lets through only the photographed page's
+   own origin (scheme, host and port; https as a CONNECT tunnel to exactly that host and port) and answers 403 to
+   anything else: Keg's API, Bullpen's own port, other containers, the LAN and third-party hosts (so a page's
+   assets on another host, such as a font CDN, are missing from the shot). WebRTC may not send UDP outside the
+   proxy, host names the browser would resolve itself resolve to nothing, background networking is off, and the
+   proxy closes when the shot ends. It binds the browser; code that escaped the browser is held by the user above
+   (no capabilities, so no per-user firewall rule is possible in the container). Shots run one at a time, each fails after 45 s,
    and every process of that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
    web-reading prototype coordinators).
    A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.

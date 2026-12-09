@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
+import type { AddressInfo, Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -258,6 +262,61 @@ test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, 
   assert.match(hangs.status === 'rejected' ? String(hangs.reason) : '', /took longer/, 'a page that never loads fails instead of holding the run');
   const kill = 'sh -c kill -KILL -1';
   assert.deepEqual(calls, [kill, `chromium ${ORIGIN}/a dom=true`, kill, kill, `chromium ${ORIGIN}/broken dom=true`, kill, kill, `chromium ${ORIGIN}/hangs dom=true`, kill]);
+});
+
+test('BULLPEN-90 (directive #27): the browser\'s network reaches only the photographed origin, through a proxy that closes with the shot', async () => {
+  const servers: Server[] = [];
+  const listen = async (server: Server): Promise<number> => {
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    return (server.address() as AddressInfo).port;
+  };
+  const site = await listen(createServer((_req, res) => res.end('origin')));
+  const other = await listen(createServer((_req, res) => res.end('other')));
+  const tls = await listen(createNetServer((socket) => socket.pipe(socket))); // stands in for an https origin
+  type Answer = string | number;
+  const viaProxy = (port: number, method: string, path: string): Promise<Answer> => new Promise((resolve) => {
+    const req = httpRequest({ host: '127.0.0.1', port, method, path });
+    req.on('connect', (res: IncomingMessage, socket: Socket) => {
+      if (res.statusCode !== 200) return resolve(res.statusCode ?? 0);
+      socket.once('data', (data) => { resolve(String(data)); socket.destroy(); });
+      socket.write('tunnel');
+    });
+    req.on('response', (res: IncomingMessage) => {
+      let body = '';
+      res.on('data', (chunk) => { body += String(chunk); });
+      res.on('end', () => resolve(res.statusCode === 200 ? body : res.statusCode ?? 0));
+    });
+    req.on('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+    req.end();
+  });
+  const seen: Record<string, Answer[]> = {};
+  let proxyPort = 0;
+  const exec: CoordExec = async (args) => {
+    const shot = args.find((arg) => arg.startsWith('--screenshot='));
+    if (shot === undefined) return { code: 0, stdout: '', stderr: '' };
+    proxyPort = Number(args.find((arg) => arg.startsWith('--proxy-server='))?.split(':').at(-1));
+    assert.ok(args.includes('--proxy-bypass-list=<-loopback>'), 'loopback goes through the proxy too');
+    const page = args.at(-1) ?? '';
+    seen[page] = await Promise.all(page.startsWith('https:')
+      ? [viaProxy(proxyPort, 'CONNECT', `127.0.0.1:${tls}`), viaProxy(proxyPort, 'CONNECT', `127.0.0.1:${other}`), viaProxy(proxyPort, 'GET', `http://127.0.0.1:${tls}/`)]
+      : [viaProxy(proxyPort, 'GET', `http://127.0.0.1:${site}/x`), viaProxy(proxyPort, 'GET', `http://127.0.0.1:${other}/`),
+        viaProxy(proxyPort, 'GET', `http://localhost:${site}/`), viaProxy(proxyPort, 'CONNECT', `127.0.0.1:${site}`)]);
+    writeFileSync(shot.slice('--screenshot='.length), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    return { code: 0, stdout: '<p></p>', stderr: '' };
+  };
+  const user = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+  const screenshot = createChromiumScreenshot({ dataDir: mkdtempSync(join(tmpdir(), 'live-shot-net-')), user, exec });
+  await screenshot(`http://127.0.0.1:${site}/`);
+  await screenshot(`https://127.0.0.1:${tls}/`);
+  assert.deepEqual(seen, {
+    // the page's own origin; another port, another name for the host and a tunnel are refused
+    [`http://127.0.0.1:${site}/`]: ['origin', 403, 403, 403],
+    // an https origin is reached only by a tunnel to exactly its host and port
+    [`https://127.0.0.1:${tls}/`]: ['tunnel', 403, 403],
+  });
+  assert.equal(await viaProxy(proxyPort, 'GET', `http://127.0.0.1:${site}/`), 'ECONNREFUSED', 'the proxy closes with the shot');
+  for (const server of servers) server.close();
 });
 
 test('release fix: a prototype with no health URL passes on Keg\'s own release health; other projects without one still block', async () => {

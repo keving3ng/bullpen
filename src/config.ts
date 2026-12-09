@@ -197,8 +197,8 @@ export interface AppConfig {
    */
   screenshotUser: CoordUser | undefined;
   /**
-   * BULLPEN_SCREENSHOTS=on. Off by default: Kevin chose to sandbox the browser first, and Chromium runs with
-   * `--no-sandbox` on Bullpen's own network.
+   * BULLPEN_SCREENSHOTS=on. Off by default; Kevin turns it on. Directive #27: the browser runs only as
+   * `screenshotUser`, and its network reaches only the photographed origin (live-screenshot.ts).
    */
   screenshots: boolean;
   /**

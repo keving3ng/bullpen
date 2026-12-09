@@ -1,4 +1,8 @@
 import { chownSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import { connect } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import { join } from 'node:path';
 import type { CoordUser } from '../config.js';
 import { KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
@@ -15,6 +19,13 @@ import type { LiveCheckDeps } from './live-check.js';
  * coordinator, so a page that took over the browser cannot read, signal or ptrace a coordinator, its token-bearing
  * environment or its files. Without that user no browser runs at all; never as coord, never as Bullpen.
  * Every process of that user is killed before and after each shot, and shots run one at a time.
+ *
+ * Directive #27, the browser's network: it does not share Bullpen's network. Every request it makes (http, https,
+ * WebSockets, loopback included) goes through a proxy Bullpen opens on 127.0.0.1 for that one shot, which lets
+ * through only the live page's own origin (scheme, host and port) and answers 403 to anything else: Keg's API,
+ * Bullpen's own port, other containers, the LAN and third-party hosts. WebRTC may not send UDP outside the proxy,
+ * names the browser would resolve itself resolve to nothing, and background networking is off. The proxy closes
+ * with the shot. (It binds the browser, not code that escapes it: that code is held by the screenshot user above.)
  *
  * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called. The
  * rendered DOM and the PNG come from ONE page load, so the DOM that is checked is the page that was photographed.
@@ -37,13 +48,99 @@ export const SHOT_TIMEOUT_MS = 45_000;
 
 export const NO_SCREENSHOT_USER = 'no dedicated screenshot user is configured (BULLPEN_SCREENSHOT_UID/GID): the browser never runs as a coordinator or as Bullpen';
 
-/** One load: `--dump-dom` (the rendered DOM on stdout) and `--screenshot` of the same page, in a fresh profile. */
-export function chromiumArgs(dir: string, url: string): string[] {
+/**
+ * One load: `--dump-dom` (the rendered DOM on stdout) and `--screenshot` of the same page, in a fresh profile, with
+ * every request sent through the origin-only proxy on `proxyPort` (`<-loopback>` sends loopback through it too).
+ */
+export function chromiumArgs(dir: string, url: string, proxyPort: number): string[] {
   return [
     'env', `HOME=${dir}`, 'chromium', '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
     '--disable-extensions', '--incognito', `--user-data-dir=${join(dir, 'profile')}`, `--window-size=${WINDOW_SIZE}`,
-    '--dump-dom', `--screenshot=${join(dir, SHOT_FILE)}`, url,
+    `--proxy-server=http://127.0.0.1:${proxyPort}`, '--proxy-bypass-list=<-loopback>', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-background-networking', '--disable-component-update',
+    '--disable-sync', '--no-pings', '--dump-dom', `--screenshot=${join(dir, SHOT_FILE)}`, url,
   ];
+}
+
+function portOf(url: URL): string {
+  return url.port !== '' ? url.port : url.protocol === 'https:' ? '443' : '80';
+}
+
+/** The target a proxy request names, or undefined when it is not exactly `origin` (CONNECT: https origins only). */
+function allowedTarget(req: IncomingMessage, origin: URL): URL | undefined {
+  try {
+    const target = req.method === 'CONNECT' ? new URL(`https://${req.url ?? ''}`) : new URL(req.url ?? '');
+    if (req.method === 'CONNECT' && origin.protocol !== 'https:') return undefined;
+    if (req.method !== 'CONNECT' && target.protocol !== origin.protocol) return undefined;
+    return target.hostname === origin.hostname && portOf(target) === portOf(origin) ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const DENIED = 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n';
+const HOP_HEADERS = new Set(['proxy-connection', 'proxy-authorization', 'connection', 'keep-alive']);
+
+/**
+ * Directive #27: a proxy on 127.0.0.1 (a free port) that lets through only `origin` and refuses everything else
+ * with 403. `close` ends it and every connection through it.
+ */
+export async function startOriginProxy(origin: string): Promise<{ port: number; close: () => Promise<void> }> {
+  const allowed = new URL(origin);
+  const sockets = new Set<Socket>();
+  const track = (socket: Socket): Socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => socket.destroy());
+    return socket;
+  };
+  const server = createServer((req, res) => {
+    const target = allowedTarget(req, allowed);
+    if (target === undefined) {
+      res.writeHead(403, { connection: 'close' }).end();
+      return;
+    }
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([name]) => !HOP_HEADERS.has(name)));
+    const upstream = httpRequest({ host: target.hostname, port: portOf(target), method: req.method, path: `${target.pathname}${target.search}`, headers }, (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(res);
+    });
+    upstream.on('socket', track);
+    upstream.on('error', () => {
+      if (res.headersSent) res.destroy();
+      else res.writeHead(502, { connection: 'close' }).end();
+    });
+    req.pipe(upstream);
+  });
+  server.on('connection', track);
+  server.on('connect', (req: IncomingMessage, client: Socket, head: Buffer) => {
+    const target = allowedTarget(req, allowed);
+    if (target === undefined) {
+      client.end(DENIED);
+      return;
+    }
+    const upstream = track(connect(Number(portOf(target)), target.hostname, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    }));
+    upstream.on('error', () => client.destroy());
+    client.on('close', () => upstream.destroy());
+  });
+  // A WebSocket upgrade sent as a plain proxy request (not CONNECT) is never forwarded.
+  server.on('upgrade', (_req: IncomingMessage, client: Socket) => client.end(DENIED));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  return {
+    port: (server.address() as AddressInfo).port,
+    close: () => new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      for (const socket of sockets) socket.destroy();
+    }),
+  };
 }
 
 /** Reads the shot without following a link the browser's user could have planted; regular PNG files only. */
@@ -83,18 +180,23 @@ export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUse
     try {
       chownSync(dir, user.uid, user.gid);
       await killAll(opts.exec, dir);
+      const proxy = await startOriginProxy(new URL(url).origin);
       let dom: string;
       try {
         let timer: NodeJS.Timeout | undefined;
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(`chromium took longer than ${SHOT_TIMEOUT_MS / 1000} s`)), opts.timeoutMs ?? SHOT_TIMEOUT_MS);
         });
-        const run = await Promise.race([opts.exec(chromiumArgs(dir, url), dir), deadline]).finally(() => clearTimeout(timer));
+        const run = await Promise.race([opts.exec(chromiumArgs(dir, url, proxy.port), dir), deadline]).finally(() => clearTimeout(timer));
         if (run.code !== 0) throw failure(run);
         dom = run.stdout;
       } finally {
         // Nothing of the browser outlives the shot, and nothing of it runs while the directory is read and removed.
-        await killAll(opts.exec, dir);
+        try {
+          await killAll(opts.exec, dir);
+        } finally {
+          await proxy.close();
+        }
       }
       return { png: readShot(join(dir, SHOT_FILE)), dom };
     } finally {
