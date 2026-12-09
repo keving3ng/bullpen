@@ -170,6 +170,8 @@ imported at runtime, but the build could leave them out.
 - **Test code runs.** A new test file is code. It runs in the coordinator (no credentials in checked mode) and in Keg's
   build test stage. Kevin's tap today does not review code either, so this is no worse, provided Keg's build holds no
   secrets (Keg's side to confirm).
+- **The test budget.** A new test must also fit `scripts/test-budget.json`, which is on the never list. A tap-free
+  test change that needs more room fails its build and asks Kevin; keeping some headroom is a normal, tapped change.
 - **Bullpen is compromised.** Then the switch and the check are too. Keg's release approvals for protected Bullpen
   releases are the backstop, and they do not change.
 

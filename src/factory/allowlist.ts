@@ -3,13 +3,18 @@ import { isInstructionFileName, parseRawDiff } from '../coordinator/docs-guard.j
 import type { RawChange } from '../coordinator/docs-guard.js';
 
 /**
- * BULLPEN-91 (Factory 2): the exact list of changes a Bullpen ticket Kevin created may make without his tap, as
- * Kevin approved it (directive #32, design in docs/superpowers/specs/2026-12-09-factory-2-tap-free-starts-design.md).
+ * BULLPEN-91 (Factory 2): the exact list of changes a Bullpen ticket Kevin created may make without his tap, the
+ * list of the design (docs/superpowers/specs/2026-12-09-factory-2-tap-free-starts-design.md) that directive #32 asked
+ * to build. Nothing here turns it on: Kevin confirms the live list and sends `/factory on` himself (design step 6).
  * The decision is made from the commits themselves, never from the ticket or the agent's word: every path any
  * commit touched (and the net diff) must be on the allowlist, none on the never list, and the rules below must hold.
  * Anything else stops unpushed and asks Kevin. Workbench and kegclaude have no list: everything there asks.
  *
  * This file, its check and the `/factory` switch are themselves on the never list (`src/factory/**`).
+ *
+ * New fixtures are allowed by path because they are only ever new: tests load fixtures by exact name, so a new file
+ * changes no existing test unless a test names it, and every test outside the named edits asks. A new test also has
+ * to fit scripts/test-budget.json, which is on the never list: a change that needs more room fails its build and asks.
  */
 
 /** At most this many files, and this many changed lines (added plus removed, git's own count). */
@@ -100,7 +105,7 @@ export interface NumstatEntry {
 export interface FactoryChange {
   /** Every path change of every commit (`git log --raw -m --no-renames`). */
   walked: readonly RawChange[];
-  /** The net diff from main's merge base to the run's commit. */
+  /** The net diff from the merge base of main and the run's commit to that commit. */
   net: readonly RawChange[];
   numstat: readonly NumstatEntry[];
   /** Lines the net diff adds, per path (only for paths that are not docs notes). */
@@ -197,10 +202,13 @@ export type FactoryGit = (args: string[], what: string) => Promise<string>;
 const DIFF_FLAGS = ['--no-renames', '--no-ext-diff', '--no-textconv', '--no-color'];
 
 /**
- * Reads what the commits `base..commit` changed, from git in a repository Bullpen owns (never the run's worktree),
- * and applies Kevin's tap-free rules. Throws when git fails (the caller treats that as "ask Kevin").
+ * Reads what the commits `mergeBase..commit` changed, from git in a repository Bullpen owns (never the run's
+ * worktree), and applies Kevin's tap-free rules. `mergeBase` must be the merge base of main and `commit` (as
+ * guarded-push.ts computes it), so changes main made since the run started never count as the run's. Throws when
+ * git fails (the caller treats that as "ask Kevin").
  */
-export async function checkFactoryCommits(git: FactoryGit, project: string, base: string, commit: string): Promise<FactoryVerdict> {
+export async function checkFactoryCommits(git: FactoryGit, project: string, mergeBase: string, commit: string): Promise<FactoryVerdict> {
+  const base = mergeBase;
   const walked = parseRawDiff(await git(['log', '--raw', '-z', '--format=', '--no-abbrev', '-m', ...DIFF_FLAGS, `${base}..${commit}`], 'git log of the run\'s commits'));
   const net = parseRawDiff(await git(['diff', '--raw', '-z', '--no-abbrev', ...DIFF_FLAGS, base, commit], 'git diff of the run\'s commits'));
   const numstat = parseNumstat(await git(['diff', '--numstat', '-z', ...DIFF_FLAGS, base, commit], 'git diff --numstat of the run\'s commits'));
