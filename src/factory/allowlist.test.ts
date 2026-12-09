@@ -33,7 +33,7 @@ function reasons(entries: RawChange[], project = 'bullpen', lines?: string[]): s
 test('BULLPEN-91: new tests, the named office and blog test edits and edits of plain docs notes pass without a tap', () => {
   const cases: RawChange[][] = [
     [ADDED('src/office/new-scene.test.ts')],
-    [ADDED('web/office/new.test.ts'), ADDED('test/fixtures/scene.json')],
+    [ADDED('web/office/new.test.ts'), ADDED('src/blog/new.test.ts')],
     [EDITED('src/office/activity.test.ts'), EDITED('src/blog/draft.test.ts'), EDITED('web/office/summary.test.ts')],
     [EDITED('docs/code-size.md'), EDITED('docs/reading-list-trial.md')],
   ];
@@ -75,7 +75,7 @@ test('BULLPEN-91: a change to any never-allowed group is stopped, even when it i
     [ADDED('.claude/settings.json'), 'it changed a file git treats specially'],
     [ADDED('.github/workflows/ci.yml'), 'it changed a file git treats specially'],
     [ADDED('.gitattributes'), 'it changed a file git treats specially'],
-    [ADDED('test/fixtures/.hidden'), 'it changed a file git treats specially'],
+    [ADDED('src/office/.hidden.test.ts'), 'it changed a file git treats specially'],
     [EDITED('src/main.ts'), 'it changed the entry points'],
     [EDITED('src/config.test.ts'), 'it changed the entry points'],
     [EDITED('src/office/activity.ts'), 'it changed a file outside the tap-free list'],
@@ -83,7 +83,7 @@ test('BULLPEN-91: a change to any never-allowed group is stopped, even when it i
     [EDITED('web/index.html'), 'it changed a file outside the tap-free list'],
     [EDITED('docs/sub/note.md'), 'it changed a file outside the tap-free list'],
     [ADDED('docs/new-note.md'), 'it changed a file outside the tap-free list'],
-    [ADDED('test/fixtures/sub/scene.json'), 'it changed a file outside the tap-free list'],
+    [ADDED('test/fixtures/scene.json'), 'it changed a file outside the tap-free list'],
     [ADDED('src/office/new.ts'), 'it changed a file outside the tap-free list'],
   ];
   for (const [entry, expected] of cases) {
@@ -101,9 +101,9 @@ test('BULLPEN-91: deletions, renames, odd modes, binaries, skipped tests, size a
     ['symlink', change([{ path: 'src/office/link.test.ts', oldMode: '000000', newMode: '120000' }]), 'bullpen', 'it changed a file that is not plain text'],
     ['executable', change([{ path: allowed, oldMode: '100644', newMode: '100755' }]), 'bullpen', 'it changed a file that is not plain text'],
     ['was a symlink', change([{ path: allowed, oldMode: '120000', newMode: '100644' }]), 'bullpen', 'it changed a file that is not plain text'],
-    ['binary', { ...change([ADDED('test/fixtures/image.png')]), numstat: [{ path: 'test/fixtures/image.png', added: undefined, removed: undefined }] }, 'bullpen', 'it changed a file that is not plain text'],
+    ['binary', { ...change([ADDED('src/office/image.test.ts')]), numstat: [{ path: 'src/office/image.test.ts', added: undefined, removed: undefined }] }, 'bullpen', 'it changed a file that is not plain text'],
     ['too many files', change(Array.from({ length: 11 }, (_, index) => ADDED(`src/office/new-${index}.test.ts`))), 'bullpen', 'it is too big (11 files, 11 lines; the limit is 10 files and 400 lines)'],
-    ['too many lines', { ...change([EDITED(allowed)]), numstat: [{ path: allowed, added: 300, removed: 101 }] }, 'bullpen', 'it is too big (1 files, 401 lines; the limit is 10 files and 400 lines)'],
+    ['too many lines', { ...change([EDITED(allowed)]), numstat: [{ path: allowed, added: 300, removed: 101 }] }, 'bullpen', 'it is too big (1 file, 401 lines; the limit is 10 files and 400 lines)'],
     ['workbench', change([ADDED('src/new.test.ts')]), 'workbench', 'workbench has no tap-free list'],
     ['kegclaude docs', change([EDITED('docs/code-size.md')]), 'kegclaude', 'kegclaude has no tap-free list'],
     ['nothing', change([]), 'bullpen', 'it changed nothing'],
@@ -158,7 +158,7 @@ test('BULLPEN-91: the check reads modes, binaries, deletions and skipped tests f
     write('src/office/activity.test.ts', "test.skip('a', () => {});\n");
     assert.deepEqual(await check(), ['it skips or narrows tests']);
     await git(['reset', '--quiet', '--hard', base]);
-    write('test/fixtures/blob.bin', Buffer.from([0, 1, 2, 0, 255]));
+    write('src/office/blob.test.ts', Buffer.from([0, 1, 2, 0, 255]));
     assert.deepEqual(await check(), ['it changed a file that is not plain text'], 'a binary file');
     await git(['reset', '--quiet', '--hard', base]);
     symlinkSync('../../src/secrets.test.ts', join(root, 'src/office/link.test.ts'));

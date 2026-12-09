@@ -12,9 +12,8 @@ import type { RawChange } from '../coordinator/docs-guard.js';
  *
  * This file, its check and the `/factory` switch are themselves on the never list (`src/factory/**`).
  *
- * New fixtures are allowed by path because they are only ever new: tests load fixtures by exact name, so a new file
- * changes no existing test unless a test names it, and every test outside the named edits asks. A new test also has
- * to fit scripts/test-budget.json, which is on the never list: a change that needs more room fails its build and asks.
+ * A new test also has to fit scripts/test-budget.json, which is on the never list: a change that needs more room
+ * fails its build and asks.
  */
 
 /** At most this many files, and this many changed lines (added plus removed, git's own count). */
@@ -36,8 +35,8 @@ const EDITABLE_TESTS: readonly string[] = [
   'web/office/summary.test.ts',
 ];
 
-/** Where a new file may be added (it must not exist on main). */
-const NEW_FILE_PATTERNS: readonly string[] = ['src/**/*.test.ts', 'web/**/*.test.ts', 'test/fixtures/*'];
+/** Where a new file may be added (it must not exist on main). Not fixtures: directive #32 names only tests. */
+const NEW_FILE_PATTERNS: readonly string[] = ['src/**/*.test.ts', 'web/**/*.test.ts'];
 
 /** Plain notes directly in docs/ (not below it), edited only: directive #32 allows editing them, not adding new ones. */
 const DOCS_NOTE_PATTERN = /^docs\/[^/]+\.md$/u;
@@ -89,7 +88,8 @@ const NEW_FILE_EXPRESSIONS = NEW_FILE_PATTERNS.map((pattern) => deniedPatternReg
 /**
  * A test line that may skip or narrow tests: any added line (outside docs notes) with the word `skip`, `only` or
  * `todo` in any form (`.skip`, `{ skip }`, `skip: true`, `['only']`, a comment). Broad on purpose: a false match
- * only asks Kevin. Edits that weaken one of the named office or blog tests some other way (an early return, a
+ * only asks Kevin. A computed name (`test['sk' + 'ip']`) gets past any text check, so `npm test` also fails when the
+ * runner counts a skipped or todo test (scripts/run-tests.mjs); `.only` acts only under --test-only. Edits that weaken one of the named office or blog tests some other way (an early return, a
  * removed assert) are not caught; those tests guard no security, and a tap does not review the code either.
  */
 const SKIP_PATTERN = /(?:^|[^a-z0-9_$])(?:skip|only|todo)(?![a-z0-9_$])/iu;
@@ -172,7 +172,8 @@ export function factoryVerdict(project: string, change: FactoryChange): FactoryV
     if (entry.added === undefined || entry.removed === undefined) refuse('it changed a file that is not plain text', entry.path);
     else lines += entry.added + entry.removed;
   }
-  if (paths.length > FACTORY_MAX_FILES || lines > FACTORY_MAX_LINES) refuse(`it is too big (${paths.length} files, ${lines} lines; the limit is ${FACTORY_MAX_FILES} files and ${FACTORY_MAX_LINES} lines)`);
+  const files = paths.length === 1 ? '1 file' : `${paths.length} files`;
+  if (paths.length > FACTORY_MAX_FILES || lines > FACTORY_MAX_LINES) refuse(`it is too big (${files}, ${lines} lines; the limit is ${FACTORY_MAX_FILES} files and ${FACTORY_MAX_LINES} lines)`);
   for (const [path, added] of change.addedLines) {
     if (!isDocsNote(path) && added.some((line) => SKIP_PATTERN.test(line))) refuse('it skips or narrows tests', path);
   }

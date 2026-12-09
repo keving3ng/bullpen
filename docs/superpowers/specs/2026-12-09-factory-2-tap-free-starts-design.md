@@ -3,7 +3,8 @@
 Status: directive #32 (2026-12-09) reads: "Kevin approved the tap-free start list for small Bullpen changes: only
 tickets he created, limited to adding tests, editing office-scene and blog-draft tests, and editing plain notes in the
 docs folder. No deleting, renaming or skipping tests; at most 10 files and 400 lines. Build it as designed." Where it is
-narrower than this design, the build follows the directive: docs notes may be edited, not added. Build steps 1 and 2 are built: the
+narrower than this design, the build follows the directive: docs notes may be edited, not added, and new tests do
+not include new fixtures. `npm test` fails when any test is skipped or todo, since no text check sees a computed name. Build steps 1 and 2 are built: the
 allowlist and its check (`src/factory/allowlist.ts`) and the `/factory` switch (`src/factory/switch.ts`), off. Until
 checked mode is built, `/factory on` changes nothing and says so, so turning it on stays a fresh decision by Kevin
 (step 6, after he has confirmed the live allowlist). Steps 3 to 5 (the checked-mode start, Bullpen's own push and

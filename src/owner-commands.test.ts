@@ -383,7 +383,7 @@ test('/triage without a seeded job says so', async () => {
   assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'There is no backlog-triage job, so nothing changed.');
 });
 
-test('BULLPEN-91: /factory is off by default, /factory on changes nothing until it is built, /factory off is logged', async () => {
+test('BULLPEN-91: /factory is off by default, /factory on changes nothing until it is built, both are logged', async () => {
   const { db, redactor } = setup();
   const offReply = 'Tap-free starts are off: every protected ticket asks you.';
   assert.equal(isFactoryOn(db), false, 'off until Kevin turns it on');
@@ -396,7 +396,7 @@ test('BULLPEN-91: /factory is off by default, /factory on changes nothing until 
   assert.equal(await handleOwnerCommand(db, redactor, '/factory off'), offReply);
   assert.equal(isFactoryOn(db), false);
   const answers = listEvents(db, 0, 20).filter((event) => event.kind === 'answer');
-  assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'factory_off']]);
+  assert.deepEqual(answers.map((event) => [event.actor, event.payload['command']]), [['kevin', 'factory_on'], ['kevin', 'factory_off']]);
   db.prepare("INSERT OR REPLACE INTO factory_switch (id, is_on, set_at) VALUES (1, 1, 'x')").run();
   assert.equal(isFactoryOn(db), true);
   assert.equal(await handleOwnerCommand(db, redactor, '/factory off'), offReply, 'the off command turns a stored on off');

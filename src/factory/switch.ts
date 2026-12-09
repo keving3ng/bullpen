@@ -44,8 +44,8 @@ export function handleFactoryCommand(db: DatabaseSync, redactor: Redactor, text:
   if (match === null) return undefined;
   const wanted = match[1];
   if (wanted === undefined) return statusReply(isFactoryOn(db));
+  appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: `factory_${wanted}` } });
   if (wanted === 'on') return NOT_BUILT_REPLY;
   storeOff(db, now);
-  appendEvent(db, redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: 'factory_off' } });
   return statusReply(isFactoryOn(db));
 }
