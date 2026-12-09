@@ -117,7 +117,7 @@ test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page g
     appendEvent(db, redactor, { actor: 'leon', kind: 'message', payload: { text: 'leon-words' } });
     appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'leon-question' } });
     appendEvent(db, redactor, { actor: 'system', kind: 'message', payload: { text: 'system-turn' } });
-    appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { note: 'run-started' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { runId: 'run-started' } });
     appendEvent(db, redactor, { actor: 'kevin', kind: 'ticket_decision', payload: { answer: 'kevin-answer' } });
   });
 });
@@ -205,7 +205,8 @@ test('BULLPEN-89: credential-shaped text no redactor knows is cut from the page,
 test('jobs omit the prompt of an unapproved prompt job and keep approved and built-in prompts', async () => {
   await withApi(async (h) => {
     const jobs = (await getJson(h, '/api/jobs')).body as Record<string, unknown>[];
-    const byName = new Map(jobs.map((job) => [job['name'], job]));
+    assert.doesNotMatch(JSON.stringify(jobs), /prompt text|"seed"/, 'no prompt without a session');
+    const byName = new Map(((await getJson(h, '/api/jobs', true)).body as Record<string, unknown>[]).map((job) => [job['name'], job]));
     const pending = byName.get('pending-job');
     assert.equal(pending?.['approved'], false);
     assert.equal(Object.hasOwn(pending ?? {}, 'prompt'), false);
@@ -366,12 +367,36 @@ test('runs are cached for 5 s', async () => {
 
 test('an unapproved standing directive is shown and marked untrusted', async () => {
   await withApi(async (h) => {
-    const directives = (await getJson(h, '/api/directives')).body as { text: string; untrusted: boolean }[];
+    // Release fix: directive text is the chat's, so the open page gets none of it.
+    assert.doesNotMatch(JSON.stringify((await getJson(h, '/api/directives')).body), /proposed rule|kevin asked/);
+    const directives = (await getJson(h, '/api/directives', true)).body as { text: string; untrusted: boolean }[];
     const byText = new Map(directives.map((directive) => [directive.text, directive.untrusted]));
     assert.equal(byText.get('proposed rule'), true);
     assert.equal(byText.get('kevin asked'), false);
   }, (db, redactor) => {
     proposeStandingDirective(db, redactor, 'proposed rule');
     recordDirectDirective(db, redactor, 'kevin asked', { messageId: 2, text: 'kevin asked' });
+  });
+});
+
+test('release fix: without a session only listed event kinds and fields are served; chat-derived text needs a login', async () => {
+  await withApi(async (h) => {
+    for (const path of ['/api/events', '/api/holds', '/api/queue', '/api/runs']) {
+      const open = JSON.stringify((await getJson(h, path)).body);
+      assert.doesNotMatch(open, /chat-/, path);
+    }
+    const open = JSON.stringify((await getJson(h, '/api/events')).body);
+    assert.match(open, /"action":"blocked"/, 'the triage action itself is public');
+    const signedIn = JSON.stringify([(await getJson(h, '/api/events', true)).body, (await getJson(h, '/api/holds', true)).body]);
+    for (const words of ['chat-reply', 'chat-steer', 'chat-question', 'chat-novel', 'chat-field', 'chat-hold', 'chat-command']) assert.match(signedIn, new RegExp(words), words);
+  }, (db, redactor) => {
+    appendEvent(db, redactor, { actor: 'prototype-replies', kind: 'prototype_reply', payload: { prototype: 'gut', text: 'chat-reply' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'answer', payload: { runId: 'r1', text: 'From Leon: chat-steer' } });
+    appendEvent(db, redactor, { actor: 'triage', kind: 'triage', payload: { action: 'blocked', question: 'chat-question', options: ['chat-question'] } });
+    // A kind nobody has listed (a later release's) starts private, and so does an unlisted field.
+    db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'brand_new_kind', ?)").run(NOW.toISOString(), '{"text":"chat-novel"}');
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { runId: 'r1', words: 'chat-field' } });
+    appendEvent(db, redactor, { actor: 'coord-1', kind: 'commit', project: 'proto-gut', payload: { command: 'git commit -m chat-command' } });
+    upsertHold(db, { ticket: 'ALPHA-1', reason: 'chat-hold', setBy: 'leon', setAt: NOW.toISOString(), untilIso: undefined });
   });
 });

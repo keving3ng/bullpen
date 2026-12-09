@@ -15,7 +15,7 @@ import type { UsageStatus } from '../usage/pacer.js';
 import { sendClientJson } from './client-json.js';
 import { queueView, servicesView } from './heartbeat-view.js';
 import { logWebError } from './log-error.js';
-import { isChatEvent } from './chat-privacy.js';
+import { PROTOTYPE_PROJECT_PREFIX, publicEvent } from './chat-privacy.js';
 import { capBySize } from './size-cap.js';
 
 export const API_PREFIX = '/api/';
@@ -60,9 +60,9 @@ interface Viewer {
 
 type ApiRoute = (query: URLSearchParams, deps: ApiDeps, viewer: Viewer) => ApiResult;
 
-/** Chat events are dropped for a viewer without a session; ids and paging are unchanged (`lastId` still moves past them). */
+/** Without a session private events are dropped and the rest trimmed; ids and paging are unchanged (`lastId` still moves past them). */
 function visible(events: StoredEvent[], viewer: Viewer): StoredEvent[] {
-  return viewer.chat ? events : events.filter((event) => !isChatEvent(event));
+  return viewer.chat ? events : events.flatMap((event) => publicEvent(event) ?? []);
 }
 
 /** A parsed optional query parameter: absent (`value` undefined), a non-negative integer, or invalid. */
@@ -128,8 +128,46 @@ function chatRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiRe
   return ok({ events: capped.items, truncated: capped.truncated });
 }
 
-function runsBody(deps: ApiDeps): unknown {
+interface RunsBody {
+  active: RunSummary[];
+  ended: ReturnType<typeof listRecentRuns>;
+}
+
+function runsBody(deps: ApiDeps): RunsBody {
   return { active: deps.activeRuns(), ended: listRecentRuns(deps.db, { limit: ENDED_RUNS_LIMIT }) };
+}
+
+/** A prototype's ticket text is Kevin's reply to its bot, so a run's reason is left out without a session. */
+function runsView(body: RunsBody, viewer: Viewer): RunsBody {
+  if (viewer.chat) return body;
+  const ended = body.ended.map((run) => {
+    if (!run.project.startsWith(PROTOTYPE_PROJECT_PREFIX)) return run;
+    const { reason: _reason, ...shown } = run;
+    return shown;
+  });
+  return { ...body, ended };
+}
+
+/** The queue without the titles and reasons of prototype tickets for a viewer without a session. */
+function queueRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  const view = queueView(deps.db);
+  if (viewer.chat) return ok(view);
+  const ready = view.ready.map((item) => (item.project.startsWith(PROTOTYPE_PROJECT_PREFIX) ? { ...item, title: '', reason: undefined } : item));
+  return ok({ ...view, ready });
+}
+
+/** Directive and hold text comes from the chat: only a session sees it. The built-in rule 0 is fixed text. */
+function directivesRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  return ok(listDirectives(deps.db, false).map((directive) => {
+    const view = directiveView(directive);
+    if (!viewer.chat && directive.id !== 0) delete view['text'];
+    return view;
+  }));
+}
+
+function holdsRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  const holds = listActiveHolds(deps.db, deps.now());
+  return ok(viewer.chat ? holds : holds.map(({ reason: _reason, ...hold }) => hold));
 }
 
 /** A proposed (inactive) standing rule is Leon's text, not Kevin's: shown, so Kevin can approve it, but marked. */
@@ -137,8 +175,8 @@ function directiveView(directive: Directive): Record<string, unknown> {
   return { ...directive, untrusted: directive.kind === 'standing' && !directive.active };
 }
 
-/** As list_jobs fences it for Leon, the prompt of an unapproved or revoked prompt job is not shown at all here. */
-function jobView(db: DatabaseSync, job: Job): Record<string, unknown> {
+/** A job's prompt comes from the chat (session only); an unapproved or revoked one is not shown at all, as for Leon. */
+function jobView(db: DatabaseSync, job: Job, viewer: Viewer): Record<string, unknown> {
   const approved = isJobApproved(db, job);
   const view: Record<string, unknown> = {
     id: job.id,
@@ -152,22 +190,22 @@ function jobView(db: DatabaseSync, job: Job): Record<string, unknown> {
     lastStatus: job.lastStatus ?? null,
     approved,
   };
-  if (approved) view['prompt'] = job.prompt;
+  if (approved && viewer.chat) view['prompt'] = job.prompt;
   return view;
 }
 
-function jobsRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
-  return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job)));
+function jobsRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job, viewer)));
 }
 
 const ROUTES = new Map<string, ApiRoute>([
   ['/api/events', eventsRoute],
-  ['/api/queue', (_query, deps) => ok(queueView(deps.db))],
-  ['/api/directives', (_query, deps) => ok(listDirectives(deps.db, false).map(directiveView))],
+  ['/api/queue', queueRoute],
+  ['/api/directives', directivesRoute],
   ['/api/jobs', jobsRoute],
   ['/api/usage', (_query, deps) => ok(deps.usage())],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
-  ['/api/holds', (_query, deps) => ok(listActiveHolds(deps.db, deps.now()))],
+  ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],
 ]);
 
@@ -184,7 +222,7 @@ const RUNS_PATH = '/api/runs';
 
 interface CachedBody {
   atMs: number;
-  body: unknown;
+  body: RunsBody;
 }
 
 /** The read API. Holds the one piece of state the routes need: the 5 s /api/runs cache. */
@@ -199,18 +237,18 @@ export class ApiRouter {
    * JSON 404. Every body goes through the redactor.
    */
   serve(res: ServerResponse, path: string, query: URLSearchParams, chat: boolean): void {
-    const route = path === RUNS_PATH ? () => this.cachedRuns() : ROUTES.get(path);
+    const route: ApiRoute | undefined = path === RUNS_PATH ? (_query, _deps, viewer) => this.cachedRuns(viewer) : ROUTES.get(path);
     if (route === undefined) return sendClientJson(res, this.deps.redactor, HTTP_NOT_FOUND, { error: 'not_found' });
     const result = runRoute(route, path, query, this.deps, { chat });
     sendClientJson(res, this.deps.redactor, result.status, result.body);
   }
 
-  private cachedRuns(): ApiResult {
+  private cachedRuns(viewer: Viewer): ApiResult {
     const nowMs = this.deps.now().getTime();
     const cached = this.runsCache;
-    if (cached !== undefined && nowMs - cached.atMs < RUNS_CACHE_MS) return ok(cached.body);
+    if (cached !== undefined && nowMs - cached.atMs < RUNS_CACHE_MS) return ok(runsView(cached.body, viewer));
     const body = runsBody(this.deps);
     this.runsCache = { atMs: nowMs, body };
-    return ok(body);
+    return ok(runsView(body, viewer));
   }
 }

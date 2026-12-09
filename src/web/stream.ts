@@ -4,10 +4,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import type { WebSocket } from 'ws';
 import { latestEventId, readEventsAfter } from '../store/events.js';
-import type { EventPage } from '../store/events.js';
+import type { EventPage, StoredEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { serializeForClient } from './client-json.js';
-import { isChatEvent } from './chat-privacy.js';
+import { publicEvent } from './chat-privacy.js';
 import { logWebError } from './log-error.js';
 import { sessionRecordValid } from './sessions.js';
 import type { SessionRecord } from './sessions.js';
@@ -62,8 +62,8 @@ interface ClientState {
  * The live event stream at /api/stream. One server-side poll loop reads new event rows every second and
  * sends each to every client as `{type:'event', event}`. The loop starts with the first client and stops when
  * the last one leaves or at shutdown. Host and Origin are checked before `acceptUpgrade` (see upgrade.ts).
- * Chat events (chat-privacy.ts) go only to clients that opened with a session, re-checked before each batch
- * that carries chat: once it has expired or been deleted the client keeps the rest of the stream, not the chat.
+ * Only clients that opened with a session get events whole; the rest get the public view (chat-privacy.ts). The
+ * session is re-checked before each batch: once it has expired or been deleted the client gets the public view.
  */
 export class EventStream {
   private readonly clients = new Map<StreamClient, ClientState>();
@@ -132,10 +132,8 @@ export class EventStream {
     const page = this.readPage(afterId);
     if (page === undefined) return;
     this.logBadRows(page.badIds);
-    if (page.events.some(isChatEvent)) this.forgetEndedSessions();
-    for (const event of page.events) {
-      this.broadcast(serializeForClient(this.deps.redactor, { type: 'event', event }), isChatEvent(event));
-    }
+    if (page.events.length > 0) this.forgetEndedSessions();
+    for (const event of page.events) this.broadcast(event);
     this.lastId = page.lastScannedId ?? afterId;
   }
 
@@ -258,9 +256,13 @@ export class EventStream {
     logWebError(this.deps.db, this.deps.redactor, ERROR_STAGE, error);
   }
 
-  private broadcast(data: string, chat: boolean): void {
+  private broadcast(event: StoredEvent): void {
+    const whole = serializeForClient(this.deps.redactor, { type: 'event', event });
+    const shown = publicEvent(event);
+    const open = shown === undefined ? undefined : serializeForClient(this.deps.redactor, { type: 'event', event: shown });
     for (const [client, state] of [...this.clients]) {
-      if (!chat || state.session !== undefined) this.sendTo(client, data);
+      const data = state.session === undefined ? open : whole;
+      if (data !== undefined) this.sendTo(client, data);
     }
   }
 

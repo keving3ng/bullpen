@@ -5,7 +5,7 @@ import type { JsonRecord } from '../read.js';
 import { emptyNote, renderTable } from './table.js';
 
 const HEADERS = ['Name', 'Kind', 'Schedule', 'Active', 'Approved', 'Last fire', 'Last status', 'Prompt'];
-const PROMPT_WITHHELD = '(withheld until approved)';
+const PROMPT_WITHHELD = '(withheld: needs approval and a sign-in)';
 
 function promptCell(job: JsonRecord): HTMLElement {
   const prompt = job['prompt'];

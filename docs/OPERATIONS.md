@@ -1312,10 +1312,15 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   `/internal/botkit/*`, are not part of the page: they need botkit's own bearer secret and come before the
   web checks.) Anything added later that changes
   state or speaks to Leon as Kevin needs its own login; it must not be added to the open routes.
-- **Chat login** (`src/web/chat-privacy.ts`, `auth.ts`, `sessions.ts`): chat is every `message` event (Kevin's,
-  Leon's and system turns), every question Leon asks Kevin (`ask`) and every event by actor `kevin` (his
-  answers, taps and decisions). Without a session `/api/chat` is a JSON `401 {"error":"login_required"}`,
-  `/api/events` leaves chat events out (ids and `lastId` paging are unchanged) and the stream does not send them;
+- **Chat login** (`src/web/chat-privacy.ts`, `auth.ts`, `sessions.ts`): chat history always needs a login. Without
+  a session `/api/events` and the stream serve only the event kinds listed in `PUBLIC_FIELDS`, with only the payload
+  fields listed there, so a new kind or field starts private. Never served: `message`, `ask`, `answer` (Leon's words
+  to a run), `prototype_reply`, `triage_answer`, anything by actor `kevin`, triage questions and options, and hold
+  reasons. For a prototype's run free text (commands, summaries, reasons) is left out too, because its tickets are
+  Kevin's replies to its bot. `/api/directives` omits `text` (except built-in rule 0), `/api/jobs` omits `prompt`,
+  `/api/holds` omits `reason`, `/api/queue` blanks prototype titles and `/api/runs` omits prototype reasons.
+  Without a session `/api/chat` is a JSON `401 {"error":"login_required"}`,
+  ids and `lastId` paging of `/api/events` are unchanged;
   the page shows "The chat needs a sign-in" in the chat panel. `/web` in Telegram sends the address and a
   one-time link `<BULLPEN_PUBLIC_URL>/login?t=<token>` (valid 10 minutes, sent with link previews off, stored
   as `[web address and chat login link sent]`, never seen by Leon). `GET /login` shows a "Sign in" button and

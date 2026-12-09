@@ -7,6 +7,7 @@ import { badge, emptyNote, renderTable } from './table.js';
 
 const HEADERS = ['#', 'Kind', 'State', 'Text', 'Created'];
 /** Shown on a directive whose text is Leon's (a proposed or revoked standing rule), not Kevin's. */
+const SIGN_IN_FOR_TEXT = '(sign in to read)';
 export const UNTRUSTED_LABEL = 'untrusted: Leon\'s text';
 
 function stateCell(directive: JsonRecord): HTMLElement {
@@ -18,7 +19,7 @@ function stateCell(directive: JsonRecord): HTMLElement {
 function textCell(directive: JsonRecord): HTMLElement {
   const children: Child[] = [];
   if (booleanField(directive, 'untrusted')) children.push(badge(UNTRUSTED_LABEL, 'warn'));
-  children.push(el('span', { className: 'directive-text', text: stringField(directive, 'text') }));
+  children.push(el('span', { className: 'directive-text', text: stringField(directive, 'text') || SIGN_IN_FOR_TEXT }));
   const className = booleanField(directive, 'untrusted') ? 'untrusted' : '';
   return el('div', { className }, children);
 }
