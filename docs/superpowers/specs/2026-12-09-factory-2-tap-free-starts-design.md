@@ -1,21 +1,20 @@
 # Factory 2: small safe changes start without a tap (BULLPEN-91)
 
-Status: directive #32 (2026-12-09) reads: "Kevin approved the tap-free start list for small Bullpen changes: only
-tickets he created, limited to adding tests, editing office-scene and blog-draft tests, and editing plain notes in the
-docs folder. No deleting, renaming or skipping tests; at most 10 files and 400 lines. Build it as designed." Where it is
-narrower than the first draft, the list below follows the directive: docs notes may be edited, not added, and new
-tests do not include new fixtures.
+Status: partly built; the ticket stays open.
 
-**This ticket is not finished.** Only build steps 1 and 2 are built; no ticket starts without a tap yet, nothing is
-batched, and the check is not yet wired into a push. Steps 3 to 6 stay open, and Kevin confirms the live list before
-`/factory on` can do anything. Build steps 1 and 2 are built: the
-allowlist and its check (`src/factory/allowlist.ts`) and the `/factory` switch (`src/factory/switch.ts`), off. Until
-checked mode is built, `/factory on` changes nothing and says so, so turning it on stays a fresh decision by Kevin
-(step 6, after he has confirmed the live allowlist). Steps 3 to 5 (the checked-mode start, Bullpen's own push and
-release, the batch) come next, after Keg needs 1 and 2. Until then every protected ticket still asks.
+Directive #32 (2026-12-09) reads: "Kevin approved the tap-free start list for small Bullpen changes: only tickets he
+created, limited to adding tests, editing office-scene and blog-draft tests, and editing plain notes in the docs folder.
+No deleting, renaming or skipping tests; at most 10 files and 400 lines. Build it as designed." Where it is narrower
+than the first draft of this design, the list below follows the directive: docs notes may be edited, not added, and
+new tests do not include new fixtures. Kevin confirms this exact list before `/factory on` can do anything (step 6).
 
-Kevin approved the idea on 2026-12-07 (DOC-5727E631A731): "Small, safe changes start without you, and the rest come in
-one batch. Anything touching security, passwords, deploys, approvals or agent instructions still asks."
+Built: steps 1 and 2, the allowlist and its check (`src/factory/allowlist.ts`, not yet called by any push) and the
+`/factory` switch (`src/factory/switch.ts`: `/factory off` and `/factory` work; `/factory on` stores nothing yet).
+`npm test` also fails on any skipped or todo test (`scripts/run-tests.mjs`).
+
+Not built: steps 3 to 6. No ticket starts without a tap yet and nothing is batched. Steps 4 and 5 wait on Keg needs
+1 and 2 below, and Keg need 3 (protected paths for `src/factory/**` and `scripts/run-tests.mjs`) should land before
+the switch can be turned on.
 
 ## What changes, and what does not
 

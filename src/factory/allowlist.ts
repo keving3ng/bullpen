@@ -193,9 +193,11 @@ export function parseNumstat(output: string): NumstatEntry[] {
   return entries;
 }
 
-/** The lines a `-U0` patch adds (every line starting with `+`, the `+++` header included: it can only refuse more). */
+/** The lines a `-U0` patch of one file adds: lines starting with `+` after the first hunk header (not the `+++` file header). */
 function addedLinesOf(patch: string): string[] {
-  return patch.split('\n').filter((line) => line.startsWith('+'));
+  const lines = patch.split('\n');
+  const firstHunk = lines.findIndex((line) => line.startsWith('@@'));
+  return firstHunk < 0 ? [] : lines.slice(firstHunk).filter((line) => line.startsWith('+'));
 }
 
 /** Runs git in the checked repository and returns stdout; throws when git fails. */

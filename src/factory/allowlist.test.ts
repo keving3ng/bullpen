@@ -149,7 +149,7 @@ test('BULLPEN-91: the check reads modes, binaries, deletions and skipped tests f
       const verdict = await checkFactoryCommits((args) => git(args), 'bullpen', base, await commit());
       return verdict.ok ? [] : verdict.reasons;
     };
-    write('src/office/new.test.ts', "test('new', () => {});\n");
+    write('src/office/todo-list.test.ts', "test('new', () => {});\n"); // a path with 'todo' is not a skipped test
     write('docs/note.md', 'todo: more\n');
     assert.deepEqual(await check(), [], 'a new test and an edited docs note pass');
     write('docs/other.md', 'new\n');
