@@ -1,18 +1,32 @@
 # Bullpen
 
-A chief-of-staff agent that orchestrates Kevin's project-level orchestrators.
+Bullpen is a personal homelab project, not a product. It is a chief-of-staff service that reads tickets from
+Workbench (a task tracker I also run), dispatches Claude Code agents to work on them,
+and reports back over Telegram and a web page. The chief of staff has a persona, **Leon**: Leon is who I talk to,
+and Bullpen is the service behind him.
 
-Persona: **Leon**, the chief of staff Kevin talks to. Bullpen is the project; Leon is its outward face.
+## How it works
 
-Status: **design in progress** — no code yet. Design decisions will land in `docs/`.
+- **Dispatch:** Bullpen picks up ready Workbench tickets and starts one Claude Code coordinator per ticket in an
+  isolated work directory. The coordinator runs the project's tests and leaves its result on the ticket.
+- **Approval gates:** agents do not decide what ships. Routine changes go through; changes to protected projects or
+  paths stop and wait for my approval, which I give from my phone. Holds, usage limits and per-run cost caps also
+  apply.
+- **Self-deploy:** Bullpen deploys itself through Keg, my deployment service, from the main branch. Keg applies the
+  same approval gate to Bullpen's own releases.
+- **Office UI:** a read-only web page shows an animated low-poly office where Leon, the coordinators and their
+  subagents visibly work, so the live state is easy to read at a glance.
+
+The code is TypeScript. Design notes and plans are in `docs/superpowers/`; operating details are in
+[docs/OPERATIONS.md](docs/OPERATIONS.md). It is built for one person's setup, so expect to read the code rather
+than install it. Licensed under the MIT license (see `LICENSE`).
 
 ## What Bullpen does now
 
 - **Self-deploy through Keg's gate:** `npm run self-deploy` asks Keg to deploy the main commit; routine
   changes ship, protected ones wait for Kevin's tap on keg-stamper. See
   [Self-deploy](docs/OPERATIONS.md#self-deploy).
-- **Web UI:** a read-only page open with no login at `https://bullpen.keglab.dev`, on the home network and
-  Tailscale only; the chat with Leon needs the sign-in link `/web` sends in Telegram. See
+- **Web UI:** a read-only page on a private address; the chat with Leon needs a sign-in link sent over Telegram. See
   [Web access](docs/OPERATIONS.md#web-access).
 - **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
   [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).

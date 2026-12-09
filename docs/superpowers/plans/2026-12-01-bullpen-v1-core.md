@@ -27,7 +27,7 @@ The spec covers three separable deliverables. This plan (A) is written in full; 
 - **No test spends Claude usage or touches a live service.** Coordinators are tested with `test/fixtures/fake-claude.mjs` replaying stream-json fixtures; Leon with an injected query function; HTTP clients with an injected `fetch`.
 - Never call the Anthropic Messages API (or any Anthropic endpoint) with the subscription OAuth token. Claude runs only through the SDK or the `claude` binary.
 - Never mount the Docker socket. Deploys go through Keg only.
-- Secrets only via `getSecret()` (OpenBao AppRole `agent-bullpen`, `kv/projects/bullpen/*`, KV v2 field `value`). Every secret value read is registered with the redactor; the event log, Telegram and logs never contain one.
+- Secrets only via `getSecret()` (the secret-store role, the secret store, KV v2 field `value`). Every secret value read is registered with the redactor; the event log, Telegram and logs never contain one.
 - Every dispatch carries a directive id; the dispatcher refuses work without one. Directive #0 = "work the Ready queue", seeded at first start.
 - At most one active coordinator per repo.
 - Coordinators push directly to `main` (no PRs) until Gauntlet ships.
@@ -40,9 +40,9 @@ The spec covers three separable deliverables. This plan (A) is written in full; 
 |---|---|
 | Env: data dir | `BULLPEN_DATA_DIR` (default `/data`); DB `${data}/bullpen.db`; repos `${data}/repos`; run files `${data}/run` |
 | Env: URLs | `WORKBENCH_URL`, `KEG_URL`, `KEG_CONNECT_IP` (optional), `BAO_ADDR` — all required except `KEG_CONNECT_IP`; no defaults pointing at live hosts |
-| Env: AppRole | `BAO_ROLE_ID`, `BAO_SECRET_ID_FILE` |
+| Env: secret-store role | `BAO_ROLE_ID`, `BAO_SECRET_ID_FILE` |
 | Env: Telegram owner | `TELEGRAM_OWNER_ID` (numeric) |
-| Secret paths (`kv/projects/bullpen/…`) | `telegram-bot-token`, `claude-oauth-token`, `github-token`, `keg-token-overpour`, `keg-token-vivisualizer` |
+| Secret paths (`the secret store…`) | `telegram-bot-token`, `claude-oauth-token`, `github-token`, `keg-token-overpour`, `keg-token-vivisualizer` |
 | Workbench agent labels | Leon: `bullpen-leon`; coordinator: `bullpen-coord-<project>-<ticket>` |
 | Workbench lease | claim 1800 s, heartbeat every 600 s |
 | Worktree path | `${data}/repos/<project>--<ticket-id>` (sibling of `${data}/repos/jonas-config`, so the projects' `../jonas-config/scripts/keg` resolves) |
@@ -56,8 +56,8 @@ The spec covers three separable deliverables. This plan (A) is written in full; 
 
 ```json
 [
-  {"name":"overpour","workbench_project":"overpour","repo":"https://github.com/keving3ng/overpour.git","keg_service":"overpour","test_command":["npm","run","build"],"deploy_command":["npm","run","homelab:deploy"],"health_url":"https://overpour.keglab.dev/"},
-  {"name":"vivisualizer","workbench_project":"vivisualizer","repo":"https://github.com/keving3ng/vivisualizer.git","keg_service":"vivisualizer","test_command":["npm","test"],"deploy_command":["npm","run","homelab:deploy"],"health_url":"https://vivisualizer.keglab.dev/health"}
+  {"name":"overpour","workbench_project":"overpour","repo":"https://github.com/keving3ng/overpour.git","keg_service":"overpour","test_command":["npm","run","build"],"deploy_command":["npm","run","homelab:deploy"],"health_url":"https://overpour.example.test/"},
+  {"name":"vivisualizer","workbench_project":"vivisualizer","repo":"https://github.com/keving3ng/vivisualizer.git","keg_service":"vivisualizer","test_command":["npm","test"],"deploy_command":["npm","run","homelab:deploy"],"health_url":"https://vivisualizer.example.test/health"}
 ]
 ```
 
@@ -118,8 +118,8 @@ The spec covers three separable deliverables. This plan (A) is written in full; 
 - Consumes: `Redactor` (Task 2).
 - Produces: `type SecretName = 'telegram-bot-token' | 'claude-oauth-token' | 'github-token' | \`keg-token-${string}\``; `createSecretReader(opts: { baoAddr: string; roleId: string; readSecretId: () => Promise<string>; fetch: typeof fetch; redactor: Redactor }): { getSecret(name: SecretName): Promise<string> }`; errors `class SecretError extends Error { code: 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' }` (same codes as Keg).
 
-- [ ] **Step 1: Failing tests** (fake fetch): `logs in with AppRole then reads kv/data/projects/bullpen/<name> field value`; `caches the client token and re-logs-in once on 403`; `404 → vault_secret_missing`; `network error → vault_unavailable`; `every returned value is registered with the redactor`; error messages never contain the secret id or token.
-- [ ] **Step 2:** Run → FAIL; implement (`POST /v1/auth/approle/login`, `GET /v1/kv/data/projects/bullpen/<name>`, header `X-Vault-Token`); no value caching beyond the login token. Run → PASS.
+- [ ] **Step 1: Failing tests** (fake fetch): `logs in with secret-store role then reads the secret store field value`; `caches the client token and re-logs-in once on 403`; `404 → vault_secret_missing`; `network error → vault_unavailable`; `every returned value is registered with the redactor`; error messages never contain the secret id or token.
+- [ ] **Step 2:** Run → FAIL; implement (`POST /v1/auth/approle/login`, `GET /v1/the secret store`, header `X-Vault-Token`); no value caching beyond the login token. Run → PASS.
 - [ ] **Step 3:** Commit `feat: getSecret backed by OpenBao`.
 
 ### Task 4: Workbench and Keg clients
@@ -228,10 +228,10 @@ Fixtures are hand-written JSONL shaped like real output (event `type` values `sy
 
 ## BULLPEN-3 human/infra prerequisites (Kevin + Keg request)
 
-1. Telegram bot via BotFather → `kv/projects/bullpen/telegram-bot-token`; Kevin's numeric user ID → env `TELEGRAM_OWNER_ID`.
-2. `claude setup-token` → `kv/projects/bullpen/claude-oauth-token`.
-3. GitHub fine-grained token (contents read/write on overpour, vivisualizer, read on jonas-config) → `kv/projects/bullpen/github-token`.
-4. Keg service credentials for `overpour` and `vivisualizer` (`POST /api/credentials`) → `kv/projects/bullpen/keg-token-<service>`.
-5. `agent-bullpen` AppRole secret-id file mounted for the container.
+1. Telegram bot via BotFather → the secret store; Kevin's numeric user ID → env `TELEGRAM_OWNER_ID`.
+2. `claude setup-token` → the secret store.
+3. GitHub fine-grained token (contents read/write on overpour, vivisualizer, read on jonas-config) → the secret store.
+4. Keg service credentials for `overpour` and `vivisualizer` (`POST /api/credentials`) → the secret store.
+5. the secret-store role secret-id file mounted for the container.
 6. Keg registration of `bullpen` (persistent, `/data` volume UID 1000) and a private authenticated route; container must reach Workbench, Keg and OpenBao (network mode is Keg's call — file as a Keg request).
 7. Re-verify usage reading under `CLAUDE_CODE_OAUTH_TOKEN` (research risk: setup-token may lack the profile scope for `get_usage`) — informs Plan B.

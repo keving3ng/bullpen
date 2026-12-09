@@ -54,7 +54,7 @@ Bullpen's self-improvement audit finds real defects in Bullpen. BULLPEN-25 to BU
 
 ### 2. Approval Bullpen cannot forge
 
-- A separate Telegram bot, **keg-approver**, has its own token at `kv/infra/keg-approver/*`. Neither Bullpen's AppRole nor any coordinator can read it. It is locked to Kevin's chat id and run by keg-config.
+- A separate Telegram bot, **keg-approver**, has its own token at the secret store. Neither Bullpen's secret-store role nor any coordinator can read it. It is locked to Kevin's chat id and run by keg-config.
 - For a pending approval it sends one message:
   - the ticket and title;
   - the diff stat;
@@ -161,7 +161,7 @@ Kevin, 2026-12-03: "Anything filed in workbench I 99% chance want it worked on..
 
 ### What Kevin does once
 
-- Widen the fine-grained GitHub token at `kv/projects/bullpen/github-token` to cover the new repos, including `vivisualdiary/jem`.
+- Widen the fine-grained GitHub token at the secret store to cover the new repos, including `vivisualdiary/jem`.
 - Run one script, written by an agent and reviewed before he runs it. It adds `deployers: ["bullpen"]` plus Bullpen's `self_deploy` mode to the catalog, creates the keg-approver bot token in the vault, and loads the policy for it.
 
 ## Left to the builder

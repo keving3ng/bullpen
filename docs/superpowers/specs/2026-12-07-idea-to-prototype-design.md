@@ -4,13 +4,13 @@ Status: approved by Kevin on 2026-12-07 with the changes below. Where the rest o
 
 ## Kevin's decisions (2026-12-07)
 
-1. **Address:** `<name>.protos.keglab.dev`, private like every other `keglab.dev` service. No new domain to buy and no
-   public link. The wildcard name already resolves to Jonas; Caddy needs a `*.protos.keglab.dev` certificate.
+1. **Address:** `<name>.protos.example.test`, private like every other `example.test` service. No new domain to buy and no
+   public link. The wildcard name already resolves to Jonas; Caddy needs a `*.protos.example.test` certificate.
    This drops the separate-domain protection: prototype pages are same-site with Keg, keg-stamper's forms, Workbench
    and Bullpen. So before the first prototype goes live (builder's call, part of ticket 2):
    - those services refuse state-changing browser requests and WebSockets whose `Origin` is not their own;
    - their login cookies are host-only with the `__Host-` prefix, so a prototype page cannot plant or replace them;
-   - none of them allows `*.keglab.dev` through CORS.
+   - none of them allows `*.example.test` through CORS.
    - the proxy adds a Content-Security-Policy to every prototype page that limits scripts, requests, forms, frames and
      images to the prototype's own address. Prototype code runs in Kevin's browser, which can reach the LAN and tailnet
      even though the container cannot.
@@ -103,7 +103,7 @@ keg-stamper: New prototype "gut-check" (profile: prototype; 3 of 5 slots in use)
 Kevin:  (taps Build it)
 Leon:   Setting it up: repo ✓, Keg service ✓, Workbench project GUT ✓. Research and plan first.
 …a few hours later…
-Leon:   gut-check is up: https://gut-check.kegprotos.dev (tailnet only)
+Leon:   gut-check is up: https://gut-check.protos.example.test (tailnet only)
         Try: log today's lunch, tag "spicy", open Tomorrow. Known gap: no editing of past meals.
         Reply with changes, or say keep or drop.
 Kevin:  add editing past meals, and make the tomorrow page the home page
@@ -142,7 +142,7 @@ An App installed on `keving3ng` with "selected repositories" that Keg expands pe
 
 A new org, for example `keg-protos`, owned by Kevin. One GitHub App ("keg-protos-builder") is installed **only on
 that org**, with `administration:write` (create and archive repos) and `contents:write`. The App's private key lives
-in the vault at a Keg-only path (`kv/infra/keg-protos-app/*`), which Bullpen's AppRole and coordinators cannot read.
+in the vault at a Keg-only path (the secret store), which Bullpen's secret-store role and coordinators cannot read.
 
 - Keg creates the repo after Kevin's tap and seeds it from the pinned template commit (below).
 - For each coordinator run Keg mints an installation token narrowed to **one repo**, `contents:write` only, 1 hour,
@@ -166,7 +166,7 @@ field that would loosen it**.
 | Limit | Value |
 |---|---|
 | Network | own Docker network per prototype, **IPv4 only** (no IPv6 address or route, so no IPv6 ULA, link-local or tailnet path), no route to other containers. Blocked by Keg's egress rules: LAN ranges (10/8, 172.16/12, 192.168/16), the tailnet (100.64.0.0/10), link-local and metadata (169.254/16), loopback and every address of Jonas itself (its LAN, tailnet and public WAN addresses, so no hairpin to host-published ports), and Keg's, the vault's, Workbench's and Bullpen's addresses whatever they resolve to. Public internet egress allowed (npm, public APIs) while the prototype holds no secret |
-| Address | private only: `<name>.kegprotos.dev`, on a **separate registrable domain** so prototype pages are not same-site with `keglab.dev`: they cannot set or read `keglab.dev` cookies or get around SameSite/CSRF protections of Keg, keg-stamper's forms, Workbench or Bullpen. A public DNS name that resolves only to Jonas's tailnet address; Keg's proxy serves it with a wildcard certificate for `*.kegprotos.dev` (Let's Encrypt DNS-01, as for keglab.dev) and accepts requests only from Kevin's own tailnet devices. The tailnet ACL does that for other machines, but traffic
+| Address | private only: `<name>.protos.example.test`, on a **separate registrable domain** so prototype pages are not same-site with `example.test`: they cannot set or read `example.test` cookies or get around SameSite/CSRF protections of Keg, keg-stamper's forms, Workbench or Bullpen. A public DNS name that resolves only to Jonas's tailnet address; Keg's proxy serves it with a wildcard certificate for `*.protos.example.test` (Let's Encrypt DNS-01, as for example.test) and accepts requests only from Kevin's own tailnet devices. The tailnet ACL does that for other machines, but traffic
 from Jonas to its own tailnet address never crosses the ACL, so Keg's proxy also checks the source address itself and
 refuses anything from Jonas's own addresses or Docker networks (Keg's health watch probes the container directly); no public ingress, no Cloudflare route |
 | Memory / CPU | 256 MiB, 0.5 CPU, no swap |
@@ -310,7 +310,7 @@ Prototypes themselves need no login: they are reachable only over Kevin's tailne
 | Create and archive repos | Keg only (App key in a Keg-only vault path) | App installed only on `keg-protos`; acts only after Kevin's tap or Kevin's typed "drop" | nothing: coordinators never see the key |
 | Push to a prototype repo | coordinator, per run | minted installation token, one repo, `contents:write`, 1 hour. A run longer than that gets a fresh token through a git credential helper that presents **the run's own** Keg credential (the per-run, per-service credential Keg already mints for that coordinator), never Bullpen's minting credential; Keg returns a token only for the repo of the service that credential was minted for, and only while the run is live. The coordinator has no credential that can ask for another prototype's repo | its own prototype repo only; not Kevin's repos, not other prototypes |
 | Create a Keg service | Keg, after the tap | prototype profile, cap 5, 3 requests a day | nothing directly; it can only ask Leon to ask Kevin |
-| Deploy a prototype | coordinator via Keg minted credential | profile enforced by Keg, repo-side `keg.json` cannot loosen it; gated once the prototype holds a secret | arbitrary code inside a 256 MiB container with no secrets, no LAN, no tailnet, no other containers, no private path to Keg/vault/Workbench/Bullpen. Their public endpoints (Cloudflare-fronted keglab.dev, Telegram) are reachable as from anywhere on the internet, but the prototype holds no credential for any of them, so it gets only what an anonymous internet client gets. It could use public internet egress (abuse, scraping) until Kevin drops it |
+| Deploy a prototype | coordinator via Keg minted credential | profile enforced by Keg, repo-side `keg.json` cannot loosen it; gated once the prototype holds a secret | arbitrary code inside a 256 MiB container with no secrets, no LAN, no tailnet, no other containers, no private path to Keg/vault/Workbench/Bullpen. Their public endpoints (Cloudflare-fronted example.test, Telegram) are reachable as from anywhere on the internet, but the prototype holds no credential for any of them, so it gets only what an anonymous internet client gets. It could use public internet egress (abuse, scraping) until Kevin drops it |
 | Register a Bullpen project | Keg's catalog, read by Bullpen | fixed shape; repo must be in `keg-protos`; never protected | nothing: Bullpen does not write the catalog |
 | Create Workbench projects and tickets | Bullpen (not coordinators) | only for a catalog entry Keg created after a tap | coordinators still never call Workbench |
 | Secret for one prototype | Kevin through keg-stamper's form; held by Keg's per-prototype egress proxy | one vault slot per service, never in the container; proxy adds it only for the named host and strips echoes; prototype egress narrowed to the proxy; deploys gated | prototype code can make calls with the key against that one API (spend, data on that account), but cannot read, serve or send the key itself |
@@ -334,7 +334,7 @@ holds a secret without Kevin's tap, or reach Kevin's existing repos.
 3. Approve the Keg release with the prototype profile, the prototype request endpoint and repo minting
    (keg-stamper tap, or an admin deploy).
 4. Approve the Bullpen release that reads prototypes from the catalog (keg-stamper tap).
-5. Buy the separate domain (`kegprotos.dev` is a placeholder), point `*.kegprotos.dev` at Jonas's tailnet address and let Keg's proxy get the wildcard certificate (part of
+5. Buy the separate domain (`protos.example.test` is a placeholder), point `*.protos.example.test` at Jonas's tailnet address and let Keg's proxy get the wildcard certificate (part of
    the reviewed script), and add the tailnet ACL rule that only Kevin's devices reach it.
 6. Write the first `proto-template` in a laptop session and push it with his own credentials; Keg pins its SHA.
 
@@ -359,7 +359,7 @@ holds a secret without Kevin's tap, or reach Kevin's existing repos.
 The smallest version that works end to end is tickets 1 to 7. 8 to 10 make it pleasant and safe to leave running.
 Ticket 7 is a minimal drop so the 5-slot cap never fills for good before the full lifecycle lands.
 
-1. **INFRA (human-step):** create `keg-protos`, the GitHub App and its vault key, buy the prototype domain and point `*.kegprotos.dev` at
+1. **INFRA (human-step):** create `keg-protos`, the GitHub App and its vault key, buy the prototype domain and point `*.protos.example.test` at
    Jonas's tailnet address and add the tailnet ACL rule (Kevin runs the reviewed script; one-time steps 1, 2 and 5).
 2. **INFRA:** Keg prototype profile: IPv4-only isolated network with the egress blocks listed above (including every
    Jonas address), the wildcard certificate and the proxy-side source check, limits, data folder, private address, cap, `keg.json` cannot

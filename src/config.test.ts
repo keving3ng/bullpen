@@ -130,7 +130,7 @@ const CONFIG_KEYS = [
 
 test('unknown and retired env vars are ignored silently, whatever their value', () => {
   // Retired variables may linger in the deploy env: invalid values beside http URLs must still load.
-  const extra = { BULLPEN_RETIRED_IP: 'not-an-ip', SOME_OTHER_IP: '192.168.0.126', UNRELATED: '' };
+  const extra = { BULLPEN_RETIRED_IP: 'not-an-ip', SOME_OTHER_IP: '192.0.2.10', UNRELATED: '' };
   const config = loadConfig({ ...FULL_ENV, ...extra }, PROJECTS_JSON);
   assert.deepEqual(Object.keys(config).sort(), CONFIG_KEYS);
   assert.equal(config.kegUrl, 'http://keg.test');

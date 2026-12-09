@@ -5,11 +5,11 @@
 | Variable | Required | Meaning |
 |---|---|---|
 | `WORKBENCH_URL` | yes | Workbench base URL |
-| `KEG_URL` | yes | Keg base URL, resolved with normal DNS (inside Keg containers `*.keglab.dev` resolves to Jonas). Also passed to coordinators |
+| `KEG_URL` | yes | Keg base URL, resolved with normal DNS . Also passed to coordinators |
 | `BULLPEN_KEG_CLI_REPO` | no | https URL of the jonas-config repo, default `https://github.com/keving3ng/jonas-config.git`. Bullpen keeps it at `repos/jonas-config` and updates it (from a bundle of main Bullpen fetched itself, BULLPEN-62) before each coordinator run; that clone is only a fetch cache (never reset or run from), and each run gets its own detached worktree of `origin/main` at `<run work dir>/jonas-config`. Non-https values are a config error |
 | `BAO_ADDR` | yes | OpenBao address, resolved with normal DNS. Leftover IP-override variables from older releases are ignored |
-| `BAO_ROLE_ID` | yes | AppRole role id for `agent-bullpen` |
-| `BAO_SECRET_ID_FILE` | yes | Path of the mounted AppRole secret-id file |
+| `BAO_ROLE_ID` | yes | Role id for the secret store |
+| `BAO_SECRET_ID_FILE` | yes | Path of the mounted secret-store credential file |
 | `TELEGRAM_OWNER_ID` | yes | Kevin's numeric Telegram user id; all other senders are dropped |
 | `BULLPEN_GIT_NAME` | yes | Name coordinator commits are authored and committed under (commits are made on Kevin's behalf) |
 | `BULLPEN_GIT_EMAIL` | yes | Email coordinator commits are authored and committed under |
@@ -23,9 +23,9 @@
 | `BULLPEN_CANARY_MAX_AGE_DAYS` | no | The rotation canary's max and act-at age in days, default `7`. A positive number (e.g. `14`, `0.5`); anything else is a config error |
 | `BULLPEN_BLOG_SCHEDULE` | no | Schedule of the opt-in `blog-draft` job (schedule grammar, `BULLPEN_TZ`), e.g. `days sun 10:00`. Unset or empty: no blog job at all (an existing row is deleted at start). An invalid schedule refuses to start. See "Leon's blog" |
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
-| `BULLPEN_TRUSTED_PROXY` | for the web page | Comma-separated IP addresses Bullpen sees Keg's proxy (Caddy) connect from. Unset: the web page is refused to everyone |
-| `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the open web UI may be read from, default `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48` (home network and Tailscale). Anything else refuses to start. See "Web access" |
-| `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.keglab.dev`. The web UI's address: the only `Host` the web answers and the stream's only `Origin`; `/web` replies with it. Anything but an https origin (no path) refuses to start. See "Web access" |
+| `BULLPEN_TRUSTED_PROXY` | for the web page | Comma-separated addresses of the reverse proxy in front of the web UI. Unset: the web page is refused to everyone |
+| `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the web UI may be read from. A built-in default applies. Anything invalid refuses to start |
+| `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.example.test`. The web UI's address: the only `Host` the web answers and the stream's only `Origin`; `/web` replies with it. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
@@ -43,43 +43,11 @@ logs one line to stderr (no secret values) and exits 1.
 
 ## Secrets
 
-Read through OpenBao (AppRole `agent-bullpen`), KV v2, field `value`, under `kv/projects/bullpen/`:
+Credentials come from the secret store. Bullpen uses a Telegram bot token, a Claude OAuth token, GitHub tokens
+(a default and optional per-project ones), Keg tokens, an optional overflow API key, an optional blog publish
+secret, a Workbench token and a rotation canary. Names and locations are deployment configuration and are not
+listed here. No secret value ever reaches a coordinator beyond what its run needs.
 
-- `telegram-bot-token`
-- `claude-oauth-token`
-- `github-token`: Kevin's GitHub token, used by every project without its own.
-- `github-token-<name>` (optional, e.g. `github-token-infra`): a project's own GitHub token, named by its
-  `github_token_secret` in projects.json (BULLPEN-61). Only that project's coordinators, git calls and PR checks use
-  it; no other project ever receives it. `github-token-infra` is the machine account's classic PAT (repo scope only,
-  no workflow scope) for jonas-config, so GitHub can tell Bullpen from Kevin (whose account bypasses the main ruleset).
-  Until it is seeded its age check logs an error.
-- `github-keg-cli-token` (optional): Kevin's fine-grained token for the Keg CLI repo (`BULLPEN_KEG_CLI_REPO`,
-  jonas-config) only, Contents read-only (BULLPEN-63). When present, the supervisor uses it, and only it, to clone and
-  fetch the shared tool cache (`${data}/repos/jonas-config`); it is never put in a coordinator's environment. While it
-  is absent the supervisor falls back to `github-token` (and its age check is skipped quietly); any other vault failure
-  reading it fails the run's setup instead. Once it is stored, jonas-config can be removed from `github-token`'s repo
-  list (INFRA-83 step 1).
-- `keg-minter-token`: mint-only Keg credential (minter `bullpen`). The supervisor mints a short-lived
-  credential per coordinator run for each service whose Keg catalog lists `deployers: ["bullpen"]`,
-  and revokes it when the run ends. Never given to a coordinator. Rotated by hand (reminder only).
-- `keg-token-<service>` (optional): a per-service Keg token. When present it is used instead of
-  minting and for Keg health reads of that service. Without it (the normal case), health is read from
-  the project's `health_url` with an unauthenticated GET (200 = healthy).
-- `anthropic-overflow-key` (optional): a pay-as-you-go Anthropic API key used only by urgent
-  directives while the subscription is paused (see "Overflow API key" below). When it is absent,
-  overflow is off and paused dispatches are refused as usual.
-- `kgeng-cms-admin-secret` (optional; the name is historical): kgeng.dev's scoped publish secret, the
-  same value as the site's `BULLPEN_PUBLISH_SECRET`. It only allows `PUT /api/cms/posts/<slug>` and
-  gives no CMS admin login. Read only when `BULLPEN_BLOG_PUBLISH_URL` is set and Kevin sends
-  `/publish <id>` (or by the publish check below). Not in the rotation policy; no Notion token is used.
-- `workbench-token` (optional while Workbench auth is `off`/`warn`; BENCH-85): Bullpen's Workbench
-  token, scoped to the `bullpen-*` agents and written by Kevin's script. Read once at startup and sent
-  as `Authorization: Bearer` on every Workbench request (X-Agent is unchanged). Main process only:
-  never in a coordinator, reviewer or run dir. When it is absent or unreadable, requests go without the
-  header and one `warn` event (`stage: workbench_token`) is logged at startup; restart after writing it.
-- `rotation-canary`: a throwaway random value the rotation job rotates (every
-  `BULLPEN_CANARY_MAX_AGE_DAYS`, default 7) to prove the write path works. Seed it once by hand (any
-  value); until it exists its age check logs an error.
 
 ## Managed projects
 
@@ -99,7 +67,7 @@ The old flat form (top-level `keg_service` and `deploy_command`) is refused at s
 
 `delivery` (BULLPEN-61) is `{"mode": "push"}` (the default when left out: coordinators push main) or `{"mode": "pr"}`.
 Any other mode is refused at startup, as is PR mode on a `docs` project, on a `keg` deploy, or without
-`github_token_secret` (Kevin's `github-token` bypasses the main ruleset, so GitHub could not stop a push to main). In PR mode the coordinator
+`github_token_secret`. In PR mode the coordinator
 pushes only `bullpen/<ticket id>`, opens a pull request to main with `gh pr create` and turns on auto-merge with
 `gh pr merge --auto --squash`; it never pushes main. GitHub decides the merge (the repo's rulesets: required checks,
 Code Owner review). At the run's end Bullpen reads the PR with the project's GitHub token: it must be this repo's
@@ -206,8 +174,7 @@ This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jo
   (`stage: docs_gap`). The check reads `refs/heads/main` only: both docs repos default to `main`. Gap changes may come from a push outside Bullpen (Kevin's) as well as a leftover coordinator, so they are
   not blamed on the run: non-documentation paths and other refs in the gap get a `warn` event (`stage: docs_gap`)
   and a note in the run's summary or block reason. For a protected docs project, any gap change blocks the run for
-  review. An instruction file in the repo that imports a doc file is not tracked. Residual risk: a branch or tag
-  created and deleted within one run is not seen, because ls-remote shows only the endpoints.
+  review. An instruction file in the repo that imports a doc file is not tracked.
   Bullpen never reverts anything. If the refs or the diff cannot be read, for example because main was rewritten,
   the run is blocked;
 - its tickets are low urgency: dispatch offers and paces them as P3 whatever their own priority, and Tess triages
@@ -527,17 +494,13 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    so it runs with `--no-sandbox` and that user is its sandbox: a page that takes over the browser cannot read,
    signal or trace a coordinator, its token-bearing environment or its files. Without the user no browser runs and
    every screenshot is skipped (never as coord, never as Bullpen). The browser's requests are held to the page:
-   every request it makes (http, https, WebSockets, loopback included: `--proxy-bypass-list=<-loopback>`) goes
+   every request it makes (http, https, WebSockets, loopback included) goes
    through a proxy Bullpen opens on `127.0.0.1` for that one shot, which lets through only the photographed page's
    own origin (scheme, host and port; https as a CONNECT tunnel to exactly that host and port) and answers 403 to
    anything else: Keg's API, Bullpen's own port, other containers, the LAN and third-party hosts (so a page's
    assets on another host, such as a font CDN, are missing from the shot). WebRTC may not send UDP outside the
    proxy, host names the browser would resolve itself resolve to nothing, background networking is off, and the
-   proxy closes when the shot ends. **Limit:** this is enforced by Chromium's own flags, so it stops the page (its
-   scripts, links and assets), not code that escapes the browser through an exploit. Such code runs in the
-   container's network namespace and can reach whatever Bullpen can (Keg's API, Bullpen's port, the LAN); it is
-   held only by the screenshot user (no coordinator's or Bullpen's files, signals or environment). No capability
-   allows a per-user firewall rule inside the container; closing that gap needs one outside it (Keg or the host).
+   proxy closes when the shot ends. 
    Shots run one at a time, each fails after 45 s,
    and every process of that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
    web-reading prototype coordinators).
@@ -553,7 +516,7 @@ The Bullpen main process runs as root inside its container (still no Docker sock
 `"user":"0:0"`). Coordinators (`claude`) and every git command the supervisor runs execute as the
 unprivileged user `coord` (uid/gid 1001, created in the image). A prompt-injected coordinator
 therefore cannot read Bullpen's environment (`/proc/1/environ`), the database, Leon's sessions or
-the AppRole secret-id, and cannot write directives.
+its stored credentials, and cannot write directives.
 
 What a coordinator gets: its worktree, its own run dir `/data/run/<run-id>/` (result file, Keg
 token file, and a fresh `HOME=/data/run/<run-id>/home` with `CLAUDE_CONFIG_DIR` at `home/.claude`,
@@ -562,9 +525,6 @@ and an env allowlist (Claude OAuth token, GitHub token via credential helper, gi
 `KEG_URL`/`KEG_TOKEN_FILE`/`KEG_AGENT`, `WORKBENCH_TASK_ID`, `BULLPEN_RESULT_FILE`,
 `BULLPEN_MEMORY_PROJECT`/`BULLPEN_MEMORY_SHARED` (see Memory areas), `PATH`).
 Nothing `BAO_*`, `TELEGRAM_*`, `WORKBENCH_URL` or a raw `KEG_TOKEN`.
-
-The AppRole **secret-id file must be owned by root, mode 0400** on the host mount
-(`BAO_SECRET_ID_FILE`). Bullpen does not chmod it (it is usually a read-only bind mount).
 
 Lifetime: nothing a coordinator starts outlives its run. Bullpen SIGKILLs every uid-1001 process
 (a shell `kill -KILL -1` run as coord). It does this at boot, both before and after the
@@ -576,16 +536,6 @@ with a plain unlink, and worktrees and run dirs are removed by `rm -rf` run as c
 no global/system git config. Bullpen itself runs with umask 077 and refuses to start as root
 without a coord user (see `BULLPEN_ALLOW_UNISOLATED`); Leon's TMPDIR is `claude-leon/tmp` (0700).
 
-**Residual risks (accepted):**
-- Concurrent coordinators share uid 1001. One coordinator could read another running
-  coordinator's worktree, run dir and Keg token (run dir names are random UUIDs and `/data/run`
-  is not listable, but that is obscurity, not isolation). Day one runs one project, so at most
-  one coordinator runs at a time. Per-run uids would close this.
-- The shared clones `repos/<project>/.git` persist across runs and are coord-writable. A
-  coordinator can leave repo-local config or refs that a later run (or supervisor git, which
-  ignores hooks but honours other repo config) sees. Re-cloning per run would close this.
-- Bullpen relies on the host's `fs.protected_hardlinks=1` and `fs.protected_symlinks=1`
-  (checked at deploy).
 
 ## Data layout (`/data`, persistent volume)
 
@@ -841,9 +791,6 @@ pay-as-you-go API key (secret `anthropic-overflow-key`).
   month logs one `error` event with `stage: 'overflow_cap'`. The cap is soft: a run can overshoot
   its `--max-budget-usd` slightly.
 - The `dispatch` event's `payload.overflow` is `true` for an overflow run.
-- **Residual risk:** the uid-1001 coordinator can read the API key during an overflow run, just
-  as it can read the OAuth token today. Exposure is capped by auto-reload being off on the
-  Anthropic billing account: keep it off.
 
 ## Messaging policy (notices)
 
@@ -1122,7 +1069,7 @@ keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; K
 ## Secret age and rotation
 
 The seed job `secret-rotation` (`daily 03:30`) and the heartbeat both read each secret's KV v2
-metadata (`GET /v1/kv/metadata/projects/bullpen/<name>`, field `updated_time`) and compare its age
+metadata (`updated_time`) and compare its age
 with a fixed table (`src/rotation/policy.ts`):
 
 | Secret | Provider | Max age (days) | Act at (days) |
@@ -1164,10 +1111,8 @@ Keg service tokens are not rotated: coordinator runs use minted, expiring Keg cr
 - **Metadata read failures** (for example 403 before the policy below exists) log one `error`
   event (`stage: secret_metadata`, the secret name and error code) per secret per local day and
   count as not due. They never stop the job or the heartbeat. A 403 on a metadata read or a write
-  triggers a fresh AppRole login only when the cached token is at least an hour old, so a missing
+  triggers a fresh secret-store role login only when the cached token is at least an hour old, so a missing
   policy costs at most one login per hour.
-- **Vault policy (INFRA-55, applied).** AppRole `agent-bullpen` may `create,update` only
-  `kv/data/projects/bullpen/rotation-canary`, and `read` metadata under `kv/metadata/projects/bullpen/*`.
 
 ## Scheduled jobs (Leon)
 
@@ -1279,10 +1224,6 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   other-tickets list the model sees, and can be neither a duplicate original nor a dependency.
   Coordinators are told never to file tickets, and to set `source.external = true` on any ticket filed
   from outside content (GitHub issues or comments, web pages, repo text).
-  - Residual risk: Workbench has no per-agent auth, so `created_by` is whatever X-Agent the caller
-    sent. Anything that can reach Workbench and claims a trusted identity (`claude-mac`, `mcp-*`, ...)
-    files a trusted ticket that triage can move to Ready. The backstop is Keg's protected mode for
-    self-deploys, plus the usual review.
 - **Leon cannot re-feed tickets to Tess:** his `update_ticket` sets status `needs_spec` only on a ticket
   that is `ready` now (a demotion); from any other status it is refused. He cannot edit a Bullpen ticket
   at all (Workbench project `bullpen`, or the Workbench project of the managed project named `bullpen`;
@@ -1358,7 +1299,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 
 Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` and `/readyz`. Since
 BULLPEN-89 (Kevin's decision, 2026-12-07) the page, its assets, every `GET /api/*` read and the
-`/api/stream` WebSocket are open with no login: `https://bullpen.keglab.dev` opens straight to the live page.
+`/api/stream` WebSocket are open with no login: `https://bullpen.example.test` opens straight to the live page.
 Kevin's chat with Leon is the exception (Kevin's directive #23, 2026-12-08): it stays behind a login even on
 the home network and Tailscale. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
@@ -1388,33 +1329,7 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   for Keg) must carry `BULLPEN_PUBLIC_URL`'s host as `Host` (case-insensitive), else a plain `403 Wrong host.`
   before routing. This stops DNS rebinding: a hostile website that points its own name at Jonas makes the
   browser send that name. No CORS headers are sent, so other sites cannot read responses either.
-- **Who can reach it:** `bullpen.keglab.dev` resolves only on the home network's DNS (to Jonas, a LAN
-  address) and through Tailscale; public DNS has no record for it (checked 2026-12-08). Keg's route (Caddy)
-  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default). Port `8410` is published on
-  Jonas at `127.0.0.1` only (Keg's catalog), so nothing on the LAN reaches it except through Caddy.
-- **Two layers against containers** (Kevin's directive #23): the page shows Kevin's chats with Leon.
-  1. **Connection guard** (`src/web/connection-guard.ts`), by the TCP peer. From loopback or Bullpen's own
-     addresses (its coordinators) a connection is destroyed as it is accepted, before a byte is read; no route
-     answers it, not even `/healthz`. From any other address on one of Bullpen's Docker networks (another
-     container: botkit on `keg-botkit`, Workbench, anything attached later) only the exact request targets
-     `/internal/botkit/{outbox,ack,bot,replies}` are served, still behind botkit's bearer secret; every other
-     request or upgrade destroys the connection (checked per request, so keep-alive and pipelining do not help).
-     botkit calls `http://bullpen:8410/internal/botkit/*` directly, with its container address, not through the
-     gateway. Each network's gateway (its first address: the host, where Caddy and Keg's health watch come from)
-     and `BULLPEN_TRUSTED_PROXY` are let through. Bullpen's interfaces are read for every connection, so a network
-     attached after startup is covered. Containers on other Docker networks are already kept away by Docker's
-     network isolation; prototype networks also block Bullpen's addresses (INFRA-95).
-  2. **Client gate** (`src/web/client-gate.ts`): every web request and stream upgrade (not `/healthz`,
-     `/readyz`) is refused with a plain `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`, a
-     fixed address) and the browser's address that proxy reports (the last `X-Forwarded-For` entry) is inside
-     `BULLPEN_WEB_CLIENT_NETS` (default `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and
-     Tailscale). `X-Forwarded-For` from any other peer is never read. A container going through the proxy
-     (a coordinator opening `https://bullpen.keglab.dev`) is reported with its Docker address and refused.
-     With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
-  Set `BULLPEN_TRUSTED_PROXY` to the gateway address of the Docker network Caddy reaches Bullpen on, because
-  Caddy runs on the host network. This means anything running on Jonas itself (the host or a host-network
-  container) is trusted and can read the open page (not the chat without a session). If the network is
-  recreated the gateway can change, and the page then refuses everyone until the value is updated.
+- **Who can reach it:** the web UI is meant for a private network behind the deployment's reverse proxy. The read-only page needs no login; the chat with Leon always needs the sign-in link. Connection and client checks live in `src/web/`.
 - **What it shows:** events and chat are redacted when written, and every API and stream body goes through
   the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
   an Anthropic key or token (`sk-ant-`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
@@ -1553,7 +1468,7 @@ publishing is code, not an agent.
   line, slug /^[a-z0-9-]{3,80}$/ unused, markdown ≤ 20000 }`, once per run. All reads are fenced and
   redacted. Leon has no blog tool, and no tool can approve or publish.
 - **checkDraft** runs on the title, slug and markdown. It rejects registered secrets, IPv4 and IPv6
-  addresses, `keglab.dev`, `.local`, `.lan`, the word `jonas` (any case), `sk-ant-`, `ghp_`,
+  addresses, private hostnames and project names, `sk-ant-`, `ghp_`,
   `github_pat_`, `hvs.`, email addresses and `BULLPEN_BLOG_PRIVATE_TERMS`, in the text and in an
   NFKC-normalised copy with invisible format characters (zero-width, soft hyphen, bidi) removed. A failing draft logs
   `blog_rejected` with rule categories only (never the matched text) and nothing is stored.

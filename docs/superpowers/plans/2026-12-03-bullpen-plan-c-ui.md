@@ -54,7 +54,7 @@ Access is Kevin-only. Kevin types `/web` in Telegram, and code replies with a on
   - `exchangeLoginToken(db, token, now): string | undefined`, which marks the token used and returns a raw session id valid 12 h;
   - `sessionValid(db, cookieHeader, now): boolean`;
   - `requireSession(req, res, deps): boolean`, which writes a 401 and returns false when there is no valid session.
-- `/web`, typed by Kevin, returns `Open https://bullpen.keglab.dev/login?t=<token> within 10 minutes.` The reply is built in code.
+- `/web`, typed by Kevin, returns `Open https://bullpen.example.test/login?t=<token> within 10 minutes.` The reply is built in code.
 - `GET /login?t=` sets the cookie and sends a 303 to `/`. A bad or used token gets 401 with a plain page.
 
 - [ ] Steps: write tests (`login token is single-use`, `expired token rejected`, `forged cookie 401`, `session survives restart`, `/web only via owner command`), check they fail, implement, run `npm test`, commit.

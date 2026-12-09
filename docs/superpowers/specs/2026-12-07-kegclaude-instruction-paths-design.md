@@ -78,8 +78,7 @@ Two tiers come out of this:
 - **Build:** mostly reuse. Ingredients that exist today:
   - `delivery: {"mode": "pr"}` (BULLPEN-61). Bullpen pushes `bullpen/<ticket id>`, opens the PR and never pushes main.
     GitHub decides the merge through the repo's ruleset.
-  - `github_token_secret` (BULLPEN-61). The project gets its own token. PR mode already requires one, because Kevin's
-    `github-token` bypasses the ruleset.
+  - `github_token_secret` (BULLPEN-61). The project gets its own token. PR mode already requires one.
   - The guarded run (BULLPEN-62): the coordinator gets no credential at all, and Bullpen pushes the checked commit itself.
   - `denied_paths`: the authority-granting tier from B, refused before the branch is pushed.
 - **What changes:**
@@ -94,16 +93,13 @@ Two tiers come out of this:
   3. The docs-only check runs on the branch commit before the push, not on main after it. The "other refs changed"
      rule ignores the run's own `bullpen/<ticket id>` branch.
   4. On GitHub (Kevin, once): a ruleset on kegclaude's `main` requiring a pull request with Code Owner review, with
-     `CODEOWNERS` naming only Kevin, no bypass for the project token, and the project token limited to kegclaude
+     `CODEOWNERS` naming only Kevin, and the project token limited to kegclaude
      with contents and pull request write access.
 - **Safety:** main changes only by Kevin's merge, and GitHub enforces that, not Bullpen. Unreviewed text never reaches
   a `git pull`. The authority-granting tier never even reaches a branch. Unlisted or newly linked files are covered,
   because *every* change waits for review.
 - **Kevin's cost:** one PR review per kegclaude ticket, on GitHub (from his phone). That is no more work than A, but it
   comes before the change is live instead of after.
-- **Residual risk:** Kevin's review is the gate, so a subtle wording change can still pass. The PR body should
-  repeat the prompt rule ("no new permissions, no weakened safety rule") as a checklist. Leon must not be able to
-  approve or merge, and the project token must not hold approval rights.
 
 ### D. kegclaude stays out
 

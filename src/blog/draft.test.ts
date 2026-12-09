@@ -159,7 +159,7 @@ test('a clean draft is stored, filed as a proposal and announced with the exact 
 });
 
 test('rejected draft not stored', async () => {
-  for (const markdown of ['Bullpen lives on 192.168.0.126.', 'Docs at wiki.keglab.dev', `token ${SECRET}`, 'Ask kevin@example.com', 'Work for Acme went well']) {
+  for (const markdown of ['Bullpen lives on 192.0.2.10.', 'Docs at wiki.keglab.dev', `token ${SECRET}`, 'Ask kevin@example.com', 'Work for Acme went well']) {
     const s = setup(['acme']);
     const capture = newCapture();
     const query = scriptedQuery(capture, [['submit_draft', { ...CLEAN_DRAFT, markdown }]]);
@@ -171,7 +171,7 @@ test('rejected draft not stored', async () => {
     assert.equal(rejected.length, 1, markdown);
     // Only category names are logged: never the matched text.
     const logged = JSON.stringify(listEvents(s.db, 0, 50));
-    for (const fragment of ['192.168.0.126', 'wiki.keglab', 'kevin@example.com', 'Acme', SECRET]) assert.ok(!logged.includes(fragment), fragment);
+    for (const fragment of ['192.0.2.10', 'wiki.keglab', 'kevin@example.com', 'Acme', SECRET]) assert.ok(!logged.includes(fragment), fragment);
   }
 });
 
