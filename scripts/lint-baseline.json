@@ -25,5 +25,40 @@
       "src/store/docs-check.ts": 1,
       "src/telegram.ts": 5
     }
+  },
+  "no-restricted-globals": {
+    "ticket": "BULLPEN-112",
+    "files": {
+      "src/app.ts": 2,
+      "src/audit/agent.ts": 1,
+      "src/blog/draft.ts": 1,
+      "src/coordinator/awaiting-deploy.ts": 2,
+      "src/coordinator/live-check.ts": 1,
+      "src/coordinator/live-screenshot.ts": 1,
+      "src/coordinator/pr-watch.ts": 1,
+      "src/coordinator/resource-guard.ts": 5,
+      "src/coordinator/supervisor.ts": 5,
+      "src/healing/healer.ts": 2,
+      "src/leon/agent.ts": 1,
+      "src/messaging/notifier.ts": 1,
+      "src/messaging/stale-asks.ts": 1,
+      "src/messaging/typing-indicator.ts": 2,
+      "src/office/snapshot-push.ts": 1,
+      "src/prototypes/sync.ts": 1,
+      "src/rotation/first-run.ts": 1,
+      "src/telegram.ts": 1,
+      "src/triage/agent.ts": 1,
+      "src/usage/probe.ts": 1,
+      "src/web/stream.ts": 2
+    }
+  },
+  "no-restricted-imports": {
+    "ticket": "BULLPEN-112",
+    "files": {
+      "src/coordinator/finalize.ts": 1,
+      "src/selfdeploy/run.ts": 1,
+      "src/telegram.ts": 1,
+      "src/usage/probe-check.ts": 1
+    }
   }
 }

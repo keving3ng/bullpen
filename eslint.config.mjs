@@ -72,12 +72,84 @@ const guidedRules = {
 	),
 };
 
-const bullpen = { meta: { name: "bullpen" }, rules: guidedRules };
+// BULLPEN-105: a shortcut marker in a comment must name the ticket that removes it.
+// Capitals only: "todo" in lower case is a node:test term ("skipped and todo tests").
+const CAPITAL_MARKER = /\b(?:TODO|HACK|FIXME|XXX)\b/;
+const PHRASE_MARKER =
+	/\b(?:for now|good enough|workaround|temporarily|temporary (?:fix|hack|patch|solution|measure|workaround))\b/i;
+const TICKET_ID = /\b[A-Z][A-Z0-9]*-\d+\b/;
+
+/** The ticket id must be on the same line as the marker. */
+function isUnticketedShortcutLine(line) {
+	const hasMarker = CAPITAL_MARKER.test(line) || PHRASE_MARKER.test(line);
+	return hasMarker && !TICKET_ID.test(line);
+}
+
+const ticketedShortcutComment = {
+	meta: {
+		type: "problem",
+		schema: [],
+		messages: {
+			unticketed:
+				"Shortcut comment without a ticket id. Fix it now, or file a Workbench ticket and name it here (e.g. BULLPEN-123); do not justify a shortcut in a comment.",
+		},
+	},
+	create(context) {
+		return {
+			Program() {
+				for (const comment of context.sourceCode.getAllComments()) {
+					if (!comment.value.split("\n").some(isUnticketedShortcutLine)) continue;
+					context.report({ loc: comment.loc, messageId: "unticketed" });
+				}
+			},
+		};
+	},
+};
+
+// BULLPEN-105: no bare timers in production code outside the scheduler. Existing ones are baselined under BULLPEN-112.
+const TIMER_GUIDANCE =
+	"Do not paper over ordering with a delay. Use AbortSignal.timeout (or the withTimeout helper, BULLPEN-112) for deadlines or the Scheduler for periodic work; if two things race, fix the ordering.";
+const TIMER_MODULES = ["src/scheduler/scheduler.ts"];
+const timerRules = {
+	"no-restricted-globals": [
+		"error",
+		{ name: "setTimeout", message: TIMER_GUIDANCE },
+		{ name: "setInterval", message: TIMER_GUIDANCE },
+	],
+	"no-restricted-properties": [
+		"error",
+		{ object: "globalThis", property: "setTimeout", message: TIMER_GUIDANCE },
+		{ object: "globalThis", property: "setInterval", message: TIMER_GUIDANCE },
+	],
+	"no-restricted-imports": [
+		"error",
+		{
+			paths: [
+				"timers",
+				"node:timers",
+				"timers/promises",
+				"node:timers/promises",
+			].map((name) => ({
+				name,
+				message: TIMER_GUIDANCE,
+			})),
+		},
+	],
+};
+
+const bullpen = {
+	meta: { name: "bullpen" },
+	rules: {
+		...guidedRules,
+		"ticketed-shortcut-comment": ticketedShortcutComment,
+	},
+};
 
 const commentRules = {
 	"bullpen/require-description": ["error", { ignore: [] }],
 	"bullpen/no-unlimited-disable": "error",
 	"bullpen/max-depth": ["error", MAX_DEPTH],
+	"bullpen/ticketed-shortcut-comment": "error",
 };
 
 export default [
@@ -120,6 +192,11 @@ export default [
 			"bullpen/no-misused-promises": "error",
 			"bullpen/switch-exhaustiveness-check": "error",
 		},
+	},
+	{
+		files: ["src/**/*.ts"],
+		ignores: ["src/**/*.test.ts", ...TIMER_MODULES],
+		rules: timerRules,
 	},
 	{
 		files: ["scripts/**/*.mjs", "eslint.config.mjs"],
