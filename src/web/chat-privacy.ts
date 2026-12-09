@@ -56,7 +56,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
 const KEVIN_ACTOR = 'kevin';
 const LEON_ACTOR = 'leon';
 /** Errors of a chat turn: the message may quote what was said. */
-const CHAT_ERROR_STAGES: ReadonlySet<string> = new Set(['telegram_turn', 'voice_turn', 'voice']);
+const CHAT_ERROR_STAGES: ReadonlySet<string> = new Set(['telegram_turn', 'voice_turn', 'voice', 'capture']);
 /** Free text of a prototype's run: its tickets are Kevin's replies to the prototype's bot, word for word. */
 const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set(['command', 'summary', 'evidence', 'reason', 'detail', 'message', 'note']);
 export const PROTOTYPE_PROJECT_PREFIX = 'proto-';

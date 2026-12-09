@@ -123,6 +123,21 @@ test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page g
   });
 });
 
+test('lesson and capture events are private without a login; a capture error keeps its text from them', async () => {
+  await withApi(async (h) => {
+    const open = JSON.stringify((await getJson(h, '/api/events')).body);
+    assert.doesNotMatch(open, /lesson-text|capture-ticket|capture-failure-text/);
+    assert.match(open, /run-started/);
+    const signedIn = JSON.stringify((await getJson(h, '/api/events', true)).body);
+    assert.match(signedIn, /capture-failure-text/);
+  }, (db, redactor) => {
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'lesson', project: 'p', payload: { id: 1, action: 'draft', source: 'lesson-text' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'capture', project: 'p', ticket: 'capture-ticket', payload: { kind: 'idea' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'error', payload: { stage: 'capture', message: 'capture-failure-text' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'run_start', payload: { runId: 'run-started' } });
+  });
+});
+
 test('unknown api path is 404 and no method but GET is served', async () => {
   await withApi(async (h) => {
     assert.equal((await getJson(h, '/api/nope')).status, 404);
