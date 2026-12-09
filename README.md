@@ -12,7 +12,7 @@ Status: **design in progress** — no code yet. Design decisions will land in `d
   changes ship, protected ones wait for Kevin's tap on keg-stamper. See
   [Self-deploy](docs/OPERATIONS.md#self-deploy).
 - **Web UI:** a read-only page open with no login at `https://bullpen.keglab.dev`, on the home network and
-  Tailscale only; `/web` in Telegram replies with the address. See
+  Tailscale only; the chat with Leon needs the sign-in link `/web` sends in Telegram. See
   [Web access](docs/OPERATIONS.md#web-access).
 - **Shipped history (private):** `GET /api/history` on the web (same network gate): shipped changes by day and
   four numbers for the last 4 weeks, ids and numbers only, `unknown` where the record cannot say. It answers

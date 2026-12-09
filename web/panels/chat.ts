@@ -32,6 +32,8 @@ function summarizePayloadForChat(event: WebEvent): string {
   return summarizePayload(event.payload);
 }
 
+const SIGNED_OUT_TEXT = "The chat needs a sign-in. Send /web to Leon's bot and open the link it sends.";
+
 /** The read-only chat mirror: oldest at the top, newest at the bottom. */
 export class ChatPanel {
   private messages: WebEvent[] = [];
@@ -46,6 +48,12 @@ export class ChatPanel {
   setHistory(events: readonly WebEvent[]): void {
     this.messages = events.filter(isChatEvent).slice(-MAX_CHAT_MESSAGES);
     this.render(true);
+  }
+
+  /** No session: the chat stays behind Kevin's /web login link (BULLPEN-89), so say how to see it. */
+  showSignedOut(): void {
+    this.messages = [];
+    replaceContent(this.list, [el('li', { className: 'empty', text: SIGNED_OUT_TEXT })]);
   }
 
   /** Appends a live event if it is a chat message not already shown. */

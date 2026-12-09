@@ -2,6 +2,8 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { clientAddress } from './client-gate.js';
 import type { ClientGate } from './client-gate.js';
+import type { WebAuthDeps } from './auth.js';
+import { findSession } from './sessions.js';
 import { isPublicHost } from './host-check.js';
 import type { EventStream } from './stream.js';
 
@@ -17,6 +19,8 @@ export interface UpgradeDeps {
   publicOrigin: string;
   /** Refuses containers and anything outside the home network and Tailscale (client-gate.ts). */
   allowClient: ClientGate;
+  /** A stream opened with a chat session also carries the chat (chat-privacy.ts); without one it does not. */
+  auth: WebAuthDeps;
 }
 
 function targetPath(target: string | undefined): string {
@@ -44,5 +48,5 @@ export function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer
   if (targetPath(req.url) !== STREAM_PATH) return reject(socket, NOT_FOUND_RESPONSE);
   const key = clientAddress(req);
   if (!deps.stream.hasRoom(key)) return reject(socket, UNAVAILABLE_RESPONSE);
-  deps.stream.acceptUpgrade(req, socket, head, key);
+  deps.stream.acceptUpgrade(req, socket, head, key, findSession(deps.auth.db, req.headers.cookie, deps.auth.now()));
 }

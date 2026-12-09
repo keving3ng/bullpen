@@ -13,7 +13,7 @@ const FORWARDED_FOR_SEPARATOR = ',';
 const CIDR_SEPARATOR = '/';
 
 /** `::ffff:a.b.c.d` (an IPv4 client on a dual-stack socket) as `a.b.c.d`; anything else unchanged. */
-function plainAddress(address: string): string {
+export function plainAddress(address: string): string {
   return MAPPED_V4.exec(address)?.[1] ?? address;
 }
 

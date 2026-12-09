@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createHealthServer } from './health.js';
 import type { HealthDeps } from './health.js';
+import { openDatabase } from './store/db.js';
+import { Redactor } from './store/redact.js';
+import type { PeerAccess } from './web/connection-guard.js';
 
 const NOW_MS = 1_000_000;
 
@@ -27,6 +31,57 @@ test('healthz is 200 when the database is ok and 503 when not', async () => {
     dbOk = false;
     assert.equal((await fetch(`${base}/healthz`)).status, 503);
   });
+});
+
+test('BULLPEN-89 (directive #23): a peer the connection guard refuses gets no answer at all, not even /healthz', async () => {
+  const peers: (string | undefined)[] = [];
+  let access: PeerAccess = 'none';
+  const allowConnection = (peer: string | undefined): PeerAccess => { peers.push(peer); return access; };
+  const deps: HealthDeps = { startedAt: NOW_MS, isDbOk: () => true, lastPollOkAt: () => undefined, lastSchedulerTickAt: () => undefined, now: () => NOW_MS, allowConnection };
+  await withServer(deps, async (base) => {
+    await assert.rejects(fetch(`${base}/healthz`));
+    assert.match(peers[0] ?? '', /127\.0\.0\.1$/);
+    access = 'all';
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  });
+});
+
+/** Writes raw bytes on one connection and returns everything the server answered before it closed. */
+function exchange(base: string, raw: string): Promise<string> {
+  const { hostname, port } = new URL(base);
+  return new Promise((resolve) => {
+    let answered = '';
+    const socket = connect(Number(port), hostname, () => socket.write(raw));
+    socket.on('data', (chunk) => { answered += String(chunk); });
+    socket.on('error', () => undefined);
+    socket.on('close', () => resolve(answered));
+    socket.setTimeout(2_000, () => socket.destroy());
+  });
+}
+
+test('release fix: another container reaches only botkit\'s routes, checked on every request of a connection', async () => {
+  const db = openDatabase(':memory:');
+  const botkit = { db, redactor: new Redactor(), token: async () => 'botkit-test-token', replies: {} as never, now: () => new Date() };
+  const deps: HealthDeps = { startedAt: NOW_MS, isDbOk: () => true, lastPollOkAt: () => undefined, lastSchedulerTickAt: () => undefined, now: () => NOW_MS, botkit, allowConnection: () => 'botkit',
+    web: { publicOrigin: 'http://bullpen:8410', allowClient: () => true, auth: { db, now: () => new Date() }, stream: {} as never } };
+  const get = (target: string, extra = ''): string => `GET ${target} HTTP/1.1\r\nHost: bullpen:8410\r\n${extra}\r\n`;
+  const outbox = get('/internal/botkit/outbox', 'Authorization: Bearer botkit-test-token\r\n');
+  await withServer(deps, async (base) => {
+    assert.match(await exchange(base, get('/internal/botkit/outbox', 'Connection: close\r\n')), /^HTTP\/1\.1 401 /, 'the bearer check stays');
+    // A second request on the same connection (pipelined) gets nothing: one answer, then the socket is gone.
+    for (const next of ['/healthz', '/api/chat']) {
+      const answered = await exchange(base, outbox + get(next));
+      assert.equal(answered.match(/HTTP\/1\.1 \d+/g)?.length ?? 0, answered === '' ? 0 : 1, next);
+      assert.doesNotMatch(answered, /"ok":true|login_required/, next);
+    }
+    const refused = [
+      '/healthz', '/readyz', '/', '/api/events', '/internal/botkit/../../api/chat', '/internal/botkit/%2e%2e/%2e%2e/api/chat',
+      '/internal/botkit%2Foutbox', '//internal/botkit/outbox', '/internal/botkit/outbox?x=1', 'http://bullpen:8410/internal/botkit/outbox',
+    ];
+    for (const target of refused) assert.equal(await exchange(base, get(target)), '', target);
+    assert.equal(await exchange(base, get('/api/stream', 'Connection: Upgrade\r\nUpgrade: websocket\r\n')), '', 'upgrade');
+  });
+  db.close();
 });
 
 test('readyz is 503 until Telegram has polled recently, then 200, then 503 when stale', async () => {

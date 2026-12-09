@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage } from 'node:http';
+import type { NetworkInterfaceInfo } from 'node:os';
 import { test } from 'node:test';
 import { createClientGate, DEFAULT_WEB_CLIENT_NETS } from './client-gate.js';
+import { createConnectionGuard } from './connection-guard.js';
 
 /** keg-bullpen's gateway: host-network Caddy reaches the published port through it. */
 const PROXY = '172.24.0.1';
@@ -33,4 +35,32 @@ test('BULLPEN-89: the gate admits the home network and Tailscale and refuses con
     assert.equal(allow(request(peer, forwardedFor)), expected, label);
   }
   assert.equal(createClientGate(DEFAULT_WEB_CLIENT_NETS, [])(request(PROXY, '192.168.0.42')), false, 'no proxy configured');
+});
+
+test('BULLPEN-89 (directive #23): the connection guard limits other containers to botkit routes, drops Bullpen itself, also on networks attached later, and lets the host through', () => {
+  const v4 = (address: string, cidr: string): NetworkInterfaceInfo => ({ address, cidr, netmask: '', family: 'IPv4', mac: '', internal: false });
+  const interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = {
+    lo: [{ address: '127.0.0.1', cidr: '127.0.0.1/8', netmask: '', family: 'IPv4', mac: '', internal: true }],
+    eth0: [v4('172.27.0.2', '172.27.0.2/16'), { address: 'fe80::1', cidr: 'fe80::1/64', netmask: '', family: 'IPv6', mac: '', internal: false, scopeid: 2 }],
+    eth1: [v4('172.30.0.3', '172.30.0.3/16')],
+  };
+  let current: NodeJS.Dict<NetworkInterfaceInfo[]> = { lo: interfaces['lo'] ?? [] };
+  const allow = createConnectionGuard(['172.27.0.1'], () => current);
+  assert.equal(allow('172.30.0.2'), 'all', 'before the networks are attached');
+  current = interfaces;
+  const cases: [string, string | undefined, 'all' | 'botkit' | 'none'][] = [
+    ['the host through keg-bullpen\'s gateway, the trusted proxy (Caddy, Keg)', '::ffff:172.27.0.1', 'all'],
+    ['the host through keg-botkit\'s gateway', '172.30.0.1', 'all'],
+    // Release fix: botkit's own container address must not be dropped.
+    ['botkit on keg-botkit', '172.30.0.2', 'botkit'],
+    ['botkit, IPv4-mapped', '::ffff:172.30.0.2', 'botkit'],
+    ['a container attached to Bullpen\'s network later', '172.27.0.5', 'botkit'],
+    ['a coordinator on loopback', '127.0.0.1', 'none'],
+    ['a coordinator on IPv6 loopback', '::1', 'none'],
+    ['a coordinator on Bullpen\'s keg-bullpen address', '172.27.0.2', 'none'],
+    ['a coordinator on Bullpen\'s keg-botkit address', '::ffff:172.30.0.3', 'none'],
+    ['a link-local peer (left to the HTTP checks)', 'fe80::2', 'all'],
+    ['a socket with no address', undefined, 'none'],
+  ];
+  for (const [label, peer, expected] of cases) assert.equal(allow(peer), expected, label);
 });

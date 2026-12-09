@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createHealthServer } from '../health.js';
 import type { HealthDeps } from '../health.js';
+import { openDatabase } from '../store/db.js';
 import {
   ASSET_CACHE_CONTROL,
   contentSecurityPolicy,
@@ -52,7 +53,7 @@ function makeSiteDir(): string {
 }
 
 async function withSite(site: StaticSite, run: (harness: Harness) => Promise<void>): Promise<void> {
-  const web = { publicOrigin: '', allowClient: (req: IncomingMessage) => clientAddress(req) !== REFUSED_CLIENT, site };
+  const web = { publicOrigin: '', allowClient: (req: IncomingMessage) => clientAddress(req) !== REFUSED_CLIENT, auth: { db: openDatabase(':memory:'), now: () => NOW }, site };
   const deps: HealthDeps = {
     startedAt: NOW.getTime(),
     isDbOk: () => true,
@@ -164,14 +165,14 @@ test('BULLPEN-89: a request with any Host but the public one, or from a client t
     const port = new URL(base).port;
     const hostile = ['rebind.attacker.example', `rebind.attacker.example:${port}`, `localhost:${port}`, `127.0.0.1:${port}.evil`];
     for (const host of hostile) {
-      for (const path of ['/', `/assets/${APP_NAME}`, '/api/events', '/nope']) {
+      for (const path of ['/', `/assets/${APP_NAME}`, '/api/events', '/login', '/nope']) {
         const response = await rawGet(base, path, host);
         assert.equal(response.status, STATUS_FORBIDDEN, `${host} ${path}`);
         assert.notEqual(response.body, INDEX_BODY, `${host} ${path}`);
       }
       assert.equal((await rawGet(base, '/healthz', host)).status, STATUS_OK, `${host} /healthz`);
     }
-    for (const path of ['/', `/assets/${APP_NAME}`, '/api/events', '/nope']) {
+    for (const path of ['/', `/assets/${APP_NAME}`, '/api/events', '/login', '/nope']) {
       const refused = await rawGet(base, path, undefined, REFUSED_CLIENT);
       assert.equal(refused.status, STATUS_FORBIDDEN, `gate ${path}`);
       assert.notEqual(refused.body, INDEX_BODY, `gate ${path}`);

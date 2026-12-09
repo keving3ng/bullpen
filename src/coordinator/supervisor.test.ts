@@ -186,6 +186,8 @@ interface FakeOptions {
   notify?: SupervisorDeps['notify'];
   /** BULLPEN-90: what the fake live check answers (default: a pass); `null` wires no live check at all. */
   liveCheck?: LiveCheckOutcome | null;
+  /** BULLPEN_LIVE_CHECK at its default (off); the other tests run with it on. */
+  liveCheckOff?: boolean;
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
@@ -524,7 +526,8 @@ function makeHarness(options: FakeOptions): Harness {
     coordUser: options.coordUser,
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
-    allowUnisolated: false,
+    screenshotUser: undefined,
+    screenshots: false, liveCheck: options.liveCheckOff !== true, allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
     rotationWrites: false,
@@ -838,6 +841,30 @@ test('BULLPEN-90: a Keg or push done is written only after a passing live check;
   assert.equal(checked?.commit, commit);
   assert.equal(checked?.releaseVerified, false);
   assert.equal(checked?.plainLine, 'Add pour timer');
+});
+
+test('release fix: with the live check off (the default) a finished ticket completes as before it, and the check is never asked', async () => {
+  // The wired check would block everything, standing in for Keg rows with no state or commit and no GitHub deployments.
+  const wouldBlock: LiveCheckOutcome = { kind: 'blocked', reason: 'Independent live check: blocked', cause: 'verification' };
+  const off: FakeOptions = { fixture: 'stream-ok.jsonl', result: DONE_RESULT, liveCheck: wouldBlock, liveCheckOff: true };
+  const self: FakeOptions = { ...off, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], selfDeployRecord: recordFor(TICKET_ID) };
+  const cases: Array<[string, FakeOptions]> = [
+    ['keg app', off],
+    ['push project', { ...off, overpourDeploy: { kind: 'push' } }],
+    ['bullpen itself', { ...self, selfDeployViews: [succeededView(TICKET_ID)] }],
+    ['bullpen, finished later by Keg', { ...self, selfDeployViews: [selfDeployView('watching', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID)] }],
+    ['prototype', { ...off, overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER }],
+  ];
+  for (const [label, options] of cases) {
+    const h = makeHarness(options);
+    await dispatchAndWait(h);
+    await h.sup.recheckSelfDeploys();
+    assert.equal(patchOf(h)?.['status'], 'done', label);
+    assert.doesNotMatch(String(patchOf(h)?.['result']), /live check/i, label);
+    assert.equal(h.liveChecks.length, 0, label);
+    assert.equal(h.gitCalls.some((call) => call.args[0] === 'ls-remote'), false, `${label}: no read of main for a baseline`);
+    assert.match(h.spawns[0]?.args.join(' ') ?? '', /"<sha pushed to main>"/, `${label}: the prompt from before the check`);
+  }
 });
 
 test('refuses without directive and logs refused', async () => {

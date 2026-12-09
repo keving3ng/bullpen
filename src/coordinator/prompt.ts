@@ -9,11 +9,14 @@ import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { READING_LIST_MARKER } from '../triage/apply.js';
 import { neutraliseTag } from '../untrusted.js';
 
+/** The live check needs the whole sha, so only then is it asked for. */
+const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
+const SHORT_COMMIT_FIELD = '"commit": "<sha pushed to main>",';
 const RESULT_SCHEMA = `{
   "status": "done" | "blocked",
   "summary": "<one paragraph: what changed and why>",
   "evidence": {
-    "commit": "<full 40-character sha pushed to main>",
+    "commit": "<sha pushed to main>",
     "release_id": "<Keg release id>",
     "image": "<immutable image reference>",
     "job_id": "<Keg job id>",
@@ -208,7 +211,7 @@ ${lessons.map((lesson) => `- ${lesson}`).join('\n')}
 `;
 }
 
-export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, lessons: readonly string[] = []): string {
+export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false, lessons: readonly string[] = []): string {
   const lifecycle = project.kind === 'docs'
     ? docsLifecycle(project)
     : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)
@@ -241,7 +244,7 @@ Kevin reads blocker reasons and summaries on his phone: start the blocker_reason
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.
 
 ## Result file schema ($BULLPEN_RESULT_FILE)
-${RESULT_SCHEMA}
+${liveCheck ? RESULT_SCHEMA.replace(SHORT_COMMIT_FIELD, FULL_COMMIT_FIELD) : RESULT_SCHEMA}
 
 ${MEMORY_SECTION}
 

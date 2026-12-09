@@ -34,6 +34,8 @@
 | `BULLPEN_HEALING` | no | BULLPEN-73: `off` (or `0`) turns the self-check off entirely; `on` (or `1`), empty or unset leaves it on; any other value is a config error. See "Self-healing" |
 | `BULLPEN_HEALING_DISABLE` | no | BULLPEN-73: comma-separated conditions the self-check never checks: `memory`, `stalled_run`, `leftovers`, `disk`, `unreachable`, `loop_stalled`, `repeat_failure`. An unknown name is a config error |
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
+| `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. Off until the browser is sandboxed: see "Independent live check" |
+| `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -455,7 +457,20 @@ It never calls Workbench.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 
-A run that changes a live app is not done on its builder's word (`src/coordinator/live-check.ts`). Every `done` of a
+**Off by default (`BULLPEN_LIVE_CHECK`, exactly `on` enables).** While off, a finished ticket completes as it did
+before BULLPEN-90: no checker, no read of main or of the live site before a run, no screenshots, no wait, nothing
+blocked by it, and the coordinator prompt is unchanged. The older completion checks (self-deploy record, docs check,
+denied paths, pull requests, push health watch) still apply. Fix these before turning it on:
+
+1. Keg's release rows have no `state` and no `commit` for ordinary deploys, so every Keg app would block. Match the
+   run's release id and the release's creation time instead.
+2. Push projects here record no GitHub deployments (accept a successful check run or commit status), and `matchamap`
+   and `keg-discord` have no `health_url`.
+3. A prototype ticket that only checks something and deploys nothing blocks.
+4. The check run later, after a pull request merges, reads Keg with a token Keg refuses.
+5. Screenshots (`BULLPEN_SCREENSHOTS`) need a sandboxed browser.
+
+With it on, the rest of this section applies. A run that changes a live app is not done on its builder's word (`src/coordinator/live-check.ts`). Every `done` of a
 code project that deploys (`keg` or `push`, Bullpen's own project and prototypes included) passes this check before
 Bullpen writes it; anything else blocks the ticket (cause `verification`, reason starting `Independent live check:`).
 It applies to a live run's end, to a bullpen self-deploy Keg finishes later (after Kevin's tap), and to a merged
@@ -476,6 +491,13 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    GitHub Pages and most CI deploy actions record these; a push project whose deploy records none blocks. Then the
    health URL must answer 2xx. The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`,
    `status` too); a release record Bullpen cannot read blocks the ticket.
+   **Two exceptions, where no checker can read the page.** A **prototype** has no `health_url` and containers cannot
+   reach its address, so Keg's own release health is the check: Keg's health in the prototype's record
+   (`GET /api/prototypes`) must be `ok` and be of the service's newest release, and that release must name the run's
+   commit or, when Keg names none (it names one only for self-deploys and rollbacks), have been made during the run.
+   **Bullpen's own project** passes on the self-deploy record plus the health URL: its page refuses containers
+   (see Web access), so a checker would only ever see 403. Neither gets a checker or screenshots, and the pass note
+   says the acceptance was not compared with the page.
 3. **Checker.** Unless every path the run's commits changed on main (base..commit, as in the docs check) is
    documentation (`isDocPath`) or test-only (under a top-level `test/`, `tests/` or `__tests__/`, any `__tests__/` or
    `__snapshots__/`, or files such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`; never `fixtures/`, `spec/` or
@@ -488,13 +510,22 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    an error and blocks, never a pass. A pass needs at least one criterion seen `met`: when none could be seen on the
    live site, the ticket is blocked with cause `user_input` for Kevin to decide. An unknown path list or an empty change always runs the checker. A project
    with no `health_url` cannot be checked, so its dones block until one is set.
-4. **Screenshots.** When the checker passes and says the change is visible, Bullpen takes an after screenshot and
+4. **Screenshots (off by default).** Only with `BULLPEN_SCREENSHOTS=on`. Kevin chose to sandbox the browser before
+   turning them on, and today Chromium runs with `--no-sandbox` and shares Bullpen's network. Off, no browser is
+   started and the rest of the check above is unchanged. When on: when the checker passes and says the change is visible, Bullpen takes an after screenshot and
    sends Kevin both as one Telegram album with one plain line (`Live now: <the run's plain "what", else the ticket
    title>`; the run's own words as stored for Kevin's notices, codes cut), unless the two images are identical. A page is photographed only after an anonymous read of it answers
    a plain 200 with no sign-in form or title, no secret Bullpen holds and nothing shaped like a key or token, and
-   the DOM the browser rendered (`--dump-dom`, scripts run, at most 1 MiB) passes the same test. Screenshots come
-   from headless `chromium` run as coord in a fresh profile (no cookies, PATH and HOME only). Prototype sites are
-   never opened in a browser (they are built by web-reading prototype coordinators, and the browser runs as coord).
+   the DOM the browser rendered (`--dump-dom`, scripts run, at most 1 MiB) passes the same test; the DOM and the
+   PNG come from one page load, so the checked page is the photographed one. Screenshots come from headless
+   `chromium` in a fresh profile (no cookies, PATH and HOME only), run only as the dedicated screenshot user
+   `coordshot` (`BULLPEN_SCREENSHOT_UID/GID`, 1004 in the image), which shares no uid or gid with any coordinator.
+   Chromium's own sandbox cannot start in the container (it needs user namespaces or `CAP_SYS_ADMIN`, both refused),
+   so it runs with `--no-sandbox` and that user is its sandbox: a page that takes over the browser cannot read,
+   signal or trace a coordinator, its token-bearing environment or its files. Without the user no browser runs and
+   every screenshot is skipped (never as coord, never as Bullpen). Shots run one at a time, each fails after 45 s,
+   and every process of that user is killed before and after each one. Prototype sites are never opened in a browser (they are built by
+   web-reading prototype coordinators).
    A skipped or failed screenshot is a `warn` event (stage `live_check_screenshot`) and never changes the outcome.
 
 Every outcome is a `health` event with `stage: live_check` and `result` `passed` or `blocked`. A pass adds its
@@ -624,8 +655,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
     miss gets `Use exactly /triage on or /triage off.`
-  - `/web` replies `Bullpen is at <BULLPEN_PUBLIC_URL>` (see "Web access"). A near miss (`/web now`) gets
-    `Use exactly /web.`
+  - `/web` replies `Bullpen is at <BULLPEN_PUBLIC_URL>` plus a one-time link that signs in for the chat (see
+    "Web access"). A near miss (`/web now`) gets `Use exactly /web.`
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Directive #0 covers every Ready ticket**, whether it was created in Ready or Kevin or Tess (triage) moved it there.
 - **Ready tickets from outside (BULLPEN-69):** a Ready ticket with external provenance (see "Triage (Tess)") is
@@ -1302,36 +1333,68 @@ picture (marked external) in Workbench.
 Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` and `/readyz`. Since
 BULLPEN-89 (Kevin's decision, 2026-12-07) the page, its assets, every `GET /api/*` read and the
 `/api/stream` WebSocket are open with no login: `https://bullpen.keglab.dev` opens straight to the live page.
-There is no login link, sign-in page, session cookie or `web_sessions` table any more (the table is dropped at
-startup). The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
+Kevin's chat with Leon is the exception (Kevin's directive #23, 2026-12-08): it stays behind a login even on
+the home network and Tailscale. The UI is read-only (Plan C): nothing in it changes state or sends to Telegram.
 
-- **Read-only:** only `GET` is served (any other method is a JSON 404), and no route writes anything.
-  Anything added later that changes state or speaks to Leon as Kevin needs its own login; it must not be
-  added to the open routes.
+- **Read-only:** only `GET` is served (any other method is a JSON 404), apart from `POST /login`, which only
+  turns a login link into a chat session. No open web route writes anything else. (botkit's internal routes,
+  `/internal/botkit/*`, are not part of the page: they need botkit's own bearer secret and come before the
+  web checks.) Anything added later that changes
+  state or speaks to Leon as Kevin needs its own login; it must not be added to the open routes.
+- **Chat login** (`src/web/chat-privacy.ts`, `auth.ts`, `sessions.ts`): chat history always needs a login. Without
+  a session `/api/events` and the stream serve only the event kinds listed in `PUBLIC_FIELDS`, with only the payload
+  fields listed there, so a new kind or field starts private. Never served: `message`, `ask`, `answer` (Leon's words
+  to a run), `prototype_reply`, `triage_answer`, anything by actor `kevin`, triage questions and options, and hold
+  reasons. For a prototype's run free text (commands, summaries, reasons) is left out too, because its tickets are
+  Kevin's replies to its bot. `/api/directives` omits `text` (except built-in rule 0), `/api/jobs` omits `prompt`,
+  `/api/holds` omits `reason`, `/api/queue` blanks prototype titles and `/api/runs` omits prototype reasons.
+  Without a session `/api/chat` is a JSON `401 {"error":"login_required"}`,
+  ids and `lastId` paging of `/api/events` are unchanged;
+  the page shows "The chat needs a sign-in" in the chat panel. `/web` in Telegram sends the address and a
+  one-time link `<BULLPEN_PUBLIC_URL>/login?t=<token>` (valid 10 minutes, sent with link previews off, stored
+  as `[web address and chat login link sent]`, never seen by Leon). `GET /login` shows a "Sign in" button and
+  never uses up the token (a link preview cannot burn it); `POST /login` uses it up and sets a 12-hour
+  `bullpen_session` cookie (`HttpOnly; Secure; SameSite=Strict`) that opens the chat. Only SHA-256 hashes of
+  tokens and sessions are stored (`web_sessions`). `/login` sits behind the same Host check and client gate as
+  every other web path. A stream opened with a session carries the chat; when the session expires or its row is
+  deleted, it gets only the public view from then on.
 - **Host check:** every web request (everything but `/healthz` and `/readyz`, which stay open to any `Host`
   for Keg) must carry `BULLPEN_PUBLIC_URL`'s host as `Host` (case-insensitive), else a plain `403 Wrong host.`
   before routing. This stops DNS rebinding: a hostile website that points its own name at Jonas makes the
   browser send that name. No CORS headers are sent, so other sites cannot read responses either.
 - **Who can reach it:** `bullpen.keglab.dev` resolves only on the home network's DNS (to Jonas, a LAN
   address) and through Tailscale; public DNS has no record for it (checked 2026-12-08). Keg's route (Caddy)
-  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default).
-- **Client gate** (`src/web/client-gate.ts`): the page shows Kevin's chats with Leon, and containers on Jonas
-  can reach Bullpen. So every web request and stream upgrade (not `/healthz`, `/readyz`) is refused with a plain
-  `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`) and the browser's address that proxy
-  reports (the last `X-Forwarded-For` entry) is inside `BULLPEN_WEB_CLIENT_NETS` (default
-  `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and Tailscale). Another container
-  connecting directly is refused whatever headers it sends; one going through the proxy is reported with its
-  Docker address and refused. With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
-  Set it to the gateway address of the `keg-bullpen` network, because Caddy runs on the host network and reaches
-  the published port through that gateway. This means anything running on Jonas itself (the host or a
-  host-network container) is trusted and can read the page. If the network is recreated the gateway can change,
-  and the page then refuses everyone until the value is updated.
+  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default). Port `8410` is published on
+  Jonas at `127.0.0.1` only (Keg's catalog), so nothing on the LAN reaches it except through Caddy.
+- **Two layers against containers** (Kevin's directive #23): the page shows Kevin's chats with Leon.
+  1. **Connection guard** (`src/web/connection-guard.ts`), by the TCP peer. From loopback or Bullpen's own
+     addresses (its coordinators) a connection is destroyed as it is accepted, before a byte is read; no route
+     answers it, not even `/healthz`. From any other address on one of Bullpen's Docker networks (another
+     container: botkit on `keg-botkit`, Workbench, anything attached later) only the exact request targets
+     `/internal/botkit/{outbox,ack,bot,replies}` are served, still behind botkit's bearer secret; every other
+     request or upgrade destroys the connection (checked per request, so keep-alive and pipelining do not help).
+     botkit calls `http://bullpen:8410/internal/botkit/*` directly, with its container address, not through the
+     gateway. Each network's gateway (its first address: the host, where Caddy and Keg's health watch come from)
+     and `BULLPEN_TRUSTED_PROXY` are let through. Bullpen's interfaces are read for every connection, so a network
+     attached after startup is covered. Containers on other Docker networks are already kept away by Docker's
+     network isolation; prototype networks also block Bullpen's addresses (INFRA-95).
+  2. **Client gate** (`src/web/client-gate.ts`): every web request and stream upgrade (not `/healthz`,
+     `/readyz`) is refused with a plain `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`, a
+     fixed address) and the browser's address that proxy reports (the last `X-Forwarded-For` entry) is inside
+     `BULLPEN_WEB_CLIENT_NETS` (default `192.168.0.0/24,100.64.0.0/10,fd7a:115c:a1e0::/48`: the home network and
+     Tailscale). `X-Forwarded-For` from any other peer is never read. A container going through the proxy
+     (a coordinator opening `https://bullpen.keglab.dev`) is reported with its Docker address and refused.
+     With `BULLPEN_TRUSTED_PROXY` unset the web page is refused to everyone.
+  Set `BULLPEN_TRUSTED_PROXY` to the gateway address of the Docker network Caddy reaches Bullpen on, because
+  Caddy runs on the host network. This means anything running on Jonas itself (the host or a host-network
+  container) is trusted and can read the open page (not the chat without a session). If the network is
+  recreated the gateway can change, and the page then refuses everyone until the value is updated.
 - **What it shows:** events and chat are redacted when written, and every API and stream body goes through
   the redactor again, then through a credential-shape filter (`src/web/client-json.ts`): text shaped like
   an Anthropic key or token (`sk-ant-`), a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
-  `github_pat_`), a Telegram bot token, a `tskey-` or `AKIA` key, a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or an old `/login?t=` link
+  `github_pat_`), a Telegram bot token, a `tskey-` or `AKIA` key, a Vault token (`hvs.`, `hvb.`, `hvr.`), a `Bearer` header value or a `/login?t=` link
   becomes `[redacted]`. Unapproved prompt jobs show no prompt.
-- **`/web`:** Bullpen (code, not Leon) replies `Bullpen is at <BULLPEN_PUBLIC_URL>`.
+- **`/web`:** Bullpen (code, not Leon) replies `Bullpen is at <BULLPEN_PUBLIC_URL>` and the chat login link.
 - **Read API** (BULLPEN-6): `GET` only, JSON (`application/json`, `Cache-Control: no-store`,
   `X-Content-Type-Options: nosniff`). An unknown `/api/` path is
   a JSON 404, a bad query parameter a JSON 400, and a failure a JSON 500 plus an `error` event
@@ -1350,20 +1413,23 @@ startup). The UI is read-only (Plan C): nothing in it changes state or sends to 
     heartbeat saw it not running), `check_failing` (its check failed 3 times in a row) or `unknown` (no
     heartbeat yet), from the heartbeat state. No Keg call.
   - `/api/directives`: every directive, active or not. An inactive standing directive (Leon's proposal, or a
-    revoked rule) has `untrusted: true`: its text is Leon's, shown so Kevin can approve it.
+    revoked rule) has `untrusted: true`: its text is Leon's, shown (with a chat session) so Kevin can approve it.
+    Without a session there is no `text`, except built-in rule 0.
   - `/api/jobs`: every job. A prompt job whose directive is not active (unapproved or revoked) has no
-    `prompt` field; built-in and approved jobs show theirs.
+    `prompt` field; built-in and approved jobs show theirs. Without a chat session no job has a `prompt`.
   - `/api/usage`: the pacer status (band, latest window readings, pause).
-  - `/api/holds`: the ticket holds in force.
+  - `/api/holds`: the ticket holds in force (`reason` only with a chat session).
   - `/api/chat?limit=<n>`: the newest `message` events by `kevin` and `leon`, oldest first (default 100,
-    clamped to 1..500; at most 1 MB, then `truncated: true`). Read-only: nothing in the UI sends to Telegram.
+    clamped to 1..500; at most 1 MB, then `truncated: true`). Needs a chat session (else JSON `401`).
+    Read-only: nothing in the UI sends to Telegram.
 - **Event stream:** WebSocket `/api/stream`. On the HTTP upgrade the `Host` must be `BULLPEN_PUBLIC_URL`'s host
   and the `Origin` header must equal its origin exactly, and the client must pass the client gate (else a bare
   `403`; this blocks DNS rebinding, cross-site WebSocket hijacking and containers), then the path is checked (else a bare `404`). Either way the socket is closed
   before any frame is sent. A direct client (curl, a script) must send that `Origin` too. At most 10 streams
   are open in total and 5 per client; one more gets a bare `503`. A client is the browser's address as the
   client gate reads it (the last `X-Forwarded-For` entry, which Caddy sets), so each phone or Mac counts
-  separately (BULLPEN-89; it replaced the per-session cap). On connect
+  separately (BULLPEN-89; it replaced the per-session cap). Only streams opened with a chat session get events
+  whole; the rest get the public view (see "Chat login"). On connect
   the client gets `{"type":"hello","lastId":<id>}`, then `{"type":"event","event":{...}}` for each new event
   row after that id. One server-side loop polls the events table every second for all clients (at most 500
   rows per tick, so a burst drains over several ticks). It starts with the first client and stops when the
@@ -1374,7 +1440,8 @@ startup). The UI is read-only (Plan C): nothing in it changes state or sends to 
   id (`error` event, stage `web_stream bad_event`). If the event log cannot be read when the loop starts, no
   hello is sent and the client is closed with `1011`; the next client retries. Nothing in the loop can throw
   out of its timer: a failure is logged once as an `error` event (stage `web_stream`).
-- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89).
+- **UI** (BULLPEN-14): `GET /` is the page, `GET /assets/<name>` its script and stylesheet; no login (BULLPEN-89),
+  except for the chat panel, which needs a chat session.
   - **Layout:** the office on the left (`#office`, see **Office** below); on the right, the chat with Leon (a read-only mirror of `/api/chat`, oldest at the top,
     newest at the bottom, Kevin's messages right-aligned in blue and Leon's left-aligned with a gold edge) and
     "Now / recent events" (the newest 50, newest first, live from the stream). Below both, tabs: Coordinators

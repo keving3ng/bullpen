@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
@@ -126,7 +127,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -464,6 +465,37 @@ test('BULLPEN_GUARDED_COORD_UID/GID: set together, never root, never sharing the
   for (const [env, message] of cases) {
     assert.throws(() => loadConfig(env, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(env));
   }
+});
+
+test('BULLPEN-90 (directive #27): BULLPEN_SCREENSHOT_UID/GID is the browser user, never root and sharing no id with a coordinator', () => {
+  const users = { ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '1002', BULLPEN_GUARDED_COORD_GID: '1002', BULLPEN_PROTOTYPE_COORD_UID: '1003', BULLPEN_PROTOTYPE_COORD_GID: '1003' };
+  assert.deepEqual(loadConfig({ ...users, BULLPEN_SCREENSHOT_UID: '1004', BULLPEN_SCREENSHOT_GID: '1004' }, PROJECTS_JSON).screenshotUser, { uid: 1004, gid: 1004 });
+  assert.equal(loadConfig(users, PROJECTS_JSON).screenshotUser, undefined);
+  const cases: Array<[Record<string, string>, RegExp]> = [
+    [{ ...users, BULLPEN_SCREENSHOT_UID: '1004' }, /BULLPEN_SCREENSHOT_UID and BULLPEN_SCREENSHOT_GID must be set together/],
+    [{ ...users, BULLPEN_SCREENSHOT_UID: '0', BULLPEN_SCREENSHOT_GID: '1004' }, /BULLPEN_SCREENSHOT_UID/],
+    [{ ...users, BULLPEN_SCREENSHOT_UID: '1001', BULLPEN_SCREENSHOT_GID: '1004' }, /BULLPEN_SCREENSHOT_UID\/GID must differ/],
+    [{ ...users, BULLPEN_SCREENSHOT_UID: '1004', BULLPEN_SCREENSHOT_GID: '1002' }, /BULLPEN_SCREENSHOT_UID\/GID must differ/],
+    [{ ...users, BULLPEN_SCREENSHOT_UID: '1003', BULLPEN_SCREENSHOT_GID: '1004' }, /BULLPEN_SCREENSHOT_UID\/GID must differ/],
+  ];
+  for (const [env, message] of cases) {
+    assert.throws(() => loadConfig(env, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(env));
+  }
+});
+
+test('release fix: screenshots are off unless BULLPEN_SCREENSHOTS=on, and then the live check gets no browser at all', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_SCREENSHOTS: '1' }, false], [{ BULLPEN_SCREENSHOTS: 'on' }, true]];
+  for (const [env, expected] of cases) {
+    const { screenshots } = loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON);
+    assert.equal(screenshots, expected, JSON.stringify(env));
+    const wired = screenshotDepsWhen(screenshots, { screenshot: async () => ({ png: new Uint8Array(), dom: '' }), sendScreenshots: async () => undefined });
+    assert.deepEqual(Object.keys(wired), expected ? ['screenshot', 'sendScreenshots'] : [], JSON.stringify(env));
+  }
+});
+
+test('release fix: the live check is off unless BULLPEN_LIVE_CHECK is exactly on', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_LIVE_CHECK: 'true' }, false], [{ BULLPEN_LIVE_CHECK: 'ON' }, false], [{ BULLPEN_LIVE_CHECK: 'on' }, true]];
+  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).liveCheck, expected, JSON.stringify(env));
 });
 
 test('guardedRunRefusal: a denied_paths project is refused without both users; other projects never are', () => {

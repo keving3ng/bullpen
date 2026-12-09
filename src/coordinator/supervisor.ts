@@ -188,7 +188,7 @@ export interface SupervisorDeps {
   githubPullOpener?: GitHubPullOpener;
   /**
    * BULLPEN-90: the independent live check every done of a Keg or push project passes before it is written
-   * (src/coordinator/live-check.ts). Absent: such a done is blocked, never written unchecked.
+   * (src/coordinator/live-check.ts), when config.liveCheck is on. Then, absent: such a done is blocked, never written unchecked.
    */
   liveCheck?: Pick<LiveCheckGate, 'captureBefore' | 'verify' | 'discard'>;
   /** Bullpen's checked push for denied_paths projects (src/coordinator/guarded-push.ts); replaced in tests. */
@@ -1334,16 +1334,21 @@ export class Supervisor {
       await this.deliverPullRequest(run, delivered);
       return;
     }
-    const checked = delivered.kind === 'done' && needsLiveCheck(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
+    const checked = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
     await this.finish(run, checked);
     this.afterPushDeploy(run, checked);
   }
 
   // ---- BULLPEN-90: the independent live check ---------------------------------------------------
 
+  /** Off unless BULLPEN_LIVE_CHECK=on: then nothing is read before a run and no done waits for or is blocked by it. */
+  private liveCheckApplies(project: ProjectConfig): boolean {
+    return this.deps.config.liveCheck && needsLiveCheck(project);
+  }
+
   /** Before the coordinator starts: main's head (the path list's base) and the before screenshot. Never throws. */
   private async recordLiveBaseline(run: ActiveRun): Promise<void> {
-    if (!needsLiveCheck(run.project)) return;
+    if (!this.liveCheckApplies(run.project)) return;
     // A prototype's repo is read only with its own Keg-issued token, never Bullpen's GitHub token: no base, so the checker runs.
     if (run.project.prototype !== undefined) {
       await this.deps.liveCheck?.captureBefore(run.runId, run.project);
@@ -1398,6 +1403,7 @@ export class Supervisor {
         onMain: changedPaths !== undefined || (await this.commitOnMain(run.project, decision.result.evidence.commit)),
         kegTokens: tokens,
         releaseVerified: this.isSelfDeployProject(run.project.name),
+        runStartedAtMs: this.runStartedAtMs(run.runId),
         plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
       }));
     } finally {
@@ -1408,9 +1414,9 @@ export class Supervisor {
   }
 
   /** The check of a done decided after the run (a merged PR, a self-deploy Keg finished later); the ticket is read afresh. */
-  private async checkLiveLater(projectName: string, ticketId: string, runId: string, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+  private async checkLiveLater(projectName: string, ticketId: string, runId: string, decision: Extract<Decision, { kind: 'done' }>, releaseVerified: boolean): Promise<Decision> {
     const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
-    if (project === undefined || !needsLiveCheck(project)) return decision;
+    if (project === undefined || !this.liveCheckApplies(project)) return decision;
     const context = { project: projectName, ticket: ticketId, runId };
     return this.applyLiveCheck(context, decision, async (gate) => {
       const ticket = (await this.deps.workbench(coordinatorAgent(projectName, ticketId)).getTicketState(ticketId)).ticket;
@@ -1423,7 +1429,8 @@ export class Supervisor {
         changedPaths: undefined,
         onMain: await this.commitOnMain(project, decision.result.evidence.commit),
         kegTokens: async () => this.minterTokenIfAny(),
-        releaseVerified: this.isSelfDeployProject(projectName),
+        releaseVerified,
+        runStartedAtMs: this.runStartedAtMs(runId),
         plainLine: this.plainLineFor(ticketId, runId, ticket.title),
       });
     });
@@ -1457,6 +1464,12 @@ export class Supervisor {
     } catch {
       return [];
     }
+  }
+
+  private runStartedAtMs(runId: string): number | undefined {
+    const row = this.deps.db.prepare('SELECT started_at FROM runs WHERE id = ?').get(runId);
+    const at = Date.parse(String(row?.['started_at']));
+    return Number.isNaN(at) ? undefined : at;
   }
 
   private checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
@@ -1674,7 +1687,7 @@ export class Supervisor {
       return true;
     }
     // BULLPEN-90: a merged PR is done only once the live check passes; a failed check blocks (the watch then ends).
-    const decision = merged.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.run_id, merged) : merged;
+    const decision = merged.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.run_id, merged, false) : merged;
     if (decision.kind !== 'done' && decision.kind !== 'blocked') return false;
     const target = {
       wb,
@@ -2365,7 +2378,7 @@ export class Supervisor {
 
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, activeLessonTexts(this.deps.db, run.project.name));
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, activeLessonTexts(this.deps.db, run.project.name));
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.
@@ -2754,7 +2767,7 @@ export class Supervisor {
   private async finishAwaiting(row: AwaitingRow, keg: AwaitingDecision): Promise<void> {
     const context = { project: row.project, ticket: row.ticket };
     // BULLPEN-90: Keg's passed release is not enough on its own: the live check decides the done.
-    const checked = keg.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.id, keg) : keg;
+    const checked = keg.kind === 'done' ? await this.checkLiveLater(row.project, row.ticket, row.id, keg, this.isSelfDeployProject(row.project)) : keg;
     const decision: AwaitingDecision = checked.kind === 'done' || checked.kind === 'blocked' || checked.kind === 'lost_claim' ? checked : keg;
     this.deps.liveCheck?.discard(row.id);
     const runContext = { ...context, runId: row.id };

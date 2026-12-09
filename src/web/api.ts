@@ -9,12 +9,14 @@ import { readEventsAfter, readLatestEvents, readLatestMessages } from '../store/
 import { listActiveHolds } from '../store/holds.js';
 import { listJobs } from '../store/jobs.js';
 import type { Job } from '../store/jobs.js';
+import type { StoredEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { sendClientJson } from './client-json.js';
 import { queueView, servicesView } from './heartbeat-view.js';
 import { logWebError } from './log-error.js';
+import { PROTOTYPE_PROJECT_PREFIX, publicEvent } from './chat-privacy.js';
 import { capBySize } from './size-cap.js';
 
 export const API_PREFIX = '/api/';
@@ -29,6 +31,7 @@ const LIMIT_PARAM = 'limit';
 const NON_NEGATIVE_INTEGER = /^\d{1,15}$/;
 const HTTP_OK = 200;
 const HTTP_BAD_REQUEST = 400;
+const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const HTTP_INTERNAL_ERROR = 500;
 const HTTP_UNAVAILABLE = 503;
@@ -54,7 +57,17 @@ interface ApiResult {
   body: unknown;
 }
 
-type ApiRoute = (query: URLSearchParams, deps: ApiDeps) => ApiResult;
+/** What a request may see: `chat` only with a session from Kevin's /web link (chat-privacy.ts). */
+interface Viewer {
+  chat: boolean;
+}
+
+type ApiRoute = (query: URLSearchParams, deps: ApiDeps, viewer: Viewer) => ApiResult;
+
+/** Without a session private events are dropped and the rest trimmed; ids and paging are unchanged (`lastId` still moves past them). */
+function visible(events: StoredEvent[], viewer: Viewer): StoredEvent[] {
+  return viewer.chat ? events : events.flatMap((event) => publicEvent(event) ?? []);
+}
 
 /** A parsed optional query parameter: absent (`value` undefined), a non-negative integer, or invalid. */
 type ParsedParam = { ok: true; value: number | undefined } | { ok: false };
@@ -80,9 +93,9 @@ function clampLimit(requested: number | undefined, fallback: number): number {
 }
 
 /** The newest `limit` events (replay on load), cut to 1 MB from the old end; `lastId` is the newest id read. */
-function latestEvents(deps: ApiDeps, limit: number): ApiResult {
+function latestEvents(deps: ApiDeps, limit: number, viewer: Viewer): ApiResult {
   const page = readLatestEvents(deps.db, limit);
-  const capped = capBySize(page.events, 'last');
+  const capped = capBySize(visible(page.events, viewer), 'last');
   return ok({ events: capped.items, lastId: page.lastScannedId ?? null, truncated: capped.truncated });
 }
 
@@ -90,26 +103,28 @@ function latestEvents(deps: ApiDeps, limit: number): ApiResult {
  * The next `limit` events after `after`, cut to 1 MB from the new end. `lastId` is where to continue: past any
  * skipped corrupt row, or the last row sent when the page was cut.
  */
-function eventsAfter(deps: ApiDeps, after: number, limit: number): ApiResult {
+function eventsAfter(deps: ApiDeps, after: number, limit: number, viewer: Viewer): ApiResult {
   const page = readEventsAfter(deps.db, after, limit);
-  const capped = capBySize(page.events, 'first');
+  const capped = capBySize(visible(page.events, viewer), 'first');
   const lastSent = capped.items.at(-1)?.id;
   const lastId = capped.truncated ? (lastSent ?? after) : (page.lastScannedId ?? after);
   return ok({ events: capped.items, lastId, truncated: capped.truncated });
 }
 
 /** Without `after`: the newest events. With `after=<id>`: the next events after it. Corrupt rows are skipped. */
-function eventsRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
+function eventsRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
   const after = parseNonNegativeInteger(query.get(AFTER_PARAM));
   if (!after.ok) return badRequest(AFTER_PARAM);
   const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
   if (!requested.ok) return badRequest(LIMIT_PARAM);
   const limit = clampLimit(requested.value, MAX_EVENTS_LIMIT);
-  if (after.value === undefined) return latestEvents(deps, limit);
-  return eventsAfter(deps, after.value, limit);
+  if (after.value === undefined) return latestEvents(deps, limit, viewer);
+  return eventsAfter(deps, after.value, limit, viewer);
 }
 
-function chatRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
+/** Kevin's chat with Leon: only with a session (BULLPEN-89, directive #23), else a JSON 401 the page shows as "sign in". */
+function chatRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
   const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
   if (!requested.ok) return badRequest(LIMIT_PARAM);
   const limit = clampLimit(requested.value, DEFAULT_CHAT_LIMIT);
@@ -117,8 +132,46 @@ function chatRoute(query: URLSearchParams, deps: ApiDeps): ApiResult {
   return ok({ events: capped.items, truncated: capped.truncated });
 }
 
-function runsBody(deps: ApiDeps): unknown {
+interface RunsBody {
+  active: RunSummary[];
+  ended: ReturnType<typeof listRecentRuns>;
+}
+
+function runsBody(deps: ApiDeps): RunsBody {
   return { active: deps.activeRuns(), ended: listRecentRuns(deps.db, { limit: ENDED_RUNS_LIMIT }) };
+}
+
+/** A prototype's ticket text is Kevin's reply to its bot, so a run's reason is left out without a session. */
+function runsView(body: RunsBody, viewer: Viewer): RunsBody {
+  if (viewer.chat) return body;
+  const ended = body.ended.map((run) => {
+    if (!run.project.startsWith(PROTOTYPE_PROJECT_PREFIX)) return run;
+    const { reason: _reason, ...shown } = run;
+    return shown;
+  });
+  return { ...body, ended };
+}
+
+/** The queue without the titles and reasons of prototype tickets for a viewer without a session. */
+function queueRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  const view = queueView(deps.db);
+  if (viewer.chat) return ok(view);
+  const ready = view.ready.map((item) => (item.project.startsWith(PROTOTYPE_PROJECT_PREFIX) ? { ...item, title: '', reason: undefined } : item));
+  return ok({ ...view, ready });
+}
+
+/** Directive and hold text comes from the chat: only a session sees it. The built-in rule 0 is fixed text. */
+function directivesRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  return ok(listDirectives(deps.db, false).map((directive) => {
+    const view = directiveView(directive);
+    if (!viewer.chat && directive.id !== 0) delete view['text'];
+    return view;
+  }));
+}
+
+function holdsRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  const holds = listActiveHolds(deps.db, deps.now());
+  return ok(viewer.chat ? holds : holds.map(({ reason: _reason, ...hold }) => hold));
 }
 
 /** A proposed (inactive) standing rule is Leon's text, not Kevin's: shown, so Kevin can approve it, but marked. */
@@ -126,8 +179,8 @@ function directiveView(directive: Directive): Record<string, unknown> {
   return { ...directive, untrusted: directive.kind === 'standing' && !directive.active };
 }
 
-/** As list_jobs fences it for Leon, the prompt of an unapproved or revoked prompt job is not shown at all here. */
-function jobView(db: DatabaseSync, job: Job): Record<string, unknown> {
+/** A job's prompt comes from the chat (session only); an unapproved or revoked one is not shown at all, as for Leon. */
+function jobView(db: DatabaseSync, job: Job, viewer: Viewer): Record<string, unknown> {
   const approved = isJobApproved(db, job);
   const view: Record<string, unknown> = {
     id: job.id,
@@ -141,12 +194,12 @@ function jobView(db: DatabaseSync, job: Job): Record<string, unknown> {
     lastStatus: job.lastStatus ?? null,
     approved,
   };
-  if (approved) view['prompt'] = job.prompt;
+  if (approved && viewer.chat) view['prompt'] = job.prompt;
   return view;
 }
 
-function jobsRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
-  return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job)));
+function jobsRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job, viewer)));
 }
 
 /** 503 until the first build finishes, so a caller never mistakes "not built yet" for an empty history. */
@@ -157,19 +210,19 @@ function historyRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
 
 const ROUTES = new Map<string, ApiRoute>([
   ['/api/events', eventsRoute],
-  ['/api/queue', (_query, deps) => ok(queueView(deps.db))],
-  ['/api/directives', (_query, deps) => ok(listDirectives(deps.db, false).map(directiveView))],
+  ['/api/queue', queueRoute],
+  ['/api/directives', directivesRoute],
   ['/api/jobs', jobsRoute],
   ['/api/usage', (_query, deps) => ok(deps.usage())],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
-  ['/api/holds', (_query, deps) => ok(listActiveHolds(deps.db, deps.now()))],
+  ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],
   ['/api/history', historyRoute],
 ]);
 
-function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps): ApiResult {
+function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
   try {
-    return route(query, deps);
+    return route(query, deps, viewer);
   } catch (error) {
     logWebError(deps.db, deps.redactor, `${ERROR_STAGE} ${path}`, error);
     return { status: HTTP_INTERNAL_ERROR, body: { error: 'internal' } };
@@ -180,7 +233,7 @@ const RUNS_PATH = '/api/runs';
 
 interface CachedBody {
   atMs: number;
-  body: unknown;
+  body: RunsBody;
 }
 
 /** The read API. Holds the one piece of state the routes need: the 5 s /api/runs cache. */
@@ -190,22 +243,23 @@ export class ApiRouter {
   constructor(private readonly deps: ApiDeps) {}
 
   /**
-   * Answers a GET under /api/ for a caller that has already checked the Host. Unknown /api/ paths get a
+   * Answers a GET under /api/ for a caller that has already checked the Host and the client. `chat` is true
+   * only with a valid session: without one the chat is left out (chat-privacy.ts). Unknown /api/ paths get a
    * JSON 404. Every body goes through the redactor.
    */
-  serve(res: ServerResponse, path: string, query: URLSearchParams): void {
-    const route = path === RUNS_PATH ? () => this.cachedRuns() : ROUTES.get(path);
+  serve(res: ServerResponse, path: string, query: URLSearchParams, chat: boolean): void {
+    const route: ApiRoute | undefined = path === RUNS_PATH ? (_query, _deps, viewer) => this.cachedRuns(viewer) : ROUTES.get(path);
     if (route === undefined) return sendClientJson(res, this.deps.redactor, HTTP_NOT_FOUND, { error: 'not_found' });
-    const result = runRoute(route, path, query, this.deps);
+    const result = runRoute(route, path, query, this.deps, { chat });
     sendClientJson(res, this.deps.redactor, result.status, result.body);
   }
 
-  private cachedRuns(): ApiResult {
+  private cachedRuns(viewer: Viewer): ApiResult {
     const nowMs = this.deps.now().getTime();
     const cached = this.runsCache;
-    if (cached !== undefined && nowMs - cached.atMs < RUNS_CACHE_MS) return ok(cached.body);
+    if (cached !== undefined && nowMs - cached.atMs < RUNS_CACHE_MS) return ok(runsView(cached.body, viewer));
     const body = runsBody(this.deps);
     this.runsCache = { atMs: nowMs, body };
-    return ok(body);
+    return ok(runsView(body, viewer));
   }
 }

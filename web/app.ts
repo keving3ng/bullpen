@@ -1,4 +1,4 @@
-import { getJson } from './api-client.js';
+import { getJson, isLoginRequired } from './api-client.js';
 import { el, replaceContent } from './escape.js';
 import { EventLog } from './event-log.js';
 import { toWebEvents } from './events.js';
@@ -24,6 +24,13 @@ import type { StreamStatus } from './stream-client.js';
 /** Replay on load: the newest events, as many as the API allows. */
 const INITIAL_EVENTS_PATH = '/api/events?limit=500';
 const CHAT_PATH = '/api/chat';
+/** /api/chat refused for want of a session: the rest of the page is open, the chat is not (BULLPEN-89). */
+const SIGNED_OUT = Symbol('signed out');
+
+function signedOutChat(error: unknown): typeof SIGNED_OUT {
+  if (isLoginRequired(error)) return SIGNED_OUT;
+  throw error;
+}
 const EVENTS_AFTER_PATH = '/api/events?limit=500&after=';
 /** Catch-up after a reconnect pages forward at most this many times (2,500 events); the stream carries on from there. */
 const MAX_CATCH_UP_PAGES = 5;
@@ -126,8 +133,9 @@ class BullpenApp {
 
   private async loadHistory(): Promise<void> {
     try {
-      const [events, chat] = await Promise.all([getJson(INITIAL_EVENTS_PATH), getJson(CHAT_PATH)]);
-      this.chat.setHistory(isRecord(chat) ? toWebEvents(chat['events']) : []);
+      const [events, chat] = await Promise.all([getJson(INITIAL_EVENTS_PATH), getJson(CHAT_PATH).catch(signedOutChat)]);
+      if (chat === SIGNED_OUT) this.chat.showSignedOut();
+      else this.chat.setHistory(isRecord(chat) ? toWebEvents(chat['events']) : []);
       this.ingest(isRecord(events) ? toWebEvents(events['events']) : []);
       this.renderRecent();
       this.hideError();

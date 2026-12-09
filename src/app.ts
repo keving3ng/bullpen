@@ -31,7 +31,7 @@ import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
 import { LiveCheckGate } from './coordinator/live-check.js';
-import { createChromiumScreenshot } from './coordinator/live-screenshot.js';
+import { createChromiumScreenshot, screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
@@ -41,7 +41,9 @@ import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
 import { cgroupMemoryUsage, diskUsage, httpReachable } from './healing/probes.js';
 import { realFsOps } from './fs-ops.js';
+import { networkInterfaces } from 'node:os';
 import { createHealthServer } from './health.js';
+import { createConnectionGuard } from './web/connection-guard.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
 import { createLeon } from './leon/agent.js';
 import { createTypingIndicator } from './messaging/typing-indicator.js';
@@ -378,6 +380,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => Date.now(),
     sleep: (ms) => sleepUnref(ms, pushWatchAbort.signal),
     releases: (service, token) => kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token }),
+    // Prototypes: containers cannot reach their addresses, so Keg's own health check of the release is read.
+    prototypeHealth: async (name) => (await prototypeKeg.list()).items.find((item) => item.name === name)?.health ?? undefined,
     // Push projects: GitHub's deployment record of the commit (Pages or a CI deploy), read with the project's own token.
     pushDeployment: async (project, commit) => {
       const slug = repoSlugOf(project.repo);
@@ -386,11 +390,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       redactor.register(token);
       return githubDeploymentProblem({ fetch: deps.fetch }, slug, commit, token);
     },
-    screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.coordUser, exec: createCoordExec(config.coordUser) }),
-    sendScreenshots: async ({ caption, before, after }) => {
-      if (late.telegram === undefined) throw new Error('telegram is not started');
-      await late.telegram.sendPhotos(caption, [before, after]);
-    },
+    // Off unless BULLPEN_SCREENSHOTS=on. Directive #27: the browser runs only as its own user (never coord).
+    ...screenshotDepsWhen(config.screenshots, {
+      screenshot: createChromiumScreenshot({ dataDir: config.dataDir, user: config.screenshotUser, exec: createCoordExec(config.screenshotUser) }),
+      sendScreenshots: async ({ caption, before, after }) => {
+        if (late.telegram === undefined) throw new Error('telegram is not started');
+        await late.telegram.sendPhotos(caption, [before, after]);
+      },
+    }),
     log: (runId, stage, message) => {
       appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { runId, stage, message } });
     },
@@ -751,7 +758,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   // BULLPEN-66: Kevin's answer to a ticket question is recorded and, if it resolves the blocker, moves the ticket to Ready, in code.
   const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: config.projects, workbench: leonWorkbench, now });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl }, typing, ticketAnswers });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, typing, ticketAnswers });
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
   const capture = createCaptureHandler({
@@ -897,8 +904,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     startedAt: STARTED_AT,
     now: () => Date.now(),
+    // BULLPEN-89: Bullpen's own coordinators are dropped; other containers reach only botkit's routes.
+    allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
-    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), api: webApi, stream: eventStream, site: webSite },
+    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
   const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();

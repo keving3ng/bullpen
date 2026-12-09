@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -8,6 +8,8 @@ import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
 import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
+import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.js';
+import type { CoordExec } from './coord-exec.js';
 
 const COMMIT = 'a'.repeat(40);
 const ORIGIN = 'https://overpour.keglab.dev';
@@ -220,10 +222,75 @@ test('BULLPEN-90: no screenshot of a sign-in page or a secret, whether the raw p
   ];
   for (const [label, overrides, project, logged] of cases) {
     const f = fixture({ calls: [FETCH_HOME, MET] }, overrides);
-    const gate = new LiveCheckGate(f.deps);
+    const gate = new LiveCheckGate({ ...f.deps, prototypeHealth: async () => ({ ok: true, release_id: 'rel-1' }) });
     await gate.captureBefore('run-1', project);
     assert.equal((await gate.verify(input({ project }))).kind, 'pass', label);
     assert.deepEqual(f.sent, [], label);
     if (logged !== '') assert.ok(f.logs.some((line) => line.includes(logged)), label);
   }
+});
+
+test('BULLPEN-90 (directive #27): the browser runs only as the screenshot user, one load per shot, one shot at a time, its processes killed around it', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'live-shot-test-'));
+  const calls: string[] = [];
+  const exec: CoordExec = async (args) => {
+    const shot = args.find((arg) => arg.startsWith('--screenshot='));
+    if (shot === undefined) {
+      calls.push(args.join(' '));
+      return { code: 0, stdout: '', stderr: '' };
+    }
+    calls.push(`chromium ${args.at(-1)} dom=${args.includes('--dump-dom')}`);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (args.at(-1)?.endsWith('/broken') === true) return { code: 1, stdout: '', stderr: '' };
+    if (args.at(-1)?.endsWith('/hangs') === true) return new Promise(() => undefined);
+    writeFileSync(shot.slice('--screenshot='.length), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 7]));
+    return { code: 0, stdout: `<p>${args.at(-1)}</p>`, stderr: '' };
+  };
+  // No dedicated user: nothing runs (never coord, never Bullpen itself).
+  await assert.rejects(createChromiumScreenshot({ dataDir, user: undefined, exec })(`${ORIGIN}/`), { message: NO_SCREENSHOT_USER });
+  assert.deepEqual(calls, []);
+
+  const user = { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 };
+  const screenshot = createChromiumScreenshot({ dataDir, user, exec, timeoutMs: 20 });
+  const [first, broken, hangs] = await Promise.allSettled([screenshot(`${ORIGIN}/a`), screenshot(`${ORIGIN}/broken`), screenshot(`${ORIGIN}/hangs`)]);
+  assert.equal(first.status === 'fulfilled' ? first.value.dom : '', `<p>${ORIGIN}/a</p>`, 'the DOM checked is from the load that was photographed');
+  assert.equal(broken.status, 'rejected');
+  assert.match(hangs.status === 'rejected' ? String(hangs.reason) : '', /took longer/, 'a page that never loads fails instead of holding the run');
+  const kill = 'sh -c kill -KILL -1';
+  assert.deepEqual(calls, [kill, `chromium ${ORIGIN}/a dom=true`, kill, kill, `chromium ${ORIGIN}/broken dom=true`, kill, kill, `chromium ${ORIGIN}/hangs dom=true`, kill]);
+});
+
+test('release fix: a prototype with no health URL passes on Keg\'s own release health; other projects without one still block', async () => {
+  const started = Date.parse('2026-12-08T10:00:00Z');
+  const proto: ProjectConfig = { ...KEG_PROJECT, name: 'proto-gut', prototype: 'gut', healthUrl: undefined } as ProjectConfig;
+  const after = started / 1000 + 60;
+  // Real Keg rows carry no state, and no commit for an ordinary deploy.
+  const release = { id: 'rel-1', commit: null, created: after };
+  const healthy = { ok: true, release_id: 'rel-1' };
+  const cases: Array<[string, ProjectConfig, object, { ok: boolean; release_id: string } | undefined, 'pass' | 'blocked']> = [
+    ['healthy release of this run', proto, release, healthy, 'pass'],
+    ['healthy release naming the commit', proto, { ...release, commit: COMMIT, created: 1 }, healthy, 'pass'],
+    ['another commit', proto, { ...release, commit: 'b'.repeat(40) }, healthy, 'blocked'],
+    ['release older than the run', proto, { ...release, created: started / 1000 - 60 }, healthy, 'blocked'],
+    ['health of an older release', proto, release, { ok: true, release_id: 'rel-0' }, 'blocked'],
+    ['unhealthy', proto, release, { ok: false, release_id: 'rel-1' }, 'blocked'],
+    ['never checked', proto, release, undefined, 'blocked'],
+    ['not a prototype', { ...KEG_PROJECT, healthUrl: undefined } as ProjectConfig, { ...release, commit: COMMIT, state: 'live' }, healthy, 'blocked'],
+  ];
+  for (const [name, project, row, health, expected] of cases) {
+    const f = fixture({ calls: [] }, { release: { items: [row] } });
+    const gate = new LiveCheckGate({ ...f.deps, prototypeHealth: async () => health });
+    const outcome = await gate.verify(input({ project, runStartedAtMs: started }));
+    assert.equal(outcome.kind, expected, `${name}: ${JSON.stringify(outcome)}`);
+    assert.deepEqual([f.queries.length, f.fetched.length], [0, 0], name);
+  }
+});
+
+test('release fix: Bullpen\'s own ticket passes on the self-deploy record and health, with no checker reading its closed page', async () => {
+  const f = fixture({ calls: [] });
+  const gate = new LiveCheckGate(f.deps);
+  assert.equal((await gate.verify(input({ releaseVerified: true, kegTokens: async () => [] }))).kind, 'pass');
+  assert.deepEqual([f.queries.length, f.fetched], [0, [`${ORIGIN}/healthz`]]);
+  // Without the self-deploy record the same run is not waved through.
+  assert.equal((await gate.verify(input({ releaseVerified: false }))).kind, 'blocked');
 });

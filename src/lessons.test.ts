@@ -54,7 +54,7 @@ function draft(db: DatabaseSync, redactor: Redactor, text: string) {
 function promptFor(db: DatabaseSync, project: string): string {
   const ticket: WorkbenchTicket = { id: 'POUR-1', projectId: 'pour', title: 't', description: 'd', acceptance: 'a', status: 'ready', version: 1, labels: [], priority: 2, createdBy: 'human' };
   const directive: Directive = { id: 0, kind: 'standing', text: 'Work', createdAt: '2026-12-01T00:00:00Z', active: true, urgent: false };
-  return buildCoordinatorPrompt(ticket, { ...PROJECT, name: project }, directive, activeLessonTexts(db, project));
+  return buildCoordinatorPrompt(ticket, { ...PROJECT, name: project }, directive, false, activeLessonTexts(db, project));
 }
 
 test("BULLPEN-92: Kevin's correction becomes a lesson that reaches runs only after his Keep tap, until undone", async () => {
