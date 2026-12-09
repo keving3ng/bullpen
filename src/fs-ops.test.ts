@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realFsOps } from './fs-ops.js';
@@ -11,6 +11,7 @@ function plantSymlinkToFile(): { dir: string; link: string; target: string } {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-fsops-'));
   const target = join(dir, 'target');
   writeFileSync(target, 'secret', { mode: 0o644 });
+  chmodSync(target, 0o644); // BULLPEN-110: the create mode is masked by the umask; the asserts compare exact modes.
   const link = join(dir, 'link');
   symlinkSync(target, link);
   return { dir, link, target };

@@ -63,6 +63,9 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
   writeFileSync(fileTarget, 'x', { mode: 0o644 });
   const dirTarget = join(outside, 'precious-dir');
   mkdirSync(dirTarget, { mode: 0o755 });
+  // BULLPEN-110: create modes are masked by the umask; set them exactly so "untouched" is checked under umask 077 too.
+  chmodSync(fileTarget, 0o644);
+  chmodSync(dirTarget, 0o755);
   const planted = {
     repos: fileTarget,
     run: dirTarget,
@@ -87,6 +90,7 @@ test('a symlink planted at any layout path is refused: target mode and owner unt
 test('a layout path of the wrong type is refused', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-iso-'));
   writeFileSync(join(dataDir, 'repos'), 'not a dir', { mode: 0o644 });
+  chmodSync(join(dataDir, 'repos'), 0o644); // BULLPEN-110: exact mode regardless of the umask.
   const problems = prepareDataDirs(dataDir, { uid: 1001, gid: 1002 }, fsRecordingChowns([]), []);
   assert.ok(problems.some((problem) => problem.path === join(dataDir, 'repos') && problem.message.includes('file')));
   assert.equal(mode(join(dataDir, 'repos')), 0o644);
