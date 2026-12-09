@@ -35,7 +35,7 @@ FROM node:24-bookworm-slim
 
 # gh (Debian's package): PR-mode coordinators (BULLPEN-61) open pull requests and turn on auto-merge with it.
 # chromium (BULLPEN-90): headless before and after screenshots of a live page for Kevin, run as coordshot in a fresh
-# profile, its network held to that page's origin by a per-shot proxy (directive #27).
+# profile, its requests held to that page's origin by a per-shot proxy (directive #27).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git python3 ca-certificates tini gh chromium fonts-dejavu-core \
  && apt-get clean

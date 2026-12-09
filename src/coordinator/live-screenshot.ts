@@ -20,12 +20,15 @@ import type { LiveCheckDeps } from './live-check.js';
  * environment or its files. Without that user no browser runs at all; never as coord, never as Bullpen.
  * Every process of that user is killed before and after each shot, and shots run one at a time.
  *
- * Directive #27, the browser's network: it does not share Bullpen's network. Every request it makes (http, https,
- * WebSockets, loopback included) goes through a proxy Bullpen opens on 127.0.0.1 for that one shot, which lets
- * through only the live page's own origin (scheme, host and port) and answers 403 to anything else: Keg's API,
- * Bullpen's own port, other containers, the LAN and third-party hosts. WebRTC may not send UDP outside the proxy,
- * names the browser would resolve itself resolve to nothing, and background networking is off. The proxy closes
- * with the shot. (It binds the browser, not code that escapes it: that code is held by the screenshot user above.)
+ * Directive #27, the browser's requests: every request the browser makes (http, https, WebSockets, loopback
+ * included) goes through a proxy Bullpen opens on 127.0.0.1 for that one shot, which lets through only the live
+ * page's own origin (scheme, host and port) and answers 403 to anything else: Keg's API, Bullpen's own port, other
+ * containers, the LAN and third-party hosts. WebRTC may not send UDP outside the proxy, names the browser would
+ * resolve itself resolve to nothing, and background networking is off. The proxy closes with the shot.
+ * Limit: this is enforced by Chromium's flags, so it stops a page (its scripts, links and assets), not code that
+ * escapes the browser through an exploit. That code still runs in the container's network namespace and can open
+ * sockets like any process there; it is held only by the screenshot user (no files, signals or environments of a
+ * coordinator or of Bullpen). Closing that gap needs a network rule outside the container (no capability inside).
  *
  * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called. The
  * rendered DOM and the PNG come from ONE page load, so the DOM that is checked is the page that was photographed.
@@ -62,6 +65,11 @@ export function chromiumArgs(dir: string, url: string, proxyPort: number): strin
   ];
 }
 
+/** `URL.hostname` keeps the brackets of an IPv6 literal; sockets want the bare address. */
+function hostOf(url: URL): string {
+  return url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+}
+
 function portOf(url: URL): string {
   return url.port !== '' ? url.port : url.protocol === 'https:' ? '443' : '80';
 }
@@ -79,7 +87,14 @@ function allowedTarget(req: IncomingMessage, origin: URL): URL | undefined {
 }
 
 const DENIED = 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n';
-const HOP_HEADERS = new Set(['proxy-connection', 'proxy-authorization', 'connection', 'keep-alive']);
+const HOP_HEADERS = ['proxy-connection', 'proxy-authorization', 'proxy-authenticate', 'connection', 'keep-alive', 'te', 'trailer', 'transfer-encoding', 'upgrade'];
+
+/** Headers without the hop-by-hop ones (RFC 9110 7.6.1), including those the Connection header names. */
+function endToEnd(headers: IncomingMessage['headers']): IncomingMessage['headers'] {
+  const named = String(headers.connection ?? '').split(',').map((name) => name.trim().toLowerCase());
+  const drop = new Set([...HOP_HEADERS, ...named]);
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !drop.has(name.toLowerCase())));
+}
 
 /**
  * Directive #27: a proxy on 127.0.0.1 (a free port) that lets through only `origin` and refuses everything else
@@ -100,9 +115,8 @@ export async function startOriginProxy(origin: string): Promise<{ port: number; 
       res.writeHead(403, { connection: 'close' }).end();
       return;
     }
-    const headers = Object.fromEntries(Object.entries(req.headers).filter(([name]) => !HOP_HEADERS.has(name)));
-    const upstream = httpRequest({ host: target.hostname, port: portOf(target), method: req.method, path: `${target.pathname}${target.search}`, headers }, (answer) => {
-      res.writeHead(answer.statusCode ?? 502, answer.headers);
+    const upstream = httpRequest({ host: hostOf(target), port: portOf(target), method: req.method, path: `${target.pathname}${target.search}`, headers: endToEnd(req.headers) }, (answer) => {
+      res.writeHead(answer.statusCode ?? 502, endToEnd(answer.headers));
       answer.pipe(res);
     });
     upstream.on('socket', track);
@@ -119,7 +133,7 @@ export async function startOriginProxy(origin: string): Promise<{ port: number; 
       client.end(DENIED);
       return;
     }
-    const upstream = track(connect(Number(portOf(target)), target.hostname, () => {
+    const upstream = track(connect(Number(portOf(target)), hostOf(target), () => {
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       upstream.write(head);
       upstream.pipe(client);
