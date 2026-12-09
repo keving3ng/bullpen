@@ -111,7 +111,7 @@ test('BULLPEN-91: deletions, renames, odd modes, binaries, skipped tests, size a
   // A file new in an earlier commit is new on main; an existing test edited away and back is not.
   const touchedBack = { ...change([ADDED('src/office/new.test.ts')]), walked: [ADDED('src/office/new.test.ts'), EDITED('src/secrets.test.ts')] };
   assert.deepEqual(reasonsOf('bullpen', touchedBack), ['it changed the password and secret code']);
-  for (const line of ["+test.skip('x', () => {});", "+it.only('x')", "+test('x', { skip: true }, () => {})", "+test('x', { todo: 'later' })", "+describe ['skip']('x')", '+test . only(']) {
+  for (const line of ["+test.skip('x', () => {});", "+it.only('x')", "+test('x', { skip: true }, () => {})", "+test('x', { todo: 'later' })", "+describe ['skip']('x')", '+test . only(', "+const skip = true; test('x', { skip }, () => {})", '+// only this one for now']) {
     assert.deepEqual(reasons([EDITED(allowed)], 'bullpen', [line]), ['it skips or narrows tests'], line);
   }
   assert.deepEqual(reasons([EDITED('docs/code-size.md')], 'bullpen', ['+todo: write more']), [], 'a docs note may say todo:');

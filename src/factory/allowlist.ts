@@ -82,10 +82,12 @@ const NEVER_EXPRESSIONS = NEVER_GROUPS.map((group) => ({
 const NEW_FILE_EXPRESSIONS = NEW_FILE_PATTERNS.map((pattern) => deniedPatternRegExp(pattern));
 
 /**
- * A test line that skips or narrows tests: `.skip`, `.only`, `.todo` (also `['skip']`), or a `skip:`, `only:` or
- * `todo:` option.
+ * A test line that may skip or narrow tests: any added line (outside docs notes) with the word `skip`, `only` or
+ * `todo` in any form (`.skip`, `{ skip }`, `skip: true`, `['only']`, a comment). Broad on purpose: a false match
+ * only asks Kevin. Edits that weaken one of the named office or blog tests some other way (an early return, a
+ * removed assert) are not caught; those tests guard no security, and a tap does not review the code either.
  */
-const SKIP_PATTERN = /\.\s*(?:skip|only|todo)\b|\b(?:skip|only|todo)\s*:|\[\s*['"`](?:skip|only|todo)['"`]\s*\]/iu;
+const SKIP_PATTERN = /(?:^|[^a-z0-9_$])(?:skip|only|todo)(?![a-z0-9_$])/iu;
 
 /** One file of `git diff --numstat`: added and removed line counts, undefined for a binary file. */
 export interface NumstatEntry {

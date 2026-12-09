@@ -3,8 +3,8 @@ import { approveBlogPost } from './blog/publish.js';
 import type { PublishOutcome } from './blog/publish.js';
 import { DEFAULT_TZ } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
-import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
+import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
 import type { HoldCommandDeps } from './hold-command.js';
 import { appendEvent } from './store/events.js';
@@ -24,7 +24,7 @@ import type { WebCommandDeps } from './web-command.js';
  * `/triage on` and `/triage off` resume or pause Tess's triage (triage-command.ts).
  * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
  * `/web` replies with the web UI's address and a one-time chat login link (web-command.ts).
- * `/factory on`, `/factory off` and `/factory` switch tap-free starts or show the switch (factory/switch.ts).
+ * `/factory off` and `/factory` switch tap-free starts off or show the switch (factory/switch.ts); `/factory on` waits for the build.
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
