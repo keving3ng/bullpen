@@ -132,7 +132,8 @@ interface PendingSend {
 }
 
 function keyPart(text: string): string {
-  return text.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  // Letters and digits of any script, so a non-ASCII subject is not emptied (which would merge distinct subjects).
+  return text.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/^_+|_+$/g, '');
 }
 
 /**

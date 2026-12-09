@@ -61,10 +61,10 @@ export const ASK_KEVIN_SHAPE = {
 
 export const USAGE_STATUS_SHAPE = {};
 
-/** Only these may be raised by Leon: every other kind is sent by code or by Kevin's own turn. */
 /** BULLPEN-53: conditions not about particular tickets. With tickets, they key a notice's dedupe ref (noticeRef). */
 export const NOTICE_CAUSES = ['service_down', 'dispatch_cap', 'usage_limit', 'telegram_down', 'workbench_down', 'keg_down', 'other'] as const;
 
+/** Only these may be raised by Leon: every other kind is sent by code or by Kevin's own turn. */
 export const NOTIFY_KEVIN_SHAPE = {
   category: z.enum(['exception', 'rule_fired']).describe('exception: something broke or needs Kevin; rule_fired: a standing rule did something'),
   tickets: z.array(z.string().min(1).max(64)).min(1).max(20).optional()
@@ -185,6 +185,10 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (code !== undefined) return `refused: the text names ${code}; Kevin does not know ticket codes. Say what the work is in plain words (recent_runs' plain field, or the title), why it was done, and what he needs to do, then send it again. The code belongs in tickets.`;
       // BULLPEN-53: the dedupe ref is built in code from what the notice is about; Leon never picks it.
       if ((input.tickets === undefined) === (input.cause === undefined)) return 'refused: say what the notice is about with tickets (the ticket ids) or cause, exactly one of them, then send it again.';
+      // A made-up id would make a fresh key: every id must be a whole ticket code of a managed project.
+      const prefixes = deps.projects.map(ticketPrefixOf);
+      const unknown = (input.tickets ?? []).find((id) => findTicketCodes(id, prefixes).join() !== id.trim().toUpperCase());
+      if (unknown !== undefined) return `refused: ${unknown.slice(0, 64)} is not a ticket id of a managed project; pass real ticket ids, or a cause.`;
       if (input.cause === 'other' && input.subject === undefined) return 'refused: cause other needs a subject (one word for what it is about), then send it again.';
       const about: NoticeAbout = input.cause === undefined ? { tickets: input.tickets ?? [] } : { cause: input.cause, ...(input.subject === undefined ? {} : { subject: input.subject }) };
       const result = await deps.notify({ kind: input.category, about, text: input.text });

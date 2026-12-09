@@ -762,6 +762,7 @@ test('BULLPEN-53: notify_kevin sends what the notice is about for Bullpen to key
     [{ category: 'exception', text: 'Something broke' }, 'refused: say what the notice is about'],
     [{ category: 'exception', tickets: ['POUR-1'], cause: 'dispatch_cap', text: 'Both' }, 'refused: say what the notice is about'],
     [{ category: 'exception', cause: 'other', text: 'Something else' }, 'refused: cause other needs a subject'],
+    [{ category: 'exception', tickets: ['POUR-1', 'outage-today'], text: 'Made-up id' }, 'refused: outage-today is not a ticket id'],
   ];
   for (const [input, expected] of cases) {
     const before = h.notices.length;
