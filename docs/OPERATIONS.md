@@ -35,6 +35,7 @@
 | `BULLPEN_HEALING_DISABLE` | no | BULLPEN-73: comma-separated conditions the self-check never checks: `memory`, `stalled_run`, `leftovers`, `disk`, `unreachable`, `loop_stalled`, `repeat_failure`. An unknown name is a config error |
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
 | `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. Off until the browser is sandboxed: see "Independent live check" |
+| `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -456,7 +457,20 @@ It never calls Workbench.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 
-A run that changes a live app is not done on its builder's word (`src/coordinator/live-check.ts`). Every `done` of a
+**Off by default (`BULLPEN_LIVE_CHECK`, exactly `on` enables).** While off, a finished ticket completes as it did
+before BULLPEN-90: no checker, no read of main or of the live site before a run, no screenshots, no wait, nothing
+blocked by it, and the coordinator prompt is unchanged. The older completion checks (self-deploy record, docs check,
+denied paths, pull requests, push health watch) still apply. Fix these before turning it on:
+
+1. Keg's release rows have no `state` and no `commit` for ordinary deploys, so every Keg app would block. Match the
+   run's release id and the release's creation time instead.
+2. Push projects here record no GitHub deployments (accept a successful check run or commit status), and `matchamap`
+   and `keg-discord` have no `health_url`.
+3. A prototype ticket that only checks something and deploys nothing blocks.
+4. The check run later, after a pull request merges, reads Keg with a token Keg refuses.
+5. Screenshots (`BULLPEN_SCREENSHOTS`) need a sandboxed browser.
+
+With it on, the rest of this section applies. A run that changes a live app is not done on its builder's word (`src/coordinator/live-check.ts`). Every `done` of a
 code project that deploys (`keg` or `push`, Bullpen's own project and prototypes included) passes this check before
 Bullpen writes it; anything else blocks the ticket (cause `verification`, reason starting `Independent live check:`).
 It applies to a live run's end, to a bullpen self-deploy Keg finishes later (after Kevin's tap), and to a merged

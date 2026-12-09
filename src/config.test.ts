@@ -124,7 +124,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -488,6 +488,11 @@ test('release fix: screenshots are off unless BULLPEN_SCREENSHOTS=on, and then t
     const wired = screenshotDepsWhen(screenshots, { screenshot: async () => ({ png: new Uint8Array(), dom: '' }), sendScreenshots: async () => undefined });
     assert.deepEqual(Object.keys(wired), expected ? ['screenshot', 'sendScreenshots'] : [], JSON.stringify(env));
   }
+});
+
+test('release fix: the live check is off unless BULLPEN_LIVE_CHECK is exactly on', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_LIVE_CHECK: 'true' }, false], [{ BULLPEN_LIVE_CHECK: 'ON' }, false], [{ BULLPEN_LIVE_CHECK: 'on' }, true]];
+  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).liveCheck, expected, JSON.stringify(env));
 });
 
 test('guardedRunRefusal: a denied_paths project is refused without both users; other projects never are', () => {
