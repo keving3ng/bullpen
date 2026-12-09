@@ -209,14 +209,20 @@ test('brief runner includes the missing-token line', async () => {
   assert.ok((h.sent[0] ?? '').includes(MISSING_LINE));
 });
 
-test('brief still sends when the token check fails, without the line, and logs it', async () => {
+test('brief still sends when the token check or the unstaffed list (BULLPEN-93) fails, without either line, and logs both', async () => {
   const h = runnerHarness(async () => 9, async () => {
     throw new Error('vault down');
   });
+  h.deps.unstaffed = async () => {
+    throw new Error('workbench down');
+  };
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(h.sent.length, 1);
   assert.ok(!(h.sent[0] ?? '').includes('Keg token'));
-  assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_keg_tokens'));
+  assert.ok(!(h.sent[0] ?? '').includes("projects I don't run"));
+  const stages = listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error').map((event) => event.payload['stage']);
+  assert.ok(stages.includes('brief_keg_tokens'));
+  assert.ok(stages.includes('brief_unstaffed'));
 });
 
 function insertTriageEvent(db: DatabaseSync, ts: string, ticket: string, payload: Record<string, unknown>): void {

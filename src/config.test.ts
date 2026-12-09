@@ -63,6 +63,8 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
   }
   // BULLPEN-72: the reading-list trial is limited to vivisualizer by configuration.
   assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['vivisualizer']);
+  // BULLPEN-93: only workbench-intake holds submissions from outside Kevin's sessions.
+  assert.deepEqual(projects.filter((project) => project.untrustedIssues === true).map((project) => project.name), ['workbench-intake']);
   // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
   const workbench = projects.find((project) => project.name === 'workbench');
   assert.equal(workbench?.workbenchProject, 'bench');

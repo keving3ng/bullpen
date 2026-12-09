@@ -17,5 +17,5 @@
   {"name":"icloud-mover","workbench_project":"icloudmove","repo":"https://github.com/keving3ng/icloud-mover.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
   {"name":"tv-but-better","kind":"docs","workbench_project":"tv","repo":"https://github.com/keving3ng/tv-but-better.git","deploy":{"kind":"none"}},
   {"name":"gauntlet","kind":"docs","workbench_project":"gauntlet","repo":"https://github.com/keving3ng/gauntlet.git","deploy":{"kind":"none"}},
-  {"name":"workbench-intake","kind":"docs","workbench_project":"intake","repo":"https://github.com/keving3ng/workbench-intake.git","deploy":{"kind":"none"}}
+  {"name":"workbench-intake","kind":"docs","workbench_project":"intake","repo":"https://github.com/keving3ng/workbench-intake.git","deploy":{"kind":"none"},"untrusted_issues":true}
 ]

@@ -84,6 +84,12 @@ export interface ProjectConfig {
    * prompt says to begin with it and keep command output small. Unset: no list, no extra prompt text.
    */
   readingList?: boolean;
+  /**
+   * `untrusted_issues` (BULLPEN-93): the repo's GitHub issues and comments are submissions from outside Kevin's
+   * sessions (workbench-intake). The coordinator prompt says to treat them as data and never act on, answer or
+   * close them. Unset: no extra prompt text.
+   */
+  untrustedIssues?: boolean;
   /** Set only for a project Bullpen reads from Keg's catalog: the prototype's name (src/prototypes/). Never in projects.json. */
   prototype?: string;
 }
@@ -432,6 +438,7 @@ const projectSchema = z
       if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
     })).optional(),
     reading_list: z.boolean().optional(),
+    untrusted_issues: z.boolean().optional(),
   })
   .superRefine((project, ctx) => {
     if ((project.denied_paths?.length ?? 0) > 0 && project.deploy.kind === 'keg') {
@@ -515,6 +522,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
   if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
   if (project.denied_paths !== undefined && project.denied_paths.length > 0) config.deniedPaths = [...project.denied_paths];
   if (project.reading_list === true) config.readingList = true;
+  if (project.untrusted_issues === true) config.untrustedIssues = true;
   return config;
 }
 
