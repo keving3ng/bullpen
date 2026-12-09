@@ -22,7 +22,8 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 FROM deps AS test
-COPY tsconfig.json Dockerfile ./
+# eslint.config.mjs: npm test lints first (BULLPEN-104); the final image never sees it.
+COPY tsconfig.json Dockerfile eslint.config.mjs ./
 COPY src ./src
 COPY web ./web
 COPY scripts ./scripts

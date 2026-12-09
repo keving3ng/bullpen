@@ -2572,7 +2572,7 @@ test('C1: a bullpen done counts only from Keg: succeeded and passed gives done w
   const runId = await dispatchAndWait(h);
   assert.deepEqual(h.selfDeployReads, [`${SELF_DEPLOY_ID}:${MINTER_VALUE}`]);
   assert.equal(patchOf(h)?.['status'], 'done');
-  assert.ok(patchOf(h) !== undefined && 'blocker' in patchOf(h)!, 'the done update names the blocker');
+  assert.ok('blocker' in (patchOf(h) ?? {}), 'the done update names the blocker');
   assert.equal(patchOf(h)?.['blocker'], null, 'a done ticket carries no blocker');
   assert.match(String(patchOf(h)?.['result']), /"release_id":"rel-77"/);
   assert.doesNotMatch(String(patchOf(h)?.['result']), /rel-1"/, 'not the coordinator\'s evidence');
