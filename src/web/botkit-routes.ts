@@ -14,6 +14,8 @@ import { logWebError } from './log-error.js';
 import { sendClientJson } from './client-json.js';
 
 export const BOTKIT_PREFIX = '/internal/botkit/';
+/** Every botkit route: all another container may reach (health.ts). */
+export const BOTKIT_ROUTES: readonly string[] = ['outbox', 'ack', 'bot', 'replies'].map((name) => `${BOTKIT_PREFIX}${name}`);
 const MAX_BODY_BYTES = 32_768;
 const MAX_MESSAGES_PER_PROTOTYPE = 20;
 const BEARER_PREFIX = 'Bearer ';

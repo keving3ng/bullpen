@@ -1330,18 +1330,20 @@ the home network and Tailscale. The UI is read-only (Plan C): nothing in it chan
   browser send that name. No CORS headers are sent, so other sites cannot read responses either.
 - **Who can reach it:** `bullpen.keglab.dev` resolves only on the home network's DNS (to Jonas, a LAN
   address) and through Tailscale; public DNS has no record for it (checked 2026-12-08). Keg's route (Caddy)
-  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default). Port `8410` is not
-  published on Jonas (checked 2026-12-08 from Bullpen's container): Caddy reaches the container over its
-  Docker bridge.
+  must stay LAN/Tailscale-only and pass the original `Host` through (Caddy does by default). Port `8410` is published on
+  Jonas at `127.0.0.1` only (Keg's catalog), so nothing on the LAN reaches it except through Caddy.
 - **Two layers against containers** (Kevin's directive #23): the page shows Kevin's chats with Leon.
-  1. **Connection guard** (`src/web/connection-guard.ts`): a TCP connection to port `8410` from loopback, from
-     Bullpen's own addresses (its coordinators), or from any other address on one of Bullpen's Docker networks
-     (Workbench today, anything attached later) is destroyed as it is accepted, before a byte is read; no route
-     answers it, not even `/healthz`. Bullpen's interfaces are read for every connection, so a network attached
-     after startup is covered. Each network's gateway (its first address: the host, where Caddy, Keg's
-     health watch and botkit come from) and `BULLPEN_TRUSTED_PROXY` are let through. Containers on other Docker
-     networks are already kept away by Docker's network isolation; prototype networks also block Bullpen's
-     addresses (INFRA-95).
+  1. **Connection guard** (`src/web/connection-guard.ts`), by the TCP peer. From loopback or Bullpen's own
+     addresses (its coordinators) a connection is destroyed as it is accepted, before a byte is read; no route
+     answers it, not even `/healthz`. From any other address on one of Bullpen's Docker networks (another
+     container: botkit on `keg-botkit`, Workbench, anything attached later) only the exact request targets
+     `/internal/botkit/{outbox,ack,bot,replies}` are served, still behind botkit's bearer secret; every other
+     request or upgrade destroys the connection (checked per request, so keep-alive and pipelining do not help).
+     botkit calls `http://bullpen:8410/internal/botkit/*` directly, with its container address, not through the
+     gateway. Each network's gateway (its first address: the host, where Caddy and Keg's health watch come from)
+     and `BULLPEN_TRUSTED_PROXY` are let through. Bullpen's interfaces are read for every connection, so a network
+     attached after startup is covered. Containers on other Docker networks are already kept away by Docker's
+     network isolation; prototype networks also block Bullpen's addresses (INFRA-95).
   2. **Client gate** (`src/web/client-gate.ts`): every web request and stream upgrade (not `/healthz`,
      `/readyz`) is refused with a plain `403` unless its socket peer is Keg's proxy (`BULLPEN_TRUSTED_PROXY`, a
      fixed address) and the browser's address that proxy reports (the last `X-Forwarded-For` entry) is inside

@@ -1,4 +1,4 @@
-import { BOTKIT_PREFIX, handleBotkitRequest } from './web/botkit-routes.js';
+import { BOTKIT_PREFIX, BOTKIT_ROUTES, handleBotkitRequest } from './web/botkit-routes.js';
 import type { BotkitRouteDeps } from './web/botkit-routes.js';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
@@ -46,8 +46,9 @@ export interface HealthDeps {
   /** The read-only web. Absent: the server serves only the health routes. */
   web?: WebDeps;
   /**
-   * BULLPEN-89: drops a TCP connection from another container or from inside Bullpen's own container as it is
-   * accepted, before any request is read (connection-guard.ts). Absent: every connection is accepted.
+   * BULLPEN-89: what a TCP peer may reach (connection-guard.ts). A connection from inside Bullpen's own container is
+   * dropped as it is accepted; one from another container may carry only botkit's routes, checked on every request.
+   * Absent: every connection may reach everything.
    */
   allowConnection?: ConnectionGuard;
   /** botkit's internal endpoints, with their own bearer secret. Absent: they are 404. */
@@ -194,7 +195,15 @@ function routeLoginSubmit(req: IncomingMessage, res: ServerResponse, web: WebDep
  * Routes on the path; the caller calls `listen`.
  */
 export function createHealthServer(deps: HealthDeps): Server {
+  /** Sockets of other containers, which may carry only botkit's routes. */
+  const botkitOnly = new WeakSet<Duplex>();
   const server = createServer((req, res) => {
+    // Per request, so keep-alive and pipelined requests are checked too. Only the exact request target passes:
+    // an encoded or dot segment, a query or an absolute URL does not match.
+    if (botkitOnly.has(req.socket) && !BOTKIT_ROUTES.includes(req.url ?? '')) {
+      req.socket.destroy();
+      return;
+    }
     const url = splitTarget(req.url);
     // botkit is a container, so this comes before the web's client gate; it has its own bearer secret.
     if (deps.botkit !== undefined && url.path.startsWith(BOTKIT_PREFIX)) return handleBotkitRequest(req, res, url.path, deps.botkit);
@@ -211,14 +220,22 @@ export function createHealthServer(deps: HealthDeps): Server {
   const allowConnection = deps.allowConnection;
   if (allowConnection !== undefined) {
     server.on('connection', (socket) => {
-      if (!allowConnection(socket.remoteAddress)) socket.destroy();
+      const access = allowConnection(socket.remoteAddress);
+      if (access === 'none') socket.destroy();
+      if (access === 'botkit') botkitOnly.add(socket);
     });
   }
   const web = deps.web;
   const stream = web?.stream;
   // Without an `upgrade` listener Node destroys every upgrade request's socket.
   if (web !== undefined && stream !== undefined) {
-    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => handleUpgrade(req, socket, head, { stream, publicOrigin: web.publicOrigin, allowClient: web.allowClient, auth: web.auth }));
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (botkitOnly.has(socket)) {
+        socket.destroy();
+        return;
+      }
+      handleUpgrade(req, socket, head, { stream, publicOrigin: web.publicOrigin, allowClient: web.allowClient, auth: web.auth });
+    });
   }
   return server;
 }
