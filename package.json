@@ -8,7 +8,7 @@
   },
   "scripts": {
     "build": "tsc && tsc -p web/tsconfig.json && node scripts/build-web.mjs",
-    "test": "node scripts/check-tests.mjs && npm run lint && npm run knip && npm run build && tsc -p web/tsconfig.test.json && node scripts/run-tests.mjs 'dist/**/*.test.js'",
+    "test": "node scripts/check-tests.mjs && npm run lint && npm run knip && npm run build && tsc -p web/tsconfig.test.json && node --disable-warning=ExperimentalWarning scripts/run-tests.mjs 'dist/**/*.test.js'",
     "start": "node --disable-warning=ExperimentalWarning dist/main.js",
     "self-deploy": "tsc && node dist/selfdeploy/cli.js",
     "lint": "node scripts/lint.mjs",

@@ -176,12 +176,21 @@ test('a failing detector is one error event per distinct message; a throwing fix
   assert.match(String(fix?.payload['detail']), /fix failed: rm failed/);
 });
 
-test('a detector that hangs is abandoned after the step timeout, so one condition cannot stall the others', async () => {
+// BULLPEN-111: fake time. With a real 20 ms timer the step timeout is unref'd, so nothing kept the event loop alive and
+// node:test cancelled the test ("event loop has already resolved"), more often under load.
+test('a detector that hangs is abandoned after the step timeout, so one condition cannot stall the others', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = world();
   const hung: Condition = { id: 'unreachable', cooldownMs: 0, giveUpAdvice: '', fixes: [], detect: () => new Promise(() => undefined) };
   const other = scripted({ findings: () => [{ key: 'data', summary: 'disk 95%' }] });
   const healer = new Healer({ conditions: [hung, other], record: (event) => w.events.push(event), notify: async () => undefined, now: () => w.now, stepTimeoutMs: 20 });
-  await healer.check();
+  let settled = false;
+  const checked = healer.check().finally(() => { settled = true; });
+  while (!settled) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(20);
+  }
+  await checked;
   assert.deepEqual(other.applied, ['first']);
   assert.match(String(w.events.find((event) => event.kind === 'error')?.payload['message']), /unreachable detector took longer than 20 ms/);
 });
