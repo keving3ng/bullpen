@@ -119,6 +119,16 @@ function safeDbOk(deps: HealthDeps): boolean {
   }
 }
 
+/** The job reports, or undefined when they cannot be read: a failed query must never crash a health probe. */
+function safeJobReports(deps: HealthDeps): JobReport[] | undefined {
+  if (deps.jobReports === undefined) return undefined;
+  try {
+    return deps.jobReports();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Splits a raw request target into path and query without URL parsing, which can throw on hostile input. */
 function splitTarget(target: string | undefined): { path: string; query: URLSearchParams } {
   const raw = target ?? '/';
@@ -129,12 +139,13 @@ function splitTarget(target: string | undefined): { path: string; query: URLSear
 
 /** Same verdict as /readyz, with the signals behind it, for Keg's post-deploy health watch. */
 export function deepReadiness(deps: HealthDeps): DeepReadiness {
+  const jobs = safeJobReports(deps);
   return {
     ready: isReady(deps),
     started_at: deps.startedAt,
     last_scheduler_tick_at: deps.lastSchedulerTickAt() ?? null,
     last_poll_ok_at: deps.lastPollOkAt() ?? null,
-    ...(deps.jobReports === undefined ? {} : { jobs: deps.jobReports() }),
+    ...(jobs === undefined ? {} : { jobs }),
   };
 }
 

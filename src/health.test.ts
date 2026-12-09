@@ -140,6 +140,19 @@ test('readyz?deep=1 reports the signals in epoch ms, with the same verdict as re
   });
 });
 
+test('readyz?deep=1 leaves jobs out instead of crashing when the job query throws', async () => {
+  const deps: HealthDeps = {
+    startedAt: NOW_MS, isDbOk: () => true, lastPollOkAt: () => NOW_MS, lastSchedulerTickAt: () => NOW_MS, now: () => NOW_MS,
+    jobReports: () => { throw new Error('database is not open'); },
+  };
+  await withServer(deps, async (base) => {
+    const response = await fetch(`${base}/readyz?deep=1`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ready: true, started_at: NOW_MS, last_scheduler_tick_at: NOW_MS, last_poll_ok_at: NOW_MS });
+    assert.equal((await fetch(`${base}/healthz`)).status, 200);
+  });
+});
+
 test('the Dockerfile builds from source, tests in a separate stage, and ships only the build stage', async () => {
   const { readFile } = await import('node:fs/promises');
   // dist/health.test.js -> repo root (the build stage copies the Dockerfile in for this test).
