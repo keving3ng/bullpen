@@ -365,6 +365,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => Date.now(),
     sleep: (ms) => sleepUnref(ms, pushWatchAbort.signal),
     releases: (service, token) => kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token }),
+    // Prototypes: containers cannot reach their addresses, so Keg's own health check of the release is read.
+    prototypeHealth: async (name) => (await prototypeKeg.list()).items.find((item) => item.name === name)?.health ?? undefined,
     // Push projects: GitHub's deployment record of the commit (Pages or a CI deploy), read with the project's own token.
     pushDeployment: async (project, commit) => {
       const slug = repoSlugOf(project.repo);

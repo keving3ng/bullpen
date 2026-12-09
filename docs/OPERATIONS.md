@@ -476,6 +476,13 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    GitHub Pages and most CI deploy actions record these; a push project whose deploy records none blocks. Then the
    health URL must answer 2xx. The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`,
    `status` too); a release record Bullpen cannot read blocks the ticket.
+   **Two exceptions, where no checker can read the page.** A **prototype** has no `health_url` and containers cannot
+   reach its address, so Keg's own release health is the check: Keg's health in the prototype's record
+   (`GET /api/prototypes`) must be `ok` and be of the service's newest release, and that release must name the run's
+   commit or, when Keg names none (it names one only for self-deploys and rollbacks), have been made during the run.
+   **Bullpen's own project** passes on the self-deploy record plus the health URL: its page refuses containers
+   (see Web access), so a checker would only ever see 403. Neither gets a checker or screenshots, and the pass note
+   says the acceptance was not compared with the page.
 3. **Checker.** Unless every path the run's commits changed on main (base..commit, as in the docs check) is
    documentation (`isDocPath`) or test-only (under a top-level `test/`, `tests/` or `__tests__/`, any `__tests__/` or
    `__snapshots__/`, or files such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`; never `fixtures/`, `spec/` or

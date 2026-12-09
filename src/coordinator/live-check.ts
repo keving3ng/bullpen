@@ -17,6 +17,9 @@ import { isDocPath } from './docs-guard.js';
  *    self-deploy record, read before this step), or it is on main and the health URL answers (push projects);
  * 2. a separate checker (a fresh SDK query on a cheap model, no repo, no built-in tools, only a GET of the
  *    project's own live site) finds the ticket's acceptance criteria met on the live release.
+ * Two kinds of project have a page no checker can read, so step 1 plus health is their whole check: a prototype
+ * (its address is unreachable from containers: Keg's own release health is read instead) and Bullpen itself (its
+ * page refuses containers: Keg's self-deploy record plus the health URL).
  * Docs-only and test-only changes skip the checker (step 1 still applies). A checker that cannot run, ends
  * without a verdict, or never looks at the live site is an error and blocks the ticket: never a pass.
  * When the checker says the change is visible, Kevin gets a before and an after screenshot with one plain line,
@@ -102,6 +105,8 @@ export interface KegReleaseView {
   id: string | undefined;
   commit: string | undefined;
   state: string | undefined;
+  /** When Keg recorded it, in epoch seconds. */
+  created?: number | undefined;
 }
 
 /** The newest entry of `GET /api/services/<svc>/releases` (`{items}` or a bare array); undefined with none. */
@@ -110,7 +115,7 @@ export function parseNewestRelease(payload: unknown): KegReleaseView | undefined
   const newest: unknown = items?.[0];
   if (!isRecord(newest)) return undefined;
   const text = (key: string): string | undefined => (typeof newest[key] === 'string' ? newest[key] : undefined);
-  return { id: text('id') ?? text('release_id'), commit: text('commit') ?? text('commit_sha'), state: text('state') ?? text('status') };
+  return { id: text('id') ?? text('release_id'), commit: text('commit') ?? text('commit_sha'), state: text('state') ?? text('status'), created: typeof newest['created'] === 'number' ? newest['created'] : undefined };
 }
 
 /** Why Keg's release record does not show `commit` live and healthy, or undefined when it does. */
@@ -119,6 +124,27 @@ export function releaseProblem(release: KegReleaseView | undefined, commit: stri
   if (release.commit !== commit) return `Keg's newest release is commit ${release.commit ?? 'unknown'}, not ${commit}`;
   if (release.state === undefined) return 'Keg\'s newest release names no state, so it is not known to be live';
   if (!LIVE_RELEASE_STATES.includes(release.state.toLowerCase())) return `Keg's newest release is ${release.state}, not live`;
+  return undefined;
+}
+
+/** Keg's own check of a prototype's newest release (its catalog record's `health`). */
+export interface PrototypeHealth {
+  ok: boolean;
+  release_id?: string | null | undefined;
+}
+
+/**
+ * Why Keg's own record does not show this run's prototype release healthy, or undefined when it does. Keg names a
+ * commit only on some releases: when it does it must be the run's, otherwise the release must be newer than the run.
+ */
+export function prototypeReleaseProblem(release: KegReleaseView | undefined, health: PrototypeHealth | undefined, commit: string, runStartedAtMs: number | undefined): string | undefined {
+  if (release === undefined) return 'Keg lists no release for the prototype';
+  if (release.commit !== undefined && release.commit !== commit) return `Keg's newest release is commit ${release.commit}, not ${commit}`;
+  const madeByRun = release.created !== undefined && runStartedAtMs !== undefined && release.created * 1000 >= runStartedAtMs;
+  if (release.commit === undefined && !madeByRun) return 'Keg\'s newest release names no commit and was not made during this run';
+  if (health === undefined) return 'Keg has not checked the prototype\'s health';
+  if (release.id === undefined || health.release_id !== release.id) return 'Keg\'s health check is not of its newest release';
+  if (!health.ok) return 'Keg\'s health check of the newest release failed';
   return undefined;
 }
 
@@ -365,6 +391,8 @@ export interface LiveCheckDeps extends CheckerDeps {
   sleep: (ms: number) => Promise<void>;
   /** Keg's `GET /api/services/<service>/releases` with `token`; rejects when Keg refuses or is unreachable. */
   releases: (service: string, token: string) => Promise<unknown>;
+  /** Keg's health of a prototype (by prototype name); undefined before Keg has any. Absent: prototype dones block. */
+  prototypeHealth?: (name: string) => Promise<PrototypeHealth | undefined>;
   /**
    * A PNG of `url` in a fresh browser profile, and the DOM the browser rendered just before (scripts run), which is
    * checked for sign-in forms and secrets before the PNG is kept. Absent: no screenshots.
@@ -393,6 +421,8 @@ export interface LiveCheckInput {
   kegTokens: () => Promise<string[]>;
   /** Bullpen's own project: Keg's self-deploy record (read before this step) already tied the commit to a passed release. */
   releaseVerified: boolean;
+  /** When the run started (epoch ms): ties a prototype release that names no commit to this run. */
+  runStartedAtMs?: number | undefined;
   /** One plain line for Kevin's screenshots: the run's own "what", else the ticket title. */
   plainLine: string;
 }
@@ -464,10 +494,15 @@ export class LiveCheckGate {
     const { project } = input;
     const commit = input.commit?.trim().toLowerCase();
     if (commit === undefined || !COMMIT_PATTERN.test(commit)) return blocked('the run named no full commit to check, so nothing ties a check to the live release');
+    if (project.prototype !== undefined) return this.verifyPrototype(input, project.prototype, commit);
     const origin = liveOriginOf(project);
     if (origin === undefined) return blocked(`project ${project.name} has no live address (health_url) to check`);
     const live = await this.liveProblem(input, commit, origin);
     if (live !== undefined) return blocked(live);
+    // Bullpen's own page answers only Kevin's devices, so a checker in this container would see 403 on every page.
+    if (input.releaseVerified) {
+      return { kind: 'pass', note: `Independent live check: commit ${commit} is live (Keg's self-deploy record) and healthy. Bullpen's page refuses containers, so no checker compared the ticket's acceptance with it.` };
+    }
     if (!needsChecker(input.changedPaths)) {
       return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; docs or tests only, so no checker ran.` };
     }
@@ -479,6 +514,22 @@ export class LiveCheckGate {
     }
     if (verdict.visibleChange && mayPhotograph(project)) await this.sendPair(input, origin);
     return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; acceptance met on the live site. ${criteriaLine(verdict.criteria)}` };
+  }
+
+  /** A prototype's whole check: no checker and no health URL, because containers cannot reach its address. */
+  private async verifyPrototype(input: LiveCheckInput, name: string, commit: string): Promise<LiveCheckOutcome> {
+    const { project } = input;
+    if (project.deploy.kind !== 'keg') return blocked(`prototype ${name} does not deploy through Keg`);
+    if (this.deps.prototypeHealth === undefined) return blocked('Bullpen cannot read Keg\'s prototype health');
+    const service = project.deploy.kegService;
+    let release: KegReleaseView | undefined;
+    const unread = await this.withKegToken(await input.kegTokens(), async (token) => {
+      release = parseNewestRelease(await this.deps.releases(service, token));
+    });
+    if (unread !== undefined) return blocked(unread);
+    const problem = prototypeReleaseProblem(release, await this.deps.prototypeHealth(name), commit, input.runStartedAtMs);
+    if (problem !== undefined) return blocked(problem);
+    return { kind: 'pass', note: `Independent live check: Keg reports the prototype's release ${release?.id} healthy. Its address is unreachable from Bullpen, so no checker compared the ticket's acceptance with it.` };
   }
 
   /** Why `commit` is not shown live and healthy, or undefined. */
@@ -522,10 +573,20 @@ export class LiveCheckGate {
   }
 
   private async kegReleaseProblem(service: string, commit: string, tokens: string[]): Promise<string | undefined> {
+    let problem: string | undefined;
+    const unread = await this.withKegToken(tokens, async (token) => {
+      problem = releaseProblem(parseNewestRelease(await this.deps.releases(service, token)), commit);
+    });
+    return unread ?? problem;
+  }
+
+  /** Runs `read` with each token until one succeeds; returns why none did, else undefined. */
+  private async withKegToken(tokens: string[], read: (token: string) => Promise<void>): Promise<string | undefined> {
     let lastError = 'no Keg credential to read the release record with';
     for (const token of tokens) {
       try {
-        return releaseProblem(parseNewestRelease(await this.deps.releases(service, token)), commit);
+        await read(token);
+        return undefined;
       } catch (error) {
         lastError = this.deps.redact(errorMessage(error));
       }

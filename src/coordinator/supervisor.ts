@@ -1394,6 +1394,7 @@ export class Supervisor {
         onMain: changedPaths !== undefined || (await this.commitOnMain(run.project, decision.result.evidence.commit)),
         kegTokens: tokens,
         releaseVerified: this.isSelfDeployProject(run.project.name),
+        runStartedAtMs: this.runStartedAtMs(run.runId),
         plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
       }));
     } finally {
@@ -1420,6 +1421,7 @@ export class Supervisor {
         onMain: await this.commitOnMain(project, decision.result.evidence.commit),
         kegTokens: async () => this.minterTokenIfAny(),
         releaseVerified: this.isSelfDeployProject(projectName),
+        runStartedAtMs: this.runStartedAtMs(runId),
         plainLine: this.plainLineFor(ticketId, runId, ticket.title),
       });
     });
@@ -1453,6 +1455,12 @@ export class Supervisor {
     } catch {
       return [];
     }
+  }
+
+  private runStartedAtMs(runId: string): number | undefined {
+    const row = this.deps.db.prepare('SELECT started_at FROM runs WHERE id = ?').get(runId);
+    const at = Date.parse(String(row?.['started_at']));
+    return Number.isNaN(at) ? undefined : at;
   }
 
   private checkTicketOf(ticketId: string, ticket: WorkbenchTicket | undefined): { id: string; title: string; description: string; acceptance: string } {
