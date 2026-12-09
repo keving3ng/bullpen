@@ -4,15 +4,46 @@
 // name (`test['sk' + 'ip']`), so the runner's own count decides. `.only` needs --test-only, which is never passed.
 import { spawn } from 'node:child_process';
 
-const args = ['--disable-warning=ExperimentalWarning', '--test', '--test-reporter=spec', ...process.argv.slice(2)];
-const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+// BULLPEN-107: a test that never settles fails after TEST_TIMEOUT_MS, naming itself, instead of hanging the run.
+// On Node 24 a timed-out test's leaked timer or process can still keep its file alive, so when the runner prints
+// nothing for SILENCE_LIMIT_MS the whole runner process group is killed and the run fails. No legitimate gap is that
+// long: every test settles within TEST_TIMEOUT_MS. (--test-force-exit is not used: it drops tests that a file
+// registers after an await.)
+const TEST_TIMEOUT_MS = 30_000;
+const SILENCE_LIMIT_MS = 2 * TEST_TIMEOUT_MS;
+const HANG_GUIDANCE = `run-tests: a test timed out (${TEST_TIMEOUT_MS} ms per test) or hung: the last ✖ line above `
+  + 'names it (its file on Node 22) (BULLPEN-107). Do not raise the timeout: the test waits on real time, a real process '
+  + 'or /proc. Inject a clock (node:test mock.timers) or a fake process/proc source so it settles deterministically, '
+  + 'and make sure it stops every timer and process it starts.';
+
+const args = ['--disable-warning=ExperimentalWarning', '--test', '--test-reporter=spec', `--test-timeout=${TEST_TIMEOUT_MS}`, ...process.argv.slice(2)];
+// Own process group, so a hang kills the per-file test processes too.
+const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'], detached: true });
+const killRunner = (signal) => {
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    // The group is already gone.
+  }
+};
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => killRunner(signal));
+let hung = false;
+const onSilence = () => {
+  hung = true;
+  killRunner('SIGKILL');
+};
+let silenceTimer = setTimeout(onSilence, SILENCE_LIMIT_MS);
 let tail = '';
 child.stdout.setEncoding('utf8');
 child.stdout.on('data', (text) => {
   process.stdout.write(text);
   tail = (tail + text).slice(-4096);
+  clearTimeout(silenceTimer);
+  silenceTimer = setTimeout(onSilence, SILENCE_LIMIT_MS);
 });
 child.on('close', (code, signal) => {
+  clearTimeout(silenceTimer);
+  if (hung || tail.includes('test timed out after')) console.error(HANG_GUIDANCE);
   if (code !== 0) {
     process.exitCode = code ?? 1;
     if (signal !== null) console.error(`run-tests: the test runner stopped on ${signal}`);

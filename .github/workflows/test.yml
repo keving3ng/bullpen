@@ -1,0 +1,42 @@
+# BULLPEN-107: lint and the full test suite on every push to main and every pull request, once under the default
+# umask and once under umask 077 (file-mode tests must not depend on the umask; BULLPEN-110). Checks only: this
+# workflow never builds an image or deploys (Bullpen releases go through self-deploy with Kevin's tap).
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: npm test (umask ${{ matrix.umask }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub's hosted runner user is not root, so mode checks are enforced as they are for coordinators.
+        umask: ['022', '077']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # Same major as the Dockerfile's node:24 image, where self-deploy runs npm test.
+          node-version: 24
+          cache: npm
+      - name: Install
+        run: npm ci
+      - name: Lint and test
+        shell: bash
+        run: |
+          umask ${{ matrix.umask }}
+          test "$(id -u)" != 0
+          npm test
