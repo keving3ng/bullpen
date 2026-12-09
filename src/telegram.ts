@@ -99,6 +99,10 @@ const TYPING_TIMEOUT_MS = 5_000;
 const MAX_MESSAGE_LENGTH = 4096;
 const DEFAULT_BACKOFF_MS = 5_000;
 /** BULLPEN-55: a failed sendMessage is retried after 1 s, 3 s and 9 s (four tries) before the send fails. */
+/** BULLPEN-53: a tap acknowledgement is retried quickly (about 2 s in all per step), with a 5 s timeout per try. */
+const ACK_RETRY_DELAYS_MS: readonly number[] = [500, 1_500];
+const ACK_TIMEOUT_MS = 5_000;
+const ACK_MAX_WAIT_MS = 2_000;
 export const DEFAULT_SEND_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000, 9_000];
 /** Telegram's 429 `retry_after` is honoured up to this wait; a longer one fails the send (the notifier resends later). */
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -256,6 +260,8 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   const backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
   const now = opts.now ?? Date.now;
   const sendRetryDelaysMs = opts.sendRetryDelaysMs ?? DEFAULT_SEND_RETRY_DELAYS_MS;
+  // Tests pass zero send delays; the acknowledgement then waits none either.
+  const ackRetryDelaysMs = opts.sendRetryDelaysMs === undefined ? ACK_RETRY_DELAYS_MS : sendRetryDelaysMs;
   let nextOffset = 0;
   let lastOkAt: number | undefined;
   let isFirstPoll = true;
@@ -273,18 +279,21 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     return response.json();
   }
 
-  /** BULLPEN-53: one Bot API POST, tried again after each of `sendRetryDelaysMs` while the failure is retryable. */
+  /**
+   * BULLPEN-53: one Bot API POST, tried again after each of `ackRetryDelaysMs` while the failure is retryable. Short
+   * waits: a tap blocks the poll loop, and Telegram stops accepting a callback answer after a few seconds.
+   */
   async function postWithRetry(method: string, body: Record<string, unknown>): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+        await callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ACK_TIMEOUT_MS) });
         return;
       } catch (cause) {
-        const delay = sendRetryDelaysMs[attempt];
+        const delay = ackRetryDelaysMs[attempt];
         const retryAfterMs = cause instanceof TelegramApiError && cause.retryAfterS !== undefined ? cause.retryAfterS * 1000 : 0;
-        if (!isRetryable(cause) || delay === undefined || retryAfterMs > MAX_RETRY_AFTER_MS) throw cause;
+        if (!isRetryable(cause) || delay === undefined || retryAfterMs > ACK_MAX_WAIT_MS) throw cause;
         const waitMs = Math.max(delay, retryAfterMs);
-        logError(`${describeFailure(method, cause)}; retry ${attempt + 1} of ${sendRetryDelaysMs.length} in ${waitMs} ms`);
+        logError(`${describeFailure(method, cause)}; retry ${attempt + 1} of ${ackRetryDelaysMs.length} in ${waitMs} ms`);
         await sleep(waitMs);
       }
     }
