@@ -37,9 +37,9 @@ const EDITABLE_TESTS: readonly string[] = [
 ];
 
 /** Where a new file may be added (it must not exist on main). */
-const NEW_FILE_PATTERNS: readonly string[] = ['src/**/*.test.ts', 'web/**/*.test.ts', 'test/fixtures/**'];
+const NEW_FILE_PATTERNS: readonly string[] = ['src/**/*.test.ts', 'web/**/*.test.ts', 'test/fixtures/*'];
 
-/** Plain notes directly in docs/ (not below it), added or edited. */
+/** Plain notes directly in docs/ (not below it), edited only: directive #32 allows editing them, not adding new ones. */
 const DOCS_NOTE_PATTERN = /^docs\/[^/]+\.md$/u;
 
 /**
@@ -133,8 +133,9 @@ function isDocsNote(path: string): boolean {
 }
 
 function isAllowedPath(path: string, addedOnMain: boolean): boolean {
-  if (EDITABLE_TESTS.includes(path) || isDocsNote(path)) return true;
-  return addedOnMain && NEW_FILE_EXPRESSIONS.some((expression) => expression.test(path));
+  if (EDITABLE_TESTS.includes(path)) return true;
+  if (addedOnMain) return NEW_FILE_EXPRESSIONS.some((expression) => expression.test(path));
+  return isDocsNote(path);
 }
 
 /** The paths a change touched, distinct and in order. */

@@ -30,12 +30,12 @@ function reasons(entries: RawChange[], project = 'bullpen', lines?: string[]): s
   return reasonsOf(project, change(entries, lines));
 }
 
-test('BULLPEN-91: new tests, the named office and blog test edits and plain docs notes pass without a tap', () => {
+test('BULLPEN-91: new tests, the named office and blog test edits and edits of plain docs notes pass without a tap', () => {
   const cases: RawChange[][] = [
     [ADDED('src/office/new-scene.test.ts')],
     [ADDED('web/office/new.test.ts'), ADDED('test/fixtures/scene.json')],
     [EDITED('src/office/activity.test.ts'), EDITED('src/blog/draft.test.ts'), EDITED('web/office/summary.test.ts')],
-    [EDITED('docs/code-size.md'), ADDED('docs/new-note.md')],
+    [EDITED('docs/code-size.md'), EDITED('docs/reading-list-trial.md')],
   ];
   for (const entries of cases) assert.deepEqual(reasons(entries), [], entries.map((entry) => entry.path).join(', '));
 });
@@ -58,6 +58,7 @@ test('BULLPEN-91: a change to any never-allowed group is stopped, even when it i
     [EDITED('keg.json'), 'it changed the deploy code'],
     [EDITED('scripts/test-budget.json'), 'it changed the build, CI or test rules'],
     [EDITED('web/tsconfig.json'), 'it changed the build, CI or test rules'],
+    [EDITED('tsconfig.json'), 'it changed the build, CI or test rules'],
     [EDITED('package.json'), 'it changed the dependencies'],
     [EDITED('package-lock.json'), 'it changed the dependencies'],
     [ADDED('src/factory/new.test.ts'), 'it changed the tap-free list itself'],
@@ -80,7 +81,9 @@ test('BULLPEN-91: a change to any never-allowed group is stopped, even when it i
     [EDITED('src/office/activity.ts'), 'it changed a file outside the tap-free list'],
     [EDITED('src/health.test.ts'), 'it changed a file outside the tap-free list'],
     [EDITED('web/index.html'), 'it changed a file outside the tap-free list'],
-    [ADDED('docs/sub/note.md'), 'it changed a file outside the tap-free list'],
+    [EDITED('docs/sub/note.md'), 'it changed a file outside the tap-free list'],
+    [ADDED('docs/new-note.md'), 'it changed a file outside the tap-free list'],
+    [ADDED('test/fixtures/sub/scene.json'), 'it changed a file outside the tap-free list'],
     [ADDED('src/office/new.ts'), 'it changed a file outside the tap-free list'],
   ];
   for (const [entry, expected] of cases) {
@@ -140,6 +143,7 @@ test('BULLPEN-91: the check reads modes, binaries, deletions and skipped tests f
     await git(['init', '--quiet', '-b', 'main']);
     write('src/office/activity.test.ts', "test('a', () => {});\n");
     write('src/secrets.test.ts', "test('s', () => {});\n");
+    write('docs/note.md', 'notes\n');
     const base = await commit();
     const check = async (): Promise<string[]> => {
       const verdict = await checkFactoryCommits((args) => git(args), 'bullpen', base, await commit());
@@ -147,7 +151,10 @@ test('BULLPEN-91: the check reads modes, binaries, deletions and skipped tests f
     };
     write('src/office/new.test.ts', "test('new', () => {});\n");
     write('docs/note.md', 'todo: more\n');
-    assert.deepEqual(await check(), [], 'a new test and a docs note pass');
+    assert.deepEqual(await check(), [], 'a new test and an edited docs note pass');
+    write('docs/other.md', 'new\n');
+    assert.deepEqual(await check(), ['it changed a file outside the tap-free list'], 'a new docs note asks');
+    await git(['reset', '--quiet', '--hard', base]);
     write('src/office/activity.test.ts', "test.skip('a', () => {});\n");
     assert.deepEqual(await check(), ['it skips or narrows tests']);
     await git(['reset', '--quiet', '--hard', base]);

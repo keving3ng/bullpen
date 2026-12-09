@@ -1,6 +1,9 @@
 # Factory 2: small safe changes start without a tap (BULLPEN-91)
 
-Status: directive #32 (2026-12-09) asked for the build of this allowlist. Build steps 1 and 2 are built: the
+Status: directive #32 (2026-12-09) reads: "Kevin approved the tap-free start list for small Bullpen changes: only
+tickets he created, limited to adding tests, editing office-scene and blog-draft tests, and editing plain notes in the
+docs folder. No deleting, renaming or skipping tests; at most 10 files and 400 lines. Build it as designed." Where it is
+narrower than this design, the build follows the directive: docs notes may be edited, not added. Build steps 1 and 2 are built: the
 allowlist and its check (`src/factory/allowlist.ts`) and the `/factory` switch (`src/factory/switch.ts`), off. Until
 checked mode is built, `/factory on` changes nothing and says so, so turning it on stays a fresh decision by Kevin
 (step 6, after he has confirmed the live allowlist). Steps 3 to 5 (the checked-mode start, Bullpen's own push and
@@ -33,7 +36,7 @@ changes itself.
 2. **Edit the tests of the office scene and the blog drafts**, nothing else: `src/office/activity.test.ts`,
    `src/office/snapshot-build.test.ts`, `src/office/snapshot-schema.test.ts`, `src/blog/check.test.ts`,
    `src/blog/draft.test.ts`, `web/office/state.test.ts`, `web/office/summary.test.ts`.
-3. **Edit or add plain notes in `docs/`**: Markdown directly in `docs/` (today `docs/code-size.md` and
+3. **Edit plain notes in `docs/`** (built as edit only, per directive #32): Markdown directly in `docs/` (today `docs/code-size.md` and
    `docs/reading-list-trial.md`), but **not** `docs/OPERATIONS.md` (the runbook for vault, secrets and deploys).
 
 And under these rules, whatever the file:
@@ -181,7 +184,8 @@ imported at runtime, but the build could leave them out.
    each never-list group (a change there is stopped before push) and for the deletion, mode, skip and size rules.
 2. `/factory on|off` owner command and its stored state, default off.
 3. Checked-mode start in auto-dispatch and Leon's dispatch tool.
-4. Checked-mode push (guarded push with the allowlist, credential-free coordinator) and the release of a checked
+4. Checked-mode push (guarded push with the allowlist, credential-free coordinator; it pushes one squashed commit of
+   the checked net diff, since the skip check reads the net diff and must not let an intermediate commit reach main) and the release of a checked
    commit by Bullpen itself (after Keg need 2).
 5. Batched asks (after Keg need 1).
 6. Kevin approves the live allowlist, then sends `/factory on`.
