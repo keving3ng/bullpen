@@ -22,6 +22,7 @@ function setup(opts: { picture?: Uint8Array; status?: string; returned?: string;
   const capture = createCaptureHandler({
     db: openDatabase(':memory:'),
     redactor: new Redactor(),
+    isProtected: (candidate) => candidate.name === 'bullpen',
     projects: [project('bullpen'), project('overpour'), project('jem')],
     workbench: {
       createTicket: async (input) => {

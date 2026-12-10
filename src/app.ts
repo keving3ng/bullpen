@@ -792,6 +792,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
   const capture = createCaptureHandler({
+    isProtected: isProtectedProject,
     db,
     redactor,
     projects: config.projects,
@@ -804,7 +805,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     notify: (notice) => notifier.notify(notice),
   });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {
-    if (!(await capture.message(message))) await routeMessage(message);
+    if (config.capture && (await capture.message(message))) return;
+    await routeMessage(message);
   };
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.

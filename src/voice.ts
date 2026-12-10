@@ -53,9 +53,7 @@ export function createVoiceHandler(deps: VoiceDeps): (voice: OwnerVoice) => Prom
       await deps.notify({ kind: 'command_reply', text: VOICE_EMPTY_REPLY });
       return;
     }
-    // BULLPEN-95: someone else's words are not echoed back; they get the capture's one-line reply.
-    const forwarded = voice.forwarded === true;
-    if (!forwarded) await deps.notify({ kind: 'command_reply', text: `Heard: ${text}` });
-    await deps.route({ text, messageId: voice.messageId, voice: true, ...(forwarded ? { forwarded } : {}) });
+    await deps.notify({ kind: 'command_reply', text: `Heard: ${text}` });
+    await deps.route({ text, messageId: voice.messageId, voice: true });
   };
 }

@@ -16,14 +16,14 @@ export interface OwnerMessage {
    * typed text for anything risky (isTypedByKevin).
    */
   voice?: boolean;
+  /** BULLPEN-95: Kevin forwarded it, so the words are someone else's. Read only by capture. */
+  forwarded?: boolean;
 }
 
 /** A voice message from Kevin (already past the owner gate), not yet downloaded. */
 export interface OwnerVoice {
   fileId: string;
   messageId: number;
-  /** BULLPEN-95: someone else speaking, forwarded by Kevin. */
-  forwarded?: boolean;
 }
 
 /** BULLPEN-95: a picture from Kevin (already past the owner gate), not yet downloaded. */
@@ -404,7 +404,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     }
     if (update.voiceFileId !== undefined && update.messageId !== undefined) {
       try {
-        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
+        await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId });
       } catch (cause) {
         logError(`onVoice failed: ${cause instanceof Error ? cause.message : String(cause)}`);
       }
@@ -424,7 +424,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     try {
-      await opts.onMessage({ text: update.text, messageId: update.messageId });
+      await opts.onMessage({ text: update.text, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
     } catch (cause) {
       logError(`onMessage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }

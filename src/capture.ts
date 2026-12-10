@@ -13,7 +13,6 @@ import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ArtifactUploader } from './clients/workbench-artifacts.js';
 import type { ProjectConfig } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
-import { isProtectedProject } from './dispatch-authority.js';
 import type { Notice, NoticeButton, NotifyResult } from './messaging/notifier.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -55,6 +54,8 @@ interface Capture {
 }
 
 export interface CaptureDeps {
+  /** Protected projects (Workbench, kegclaude, Bullpen itself) never take a capture. Passed in by the composition root, which owns the dispatch-authority import. */
+  isProtected: (project: ProjectConfig) => boolean;
   db: DatabaseSync;
   redactor: Redactor;
   /** Read at each capture: prototypes are added and removed while Bullpen runs. */
@@ -77,8 +78,8 @@ export function isCaptureTap(data: string): boolean {
   return BUTTON.test(data);
 }
 
-function eligibleProjects(projects: readonly ProjectConfig[]): ProjectConfig[] {
-  return projects.filter((project) => !isProtectedProject(project));
+function eligibleProjects(projects: readonly ProjectConfig[], isProtected: (project: ProjectConfig) => boolean): ProjectConfig[] {
+  return projects.filter((project) => !isProtected(project));
 }
 
 function namesProject(words: string, project: ProjectConfig): boolean {
@@ -155,7 +156,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   /** Creates the one ticket a capture can cause. */
   async function file(id: number, capture: Capture, project: ProjectConfig): Promise<void> {
-    if (isProtectedProject(project)) return say("Captures can't go into a protected project.");
+    if (deps.isProtected(project)) return say("Captures can't go into a protected project.");
     const ticket = await deps.workbench.createTicket({
       projectId: project.workbenchProject,
       title: titleOf(capture),
@@ -191,7 +192,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   async function take(raw: Capture): Promise<void> {
     const capture = { ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside) };
-    const eligible = eligibleProjects(deps.projects);
+    const eligible = eligibleProjects(deps.projects, deps.isProtected);
     const named = eligible.filter((project) => namesProject(capture.own, project));
     const only = named.length === 1 ? named[0] : undefined;
     if (only !== undefined) return file(save(capture), capture, only);

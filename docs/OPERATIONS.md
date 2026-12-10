@@ -1324,7 +1324,9 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 
 ## Captures from Telegram (BULLPEN-95)
 
-A picture, a forwarded message (or forwarded voice note), a message that is just a link, or one starting with
+Off by default: set `BULLPEN_CAPTURE=on` (exactly `on`) in bullpen's `env` in jonas-config's `catalog.json`. While off, every message goes to Leon as before and no capture is made.
+
+A picture, a forwarded message (a forwarded voice note is never downloaded), a message that is just a link, or one starting with
 "capture" or "file this" followed by a pause or "for <project>", or "task", "note" or "idea" followed by a pause or "for" (typed or spoken; never when it
 names a ticket id) is filed as one ticket by code, with an
 Undo button; no Leon turn runs on it. If Kevin's own words do not name exactly one project, Bullpen asks with
