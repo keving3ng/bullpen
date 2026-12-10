@@ -39,7 +39,7 @@ export interface LeonToolDeps {
   /** The notifier: the only way a message reaches Kevin. Throws when the send fails. */
   notify: (notice: Notice) => Promise<NotifyResult>;
   /** The running turn's origin (who started it); never taken from tool input. */
-  turn: Pick<TurnContext, 'current'>;
+  turn: Pick<TurnContext, 'current' | 'startedAt'>;
   /** Subscription usage pacer, read by usage_status. */
   pacer: Pick<Pacer, 'status'> & Partial<Pick<Pacer, 'setFiveHourTarget'>>;
   /** BULLPEN_TZ: shown to Kevin in the text of a proposed job, so he sees when it will run. */
@@ -58,6 +58,8 @@ export interface LeonToolDeps {
   ticketPriority?: boolean;
   /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target. Absent or false: no such tool. */
   usageTarget?: boolean;
+  /** BULLPEN_USAGE_OVERRIDE=on (BULLPEN-149): offer_usage_override, tap and "those" overrides, and "sprint until". Absent or false: none. */
+  usageOverride?: boolean;
   /** Keg's prototype API; absent (tests): no prototype tools. */
   prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }

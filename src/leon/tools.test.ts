@@ -20,6 +20,7 @@ import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTi
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { recordAskTap } from '../messaging/ask-buttons.js';
 import { openDatabase } from '../store/db.js';
+import { grantOverrideOnTap } from '../usage/override-offers.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { handleUndoTap, UNDO_WINDOW_MS } from '../act-undo.js';
@@ -93,7 +94,7 @@ function notUsed(): never {
   throw new Error('not used in this test');
 }
 
-function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false, priorityEnabled = false, usageTargetEnabled = false): Harness {
+function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false, priorityEnabled = false, usageTargetEnabled = false, usageOverrideEnabled = false): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -173,6 +174,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     actThenTell,
     ticketPriority: priorityEnabled,
     usageTarget: usageTargetEnabled,
+    usageOverride: usageOverrideEnabled,
   };
   return {
     deps, db, tools: buildLeonTools(deps), created, targets, dispatched, sent, notices, updated, comments, turn,
@@ -463,6 +465,49 @@ test('BULLPEN-146: set_usage_target reads percent and end time only from Kevin\'
   h.turn.end();
   assert.equal(h.targets.length, 1);
   assert.equal(h.targets[0]?.[0], 0.9);
+});
+
+test('BULLPEN-149: offer_usage_override sends code-built buttons; a tap, not tool input, lets dispatch override', async () => {
+  const off = harness();
+  assert.equal(off.tools.some((tool) => tool.name === 'offer_usage_override'), false, 'default off: no such tool');
+  const h = harness(PROJECTS, [], false, false, false, true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'what is blocked?' });
+  assert.match((await call(h, 'offer_usage_override', { tickets: ['pour-1', 'POUR-2', 'POUR-1'] })).text, /offered 2 tickets/);
+  const buttons = h.notices[0]?.buttons ?? [];
+  assert.deepEqual(buttons.map((button) => button.label), ['Start despite limit', 'Not now']);
+  const dispatchInput = { project: 'overpour', ticket: 'POUR-1', directive_id: 0, override_usage: true };
+  assert.match((await call(h, 'dispatch', dispatchInput)).text, /^refused: usage override needs/, 'sending the offer allows nothing');
+  h.turn.end();
+  assert.equal(grantOverrideOnTap(h.db, h.deps.redactor, buttons[0]?.data ?? ''), true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'Kevin tapped option 1', tapped: true });
+  assert.match((await call(h, 'dispatch', dispatchInput)).text, /^dispatched/);
+  assert.equal(h.dispatched.at(-1)?.usageOverride, true);
+  assert.match((await call(h, 'dispatch', { ...dispatchInput, ticket: 'POUR-3' })).text, /^refused: usage override needs/, 'not an offered ticket');
+  h.turn.end();
+});
+
+test('BULLPEN-149: "sprint until HH:MM" sets the top target only from Kevin\'s typed text and only with the flag on', async () => {
+  const refused: [string, TurnOrigin, boolean][] = [
+    ['flag off', { kind: 'kevin_telegram', messageId: 1, text: '/sprint until 17:00' }, false],
+    ['voice transcript', { kind: 'kevin_telegram', messageId: 2, text: 'sprint until 17:00', voice: true }, true],
+    ['button tap', { kind: 'kevin_telegram', messageId: 3, text: 'sprint until 17:00', tapped: true }, true],
+    ['negated', { kind: 'kevin_telegram', messageId: 4, text: "don't sprint until 17:00" }, true],
+    ['no end time', { kind: 'kevin_telegram', messageId: 5, text: '/sprint' }, true],
+    ['sprint inside a sentence', { kind: 'kevin_telegram', messageId: 7, text: 'we could sprint until 17:00 on the queue' }, true],
+    ['usage target needs BULLPEN_USAGE_TARGET', { kind: 'kevin_telegram', messageId: 8, text: 'set a usage target of 90% until 17:00' }, true],
+    ['heartbeat turn', { kind: 'heartbeat' }, true],
+  ];
+  for (const [label, origin, flag] of refused) {
+    const h = harness(PROJECTS, [], false, false, false, flag);
+    h.turn.begin(origin);
+    assert.equal(h.tools.some((tool) => tool.name === 'set_usage_target'), flag, label);
+    if (flag) assert.match((await call(h, 'set_usage_target', {})).text, /^refused: /, label);
+    assert.deepEqual(h.targets, [], label);
+  }
+  const h = harness(PROJECTS, [], false, false, false, true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: '/sprint until 17:00' });
+  assert.match((await call(h, 'set_usage_target', {})).text, /usage target 98%/);
+  assert.equal(h.targets[0]?.[0], 0.98);
 });
 
 test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\'s own turn', async () => {

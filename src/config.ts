@@ -21,6 +21,7 @@ const CREDENTIAL_PROBE_ON_VALUE = 'on';
 const SETUP_TIMING_ON_VALUE = 'on';
 const TICKET_PRIORITY_ON_VALUE = 'on';
 const USAGE_TARGET_ON_VALUE = 'on';
+const USAGE_OVERRIDE_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
 const LIVE_CHECK_PROJECTS_ON_VALUE = 'on';
 /** BULLPEN-147: what a live check can rest on: Keg's release row, the health URL, and before/after screenshots. */
@@ -249,6 +250,8 @@ export interface AppConfig {
   ticketPriority: boolean;
   /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target, Kevin's time-boxed five-hour usage target. Anything else: no such tool. */
   usageTarget: boolean;
+  /** BULLPEN_USAGE_OVERRIDE=on (BULLPEN-149): usage overrides by button tap or "those", offer_usage_override, and "sprint until HH:MM". Anything else: none of them. */
+  usageOverride: boolean;
   /**
    * BULLPEN_TRUSTED_STARTS=on (BULLPEN-126): Bullpen's half of tap-free starts for tickets a trusted creator filed in a
    * protected project (Keg's half is INFRA-123, which decides the approval). Off by default: Bullpen asks one start at a
@@ -440,6 +443,7 @@ const envSchema = z.object({
   BULLPEN_SETUP_TIMING: z.string().optional(),
   BULLPEN_TICKET_PRIORITY: z.string().optional(),
   BULLPEN_USAGE_TARGET: z.string().optional(),
+  BULLPEN_USAGE_OVERRIDE: z.string().optional(),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
   BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
@@ -781,6 +785,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     setupTiming: values.BULLPEN_SETUP_TIMING === SETUP_TIMING_ON_VALUE,
     ticketPriority: values.BULLPEN_TICKET_PRIORITY === TICKET_PRIORITY_ON_VALUE,
     usageTarget: values.BULLPEN_USAGE_TARGET === USAGE_TARGET_ON_VALUE,
+    usageOverride: values.BULLPEN_USAGE_OVERRIDE === USAGE_OVERRIDE_ON_VALUE,
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
     liveCheckProjects: values.BULLPEN_LIVE_CHECK_PROJECTS === LIVE_CHECK_PROJECTS_ON_VALUE,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,

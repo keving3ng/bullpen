@@ -13,7 +13,7 @@ import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
-import { mayOverrideUsage, OVERRIDE_REFUSAL } from '../usage/override.js';
+import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -96,6 +96,13 @@ function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, rea
   return `refused: ${reason}`;
 }
 
+/** BULLPEN-149: with BULLPEN_USAGE_OVERRIDE on, a tap on an offer or "those" also names the ticket; otherwise only Kevin's typed id does. */
+function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
+  const origin = deps.turn.current();
+  if (deps.usageOverride !== true) return mayOverrideUsage(origin, ticket);
+  return mayOverrideUsageFor(deps.db, origin, ticket, (deps.now ?? (() => new Date()))(), deps.turn.startedAt());
+}
+
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
@@ -140,7 +147,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (needsApproval && (await deps.ticketStarts.status(ticket)) !== 'approved') return refuseDispatch(deps, project.name, ticket.id, START_UNAPPROVED_REASON);
       const approved = needsApproval ? { approvedFingerprint: ticketFingerprint(ticket) } : {};
       const override = input.override_usage === true;
-      if (override && !mayOverrideUsage(deps.turn.current(), ticket.id)) return refuseDispatch(deps, project.name, ticket.id, OVERRIDE_REFUSAL);
+      if (override && !mayOverride(deps, ticket.id)) return refuseDispatch(deps, project.name, ticket.id, OVERRIDE_REFUSAL);
       const usageOverride = override ? { usageOverride: true } : {};
       // Read before the supervisor logs this dispatch, which would make the hold look already reported.
       const holdNote = priorHoldNote(deps, ticket.id);

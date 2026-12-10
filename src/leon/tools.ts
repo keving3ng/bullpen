@@ -22,6 +22,7 @@ import { proposeStanding } from './standing-proposal.js';
 import { buildJobTools } from './tools-jobs.js';
 import { buildActTools } from './tools-act.js';
 import { buildUsageTargetTools } from './tools-usage-target.js';
+import { buildUsageOverrideTools } from './tools-usage-override.js';
 import { buildHoldTools } from './tools-holds.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
@@ -268,7 +269,8 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildTriageTools(deps),
     ...buildHoldTools(deps),
     ...(deps.actThenTell === true ? buildActTools(deps) : []),
-    ...(deps.usageTarget === true ? buildUsageTargetTools(deps) : []),
+    ...(deps.usageTarget === true || deps.usageOverride === true ? buildUsageTargetTools(deps) : []),
+    ...(deps.usageOverride === true ? buildUsageOverrideTools(deps) : []),
     ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }
