@@ -2803,13 +2803,15 @@ export class Supervisor {
     if (decision.kind === 'shutdown') return;
     const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
     const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
-    this.runEvent(run, 'run_end', { runId: run.runId, status, outcome });
+    // BULLPEN-152: a requeue says why on the run_end event and the runs row, so Leon can answer "why did that start bounce".
+    const endReason = decision.kind === 'requeued' ? this.deps.redactor.redact(decision.reason) : undefined;
+    this.runEvent(run, 'run_end', endReason === undefined ? { runId: run.runId, status, outcome } : { runId: run.runId, status, outcome, reason: endReason });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done');
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
     this.recordUsageDelta(run);
-    this.endRow(run.runId, status, outcome);
+    this.endRow(run.runId, status, outcome, endReason);
   }
 
   /** Enforces the memory quotas of the run's project area and the shared area, as coord. */
@@ -3231,10 +3233,10 @@ export class Supervisor {
     return value;
   }
 
-  private endRow(runId: string, status: string, outcome: string): void {
+  private endRow(runId: string, status: string, outcome: string, reason?: string): void {
     this.deps.db
-      .prepare('UPDATE runs SET status = ?, outcome = ?, ended_at = ? WHERE id = ?')
-      .run(status, outcome, this.deps.now().toISOString(), runId);
+      .prepare('UPDATE runs SET status = ?, outcome = ?, ended_at = ?, reason = ? WHERE id = ?')
+      .run(status, outcome, this.deps.now().toISOString(), reason ?? null, runId);
   }
 
   private runEvent(run: ActiveRun, kind: EventKind, payload: Record<string, unknown>): void {

@@ -109,10 +109,18 @@ function endedRunRows(db: DatabaseSync, query: RecentRunsQuery): Record<string, 
  * and not superseded. A run whose outcome is done never carries a reason.
  */
 export function listRecentRuns(db: DatabaseSync, query: RecentRunsQuery): RecentRun[] {
-  const runs = endedRunRows(db, query).map(toRecentRun);
+  const rows = endedRunRows(db, query);
+  const runs = rows.map(toRecentRun);
+  const recordedReasons = new Map<string, string>();
+  for (const row of rows) {
+    const recorded = stringOrNull(row['reason']);
+    if (recorded !== null) recordedReasons.set(String(row['id']), recorded);
+  }
   const reasons = latestReasons(db, runs.map((run) => run.runId));
   return runs.map((run) => {
-    const reason = run.outcome === DONE_OUTCOME ? undefined : reasons.get(run.runId);
+    // BULLPEN-152: a reason stored on the run's own row (a requeue's) beats one found in its events.
+    const recorded = recordedReasons.get(run.runId);
+    const reason = recorded ?? (run.outcome === DONE_OUTCOME ? undefined : reasons.get(run.runId));
     return reason === undefined ? run : { ...run, reason };
   });
 }

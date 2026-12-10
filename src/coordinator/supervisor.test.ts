@@ -1638,6 +1638,11 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
   const runId = await dispatchAndWait(first);
   assert.equal(first.spawns.length, 0);
   assert.notEqual(first.runRow(runId)?.['status'], 'blocked');
+  // BULLPEN-152: the requeue reason is on the run_end event, the runs row and recent_runs.
+  assert.equal(first.runRow(runId)?.['outcome'], 'requeued');
+  assert.match(String(first.runRow(runId)?.['reason']), /kv\/projects\/bullpen\/github-token/);
+  assert.match(String(first.events().find((e) => e.kind === 'run_end')?.payload['reason']), /kv\/projects\/bullpen\/github-token/);
+  assert.match(String(listRecentRuns(first.db, { limit: 5 })[0]?.reason), /kv\/projects\/bullpen\/github-token/);
   const errors = first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth');
   assert.equal(errors.length, 1);
   assert.match(String(errors[0]?.payload['message']), /kv\/projects\/bullpen\/github-token/);
