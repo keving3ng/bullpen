@@ -52,6 +52,8 @@ export interface LeonToolDeps {
   memory: MemoryAccess;
   /** Kevin's keg-stamper decisions on starting protected projects' tickets (BULLPEN-74). */
   ticketStarts: Pick<TicketStartGate, 'status'>;
+  /** BULLPEN_ACT_THEN_TELL=on (BULLPEN-127): Leon has act_and_tell and a reviewer deadlock is not asked. Absent or false: neither. */
+  actThenTell?: boolean;
   /** Keg's prototype API; absent (tests): no prototype tools. */
   prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }

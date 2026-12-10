@@ -1,4 +1,5 @@
-import { LEON_SYSTEM_PROMPT } from './leon/persona.js';
+import { leonSystemPrompt } from './leon/persona.js';
+import { handleUndoTap, isUndoTap } from './act-undo.js';
 import { judgePendingTurns, createShadowJudgeRunner } from './shadow/judge.js';
 import { createShadow } from './shadow/runner.js';
 import { isShadowOn, SHADOW_PRIORITY } from './shadow/settings.js';
@@ -573,15 +574,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.guardedCoordUser === undefined ? {} : { guardedExec: createCoordExec(config.guardedCoordUser) }),
     ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
-  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg });
+  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell });
   const leon = createLeon({
+    systemPrompt: leonSystemPrompt(config.actThenTell),
     query,
     turn,
     db,
     redactor,
     tools: leonTools,
     shadow: createShadow({
-      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: LEON_SYSTEM_PROMPT,
+      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: leonSystemPrompt(config.actThenTell),
       env: () => startupEnv, cwd: config.dataDir, now: () => new Date(),
       admit: async () => (await pacer.admit({ priority: SHADOW_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
     }),
@@ -824,6 +826,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
         enqueueTriageTap(triageTap);
+        return;
+      }
+      // BULLPEN-127: an Undo button is code, not a message to Leon: it reverses one recorded step and says so.
+      if (isUndoTap(tap.data)) {
+        const reply = handleUndoTap(db, redactor, tap.data, now());
+        if (reply !== undefined) await notifier.notify({ kind: 'command_reply', text: reply });
         return;
       }
       const text = buttonTapText(db, tap.data);
