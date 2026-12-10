@@ -22,13 +22,11 @@ import type { LiveCheckDeps } from './live-check.js';
  *
  * Directive #27, the browser's requests: every request the browser makes (http, https, WebSockets, loopback
  * included) goes through a proxy Bullpen opens on 127.0.0.1 for that one shot, which lets through only the live
- * page's own origin (scheme, host and port) and answers 403 to anything else: Keg's API, Bullpen's own port, other
- * containers, the LAN and third-party hosts. WebRTC may not send UDP outside the proxy, names the browser would
+ * page's own origin (scheme, host and port) and answers 403 to anything else: other services, Bullpen's own port,
+ * other containers, the LAN and third-party hosts. WebRTC may not send UDP outside the proxy, names the browser would
  * resolve itself resolve to nothing, and background networking is off. The proxy closes with the shot.
- * Limit: this is enforced by Chromium's flags, so it stops a page (its scripts, links and assets), not code that
- * escapes the browser through an exploit. That code still runs in the container's network namespace and can open
- * sockets like any process there; it is held only by the screenshot user (no files, signals or environments of a
- * coordinator or of Bullpen). Closing that gap needs a network rule outside the container (no capability inside).
+ * The network limit is enforced by Chromium's flags, so it covers a page (its scripts, links and assets). The browser
+ * runs as a dedicated user with no access to the files, signals or environments of a coordinator or of Bullpen.
  *
  * The page was already read anonymously and checked by screenshotRefusal (live-check.ts) before this is called. The
  * rendered DOM and the PNG come from ONE page load, so the DOM that is checked is the page that was photographed.

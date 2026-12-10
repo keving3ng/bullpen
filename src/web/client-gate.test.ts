@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { createClientGate, DEFAULT_WEB_CLIENT_NETS } from './client-gate.js';
 import { createConnectionGuard } from './connection-guard.js';
 
-/** keg-bullpen's gateway: host-network Caddy reaches the published port through it. */
+/** app-net's gateway: host-network Caddy reaches the published port through it. */
 const PROXY = '172.24.0.1';
 
 function request(peer: string | undefined, forwardedFor?: string): IncomingMessage {
@@ -49,16 +49,16 @@ test('BULLPEN-89 (directive #23): the connection guard limits other containers t
   assert.equal(allow('172.30.0.2'), 'all', 'before the networks are attached');
   current = interfaces;
   const cases: [string, string | undefined, 'all' | 'botkit' | 'none'][] = [
-    ['the host through keg-bullpen\'s gateway, the trusted proxy (Caddy, Keg)', '::ffff:172.27.0.1', 'all'],
-    ['the host through keg-botkit\'s gateway', '172.30.0.1', 'all'],
+    ['the host through app-net\'s gateway, the trusted proxy (the reverse proxy)', '::ffff:172.27.0.1', 'all'],
+    ['the host through bot-net\'s gateway', '172.30.0.1', 'all'],
     // Release fix: botkit's own container address must not be dropped.
-    ['botkit on keg-botkit', '172.30.0.2', 'botkit'],
+    ['botkit on bot-net', '172.30.0.2', 'botkit'],
     ['botkit, IPv4-mapped', '::ffff:172.30.0.2', 'botkit'],
     ['a container attached to Bullpen\'s network later', '172.27.0.5', 'botkit'],
     ['a coordinator on loopback', '127.0.0.1', 'none'],
     ['a coordinator on IPv6 loopback', '::1', 'none'],
-    ['a coordinator on Bullpen\'s keg-bullpen address', '172.27.0.2', 'none'],
-    ['a coordinator on Bullpen\'s keg-botkit address', '::ffff:172.30.0.3', 'none'],
+    ['a coordinator on Bullpen\'s app-net address', '172.27.0.2', 'none'],
+    ['a coordinator on Bullpen\'s bot-net address', '::ffff:172.30.0.3', 'none'],
     ['a link-local peer (left to the HTTP checks)', 'fe80::2', 'all'],
     ['a socket with no address', undefined, 'none'],
   ];

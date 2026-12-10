@@ -102,7 +102,7 @@ const ALLOWED_ENV = new Set([
 const DONE_RESULT = {
   status: 'done',
   summary: 'Added the pour timer',
-  evidence: { commit: 'abc123', release_id: 'rel-42', image: 'img@sha256:1', job_id: 'job-9', url: 'https://overpour.keglab.dev/', health: '200 OK' },
+  evidence: { commit: 'abc123', release_id: 'rel-42', image: 'img@sha256:1', job_id: 'job-9', url: 'https://overpour.example.test/', health: '200 OK' },
 };
 
 interface WbCall {
@@ -536,7 +536,7 @@ function makeHarness(options: FakeOptions): Harness {
     commandMaxMinutes: 45,
     blogSchedule: undefined,
     blogPublishUrl: undefined,
-    publicUrl: 'https://bullpen.keglab.dev',
+    publicUrl: 'https://bullpen.example.test',
     sttUrl: 'http://stt',
     webClientNets: [],
     trustedProxies: [],
@@ -550,7 +550,7 @@ function makeHarness(options: FakeOptions): Harness {
         repo: 'https://github.com/keving3ng/overpour.git',
         testCommand: ['npm', 'run', 'build'],
         deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
-        healthUrl: 'https://overpour.keglab.dev/',
+        healthUrl: 'https://overpour.example.test/',
         ...(options.overpourDelivery === undefined ? {} : { deliveryMode: options.overpourDelivery }),
         ...(options.overpourGithubTokenSecret === undefined ? {} : { githubTokenSecret: options.overpourGithubTokenSecret }),
         ...(options.overpourDeniedPaths === undefined ? {} : { deniedPaths: options.overpourDeniedPaths }),
@@ -3437,7 +3437,7 @@ test('PR mode: a Workbench failure when the PR is decided keeps the watch and re
 
 // ---- BULLPEN-62: per-project denied paths, checked and pushed by Bullpen -----------------------------------
 
-const DENIED = ['services/openbao/**', '.github/**', 'CLAUDE.md'];
+const DENIED = ['services/vaultctl/**', '.github/**', 'CLAUDE.md'];
 const GUARDED_USER: CoordUser = { uid: 1002, gid: 1002 };
 const CHECKED = 'e'.repeat(40);
 const COMMITTED_RESULT = {
@@ -3462,14 +3462,14 @@ const lastBlocker = (h: Harness): Record<string, unknown> => (patches(h).at(-1)?
 
 test('denied paths: a diff touching a denied path is not pushed; the ticket is blocked for Kevin naming the paths and the commit is kept locally', async () => {
   const h = deniedHarness({
-    guardedOutcome: { kind: 'denied', commit: CHECKED, base: MAIN_BEFORE, paths: ['README.md', '.github/workflows/ci.yml', 'services/openbao/x.hcl'], matches: ['.github/workflows/ci.yml', 'services/openbao/x.hcl'] },
+    guardedOutcome: { kind: 'denied', commit: CHECKED, base: MAIN_BEFORE, paths: ['README.md', '.github/workflows/ci.yml', 'services/vaultctl/x.hcl'], matches: ['.github/workflows/ci.yml', 'services/vaultctl/x.hcl'] },
   });
   const runId = await dispatchAndWait(h);
   assert.equal(h.guardedInputs.length, 1);
   assert.equal(patches(h).at(-1)?.['status'], 'blocked');
   const blocker = lastBlocker(h);
   assert.equal(blocker['cause'], 'user_input');
-  assert.match(String(blocker['reason']), /\.github\/workflows\/ci\.yml, services\/openbao\/x\.hcl/);
+  assert.match(String(blocker['reason']), /\.github\/workflows\/ci\.yml, services\/vaultctl\/x\.hcl/);
   assert.match(String(blocker['reason']), /did not push it/);
   assert.match(String(blocker['reason']), /bullpen-held\/POUR-7/);
   assert.ok(h.guardedGitCalls.some((c) => c.args.join(' ') === `branch --force bullpen-held/${TICKET_ID} ${CHECKED}`), 'the commit is kept as a local branch');
@@ -3487,7 +3487,7 @@ test('denied paths: the coordinator gets no GitHub credential and a prompt that 
   assert.ok(!Object.values(env).some((value) => value.includes(SECRETS['github-token'] ?? '-')), 'no GitHub token in the coordinator env');
   const prompt = h.spawns[0]?.args[1] ?? '';
   assert.ok(!prompt.includes('git push'), 'the prompt never tells the coordinator to push');
-  assert.match(prompt, /`services\/openbao\/\*\*`, `\.github\/\*\*`, `CLAUDE\.md`/);
+  assert.match(prompt, /`services\/vaultctl\/\*\*`, `\.github\/\*\*`, `CLAUDE\.md`/);
   assert.match(prompt, /Bullpen, not you, pushes/);
 });
 

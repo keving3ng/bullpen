@@ -137,7 +137,7 @@ env through `GIT_CONFIG_*`, with `safe.directory` set to its worktree, so helper
 coordinator planted in the clone never run with or see that token (side effect: repository git hooks never run for
 coordinators).
 This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jonas-config's approved list (INFRA-82):
-`["services/openbao/**", "scripts/openbao-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
+`["services/vaultctl/**", "scripts/vaultctl-*", "services/keg-config/compose.yaml", "**/*setup*.sh",
 "services/keg-config/upgrade-control-plane.sh", ".github/**", "CLAUDE.md", "AGENTS.md", "**/CLAUDE.md"]`.
 
 `kind` is `code` (the default) or `docs` (BULLPEN-58). A `docs` project is a documentation-only repo:

@@ -422,7 +422,7 @@ test('denied_paths is optional; set, it is kept and turns on Bullpen\'s checked 
   assert.equal(hasGuardedPush(plain), false);
   const empty = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' }, denied_paths: [] }])).projects[0];
   assert.equal(empty === undefined ? true : hasGuardedPush(empty), false, 'an empty list changes nothing');
-  const list = ['services/openbao/**', 'scripts/openbao-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
+  const list = ['services/vaultctl/**', 'scripts/vaultctl-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
   for (const delivery of [{}, { delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }]) {
     const guarded = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, denied_paths: list, ...delivery }])).projects[0];
     assert.ok(guarded !== undefined);

@@ -451,7 +451,7 @@ const projectSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['github_token_secret'],
-        message: 'PR mode needs the project\'s own GitHub token: Kevin\'s github-token bypasses the main ruleset, so GitHub could not stop a push to main',
+        message: 'PR mode needs the project\'s own GitHub token: the shared default token is not held to the PR rules, so GitHub could not stop a push to main',
       });
     }
     if (project.delivery?.mode === 'pr' && project.deploy.kind === 'keg') {

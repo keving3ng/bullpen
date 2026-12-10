@@ -23,7 +23,7 @@ const record = (name: string, over: Record<string, unknown> = {}): Record<string
   brief: BRIEF,
   brief_hash: briefHash(BRIEF),
   repo_url: `https://github.com/keg-protos/${name}.git`,
-  url: `https://${name}.protos.keglab.dev`,
+  url: `https://${name}.protos.example.test`,
   workbench_project_id: `proto-${name}`,
   health: null,
   ...over,
@@ -126,7 +126,7 @@ test('Kevin hears each stage once, the link only with a healthy deploy, and a dr
   app.list([record('gut-check', { health: { ok: true } })]);
   await app.sync();
   await app.sync();
-  assert.deepEqual(app.told.map((notice) => notice.text.includes('https://gut-check.protos.keglab.dev')), [false, true]);
+  assert.deepEqual(app.told.map((notice) => notice.text.includes('https://gut-check.protos.example.test')), [false, true]);
   app.list([record('gut-check', { state: 'archived' })]);
   await app.sync();
   assert.deepEqual(app.projects.map((project) => project.name), ['bullpen']);

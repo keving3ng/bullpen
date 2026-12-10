@@ -229,7 +229,7 @@ The approved look is `docs/superpowers/specs/assets/office-v2-mockup.html` (an S
 - The Docker socket is never mounted into Bullpen or the coordinators. Deploys go through Keg's narrow API with a service-scoped credential.
 - Secrets come from OpenBao at runtime under narrow per-component policies. Agents never see or log raw secret values, and the event log redacts them.
 - The Telegram bot only accepts messages from Kevin's user ID.
-- The web UI is private (LAN or Tailscale route via Caddy), behind auth consistent with the other keglab services.
+- The web UI is private (private network route behind a reverse proxy), behind auth consistent with the other homelab services.
 
 ## 7. Open questions for the builder to verify
 1. ~~Auth and billing~~: decided, see §5.10.

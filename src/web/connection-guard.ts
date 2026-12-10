@@ -3,12 +3,12 @@ import type { NetworkInterfaceInfo } from 'node:os';
 import { plainAddress } from './client-gate.js';
 
 /**
- * BULLPEN-89, Kevin's directive #23: the second layer in front of the open page. Keg's proxy (Caddy, on Jonas's
- * host network) and Keg's health watch reach Bullpen's port through the host, so their socket peer is the gateway
- * of one of Bullpen's Docker networks: those connections get every route (client-gate.ts still checks them).
- * botkit is a container that calls http://bullpen:8410/internal/botkit/* over the shared keg-botkit network, so its
- * peer is its own container address. Any such container (botkit, Workbench, anything attached later) may reach only
- * botkit's routes, which need botkit's bearer secret; health.ts holds that per request. Loopback and Bullpen's own
+ * BULLPEN-89: the second layer in front of the open page. The reverse proxy and the deploy tool's health watch reach
+ * Bullpen's port through the host, so their socket peer is the gateway of one of Bullpen's Docker networks: those
+ * connections get every route (client-gate.ts still checks them). A companion bot container calls the
+ * /internal/botkit/* routes over a shared Docker network, so its peer is its own container address. Any such
+ * container (the bot, anything attached later) may reach only those routes, which need a bearer secret;
+ * health.ts holds that per request. Loopback and Bullpen's own
  * addresses are its coordinators: those connections are destroyed as they are accepted, before a byte is read.
  * Docker's network isolation already keeps containers on other networks away.
  *
