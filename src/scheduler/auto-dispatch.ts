@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { dispatchPriorityOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
+import { githubAuthPaused } from '../coordinator/credential-pause.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
@@ -105,6 +106,8 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
   let cutover: AuthCutover | undefined;
   const cutoverOnce = async (): Promise<AuthCutover> => (cutover ??= await deps.authCutover());
 
+  // BULLPEN-133: GitHub rejected Bullpen's token a moment ago; every start would fail the same way, so none is tried.
+  if (githubAuthPaused(deps.db, deps.now())) return [];
   const inactive = await inactiveWorkbenchProjects(deps.workbench);
   const candidates: ReadyCandidate[] = [];
   for (const project of deps.projects) {

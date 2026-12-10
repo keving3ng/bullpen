@@ -50,6 +50,7 @@ import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
+import { GITHUB_AUTH_REASON, isGithubAuthFailure, recordGithubAuthFailure } from './credential-pause.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -1280,6 +1281,16 @@ export class Supervisor {
     }
   }
 
+  /**
+   * R11: setup failures block the ticket. BULLPEN-133: when GitHub rejected the credential, that is one global problem:
+   * the ticket goes back to Ready (not blocked) and the credential pause tells Leon once.
+   */
+  private setupFailure(run: ActiveRun, message: string): Decision {
+    if (!isGithubAuthFailure(message)) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
+    recordGithubAuthFailure(this.deps.db, this.deps.redactor, this.deps.now(), { project: run.project.name, ticket: run.ticketId });
+    return { kind: 'requeued', reason: GITHUB_AUTH_REASON };
+  }
+
   /** BULLPEN-131: Workbench refused the claim because the project is paused: a skip, not a failure. Nothing was claimed or started. */
   private skipPausedProject(run: ActiveRun): false {
     this.runEvent(run, 'refused', { runId: run.runId, reason: PAUSED_PROJECT_REASON });
@@ -1335,7 +1346,7 @@ export class Supervisor {
       decision = await this.runCoordinator(run);
     } catch (error) {
       // R11: setup failures (secrets, token file, git, spawn) block the ticket. Redact: the reason goes to Workbench.
-      decision = run.termination ?? { kind: 'setup_failed', message: this.deps.redactor.redact(errorMessage(error)) };
+      decision = run.termination ?? this.setupFailure(run, errorMessage(error));
     } finally {
       clearInterval(heartbeat);
       clearTimeout(deadline);
@@ -2988,7 +2999,7 @@ export class Supervisor {
   private async removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean): Promise<boolean> {
     const context = { project, ticket: ticketId };
     if (!this.isRunWorkDir(project, workDir)) {
-      this.event('error', { ...context, payload: { runId, message: `refusing to clean up work dir outside repos: ${JSON.stringify(workDir)}` } });
+      this.event('warn', { ...context, payload: { runId, message: `refusing to clean up work dir outside repos: ${JSON.stringify(workDir)}` } });
       return true;
     }
     const dataDir = this.deps.config.dataDir;
@@ -2996,7 +3007,7 @@ export class Supervisor {
     const sandbox: Sandbox = dirname(workDir) === guardedReposDirFor(dataDir) ? 'guarded' : dirname(workDir) === prototypeReposDirFor(dataDir) ? 'prototype' : 'coord';
     const configured = { coord: true, guarded: this.guarded !== undefined, prototype: this.prototypeRunnersConfigured !== undefined }[sandbox];
     if (!configured) {
-      this.event('error', { ...context, payload: { runId, message: `cannot clean up ${sandbox} work dir ${JSON.stringify(workDir)}: the ${sandbox} user is not configured` } });
+      this.event('warn', { ...context, payload: { runId, message: `cannot clean up ${sandbox} work dir ${JSON.stringify(workDir)}: the ${sandbox} user is not configured` } });
       return true;
     }
     const { git, exec } = this.runnersFor(sandbox);
@@ -3009,13 +3020,13 @@ export class Supervisor {
       try {
         await action();
       } catch (error) {
-        this.event('error', { ...context, payload: { runId, message: `${name} failed: ${errorMessage(error)}` } });
+        this.event('warn', { ...context, payload: { runId, message: `${name} failed: ${errorMessage(error)}` } });
       }
     };
     if (saveUnpushed) {
       const saved = await this.withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
       if (saved.kind === 'failed') {
-        this.event('error', { ...context, payload: { runId, stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` } });
+        this.event('warn', { ...context, payload: { runId, stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` } });
         return true;
       }
       if (saved.kind === 'saved') this.event('warn', { ...context, payload: { runId, stage: 'unpushed_saved', branches: saved.branches, commits: saved.commits, uncommitted: saved.uncommitted } });
@@ -3023,7 +3034,7 @@ export class Supervisor {
     await step('worktree removal', () => this.withRepoLock(repoDir, () => removeWorktree(git, repoDir, projectWorktreeDirIn(workDir, project), ticketId, removeTree)));
     if (sandbox !== 'guarded') await step('jonas-config worktree removal', async () => {
       const failures = await this.withRepoLock(cacheDir, () => removeToolWorktree(git, cacheDir, toolWorktreeDirIn(workDir)));
-      for (const failure of failures) this.event('error', { ...context, payload: { runId, message: `jonas-config worktree removal: ${failure}` } });
+      for (const failure of failures) this.event('warn', { ...context, payload: { runId, message: `jonas-config worktree removal: ${failure}` } });
     });
     await step('work dir removal', () => removeTree(workDir));
     await step('worktree prune', () => this.withRepoLock(repoDir, () => pruneAndDeleteBranch(git, repoDir, ticketId)));

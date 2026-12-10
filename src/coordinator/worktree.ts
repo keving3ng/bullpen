@@ -70,7 +70,9 @@ export async function addToolWorktree(git: GitRunner, toolRepoDir: string, toolW
 export async function removeToolWorktree(git: GitRunner, toolRepoDir: string, toolWorktreeDir: string): Promise<string[]> {
   if (!existsSync(toolRepoDir)) return [];
   const failures: string[] = [];
-  const steps = [['worktree', 'remove', '--force', toolWorktreeDir], ['worktree', 'prune']];
+  // BULLPEN-133: a setup that failed before the worktree was added has nothing to remove; only prune.
+  const removal = existsSync(toolWorktreeDir) ? [['worktree', 'remove', '--force', toolWorktreeDir]] : [];
+  const steps = [...removal, ['worktree', 'prune']];
   for (const args of steps) {
     const result = await git(args, toolRepoDir);
     if (result.code !== 0) failures.push(`git ${args.slice(0, 2).join(' ')} exited ${result.code}: ${result.stderr.slice(0, MAX_STDERR_CHARS)}`);
