@@ -198,6 +198,7 @@ interface FakeOptions {
   liveCheck?: LiveCheckOutcome | null;
   /** BULLPEN_LIVE_CHECK at its default (off); the other tests run with it on. */
   liveCheckOff?: boolean;
+  setupTiming?: boolean;
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
@@ -552,7 +553,7 @@ function makeHarness(options: FakeOptions): Harness {
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
-    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, ticketPriority: false, usageTarget: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
+    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, setupTiming: options.setupTiming === true, ticketPriority: false, usageTarget: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
     rotationWrites: false,
@@ -4133,6 +4134,16 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(plain);
   assert.equal(plain.proposalCalls.length, 0, 'no proposal named: nothing filed');
+});
+
+test('BULLPEN-94: a run records its workspace setup time only with BULLPEN_SETUP_TIMING on', async () => {
+  for (const [setupTiming, expected] of [[true, 1], [false, 0]] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, setupTiming });
+    await dispatchAndWait(h);
+    const timings = h.events().filter((e) => e.kind === 'setup_timing');
+    assert.equal(timings.length, expected, `setupTiming ${setupTiming}`);
+    if (expected === 1) assert.deepEqual(Object.keys(timings[0]?.payload ?? {}).sort(), ['prepareMs', 'runId', 'sinceDispatchMs']);
+  }
 });
 
 test('BULLPEN-115: a blocked run whose reason came back files one check ticket for the project, needing a spec', async () => {

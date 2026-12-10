@@ -16,6 +16,7 @@ const SCREENSHOTS_ON_VALUE = 'on';
 const SCREENSHOT_DIFF_ROUTES_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
 const ACT_THEN_TELL_ON_VALUE = 'on';
+const SETUP_TIMING_ON_VALUE = 'on';
 const TICKET_PRIORITY_ON_VALUE = 'on';
 const USAGE_TARGET_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
@@ -236,6 +237,8 @@ export interface AppConfig {
    * prompt, tools and questions are exactly as before. Kevin turns it on himself (docs/OPERATIONS.md, "Act, then tell").
    */
   actThenTell: boolean;
+  /** BULLPEN_SETUP_TIMING=on (BULLPEN-94): each run records how long its workspace setup took (a `setup_timing` event). Anything else: nothing recorded. */
+  setupTiming: boolean;
   /** BULLPEN_TICKET_PRIORITY=on (BULLPEN-150): create_ticket and update_ticket accept a priority. Anything else: a given priority is refused. */
   ticketPriority: boolean;
   /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target, Kevin's time-boxed five-hour usage target. Anything else: no such tool. */
@@ -426,6 +429,7 @@ const envSchema = z.object({
   ),
   BULLPEN_ROTATION_WRITES: z.string().optional(),
   BULLPEN_ACT_THEN_TELL: z.string().optional(),
+  BULLPEN_SETUP_TIMING: z.string().optional(),
   BULLPEN_TICKET_PRIORITY: z.string().optional(),
   BULLPEN_USAGE_TARGET: z.string().optional(),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
@@ -764,6 +768,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     screenshotDiffRoutes: values.BULLPEN_SCREENSHOT_DIFF_ROUTES === SCREENSHOT_DIFF_ROUTES_ON_VALUE,
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: values.BULLPEN_ACT_THEN_TELL === ACT_THEN_TELL_ON_VALUE,
+    setupTiming: values.BULLPEN_SETUP_TIMING === SETUP_TIMING_ON_VALUE,
     ticketPriority: values.BULLPEN_TICKET_PRIORITY === TICKET_PRIORITY_ON_VALUE,
     usageTarget: values.BULLPEN_USAGE_TARGET === USAGE_TARGET_ON_VALUE,
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
