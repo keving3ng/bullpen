@@ -46,6 +46,14 @@ const MCP_SERVER = 'bullpen-live-check';
 const MCP_VERSION = '1.0.0';
 export const LIVE_CHECK_TOOL_NAMES = ['fetch_live', 'submit_check'] as const;
 const BEFORE_FILE = 'before.png';
+/** BULLPEN-98: at most this many pages besides the home page are photographed for one run. */
+export const MAX_EXTRA_PAGES = 2;
+/** A route written in ticket text: a whole word starting with "/", plain lowercase segments only. */
+const ROUTE_PATTERN = /(?<![\w/.:@-])\/[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*){0,3}(?![\w/.:@-])/g;
+/** Words after a route that mark it as a file path or code, not a page (checked on the text right after the match). */
+const ROUTE_FILE_FOLLOWER = /^\.[a-z0-9]/i;
+/** First segments that name repository folders or APIs, not pages a visitor sees. */
+const NON_PAGE_ROOTS: readonly string[] = ['src', 'test', 'tests', 'docs', 'scripts', 'config', 'node_modules', 'api', 'dist', 'lib', 'tmp', 'usr', 'var', 'etc', 'bin', 'home', 'users', 'healthz', 'readyz', 'health', 'metrics', 'approve', 'revoke', 'hold', 'release', 'urgent', 'publish', 'triage', 'factory', 'web', 'mute-pushes', 'unmute-pushes'];
 const TICKET_TAG = 'ticket';
 /** The only Keg release states that count as live and healthy (any case); anything else, or none, does not. */
 const LIVE_RELEASE_STATES: readonly string[] = ['live', 'succeeded', 'success', 'active', 'healthy', 'deployed', 'current'];
@@ -86,6 +94,28 @@ export function needsLiveCheck(project: ProjectConfig): boolean {
  */
 export function mayPhotograph(project: ProjectConfig): boolean {
   return needsLiveCheck(project) && project.prototype === undefined;
+}
+
+/**
+ * BULLPEN-98: the pages (routes) a ticket names, in order, without repeats, at most MAX_EXTRA_PAGES. Only plain
+ * lowercase routes such as /settings or /stats/weekly count; file paths, repository folders, API and command words,
+ * URLs and the home page do not.
+ */
+export function pagesNamedBy(...texts: readonly string[]): string[] {
+  const routes = texts.flatMap((text) => [...text.matchAll(ROUTE_PATTERN)].filter((match) => isPageRoute(text, match)).map((match) => match[0]));
+  return [...new Set(routes)].slice(0, MAX_EXTRA_PAGES);
+}
+
+/** A route match that is a page: not followed by a file extension, and not rooted in a folder, API or command word. */
+function isPageRoute(text: string, match: RegExpMatchArray): boolean {
+  const route = match[0];
+  const after = text.slice((match.index ?? 0) + route.length);
+  const root = route.slice(1).split('/')[0] ?? '';
+  return !ROUTE_FILE_FOLLOWER.test(after) && !NON_PAGE_ROOTS.includes(root);
+}
+
+function beforeFileOf(route: string): string {
+  return `before-${route.replace(/[^a-z0-9]+/g, '_')}.png`;
 }
 
 /** The live site the checker reads and the screenshots show: the origin of the project's health URL. */
@@ -495,17 +525,22 @@ export class LiveCheckGate {
     return RUN_ID_PATTERN.test(runId) ? join(this.shotsDir(), runId) : undefined;
   }
 
-  /** Before the coordinator starts: a screenshot of the live page, if it may be taken. Never throws. */
-  async captureBefore(runId: string, project: ProjectConfig): Promise<void> {
+  /** Before the coordinator starts: screenshots of the live home page and of `pages`, if they may be taken. Never throws. */
+  async captureBefore(runId: string, project: ProjectConfig, pages: readonly string[] = []): Promise<void> {
     this.pruneOld();
     const dir = this.runDir(runId);
     const origin = liveOriginOf(project);
     if (dir === undefined || origin === undefined || !mayPhotograph(project)) return;
-    const shot = await this.safeScreenshot(runId, `${origin}/`);
+    await this.keepBefore(runId, dir, BEFORE_FILE, `${origin}/`);
+    for (const route of pages) await this.keepBefore(runId, dir, beforeFileOf(route), `${origin}${route}`);
+  }
+
+  private async keepBefore(runId: string, dir: string, file: string, url: string): Promise<void> {
+    const shot = await this.safeScreenshot(runId, url);
     if (shot === undefined) return;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeFileSync(join(dir, BEFORE_FILE), shot, { mode: 0o600 });
+      writeFileSync(join(dir, file), shot, { mode: 0o600 });
     } catch (error) {
       this.deps.log(runId, 'live_check_screenshot', `could not keep the before screenshot: ${errorMessage(error)}`);
     }
@@ -645,25 +680,32 @@ export class LiveCheckGate {
   }
 
   private async sendPair(input: LiveCheckInput, origin: string): Promise<void> {
-    const { runId } = input;
     if (this.deps.sendScreenshots === undefined) return;
+    const line = this.deps.redact(input.plainLine);
+    await this.sendPagePair(input.runId, BEFORE_FILE, `${origin}/`, captionOf(line));
+    const pages = pagesNamedBy(input.ticket.title, input.ticket.description, input.ticket.acceptance);
+    for (const route of pages) await this.sendPagePair(input.runId, beforeFileOf(route), `${origin}${route}`, captionOf(`${line} (${route})`));
+  }
+
+  /** One before and after pair for one page; says in the log why none was sent. Never throws. */
+  private async sendPagePair(runId: string, beforeFile: string, url: string, caption: string): Promise<void> {
     const dir = this.runDir(runId);
     let before: Uint8Array;
     try {
       if (dir === undefined) return;
-      before = readFileSync(join(dir, BEFORE_FILE));
+      before = readFileSync(join(dir, beforeFile));
     } catch {
-      this.deps.log(runId, 'live_check_screenshot', 'no before screenshot was kept for this run; none sent');
+      this.deps.log(runId, 'live_check_screenshot', `no before screenshot was kept for ${url}; none sent`);
       return;
     }
-    const after = await this.safeScreenshot(runId, `${origin}/`);
+    const after = await this.safeScreenshot(runId, url);
     if (after === undefined) return;
     if (Buffer.from(before).equals(Buffer.from(after))) {
-      this.deps.log(runId, 'live_check_screenshot', 'the page looks the same before and after; none sent');
+      this.deps.log(runId, 'live_check_screenshot', `${url} looks the same before and after; none sent`);
       return;
     }
     try {
-      await this.deps.sendScreenshots({ caption: captionOf(this.deps.redact(input.plainLine)), before, after });
+      await this.deps.sendScreenshots?.({ caption, before, after });
     } catch (error) {
       this.deps.log(runId, 'live_check_screenshot', `could not send the screenshots: ${this.deps.redact(errorMessage(error))}`);
     }
