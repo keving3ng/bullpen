@@ -24,6 +24,8 @@ const NO_TITLE = 'working on a ticket';
 const USER_INPUT_CAUSE = 'user_input';
 const ENDED_BAD_STATUSES = new Set(['blocked', 'finalize_failed', 'timed_out', 'setup_failed']);
 const FIRST_LINE_MAX_CHARS = 200;
+/** BULLPEN-141: a ticket in one of these Workbench statuses is no longer stuck, whatever its newest run says. */
+const NOT_STUCK_STATUSES = new Set(['done', 'cancelled', 'review', 'ready']);
 
 export interface RunningItem { project: string; line: string; since: string }
 export interface DoneItem { project: string; text: string; link: string | undefined; when: string }
@@ -43,6 +45,8 @@ export interface OverviewDeps {
   tz: string;
   activeRuns(): RunSummary[];
   usage(): UsageStatus;
+  /** BULLPEN-141: a ticket's last known Workbench status. Absent, or undefined for a ticket: no filtering. */
+  ticketStatus?(ticket: string): string | undefined;
 }
 
 interface Viewer { chat: boolean }
@@ -108,6 +112,11 @@ function doneToday(deps: OverviewDeps, viewer: Viewer): DoneItem[] {
     .map((writeup) => ({ project: writeup.project, text: writeup.text, link: writeup.link, when: clockTime(new Date(writeup.at), deps.tz) }));
 }
 
+function resolvedInWorkbench(deps: OverviewDeps, ticket: string): boolean {
+  const status = deps.ticketStatus?.(ticket);
+  return status !== undefined && NOT_STUCK_STATUSES.has(status);
+}
+
 /** Each ticket's newest ended run, when it ended badly and nothing newer (a done run, a running one) replaced it. */
 function openProblems(deps: OverviewDeps, viewer: Viewer): RecentRun[] {
   const active = new Set(deps.activeRuns().map((run) => run.ticket));
@@ -116,7 +125,7 @@ function openProblems(deps: OverviewDeps, viewer: Viewer): RecentRun[] {
   for (const run of listRecentRuns(deps.db, { limit: ENDED_RUNS_READ })) {
     if (seen.has(run.ticket)) continue;
     seen.add(run.ticket);
-    if (!active.has(run.ticket) && ENDED_BAD_STATUSES.has(run.status) && visibleTo(run.project, viewer)) problems.push(run);
+    if (!active.has(run.ticket) && ENDED_BAD_STATUSES.has(run.status) && visibleTo(run.project, viewer) && !resolvedInWorkbench(deps, run.ticket)) problems.push(run);
   }
   return problems;
 }

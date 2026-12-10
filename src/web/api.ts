@@ -49,6 +49,8 @@ export interface ApiDeps {
   serviceKeys: string[];
   /** The time zone times are shown in on the front page (Toronto). */
   tz: string;
+  /** BULLPEN-141: a ticket's last known Workbench status, so the front page leaves out tickets finished elsewhere. */
+  ticketStatus?(ticket: string): string | undefined;
 }
 
 interface ApiResult {
