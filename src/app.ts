@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { createAuditRunner, runAudit } from './audit/agent.js';
-import { latestAuditLine } from './audit/report.js';
+import { latestAuditLine, learnedChangedLine } from './audit/report.js';
 import { ensureTranscriptsDir, pruneTranscripts, transcriptsDirFor } from './audit/transcripts.js';
 import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
@@ -77,7 +77,7 @@ import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncBlogJob } from './store/jobs.js';
+import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
@@ -267,6 +267,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
   seedDirectiveZero(db);
   seedBuiltinJobs(db, config.heartbeatMinutes);
+  syncAuditJobs(db, config.factoryPhase);
   syncBlogJob(db, config.blogSchedule);
   const redactor = new Redactor();
   logLayoutProblems(db, redactor, layoutProblems);
@@ -636,6 +637,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     readyCount: () => countReadyTickets(leonWorkbench, config.projects),
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
+    learnedLine: () => learnedChangedLine(db, now()),
     // Without the minter token the brief omits the self-deploy lines.
     selfDeploys: listOwnSelfDeploys,
     ticketState: (id: string) => leonWorkbench.getTicketState(id),
@@ -648,7 +650,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
-    audit: () => runAudit({
+    phase: config.factoryPhase,
+    audit: (scope, usage) => runAudit({
       query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
       db,
       redactor,
@@ -656,7 +659,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       transcriptsDir,
       memory: createMemoryReader({ memory: leonMemory, projects: config.projects }),
       now,
-    }),
+    }, scope, usage),
   });
   // Leon's blog (opt-in): a separate read-only drafting query; nothing is published without Kevin's /publish.
   const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {

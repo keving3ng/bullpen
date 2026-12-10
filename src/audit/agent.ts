@@ -18,6 +18,8 @@ import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './tran
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { abortAfter } from '../async.js';
+import { auditScopeFor, SELF_AUDIT_JOB, WEEKLY_AUDIT_SCHEDULE, WEEKLY_AUDIT_SCOPE } from './phase.js';
+import type { AuditScope, FactoryPhase } from './phase.js';
 
 /**
  * The weekly self-improvement audit (Task B14). A separate SDK query, never Leon's conversation, reads
@@ -35,10 +37,8 @@ export const AUDIT_TOOL_NAMES = [
 ] as const;
 /** Bullpen's own Workbench project: where the proposal document goes. */
 export const AUDIT_WORKBENCH_PROJECT = 'bullpen';
-/** The seeded Saturday job; the retry job's denials are reported under this name. */
-export const SELF_AUDIT_JOB = 'self-audit';
 /** The audit week starts at this fire; `self-audit-retry` (`days sun,mon 01:00`) retries a deferred week. */
-const AUDIT_WEEK_SCHEDULE = 'days sat 01:00';
+const AUDIT_WEEK_SCHEDULE = WEEKLY_AUDIT_SCHEDULE;
 /** Pacer priority: an ordinary (P2) autonomous job, so it obeys every limit. */
 const AUDIT_PRIORITY = 2;
 /** Local days on which a denied audit still has a nightly retry ahead before Monday 07:00. */
@@ -46,7 +46,6 @@ const RETRY_AHEAD_DAYS: readonly string[] = ['sat', 'sun'];
 
 const AUDIT_ACTOR = 'audit';
 const MCP_SERVER_VERSION = '1.0.0';
-const LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_EVENT_LIMIT = 100;
 const MAX_EVENT_LIMIT = 200;
 const MAX_PAYLOAD_CHARS = 2000;
@@ -67,12 +66,29 @@ Rules:
 - Every finding needs evidence: event ids from audit_events or run ids from audit_runs that you actually saw. Findings whose evidence ids do not exist are discarded.
 - Call submit_findings exactly once, with at most 20 findings, most important first. Submit an empty list if nothing is worth Kevin's time. Then stop.`;
 
-const AUDIT_PROMPT = 'Audit the last 7 days of Bullpen now. Use the audit tools, then call submit_findings once.';
+/** The prompt names the window, so a daily audit does not look back a week. */
+function auditPrompt(scope: AuditScope): string {
+  return `Audit the ${windowWords(scope)} of Bullpen now. Use the audit tools, then call submit_findings once.`;
+}
+
+function windowWords(scope: AuditScope): string {
+  return scope.cadence === 'daily' ? 'last 24 hours' : 'last 7 days';
+}
+
+/** The system prompt with this run's window; the daily audit also reads the per-ticket `retro` notes. */
+export function auditSystemPrompt(scope: AuditScope): string {
+  const windowed = AUDIT_SYSTEM_PROMPT.replace('the last 7 days of', `the ${windowWords(scope)} of`);
+  return scope.cadence === 'daily' ? `${windowed}\n\n${DAILY_AUDIT_NOTE}` : windowed;
+}
+
+const DAILY_AUDIT_NOTE = 'This is the daily audit: Bullpen is early in its life, so look hard at the harness and tooling (Workbench, Keg, kegclaude, botkit) as well as Bullpen. Events of kind "retro" are coordinators\' own end-of-ticket notes on what slowed them and what was wrong or missing; read them with audit_events (kind retro) and weigh any gap that appears more than once.';
 
 export type AuditWorkbench = Pick<WorkbenchClient, 'createDocument' | 'submitDocument'>;
 
 export interface AuditDeps {
   query: QueryFn;
+  /** How far back the read tools look; set by runAudit from the scope. */
+  windowMs?: number;
   db: DatabaseSync;
   redactor: Redactor;
   workbench: AuditWorkbench;
@@ -84,10 +100,18 @@ export interface AuditDeps {
 }
 
 /** What the read tools need; the blog agent (Task B15) reuses them with these deps. */
-export type AuditReadDeps = Pick<AuditDeps, 'db' | 'redactor' | 'transcriptsDir' | 'memory' | 'now'>;
+export type AuditReadDeps = Pick<AuditDeps, 'db' | 'redactor' | 'transcriptsDir' | 'memory' | 'now'> & {
+  /** How far back the read tools look; the weekly window when unset. */
+  windowMs?: number;
+};
 
 /** The read tools only need to know whether their query is still running. */
 export type ReadToolSession = Pick<AuditSession, 'open'>;
+
+/** What one audit query used; filled in as its result arrives (also when it fails or finds nothing). */
+export interface AuditUsage {
+  tokens: number;
+}
 
 export interface AuditResult {
   docId: string;
@@ -131,7 +155,7 @@ function defineAuditTool<S extends z.ZodRawShape>(
 }
 
 function sinceIso(deps: AuditReadDeps): string {
-  return new Date(deps.now().getTime() - LOOKBACK_MS).toISOString();
+  return new Date(deps.now().getTime() - (deps.windowMs ?? WEEKLY_AUDIT_SCOPE.windowMs)).toISOString();
 }
 
 function truncated(text: string): string {
@@ -228,13 +252,14 @@ function defaultServer(tools: SdkMcpToolDefinition[]): McpSdkServerConfigWithIns
 }
 
 /** A fresh, unsaved session: no resume, no persisted transcript, no built-in tools, no settings files. */
-function auditOptions(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
+function auditOptions(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController, scope: AuditScope): Options {
   const buildServer = deps.buildServer ?? defaultServer;
   return {
     abortController: abort,
-    systemPrompt: AUDIT_SYSTEM_PROMPT,
+    systemPrompt: auditSystemPrompt(scope),
     model: AUDIT_MODEL,
     maxTurns: AUDIT_MAX_TURNS,
+    maxBudgetUsd: scope.budgetUsd,
     mcpServers: { [AUDIT_MCP_SERVER]: buildServer(tools) },
     allowedTools: AUDIT_TOOL_NAMES.map((name) => `mcp__${AUDIT_MCP_SERVER}__${name}`),
     tools: [],
@@ -251,11 +276,12 @@ function failureOf(message: SDKMessage): string | undefined {
 }
 
 /** Runs the query to its end; returns why it failed, or undefined. Never throws. */
-async function consumeQuery(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Promise<string | undefined> {
+async function consumeQuery(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController, scope: AuditScope, usage: AuditUsage): Promise<string | undefined> {
   let failure: string | undefined;
   try {
-    for await (const message of deps.query({ prompt: AUDIT_PROMPT, options: auditOptions(deps, tools, abort) })) {
+    for await (const message of deps.query({ prompt: auditPrompt(scope), options: auditOptions(deps, tools, abort, scope) })) {
       failure = failureOf(message) ?? failure;
+      if (message.type === 'result') usage.tokens = message.usage.input_tokens + message.usage.output_tokens;
     }
   } catch (error) {
     return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
@@ -282,14 +308,14 @@ async function fileReport(deps: AuditDeps, submitted: readonly Finding[]): Promi
  * proposal submitted for Kevin's review. Undefined when nothing valid was submitted. Throws when the
  * query failed before submitting anything, or when Workbench refuses the document.
  */
-export async function runAudit(deps: AuditDeps): Promise<AuditResult | undefined> {
+export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT_SCOPE, usage: AuditUsage = { tokens: 0 }): Promise<AuditResult | undefined> {
   pruneTranscripts(deps.transcriptsDir, deps.now());
   const session: AuditSession = { open: true, findings: undefined };
-  const tools = buildAuditTools(deps, session);
+  const tools = buildAuditTools({ ...deps, windowMs: scope.windowMs }, session);
   const { abort, cancel: cancelDeadline } = abortAfter(AUDIT_TIMEOUT_MS);
   let failure: string | undefined;
   try {
-    failure = await consumeQuery(deps, tools, abort);
+    failure = await consumeQuery(deps, tools, abort, scope, usage);
   } finally {
     session.open = false;
     cancelDeadline();
@@ -309,8 +335,10 @@ export interface AuditRunnerDeps {
   pacer: Pick<Pacer, 'admit'>;
   /** Coordinators running now, for the pacer's concurrency check. */
   activeRuns: () => number;
-  /** One audit (runAudit with its deps bound). */
-  audit: () => Promise<AuditResult | undefined>;
+  /** The factory phase: early audits daily over 24h (plus a weekly roll-up), mature audits weekly. */
+  phase: FactoryPhase;
+  /** One audit (runAudit with its deps bound); fills `usage` with the tokens the query used. */
+  audit: (scope: AuditScope, usage: AuditUsage) => Promise<AuditResult | undefined>;
 }
 
 /** The week's Saturday 01:00 (BULLPEN_TZ) at or before `fireAt`. */
@@ -325,40 +353,55 @@ function recordAudit(deps: AuditRunnerDeps, week: Date, status: AuditStatus, ext
   appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'audit', payload: { ...record } });
 }
 
-/** A denial on Saturday or Sunday waits for the next nightly retry; on Monday (or later) none is left before 07:00. */
-function deferOrGiveUp(deps: AuditRunnerDeps, week: Date, reason: string): 'skipped' {
-  if (RETRY_AHEAD_DAYS.includes(localParts(deps.now(), deps.tz).weekday)) {
-    recordAudit(deps, week, 'deferred', { reason });
-    return 'skipped';
-  }
-  recordAudit(deps, week, 'gave_up', { reason });
+function giveUp(deps: AuditRunnerDeps, period: Date, reason: string): 'skipped' {
+  recordAudit(deps, period, 'gave_up', { reason });
   appendEvent(deps.db, deps.redactor, {
     actor: AUDIT_ACTOR,
     kind: 'job_skipped',
-    payload: { job: SELF_AUDIT_JOB, fireAt: week.toISOString(), reason: 'pacer_denied' },
+    payload: { job: SELF_AUDIT_JOB, fireAt: period.toISOString(), reason: 'pacer_denied' },
   });
   return 'skipped';
 }
 
 /**
- * Runner for the `audit` kind, shared by `self-audit` (Sat 01:00) and `self-audit-retry` (Sun and Mon
- * 01:00). A week is pending until an `ok`, `failed` or `gave_up` audit event names it, so a retry does
- * nothing once the week is settled. The pacer gates every attempt; a denial defers to the next night.
+ * A weekly denial on Saturday or Sunday waits for the next nightly retry; on Monday (or later) none is left before
+ * 07:00. A daily audit has no retry (tomorrow's is the next one), so a denial gives up at once.
+ */
+function deferOrGiveUp(deps: AuditRunnerDeps, scope: AuditScope, period: Date, reason: string): 'skipped' {
+  if (scope.cadence === 'weekly' && RETRY_AHEAD_DAYS.includes(localParts(deps.now(), deps.tz).weekday)) {
+    recordAudit(deps, period, 'deferred', { reason, cadence: scope.cadence });
+    return 'skipped';
+  }
+  return giveUp(deps, period, reason);
+}
+
+/** What this fire audits: a daily audit is its own period (the fire time); a weekly one is the week's Saturday 01:00. */
+function periodOf(scope: AuditScope, fireAt: Date, tz: string): Date {
+  return scope.cadence === 'daily' ? fireAt : auditWeekOf(fireAt, tz);
+}
+
+/**
+ * Runner for the `audit` kind, shared by `self-audit`, `self-audit-weekly` and `self-audit-retry`. The phase
+ * decides each fire's scope (see auditScopeFor). A period is pending until an `ok`, `failed` or `gave_up` audit
+ * event names it, so a retry does nothing once it is settled. The pacer gates every attempt.
  */
 export function createAuditRunner(deps: AuditRunnerDeps): JobRunner {
-  return async (_job, fireAt) => {
-    const week = auditWeekOf(fireAt, deps.tz);
-    if (isAuditWeekSettled(deps.db, week.toISOString())) return 'skipped';
+  return async (job, fireAt) => {
+    const scope = auditScopeFor(deps.phase, job.name);
+    const period = periodOf(scope, fireAt, deps.tz);
+    if (isAuditWeekSettled(deps.db, period.toISOString())) return 'skipped';
     const decision = await deps.pacer.admit({ priority: AUDIT_PRIORITY, activeRuns: deps.activeRuns() });
-    if (!decision.allow) return deferOrGiveUp(deps, week, decision.reason);
+    if (!decision.allow) return deferOrGiveUp(deps, scope, period, decision.reason);
+    const usage: AuditUsage = { tokens: 0 };
     let result: AuditResult | undefined;
     try {
-      result = await deps.audit();
+      result = await deps.audit(scope, usage);
     } catch (error) {
-      recordAudit(deps, week, 'failed', { reason: errorMessage(error) });
+      recordAudit(deps, period, 'failed', { reason: errorMessage(error), cadence: scope.cadence, tokens: usage.tokens });
       throw error;
     }
-    recordAudit(deps, week, 'ok', result === undefined ? { findings: 0 } : { docId: result.docId, findings: result.findings });
+    const filed = result === undefined ? { findings: 0 } : { docId: result.docId, findings: result.findings };
+    recordAudit(deps, period, 'ok', { ...filed, cadence: scope.cadence, tokens: usage.tokens });
     return 'ok';
   };
 }

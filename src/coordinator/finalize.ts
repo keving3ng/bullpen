@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
-import type { BlockerCause, CoordinatorResult } from './result.js';
+import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
 
 /**
@@ -21,7 +21,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string }
   | Termination;
@@ -72,8 +72,9 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
   const reason = result.blocker_reason ?? result.summary;
-  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true };
-  return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true };
+  const retro = result.retro === undefined ? {} : { retro: result.retro };
+  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...retro };
+  return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true, ...retro };
 }
 
 function setupFailureReason(message: string): string {

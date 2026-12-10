@@ -23,7 +23,7 @@ import type { PrStep, PrWatchRow } from './pr-watch.js';
 import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
-import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { CreateTicketInput, TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
@@ -49,6 +49,7 @@ import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
+import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -1474,6 +1475,25 @@ export class Supervisor {
     }
   }
 
+  /** After the outcome is stored: records the coordinator's micro-retro and files a check ticket if its gap recurs. Never throws. */
+  private async recordMicroRetro(run: ActiveRun, decision: Decision): Promise<void> {
+    const retro = decision.kind === 'done' ? decision.result.retro : decision.kind === 'blocked' ? decision.retro : undefined;
+    if (retro === undefined) return;
+    try {
+      const deps = {
+        db: this.deps.db,
+        redactor: this.deps.redactor,
+        now: this.deps.now,
+        createTicket: (input: CreateTicketInput) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      };
+      const subject = { project: run.project.name, workbenchProject: run.project.workbenchProject, ticket: run.ticketId, outcome: decision.kind === 'done' ? 'done' : 'blocked' } as const;
+      recordRetro(deps, subject, retro);
+      await fileTicketIfRetroRecurs(deps, subject, retro);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'retro', message: errorMessage(error) });
+    }
+  }
+
   /** Every path the run's commits changed on main (base..commit, walked by Bullpen); undefined when it cannot tell. */
   private async liveChangedPaths(project: ProjectConfig, base: string | undefined, commit: string | undefined): Promise<string[] | undefined> {
     const head = commit?.trim().toLowerCase();
@@ -2622,6 +2642,7 @@ export class Supervisor {
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
       // BULLPEN-115: only a coordinator's own blocker_reason counts, never one Bullpen made (setup, live check, push guards, no result).
       if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input') await this.fileCheckForRecurringBlocker(run, decision.reason);
+      await this.recordMicroRetro(run, decision);
       // Logged after the outcome so the run's latest error-ish event is the finalize failure.
       if (failure !== undefined) {
         finalizeFailed = true;

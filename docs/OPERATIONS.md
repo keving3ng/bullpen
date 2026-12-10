@@ -1800,3 +1800,14 @@ set in the image as `BULLPEN_PROTOTYPE_COORD_UID/GID`): own clones and tool cach
 memory areas (`memory/proto-projects`, `memory/proto-shared`), and, like a denied_paths run, no other run beside
 them, with every coordinator user's processes killed before and after. Without the two variables every prototype
 run is refused.
+
+## Factory phase (BULLPEN-130)
+
+`FACTORY_PHASE` is the one setting for how often the self-audit runs. Set it in the Keg catalog env; unset means `early`.
+
+- `early` (default): `self-audit` runs daily at 03:00 (BULLPEN_TZ) over the last 24 hours with twice the weekly run's cost cap, and `self-audit-weekly` (Saturday 01:00, with the Sunday and Monday retries) rolls up the last 7 days. A denied daily audit gives up; tomorrow's is the next one.
+- `mature`: `self-audit` is the single weekly audit (Saturday 01:00); the `self-audit-weekly` row is removed.
+
+Bullpen rewrites those two job rows from this setting on every start, so changing it is one env change and a redeploy. Each audit event records its cadence and token use, and the morning brief shows a "Learned / changed" line.
+
+Coordinators may add a `retro` object to their result (`slowed_by`, `wrong_or_missing`, `repeated_correction`). Bullpen stores it as a `retro` event (no model call) for the audit, and files one `needs_spec` check ticket in the ticket's own project when the same gap is reported twice within 7 days.

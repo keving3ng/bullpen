@@ -1,3 +1,5 @@
+import { DEFAULT_FACTORY_PHASE, FACTORY_PHASES } from './audit/phase.js';
+import type { FactoryPhase } from './audit/phase.js';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
@@ -217,6 +219,8 @@ export interface AppConfig {
   rotationWrites: boolean;
   /** BULLPEN_CANARY_MAX_AGE_DAYS (default 7): the rotation canary's max and act-at age, in days. */
   canaryMaxAgeDays: number;
+  /** FACTORY_PHASE: `early` (default) audits daily plus a weekly roll-up; `mature` audits weekly. One switch (BULLPEN-130). */
+  factoryPhase: FactoryPhase;
   /** BULLPEN_BLOG_SCHEDULE: when the `blog-draft` job runs. Undefined: no blog job (opt-in). */
   blogSchedule: string | undefined;
   /** Origin of BULLPEN_BLOG_PUBLISH_URL (kgeng.dev). Undefined: `/publish` only approves (SITE-31 pending). */
@@ -371,6 +375,7 @@ const envSchema = z.object({
     emptyToUndefined,
     z.string().refine(isPositiveDecimal, 'must be a positive number of days').default(DEFAULT_CANARY_MAX_AGE_DAYS),
   ),
+  FACTORY_PHASE: z.preprocess(emptyToUndefined, z.enum(FACTORY_PHASES).default(DEFAULT_FACTORY_PHASE)),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
   /** Where the owner reaches the web UI. Required: there is no default host in the repo (BULLPEN-118). */
@@ -698,6 +703,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
     rotationWrites: values.BULLPEN_ROTATION_WRITES !== ROTATION_WRITES_OFF_VALUE,
     canaryMaxAgeDays: Number(values.BULLPEN_CANARY_MAX_AGE_DAYS),
+    factoryPhase: values.FACTORY_PHASE,
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,

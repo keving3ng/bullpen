@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -558,4 +558,12 @@ test('BULLPEN-118: the file read is what loadConfig gets, and config/projects.ex
   const text = readProjectsFile({ BULLPEN_PROJECTS_FILE: '/x/real.json' }, (path) => (path === '/x/real.json' ? EXAMPLE_JSON : ''));
   assert.deepEqual(loadConfig(FULL_ENV, text).projects.map((project) => project.name), ['sample-app', 'sample-site', 'sample-notes']);
   assert.doesNotMatch(EXAMPLE_JSON, /keglab|keving3ng/);
+});
+
+test('BULLPEN-130: FACTORY_PHASE defaults to early, accepts mature and rejects anything else', () => {
+  assert.equal(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).factoryPhase, 'early');
+  assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: '' }, PROJECTS_JSON).factoryPhase, 'early');
+  assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'mature' }, PROJECTS_JSON).factoryPhase, 'mature');
+  assert.throws(() => loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'weekly' }, PROJECTS_JSON), (error: unknown) =>
+    error instanceof ConfigError && /FACTORY_PHASE/.test(error.message));
 });

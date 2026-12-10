@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './db.js';
-import { insertJob, isReservedJobName, jobReports, listJobs, markFired, seedBuiltinJobs, setJobActive, syncBlogJob } from './jobs.js';
+import { insertJob, isReservedJobName, jobReports, listJobs, markFired, seedBuiltinJobs, setJobActive, syncAuditJobs, syncBlogJob } from './jobs.js';
 
 const HEARTBEAT_MINUTES = 30;
 
@@ -133,4 +133,35 @@ test('INFRA-103: job reports carry only active built-in jobs, with epoch ms and 
   const reports = jobReports(db);
   assert.deepEqual(reports[0], { name: 'morning-brief', last_fire_at: Date.parse('2026-01-02T08:00:00.000Z'), last_status: 'ok' });
   assert.equal(reports.some((report) => report.name === 'heartbeat' || report.name === 'my private reminder'), false);
+});
+
+const auditSchedules = (db: DatabaseSync): Array<[string, string]> =>
+  listJobs(db, false).filter((job) => job.kind === 'audit').map((job) => [job.name, job.schedule]);
+
+test('BULLPEN-130: the early phase makes self-audit daily and adds the weekly roll-up; mature puts it back', () => {
+  const db = openDatabase(':memory:');
+  seedBuiltinJobs(db, HEARTBEAT_MINUTES);
+  syncAuditJobs(db, 'early');
+  syncAuditJobs(db, 'early');
+  assert.deepEqual(auditSchedules(db), [
+    ['self-audit', 'daily 03:00'],
+    ['self-audit-retry', 'days sun,mon 01:00'],
+    ['self-audit-weekly', 'days sat 01:00'],
+  ]);
+  syncAuditJobs(db, 'mature');
+  assert.deepEqual(auditSchedules(db), [
+    ['self-audit', 'days sat 01:00'],
+    ['self-audit-retry', 'days sun,mon 01:00'],
+  ]);
+});
+
+test('BULLPEN-130: switching phase keeps a deactivated audit job inactive, and the roll-up name is reserved', () => {
+  const db = openDatabase(':memory:');
+  seedBuiltinJobs(db, HEARTBEAT_MINUTES);
+  const audit = listJobs(db, false).find((job) => job.name === 'self-audit');
+  assert.ok(audit);
+  setJobActive(db, audit.id, false);
+  syncAuditJobs(db, 'early');
+  assert.equal(listJobs(db, false).find((job) => job.name === 'self-audit')?.active, false);
+  assert.equal(isReservedJobName('self-audit-weekly'), true);
 });
