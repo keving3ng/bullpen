@@ -12,7 +12,7 @@ export interface SecretPolicy {
   provider: 'random' | 'manual';
   maxAgeDays: number;
   actAtDays: number;
-  /** Not stored yet is expected (a fallback covers it): a missing secret is skipped quietly instead of logged as an error. */
+  /** Not stored yet is expected (a fallback covers it): a missing secret is skipped and noted once (a `warn` event), not logged as an error every day. */
   mayBeAbsent?: boolean;
 }
 
@@ -30,7 +30,8 @@ const FIXED_POLICIES: readonly SecretPolicy[] = [
   { name: 'github-keg-cli-token', provider: 'manual', maxAgeDays: 90, actAtDays: 76, mayBeAbsent: true },
   { name: 'claude-oauth-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   { name: 'telegram-bot-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
-  { name: 'anthropic-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
+  // BULLPEN-57: overflow is simply off while this is not stored.
+  { name: 'anthropic-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351, mayBeAbsent: true },
   { name: 'keg-minter-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
 ];
 

@@ -90,6 +90,17 @@ function logMetadataFailure(deps: SecretAgeDeps, secret: SecretName, code: strin
   appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'error', payload: { stage: METADATA_STAGE, secret, code, day } });
 }
 
+const ABSENT_STAGE = 'secret_absent';
+
+/** BULLPEN-57: an optional secret that is not stored is noted once (a `warn`, never repeated: the dedupe reads the event log). */
+function noteAbsentOnce(deps: SecretAgeDeps, secret: SecretName): void {
+  const noted = deps.db
+    .prepare("SELECT 1 FROM events WHERE kind = 'warn' AND actor = ? AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.secret') = ? LIMIT 1")
+    .get(ROTATION_ACTOR, ABSENT_STAGE, secret);
+  if (noted !== undefined) return;
+  appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'warn', payload: { stage: ABSENT_STAGE, secret } });
+}
+
 function logRotationError(deps: SecretAgeDeps, stage: string, secret: SecretName, code: string): void {
   appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'error', payload: { stage, secret, code } });
 }
@@ -141,7 +152,10 @@ async function checkDue(deps: SecretAgeDeps, policy: SecretPolicy): Promise<DueC
   try {
     metadata = await deps.secrets.getSecretMetadata(policy.name);
   } catch (error) {
-    if (policy.mayBeAbsent === true && error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
+    if (policy.mayBeAbsent === true && error instanceof SecretError && error.code === 'vault_secret_missing') {
+      noteAbsentOnce(deps, policy.name);
+      return undefined;
+    }
     logMetadataFailure(deps, policy.name, errorCode(error));
     return undefined;
   }

@@ -109,6 +109,10 @@ const MAX_RETRY_AFTER_MS = 30_000;
 const HTTP_TOO_MANY_REQUESTS = 429;
 const HTTP_SERVER_ERROR = 500;
 const ACTOR = 'telegram';
+/** BULLPEN-57: this many getUpdates failures in a row raise one error; fewer are only (rate-limited) warnings. */
+const POLL_FAILURES_BEFORE_ERROR = 3;
+/** BULLPEN-57: at most one getUpdates warning per this long. */
+const POLL_WARNING_INTERVAL_MS = 10 * 60_000;
 const PRIVATE_CHAT = 'private';
 export const MAX_CALLBACK_DATA_BYTES = 64;
 /** Set on every poll: Telegram otherwise reuses the last list it was given, which may leave out button taps. */
@@ -287,9 +291,24 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   let nextOffset = 0;
   let lastOkAt: number | undefined;
   let isFirstPoll = true;
+  let pollFailuresInARow = 0;
+  let lastPollWarningAt: number | undefined;
 
   function logError(message: string): void {
     opts.log({ actor: ACTOR, kind: 'error', payload: { message } });
+  }
+
+  /** BULLPEN-57: a blip is a rate-limited warning; the failure that makes POLL_FAILURES_BEFORE_ERROR in a row is the one error. */
+  function logPollFailure(message: string): void {
+    pollFailuresInARow += 1;
+    if (pollFailuresInARow === POLL_FAILURES_BEFORE_ERROR) {
+      logError(`${message} (${pollFailuresInARow} polls in a row)`);
+      return;
+    }
+    const at = now();
+    if (lastPollWarningAt !== undefined && at - lastPollWarningAt < POLL_WARNING_INTERVAL_MS) return;
+    lastPollWarningAt = at;
+    opts.log({ actor: ACTOR, kind: 'warn', payload: { message } });
   }
 
   async function callApi(method: string, query: string, init: RequestInit): Promise<unknown> {
@@ -393,9 +412,10 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       updates = await fetchUpdates(signal);
     } catch (cause) {
       if (signal?.aborted) return true;
-      logError(describeFailure('getUpdates', cause));
+      logPollFailure(describeFailure('getUpdates', cause));
       return false;
     }
+    pollFailuresInARow = 0;
     lastOkAt = now();
     for (const update of updates) await handleUpdate(update);
     return true;
