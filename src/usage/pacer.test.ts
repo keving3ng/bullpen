@@ -436,3 +436,22 @@ test('override passes pace, warning and five-hour reserve, not concurrency or a 
   assert.equal(verdictFor(readings, { override: true, activeRuns: 1 }), false);
   assert.equal(verdictFor(readings, { override: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }), false);
 });
+
+test('BULLPEN-146: a five-hour target lifts the daytime ceiling, never passes the hard ceiling, and ends on its own', async () => {
+  const db = openDatabase(':memory:');
+  const probeAt = (now: Date): Pacer => pacerAt(db, now);
+  const start = DAYTIME;
+  probeAt(start).observe([reading('five_hour', 0.61, start)]);
+  const ask = { priority: 2, activeRuns: 0 };
+  assert.equal((await probeAt(start).admit(ask)).allow, false, 'no target: daytime reserve');
+  probeAt(start).setFiveHourTarget(0.9, nowSeconds(start) + 3600);
+  assert.equal((await probeAt(start).admit(ask)).allow, true, 'target active');
+  assert.equal(probeAt(start).status().fiveHourTarget?.target, 0.9);
+  const later = new Date(start.getTime() + 2 * 3600_000);
+  probeAt(later).observe([reading('five_hour', 0.61, later)]);
+  assert.equal((await probeAt(later).admit(ask)).allow, false, 'target ended: normal pacing');
+  assert.equal(probeAt(later).status().fiveHourTarget, undefined);
+  probeAt(start).setFiveHourTarget(0.98, nowSeconds(start) + 3600);
+  probeAt(start).observe([reading('five_hour', 0.97, start)]);
+  assert.equal((await probeAt(start).admit(ask)).allow, false, 'hard ceiling still refuses');
+});

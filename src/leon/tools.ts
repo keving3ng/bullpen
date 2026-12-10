@@ -21,6 +21,7 @@ import { buildRunTools } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
 import { buildJobTools } from './tools-jobs.js';
 import { buildActTools } from './tools-act.js';
+import { buildUsageTargetTools } from './tools-usage-target.js';
 import { buildHoldTools } from './tools-holds.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
@@ -237,6 +238,7 @@ function usageStatusJson(status: UsageStatus): string {
     pauseReason: status.pauseReason ?? null,
     lastDecision: decisionJson(status.lastDecision),
     weekly: status.weekly ?? null,
+    fiveHourTarget: status.fiveHourTarget === undefined ? null : { percent: Math.round(status.fiveHourTarget.target * 100), until: status.fiveHourTarget.until },
   });
 }
 
@@ -244,7 +246,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'usage_status',
-    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, and the weekly pace in plain words (weekly).',
+    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none).',
     USAGE_STATUS_SHAPE,
     async () => usageStatusJson(deps.pacer.status()),
   );
@@ -266,6 +268,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildTriageTools(deps),
     ...buildHoldTools(deps),
     ...(deps.actThenTell === true ? buildActTools(deps) : []),
+    ...(deps.usageTarget === true ? buildUsageTargetTools(deps) : []),
     ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }

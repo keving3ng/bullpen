@@ -27,6 +27,8 @@ export interface PacerInput {
   priority: number;
   recentPause: boolean;
   override?: boolean;
+  /** BULLPEN-146: Kevin's active five-hour target; raises the five-hour ceiling for every band, never past the hard ceiling. */
+  fiveHourTarget?: number;
 }
 
 export interface UsageStatus {
@@ -37,6 +39,13 @@ export interface UsageStatus {
   lastDecision: PacerDecision | undefined;
   /** The weekly pace in plain words. */
   weekly?: string;
+  /** BULLPEN-146: Kevin's active five-hour target (0-1) and when it ends (Unix seconds); absent when none or ended. */
+  fiveHourTarget?: FiveHourTarget;
+}
+
+export interface FiveHourTarget {
+  target: number;
+  until: number;
 }
 
 export interface PacerDeps {
@@ -136,7 +145,8 @@ function hardCeilingDecision(input: PacerInput, band: Band, readings: WindowRead
 /** Readings are lower bounds until their window resets, so stale ones still count against the ceiling. */
 function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
   const utilization = fiveHour?.utilization ?? 0;
-  if (utilization + input.predictedCost <= FIVE_HOUR_CEILING[band]) return undefined;
+  const ceiling = Math.max(FIVE_HOUR_CEILING[band], input.fiveHourTarget ?? 0);
+  if (utilization + input.predictedCost <= ceiling) return undefined;
   return deny(band, 'daytime_reserve', fiveHour?.resetsAt);
 }
 
@@ -201,6 +211,7 @@ export class Pacer {
       priority: input.priority,
       recentPause: this.hadRecentPause(now),
       override: input.override === true,
+      ...this.targetInput(now),
     });
     this.lastDecision = decision;
     return decision;
@@ -233,7 +244,31 @@ export class Pacer {
       pausedUntil: pause.pausedUntil,
       pauseReason: pause.reason,
       lastDecision: this.lastDecision,
+      ...(this.activeTarget(now) === undefined ? {} : { fiveHourTarget: this.activeTarget(now) }),
     };
+  }
+
+  /** BULLPEN-146: stores Kevin's five-hour target until `untilSec`; after that normal pacing returns on its own. */
+  setFiveHourTarget(target: number, untilSec: number): void {
+    this.deps.db.prepare('INSERT INTO pacer_state (id, five_hour_target, five_hour_target_until) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET five_hour_target = excluded.five_hour_target, five_hour_target_until = excluded.five_hour_target_until').run(PACER_STATE_ID, target, untilSec);
+    this.event('usage', { stage: 'five_hour_target_set', target, until: untilSec });
+  }
+
+  clearFiveHourTarget(): void {
+    this.deps.db.prepare('UPDATE pacer_state SET five_hour_target = NULL, five_hour_target_until = NULL WHERE id = ?').run(PACER_STATE_ID);
+    this.event('usage', { stage: 'five_hour_target_cleared' });
+  }
+
+  private activeTarget(now: Date): FiveHourTarget | undefined {
+    const row = this.deps.db.prepare('SELECT five_hour_target, five_hour_target_until FROM pacer_state WHERE id = ?').get(PACER_STATE_ID);
+    if (row === undefined || row['five_hour_target'] === null || row['five_hour_target_until'] === null) return undefined;
+    const until = Number(row['five_hour_target_until']);
+    return until > nowSeconds(now) ? { target: Number(row['five_hour_target']), until } : undefined;
+  }
+
+  private targetInput(now: Date): { fiveHourTarget?: number } {
+    const active = this.activeTarget(now);
+    return active === undefined ? {} : { fiveHourTarget: active.target };
   }
 
   private pauseState(): PauseState {

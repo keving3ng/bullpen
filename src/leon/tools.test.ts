@@ -54,6 +54,7 @@ interface Harness {
   db: DatabaseSync;
   tools: SdkMcpToolDefinition[];
   created: CreateTicketInput[];
+  targets: number[][];
   dispatched: DispatchInput[];
   sent: string[];
   notices: Notice[];
@@ -91,12 +92,13 @@ function notUsed(): never {
   throw new Error('not used in this test');
 }
 
-function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false, priorityEnabled = false): Harness {
+function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false, priorityEnabled = false, usageTargetEnabled = false): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
   redactor.register(SECRET);
   const created: CreateTicketInput[] = [];
+  const targets: number[][] = [];
   const dispatched: DispatchInput[] = [];
   const sent: string[] = [];
   const notices: Notice[] = [];
@@ -161,7 +163,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
       return 'sent';
     },
     turn,
-    pacer: { status: () => USAGE_STATUS },
+    pacer: { status: () => USAGE_STATUS, setFiveHourTarget: (target, until) => { targets.push([target, until]); } },
     tz: 'America/Toronto',
     selfTrustedCreators: extraSelfCreators,
     authCutover: async () => ({}),
@@ -169,9 +171,10 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
     actThenTell,
     ticketPriority: priorityEnabled,
+    usageTarget: usageTargetEnabled,
   };
   return {
-    deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, comments, turn,
+    deps, db, tools: buildLeonTools(deps), created, targets, dispatched, sent, notices, updated, comments, turn,
     setTicketLabels: (labels) => {
       ticketLabels = labels;
     },
@@ -363,6 +366,7 @@ test('usage_status returns band, windows, pause and the last decision', async ()
     pauseReason: null,
     lastDecision: { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: null },
     weekly: null,
+    fiveHourTarget: null,
   });
   assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__usage_status'));
 });
@@ -415,6 +419,26 @@ test('BULLPEN-150: priority is set on create and update only with the flag, and 
   on.turn.end();
   assert.deepEqual(on.created.map((input) => input.priority), [1, 0]);
   assert.deepEqual(on.updated, [['POUR-1', 1, { priority: 3 }]]);
+});
+
+test('BULLPEN-146: set_usage_target works only in Kevin\'s typed turn, with a bounded future time', async () => {
+  const h = harness(PROJECTS, [], false, false, true);
+  const hour = 3600_000;
+  const args = { percent: 90, until: new Date(Date.now() + 4 * hour).toISOString() };
+  h.turn.begin({ kind: 'heartbeat' });
+  assert.match((await call(h, 'set_usage_target', args)).text, /^refused: the usage target can only be set/);
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'sprint until 5', voice: true });
+  assert.match((await call(h, 'set_usage_target', args)).text, /^refused: a voice message/);
+  h.turn.end();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'sprint until 5' });
+  for (const until of ['17:00', new Date(Date.now() - hour).toISOString(), new Date(Date.now() + 48 * hour).toISOString()]) {
+    assert.match((await call(h, 'set_usage_target', { percent: 90, until })).text, /^refused: /, until);
+  }
+  assert.deepEqual(h.targets, []);
+  assert.match((await call(h, 'set_usage_target', args)).text, /usage target 90%/);
+  assert.deepEqual(h.targets, [[0.9, Math.floor(Date.parse(args.until) / 1000)]]);
+  h.turn.end();
 });
 
 test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\'s own turn', async () => {
