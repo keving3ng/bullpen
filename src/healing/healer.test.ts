@@ -5,6 +5,8 @@ import { Healer } from './healer.js';
 import type { Condition, Finding, FixResult } from './healer.js';
 
 const MINUTE = 60_000;
+/** Longer than the 20 ms step timeout the hung-detector test uses; only reached if the detector is not abandoned. */
+const LOOP_KEEP_ALIVE_MS = 2_000;
 
 interface World {
   now: number;
@@ -181,7 +183,15 @@ test('a detector that hangs is abandoned after the step timeout, so one conditio
   const hung: Condition = { id: 'unreachable', cooldownMs: 0, giveUpAdvice: '', fixes: [], detect: () => new Promise(() => undefined) };
   const other = scripted({ findings: () => [{ key: 'data', summary: 'disk 95%' }] });
   const healer = new Healer({ conditions: [hung, other], record: (event) => w.events.push(event), notify: async () => undefined, now: () => w.now, stepTimeoutMs: 20 });
-  await healer.check();
+  // The healer's own timeout timer is unref'd (it must not keep Bullpen alive), so with only the hung promise left the
+  // runner sees an idle event loop and fails the test. A ref'd timer keeps the loop alive until check() has returned;
+  // if the hung detector were not abandoned it would fire first and the test would fail instead of ending silently.
+  const keepAlive = setTimeout(() => undefined, LOOP_KEEP_ALIVE_MS);
+  try {
+    await healer.check();
+  } finally {
+    clearTimeout(keepAlive);
+  }
   assert.deepEqual(other.applied, ['first']);
   assert.match(String(w.events.find((event) => event.kind === 'error')?.payload['message']), /unreachable detector took longer than 20 ms/);
 });
