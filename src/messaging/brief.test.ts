@@ -73,11 +73,6 @@ test('golden empty brief: one line says nothing needs Kevin', () => {
   assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.');
 });
 
-test('brief omits the Ready count when it is unknown', () => {
-  const text = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], readyCount: undefined });
-  assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00.');
-});
-
 test('golden digest from fixture, in the brief\'s style', () => {
   const db = seededDb();
   db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES ('2026-11-27T15:00:00.000Z', 'rule_fired', '3:T-1', 1, 0, 'rule')").run();

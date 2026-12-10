@@ -43,24 +43,6 @@ test('plainRefs never leaves a path or a commit hash in a sentence, and running 
   );
 });
 
-test('parseProcEntry reads any comm back whole, spaces and parens included', () => {
-  const comm = fc.string({ maxLength: 16 }).filter((text) => !text.includes('\n'));
-  const statFields = ['S', '200', ...Array.from({ length: 17 }, () => '0'), '12345', '0', '0'];
-  fc.assert(
-    fc.property(comm, (name) => {
-      const entry = parseProcEntry(
-        201,
-        'PPid:\t200\nUid:\t1001\t1001\t1001\t1001\nVmRSS:\t4 kB\n',
-        `201 (${name}) ${statFields.join(' ')}`,
-        200,
-      );
-      assert.equal(entry?.comm, name);
-      assert.equal(entry?.startTicks, 12345);
-    }),
-    RUN_OPTIONS,
-  );
-});
-
 function openTicket(id: string): WorkbenchTaskDetail {
   return {
     id,

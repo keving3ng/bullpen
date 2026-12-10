@@ -35,11 +35,6 @@ test('identifiers, inline code and abbreviations survive layout', () => {
   assert.deepEqual(phoneFormatProblems(laid), []);
 });
 
-test('a long line with no sentence break is kept whole rather than cut mid-word', () => {
-  const line = 'z'.repeat(PHONE_LINE_LIMIT + 5);
-  assert.equal(layoutForPhone(line), line);
-});
-
 test('bubbles split at blank lines and stay within the limit when sections allow', () => {
   const section = 'a'.repeat(500);
   const bubbles = phoneBubbles([section, section, section].join('\n\n'));

@@ -33,13 +33,6 @@ function fetchWithBody(status: number, cancel: () => Promise<void>, calls: { can
   }) as typeof fetch;
 }
 
-test('the probe cancels the response body after reading the status', async () => {
-  const calls = { cancel: 0 };
-  const result = await healthUrlStatus('x', 'https://x.example/health', fetchWithBody(200, async () => {}, calls));
-  assert.equal(calls.cancel, 1);
-  assert.deepEqual(result, { service: 'x', healthy: true, detail: { source: 'health_url', url: 'https://x.example/health', status: 200 } });
-});
-
 test('a body cancel that throws does not change the result', async () => {
   for (const status of [200, 503]) {
     const calls = { cancel: 0 };

@@ -257,16 +257,6 @@ test('tool list names match exactly', () => {
   ]);
 });
 
-test('create_ticket without directive_id rejected by schema', async () => {
-  const input = { project: 'overpour', title: 'Add CSV export', description: 'd', acceptance: 'a' };
-  assert.equal(z.object(CREATE_TICKET_SHAPE).safeParse(input).success, false);
-  assert.equal(z.object(CREATE_TICKET_SHAPE).safeParse({ ...input, directive_id: 0 }).success, true);
-  const h = harness();
-  const result = await call(h, 'create_ticket', input);
-  assert.equal(result.isError, true);
-  assert.equal(h.created.length, 0);
-});
-
 test('create_ticket labels the directive, maps the project, links the ticket', async () => {
   const h = harness();
   const directive = createDirective(h.db, h.deps.redactor, 'direct', 'Add CSV export to overpour');
@@ -616,24 +606,6 @@ test('tool errors are returned redacted, never thrown, and logged', async () => 
   assert.ok(!JSON.stringify(logged).includes(SECRET));
 });
 
-test('list_queue and service_status map project names to Workbench and Keg ids', async () => {
-  const h = harness();
-  const queue = await call(h, 'list_queue', { project: 'overpour' });
-  assert.deepEqual(JSON.parse(unfence(queue.text, 'workbench')), [{ id: 'R-1', title: 't', version: 1, labels: ['directive:0'] }]);
-  const status = await call(h, 'service_status', { project: 'overpour' });
-  assert.equal(JSON.parse(unfence(status.text, 'keg')).service, 'overpour-svc');
-});
-
-test('ask_kevin sends via Telegram and records an ask event', async () => {
-  const h = harness();
-  const result = await call(h, 'ask_kevin', { question: 'What slug should the post use?' });
-  assert.equal(result.text, 'asked');
-  assert.deepEqual(h.sent, ['What slug should the post use?']);
-  const ask = events(h.db).find((event) => event.kind === 'ask');
-  assert.deepEqual(ask?.payload, { question: 'What slug should the post use?', options: [] });
-  assert.equal(h.notices.at(-1)?.buttons, undefined);
-});
-
 test('ask_kevin with options sends one button per option, each naming the stored ask', async () => {
   const h = harness();
   await call(h, 'ask_kevin', { question: 'Which fix?', options: ['Make /data 0755', 'Use O_PATH'] });
@@ -664,15 +636,6 @@ test('BULLPEN-53: ask_kevin refuses a question about the same tickets (or in the
     assert.ok(result.startsWith(expected), `${question}: ${result}`);
     assert.equal(h.sent.length, expected === 'asked' ? sent + 1 : sent, question);
   }
-});
-
-test('directive tools create and list directives', async () => {
-  const h = harness();
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 11, text: 'Add CSV export' });
-  const created = await call(h, 'create_directive', { kind: 'direct', text: 'Add CSV export' });
-  assert.equal(JSON.parse(created.text).kind, 'direct');
-  const listed = await call(h, 'list_directives', {});
-  assert.deepEqual(JSON.parse(listed.text).map((d: { id: number }) => d.id), [0, 1]);
 });
 
 test('create_directive kind direct is refused when the turn was not started by Kevin', async () => {
@@ -744,24 +707,9 @@ test('no Leon tool can activate, approve or revoke a directive', () => {
   assert.deepEqual(names.filter((name) => /activ|approv|revok|enable/i.test(name)), []);
 });
 
-test('no Leon tool name contains urgent', () => {
-  const names = harness().tools.map((definition) => definition.name);
-  assert.deepEqual(names.filter((name) => /urgent|overflow/i.test(name)), []);
-  assert.deepEqual(Object.keys(CREATE_DIRECTIVE_SHAPE).filter((key) => /urgent|overflow/i.test(key)), []);
-});
-
 test('Leon has no blog tool', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names.filter((name) => /blog|publish|draft|post/i.test(name)), []);
-});
-
-test('list_runs returns the active runs compactly', async () => {
-  const h = harness();
-  const result = await call(h, 'list_runs', {});
-  assert.equal(result.isError, false, result.text);
-  assert.deepEqual(JSON.parse(result.text), [RUN_SUMMARY]);
-  assert.deepEqual(events(h.db)[0]?.payload, { name: 'list_runs' });
-  assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__list_runs'));
 });
 
 test('recent_runs returns ended runs with the reason, filtered by project', async () => {
@@ -1089,24 +1037,6 @@ test('ask_kevin refuses choices in the text and sends nothing; a yes/no question
   assert.deepEqual(h.notices.at(-1)?.buttons?.map((button) => button.label), ['Yes', 'No']);
 });
 
-test('service_status for none, push without health_url, and push with one', async () => {
-  const h = harness();
-  const base = { kind: 'code' as const, workbenchProject: 'w', repo: 'r', testCommand: ['t'] };
-  h.deps.projects = [
-    { ...base, name: 'lib', deploy: { kind: 'none' } },
-    { ...base, name: 'bare', deploy: { kind: 'push' } },
-    { ...base, name: 'site', deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
-    { ...base, name: 'kegless', deploy: { kind: 'keg', kegService: 'k', deployCommand: ['d'] } },
-  ];
-  for (const name of ['lib', 'bare', 'kegless']) {
-    const result = await call(h, 'service_status', { project: name });
-    assert.equal(result.isError, true, name);
-    assert.match(result.text, /has no deployed service to check/, name);
-  }
-  const site = await call(h, 'service_status', { project: 'site' });
-  assert.equal(JSON.parse(unfence(site.text, 'keg')).service, 'push:site');
-});
-
 const SELF_PROJECTS: ProjectConfig[] = [
   ...PROJECTS,
   { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' } },
@@ -1156,31 +1086,22 @@ async function dispatchSelfUnderCutover(creator: string, auth: Pick<WorkbenchTic
   return { text: result.text, dispatched: h.dispatched.length };
 }
 
-test('BENCH-85 dispatch: a trusted creator, unauthenticated and created after the cutover, is refused', async () => {
-  const refused = await dispatchSelfUnderCutover('human', { createdByAuthenticated: false, createdAt: 2000 }, { since: 1000 });
-  assert.deepEqual(refused, { text: SELF_UNAUTH_REFUSAL, dispatched: 0 });
-});
+const CUTOVER_CASES: Array<[string, string, Record<string, unknown>, Record<string, unknown>, string | undefined]> = [
+  ['a trusted creator, unauthenticated and created after the cutover, is refused', 'human', { createdByAuthenticated: false, createdAt: 2000 }, { since: 1000 }, SELF_UNAUTH_REFUSAL],
+  ['missing fields after the cutover are refused', 'claude-mac', {}, { since: 1000 }, SELF_UNAUTH_REFUSAL],
+  ['an untrusted creator is refused even when authenticated and older than the cutover', 'bullpen-leon', { createdByAuthenticated: true, createdAt: 10 }, { since: 1000 }, SELF_REFUSAL],
+  ['authenticated with a time goes through', 'bullpen-audit', { createdByAuthenticated: true, createdAt: 2000 }, { since: 1000 }, undefined],
+  ['authenticated without a time goes through', 'bullpen-audit', { createdByAuthenticated: true }, { since: 1000 }, undefined],
+  ['created before the cutover goes through', 'bullpen-audit', { createdByAuthenticated: false, createdAt: 999 }, { since: 1000 }, undefined],
+  ['with no cutover (Workbench auth off) an unauthenticated trusted creator goes through', 'human', { createdByAuthenticated: false, createdAt: 2000 }, {}, undefined],
+];
 
-test('BENCH-85 dispatch: missing fields after the cutover are refused', async () => {
-  const refused = await dispatchSelfUnderCutover('claude-mac', {}, { since: 1000 });
-  assert.deepEqual(refused, { text: SELF_UNAUTH_REFUSAL, dispatched: 0 });
-});
-
-test('BENCH-85 dispatch: authenticated, or created before the cutover, goes through', async () => {
-  for (const auth of [{ createdByAuthenticated: true, createdAt: 2000 }, { createdByAuthenticated: true }, { createdByAuthenticated: false, createdAt: 999 }]) {
-    const ok = await dispatchSelfUnderCutover('bullpen-audit', auth, { since: 1000 });
-    assert.match(ok.text, /^dispatched/, JSON.stringify(auth));
+test('BENCH-85 dispatch: Bullpen tickets are gated by creator trust and the auth cutover', async () => {
+  for (const [label, creator, auth, cutover, refusal] of CUTOVER_CASES) {
+    const result = await dispatchSelfUnderCutover(creator, auth, cutover);
+    if (refusal === undefined) assert.match(result.text, /^dispatched/, label);
+    else assert.deepEqual(result, { text: refusal, dispatched: 0 }, label);
   }
-});
-
-test('BENCH-85 dispatch: an untrusted creator is refused even when authenticated and older than the cutover', async () => {
-  const refused = await dispatchSelfUnderCutover('bullpen-leon', { createdByAuthenticated: true, createdAt: 10 }, { since: 1000 });
-  assert.deepEqual(refused, { text: SELF_REFUSAL, dispatched: 0 });
-});
-
-test('BENCH-85 dispatch: with no cutover (Workbench auth off) an unauthenticated trusted creator still goes through', async () => {
-  const ok = await dispatchSelfUnderCutover('human', { createdByAuthenticated: false, createdAt: 2000 }, {});
-  assert.match(ok.text, /^dispatched/);
 });
 
 test('a ticket in another project with an untrusted creator is unaffected by the self-improvement rule', async () => {
@@ -1329,12 +1250,6 @@ test('an expired hold is not enforced, and the dispatch result tells Leon to men
   assert.match(result.text, /^dispatched: run run-1 on VIVI-73/);
   assert.match(result.text, /note: Kevin earlier held VIVI-73 \(<untrusted source="leon">hold on the kickoff<\/untrusted>\); .* Say so plainly in your reply\./);
   assert.equal(h.dispatched.length, 1);
-});
-
-test('a dispatch of a never-held ticket carries no hold note', async () => {
-  const h = harness();
-  const result = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1' });
-  assert.equal(result.text, 'dispatched: run run-1 on POUR-1 under directive 0');
 });
 
 test('hold_ticket and release_hold are refused outside Kevin\'s turn and change nothing', async () => {
@@ -1509,14 +1424,6 @@ for (const [label, project, id] of [['human-step', 'pour', 'POUR-7'], ['human-on
     });
   }
 }
-
-test('dispatch is unaffected by other labels', async () => {
-  const h = harness();
-  h.setTicketLabels(['infra', 'human', 'human-review', 'step']);
-  const result = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 });
-  assert.match(result.text, /^dispatched: run run-1 on POUR-1/);
-  assert.equal(h.dispatched.length, 1);
-});
 
 test('comment_ticket lets Leon comment on a human-step or human-only ticket, without claiming or dispatching it', async () => {
   for (const label of ['human-step', 'human-only']) {

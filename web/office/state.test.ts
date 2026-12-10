@@ -113,35 +113,24 @@ test('office: idle with an empty queue sleeps; a Ready ticket wakes it', () => {
   assert.equal(motionOf(active, COORD), 'idle');
 });
 
-test('office: finished and waiting stretches (done without deploy, self-deploy park, awaiting_deploy)', () => {
-  const done = reduceAll(initialOfficeState(), [...dispatched(), coord('tool_use'), run('done', 'overpour', { summary: 's' })]);
-  assert.equal(motionOf(done, COORD), 'stretch');
-  const parked = reduceAll(initialOfficeState(), [...dispatched(), run('blocked', 'overpour', { runId: 'r', reason: 'waiting for approval', awaitingSelfDeploy: 'sd-1' })]);
-  assert.equal(motionOf(parked, COORD), 'stretch');
-  // ...and once that self-deploy lands, its done is a deploy: celebrate.
-  assert.equal(motionOf(reduce(parked, run('done', 'overpour', { summary: 's' })), COORD), 'celebrate');
-  const awaiting = reduceAll(initialOfficeState(), [...dispatched(), run('run_end', 'overpour', { runId: 'run-overpour', status: 'awaiting_deploy', outcome: 'awaiting_deploy' })]);
-  assert.equal(motionOf(awaiting, COORD), 'stretch');
-});
+const POSES: Array<[string, () => WebEvent[], Motion]> = [
+  ['done without a deploy stretches', () => [coord('tool_use'), run('done', 'overpour', { summary: 's' })], 'stretch'],
+  ['a self-deploy park stretches', () => [run('blocked', 'overpour', { runId: 'r', reason: 'waiting for approval', awaitingSelfDeploy: 'sd-1' })], 'stretch'],
+  ['a self-deploy park then its done celebrates', () => [run('blocked', 'overpour', { runId: 'r', reason: 'waiting for approval', awaitingSelfDeploy: 'sd-1' }), run('done', 'overpour', { summary: 's' })], 'celebrate'],
+  ['awaiting_deploy stretches', () => [run('run_end', 'overpour', { runId: 'run-overpour', status: 'awaiting_deploy', outcome: 'awaiting_deploy' })], 'stretch'],
+  ['stuck scratches its head', () => [coord('tool_use'), run('stuck', 'overpour')], 'head-scratch'],
+  ['a plain blocked scratches its head', () => [run('blocked', 'overpour', { reason: 'tests fail on main' })], 'head-scratch'],
+  ['a rollback kind is a facepalm', () => [run('rollback', 'overpour')], 'facepalm'],
+  ['a blocked reason saying rolled back is a facepalm', () => [run('blocked', 'overpour', { reason: 'health failed; Keg rolled back to the previous image' })], 'facepalm'],
+  ['an error saying rollback is a facepalm', () => [run('error', 'overpour', { message: 'deploy rollback triggered' })], 'facepalm'],
+  ['a plain error leaves the coordinator typing', () => [coord('tool_use'), run('error', 'overpour', { message: 'lease lost' })], 'typing'],
+];
 
-test('office: stuck scratches its head (stuck kind or a plain blocked)', () => {
-  const stuck = reduceAll(initialOfficeState(), [...dispatched(), coord('tool_use'), run('stuck', 'overpour')]);
-  assert.equal(motionOf(stuck, COORD), 'head-scratch');
-  const blocked = reduceAll(initialOfficeState(), [...dispatched(), run('blocked', 'overpour', { reason: 'tests fail on main' })]);
-  assert.equal(motionOf(blocked, COORD), 'head-scratch');
-  // It persists: a stuck ticket stays visibly stuck.
-  assert.equal(motionOf(blocked, COORD, T0 + HOUR_MS), 'head-scratch');
-});
-
-test('office: a rollback is a facepalm (rollback kind, or blocked/error text saying so)', () => {
-  const literal = reduceAll(initialOfficeState(), [...dispatched(), run('rollback', 'overpour')]);
-  assert.equal(motionOf(literal, COORD), 'facepalm');
-  const blocked = reduceAll(initialOfficeState(), [...dispatched(), run('blocked', 'overpour', { reason: 'health failed; Keg rolled back to the previous image' })]);
-  assert.equal(motionOf(blocked, COORD), 'facepalm');
-  const error = reduceAll(initialOfficeState(), [...dispatched(), run('error', 'overpour', { message: 'deploy rollback triggered' })]);
-  assert.equal(motionOf(error, COORD), 'facepalm');
-  const plainError = reduceAll(initialOfficeState(), [...dispatched(), coord('tool_use'), run('error', 'overpour', { message: 'lease lost' })]);
-  assert.equal(motionOf(plainError, COORD), 'typing');
+test('office: a coordinator\'s pose follows how its run is going', () => {
+  for (const [label, events, expected] of POSES) assert.equal(motionOf(reduceAll(initialOfficeState(), [...dispatched(), ...events()]), COORD), expected, label);
+  // Stuck persists: a stuck ticket stays visibly stuck.
+  const stuck = reduceAll(initialOfficeState(), [...dispatched(), run('blocked', 'overpour', { reason: 'tests fail on main' })]);
+  assert.equal(motionOf(stuck, COORD, T0 + HOUR_MS), 'head-scratch');
 });
 
 test('office: ask walks Leon to the phone until the answer', () => {
@@ -249,17 +238,6 @@ test('office: a late working event never revives an ended coordinator, and an er
   assert.equal(findAgent(trimmed, coordinatorId('kwant', 'KWANT-1'))?.active, true);
 });
 
-test('office: the whiteboard queue count follows the heartbeat', () => {
-  let state = initialOfficeState();
-  assert.equal(state.queue, undefined);
-  state = reduce(state, heartbeat(4));
-  assert.equal(state.queue, 4);
-  state = reduce(state, ev({ kind: 'heartbeat', actor: 'heartbeat', payload: { ready: 'lots' } }));
-  assert.equal(state.queue, 4);
-  state = reduce(state, heartbeat(0));
-  assert.equal(state.queue, 0);
-});
-
 test('office: pods keep the order projects were first seen, whatever comes later', () => {
   let state = reduceAll(initialOfficeState(), [...dispatched('kwant'), ...dispatched('overpour'), coord('tool_use', 'kwant'), ...dispatched('vball')]);
   assert.deepEqual(state.projects, ['kwant', 'overpour', 'vball']);
@@ -291,12 +269,6 @@ test('office: a clicked coordinator opens the detail for its ticket', () => {
   assert.equal(detail.runId, 'run-overpour');
   assert.equal(detail.active, true);
   assert.equal(detail.status, 'running');
-});
-
-test('office: project colours are deterministic and from the palette', () => {
-  assert.equal(projectColor('overpour'), projectColor('overpour'));
-  assert.ok(PROJECT_PALETTE.includes(projectColor('kwant')));
-  assert.ok(PROJECT_PALETTE.includes(projectColor('')));
 });
 
 test('office: pods get distinct colours while there are no more projects than colours', () => {

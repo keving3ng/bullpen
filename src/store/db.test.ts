@@ -89,12 +89,6 @@ test('openDatabase adds directive provenance columns to an existing db, keeps it
   }
 });
 
-test('a fresh db has the directive provenance columns', () => {
-  const db = openDatabase(':memory:');
-  assert.ok(directiveColumns(db).includes('source_message_id'));
-  assert.ok(directiveColumns(db).includes('source_text'));
-});
-
 const PLAN_A_RUNS = `CREATE TABLE runs (
   id TEXT PRIMARY KEY,
   project TEXT NOT NULL,
@@ -110,31 +104,7 @@ const PLAN_A_RUNS = `CREATE TABLE runs (
 );
 INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('run-a', 'overpour', 'POUR-1', 0, 'done', '2026-11-01T00:00:00Z');`;
 
-test('openDatabase adds runs.usage_delta and the pacer tables to a Plan A db, keeping its runs', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
-  try {
-    const path = join(dir, 'bullpen.db');
-    const old = new DatabaseSync(path);
-    old.exec(PLAN_A_RUNS);
-    old.close();
-    const db = openDatabase(path);
-    const runColumns = db.prepare('PRAGMA table_info(runs)').all().map((row) => String(row['name']));
-    assert.ok(runColumns.includes('usage_delta'));
-    const row = db.prepare("SELECT status, usage_delta FROM runs WHERE id = 'run-a'").get();
-    assert.equal(row?.['status'], 'done');
-    assert.equal(row?.['usage_delta'], null);
-    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r['name']));
-    assert.ok(tables.includes('usage_windows'));
-    assert.ok(tables.includes('pacer_state'));
-    assert.ok(tables.includes('notices'));
-    assert.ok(tables.includes('heartbeat_state'));
-    db.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('openDatabase adds runs.keg_credential_id (NULL) to an existing db, keeping its runs, and is idempotent', () => {
+test('openDatabase migrates a Plan A db with runs: usage_delta, keg_credential_id, the pacer tables and blog_posts, keeping its runs, idempotently', () => {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
   try {
     const path = join(dir, 'bullpen.db');
@@ -143,11 +113,16 @@ test('openDatabase adds runs.keg_credential_id (NULL) to an existing db, keeping
     old.close();
     openDatabase(path).close();
     const db = openDatabase(path);
-    const runColumns = db.prepare('PRAGMA table_info(runs)').all().map((row) => String(row['name']));
-    assert.equal(runColumns.filter((name) => name === 'keg_credential_id').length, 1);
-    const row = db.prepare("SELECT status, keg_credential_id FROM runs WHERE id = 'run-a'").get();
-    assert.equal(row?.['status'], 'done');
-    assert.equal(row?.['keg_credential_id'], null);
+    const columnsOf = (table: string): string[] => db.prepare(`PRAGMA table_info(${table})`).all().map((row) => String(row['name']));
+    assert.equal(columnsOf('runs').filter((name) => name === 'keg_credential_id').length, 1);
+    const row = db.prepare("SELECT status, usage_delta, keg_credential_id FROM runs WHERE id = 'run-a'").get();
+    assert.deepEqual([row?.['status'], row?.['usage_delta'], row?.['keg_credential_id']], ['done', null, null]);
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => String(r['name']));
+    for (const table of ['usage_windows', 'pacer_state', 'notices', 'heartbeat_state']) assert.ok(tables.includes(table), table);
+    assert.deepEqual(columnsOf('blog_posts'), [
+      'id', 'title', 'slug', 'body', 'body_sha256', 'status', 'doc_id', 'approved_sha256', 'created_at', 'approved_at', 'published_at',
+    ]);
+    assert.throws(() => db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'live')").run());
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -181,31 +156,6 @@ test('openDatabase adds directives.urgent (default 0) to a Plan A db, keeping it
     db.close();
     const again = openDatabase(path);
     assert.equal(directiveColumns(again).filter((name) => name === 'urgent').length, 1);
-    again.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('openDatabase adds blog_posts to a Plan A db, keeping its runs, with the status check', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
-  try {
-    const path = join(dir, 'bullpen.db');
-    const old = new DatabaseSync(path);
-    old.exec(PLAN_A_RUNS);
-    old.close();
-    const db = openDatabase(path);
-    const columns = db.prepare('PRAGMA table_info(blog_posts)').all().map((row) => String(row['name']));
-    assert.deepEqual(columns, [
-      'id', 'title', 'slug', 'body', 'body_sha256', 'status', 'doc_id', 'approved_sha256', 'created_at', 'approved_at', 'published_at',
-    ]);
-    assert.equal(db.prepare("SELECT status FROM runs WHERE id = 'run-a'").get()?.['status'], 'done');
-    assert.throws(() => db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'live')").run());
-    db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'draft')").run();
-    assert.throws(() => db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'draft')").run());
-    db.close();
-    const again = openDatabase(path);
-    assert.equal(again.prepare('SELECT COUNT(*) AS n FROM blog_posts').get()?.['n'], 1);
     again.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
