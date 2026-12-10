@@ -1857,3 +1857,7 @@ On:
 - Leon's prompt gains a short section: he no longer announces such a start as needing Kevin.
 
 **Factory 2 allowlist (BULLPEN-91, BULLPEN-117).** The narrow allowlist (`src/factory/allowlist.ts`, `src/factory/switch.ts`, `/factory`) is superseded by this policy but left in place: it is off and unwired, and deleting it would delete tests. Kevin cancels those two tickets; remove the code in a later ticket once this flag has proved out.
+
+### Ticket priority for Leon (BULLPEN-150)
+
+`BULLPEN_TICKET_PRIORITY=on` (exactly `on`) lets Leon's `create_ticket` and `update_ticket` take an optional `priority` (0-3). Off by default: a given priority is refused and nothing else changes. P0 is accepted only while Leon handles Kevin's own Telegram message; any other turn is refused, so untrusted text cannot escalate a ticket. Turn it on in bullpen's `env` in `services/keg-config/catalog.json` (jonas-config).

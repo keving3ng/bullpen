@@ -91,7 +91,7 @@ function notUsed(): never {
   throw new Error('not used in this test');
 }
 
-function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false): Harness {
+function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false, priorityEnabled = false): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -168,6 +168,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     ticketStarts: { status: async () => 'approved' },
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
     actThenTell,
+    ticketPriority: priorityEnabled,
   };
   return {
     deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, comments, turn,
@@ -391,6 +392,29 @@ test('dispatch refuses explicit directive #0 for a ticket Leon created under ano
   assert.deepEqual(h.dispatched, []);
   assert.equal(getTicketDirective(h.db, 'POUR-100'), directive.id);
   assert.ok(events(h.db).some((e) => e.kind === 'refused'));
+});
+
+test('BULLPEN-150: priority is set on create and update only with the flag, and P0 only in Kevin\'s own message', async () => {
+  const off = harness();
+  const directive = createDirective(off.db, off.deps.redactor, 'direct', 'Pace work');
+  const base = { project: 'overpour', title: 'Urgent', description: 'd', acceptance: 'a', directive_id: directive.id };
+  assert.equal((await call(off, 'create_ticket', { ...base, priority: 1 })).text, 'refused: setting a ticket priority is not enabled (BULLPEN_TICKET_PRIORITY)');
+  assert.deepEqual(off.created, []);
+
+  const on = harness(PROJECTS, [], false, true);
+  const live = createDirective(on.db, on.deps.redactor, 'direct', 'Pace work');
+  const args = { ...base, directive_id: live.id };
+  on.turn.begin({ kind: 'heartbeat' });
+  assert.match((await call(on, 'create_ticket', { ...args, priority: 0 })).text, /^refused: P0 is only allowed/);
+  assert.match((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0 })).text, /^refused: P0 is only allowed/);
+  assert.equal((await call(on, 'create_ticket', { ...args, priority: 1 })).isError, false);
+  assert.equal((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 3 })).isError, false);
+  on.turn.end();
+  on.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'file a P0' });
+  assert.equal((await call(on, 'create_ticket', { ...args, title: 'P0 one', priority: 0 })).isError, false);
+  on.turn.end();
+  assert.deepEqual(on.created.map((input) => input.priority), [1, 0]);
+  assert.deepEqual(on.updated, [['POUR-1', 1, { priority: 3 }]]);
 });
 
 test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\'s own turn', async () => {

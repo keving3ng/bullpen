@@ -552,7 +552,7 @@ function makeHarness(options: FakeOptions): Harness {
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
-    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
+    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, ticketPriority: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
     rotationWrites: false,
