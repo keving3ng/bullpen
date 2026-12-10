@@ -9,6 +9,7 @@ import { handleLoginPage, handleLoginSubmit, hasSession } from './web/auth.js';
 import type { WebAuthDeps } from './web/auth.js';
 import type { ClientGate } from './web/client-gate.js';
 import type { ConnectionGuard } from './web/connection-guard.js';
+import type { ProxyWatch } from './web/proxy-watch.js';
 import { isPublicHost } from './web/host-check.js';
 import { isStaticPath, serveStatic } from './web/static.js';
 import type { StaticSite } from './web/static.js';
@@ -70,6 +71,8 @@ export interface WebDeps {
   publicOrigin: string;
   /** BULLPEN-89: refuses containers and anything outside the home network and Tailscale (client-gate.ts). */
   allowClient: ClientGate;
+  /** BULLPEN-113: notes a refused request from an untrusted Docker gateway; the verdict is unchanged. */
+  proxyWatch?: ProxyWatch;
   /** The /api/* read routes. Absent: /api/* paths are 404. */
   api?: ApiRouter;
   /** The /api/stream WebSocket. Absent: upgrades are refused. */
@@ -92,6 +95,8 @@ export interface DeepReadiness {
   last_scheduler_tick_at: number | null;
   last_poll_ok_at: number | null;
   jobs?: JobReport[];
+  /** BULLPEN-113: present only while a proxy warning is active today. */
+  warnings?: string[];
 }
 
 function sendJson(res: ServerResponse, status: number, body: Record<string, unknown>): void {
@@ -140,12 +145,14 @@ function splitTarget(target: string | undefined): { path: string; query: URLSear
 /** Same verdict as /readyz, with the signals behind it, for Keg's post-deploy health watch. */
 export function deepReadiness(deps: HealthDeps): DeepReadiness {
   const jobs = safeJobReports(deps);
+  const warnings = deps.web?.proxyWatch?.warnings() ?? [];
   return {
     ready: isReady(deps),
     started_at: deps.startedAt,
     last_scheduler_tick_at: deps.lastSchedulerTickAt() ?? null,
     last_poll_ok_at: deps.lastPollOkAt() ?? null,
     ...(jobs === undefined ? {} : { jobs }),
+    ...(warnings.length === 0 ? {} : { warnings }),
   };
 }
 
@@ -170,6 +177,7 @@ function admitWeb(req: IncomingMessage, res: ServerResponse, web: WebDeps): bool
     return false;
   }
   if (!web.allowClient(req)) {
+    web.proxyWatch?.observe(req);
     sendPlain(res, HTTP_FORBIDDEN, NOT_ALLOWED_PAGE);
     return false;
   }

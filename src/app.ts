@@ -97,6 +97,7 @@ import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
 import { createClientGate } from './web/client-gate.js';
+import { createProxyWatch } from './web/proxy-watch.js';
 import { defaultSiteDir, loadStaticSite } from './web/static.js';
 import { EventStream } from './web/stream.js';
 
@@ -858,7 +859,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-89: Bullpen's own coordinators are dropped; other containers reach only botkit's routes.
     allowConnection: createConnectionGuard(config.trustedProxies, networkInterfaces),
     // The built web UI (BULLPEN-14), read once from dist/web at startup.
-    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
+    web: { publicOrigin: config.publicUrl, allowClient: createClientGate(config.webClientNets, config.trustedProxies), proxyWatch: createProxyWatch({ trustedProxies: config.trustedProxies, interfaces: networkInterfaces, now: () => new Date(), record: (event) => appendEvent(db, redactor, event) }), auth: { db, now: () => new Date() }, api: webApi, stream: eventStream, site: webSite },
   });
   const resourceGuard = buildResourceGuard(config, supervisor, (event) => appendEvent(db, redactor, event));
   const abort = new AbortController();
