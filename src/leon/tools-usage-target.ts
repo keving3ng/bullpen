@@ -1,6 +1,7 @@
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
-import { z } from 'zod';
+import { resolveHoldUntil } from '../holds.js';
 import { appendEvent } from '../store/events.js';
+import type { TurnOrigin } from './turn-context.js';
 import { HARD_CEILING } from '../usage/weekly-pace.js';
 import { defineTool, LEON_ACTOR } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
@@ -8,59 +9,59 @@ import type { LeonToolDeps } from './tool-kit.js';
 /**
  * set_usage_target (BULLPEN-146, only with BULLPEN_USAGE_TARGET=on): Kevin's time-boxed five-hour usage target.
  * While it is active the five-hour ceiling is the target instead of the band's ceiling. It never passes the hard
- * ceiling, pauses or stale-usage rules, and it ends on its own at `until`.
+ * ceiling, pauses or stale-usage rules, and it ends on its own at the end time.
+ *
+ * Gated like mayOverrideUsage (src/usage/override.ts): code reads the turn, never the tool input. The tool takes no
+ * parameters; the percent and the end time come from Kevin's own typed text, which must say "usage target", give a
+ * percent and "until HH:MM" (his local time), and carry no negation. A button tap or a voice transcript never sets it.
  */
 
 const MIN_PERCENT = 50;
 const MAX_PERCENT = Math.floor(HARD_CEILING * 100);
 const PERCENT_TO_FRACTION = 100;
-const MAX_TARGET_HOURS = 24;
-const MS_PER_HOUR = 3_600_000;
 const MS_PER_SECOND = 1000;
-const KEVIN_ONLY_REFUSAL = "refused: the usage target can only be set while handling Kevin's own typed message";
+const TARGET_PHRASE = /\b(usage|five[- ]?hour|5[- ]?hour)\s+target\b/i;
+const PERCENT_PATTERN = /\b(\d{2,3})\s*%/;
+const UNTIL_PATTERN = /\buntil\s+([01]?\d|2[0-3]):([0-5]\d)\b/i;
+const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
 
-export const SET_USAGE_TARGET_SHAPE = {
-  percent: z.number().int().min(MIN_PERCENT).max(MAX_PERCENT).describe(`Five-hour usage target in percent, ${MIN_PERCENT} to ${MAX_PERCENT} (the hard ceiling)`),
-  until: z.string().min(1).describe(`When the target ends: an ISO-8601 time with an offset, at most ${MAX_TARGET_HOURS} hours ahead`),
-};
+export const USAGE_TARGET_REFUSAL =
+  `usage target needs Kevin's own typed message in this turn that says "usage target", a percent (${MIN_PERCENT}-${MAX_PERCENT}) and "until HH:MM" local time (for example "set a usage target of 90% until 17:00")`;
 
-function refuse(deps: LeonToolDeps, reason: string): string {
-  appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'set_usage_target', reason } });
-  return reason;
+interface ParsedTarget {
+  percent: number;
+  untilText: string;
 }
 
-function gate(deps: LeonToolDeps): string | undefined {
-  const origin = deps.turn.current();
-  if (origin.kind !== 'kevin_telegram') return refuse(deps, KEVIN_ONLY_REFUSAL);
-  if (origin.voice === true) return refuse(deps, 'refused: a voice message cannot set the usage target; ask Kevin to type it');
-  return undefined;
-}
-
-function parseUntil(text: string, now: Date): Date | string {
-  const hasOffset = /(Z|[+-]\d{2}:\d{2})$/.test(text);
-  const until = new Date(text);
-  if (!hasOffset || Number.isNaN(until.getTime())) return 'refused: until must be an ISO-8601 time with an offset, e.g. 2026-12-10T17:00:00-05:00';
-  const ahead = until.getTime() - now.getTime();
-  if (ahead <= 0) return 'refused: until is already past';
-  if (ahead > MAX_TARGET_HOURS * MS_PER_HOUR) return `refused: the target can last at most ${MAX_TARGET_HOURS} hours`;
-  return until;
+function parseTarget(origin: TurnOrigin): ParsedTarget | undefined {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return undefined;
+  const text = origin.text;
+  if (!TARGET_PHRASE.test(text) || NEGATION.test(text)) return undefined;
+  const percent = PERCENT_PATTERN.exec(text)?.[1];
+  const until = UNTIL_PATTERN.exec(text);
+  if (percent === undefined || until === null) return undefined;
+  const value = Number(percent);
+  if (value < MIN_PERCENT || value > MAX_PERCENT) return undefined;
+  return { percent: value, untilText: `${until[1]}:${until[2]}` };
 }
 
 export function buildUsageTargetTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const setTarget = defineTool(
     deps,
     'set_usage_target',
-    "Set Kevin's five-hour usage target until a time (only on Kevin's own typed ask). While active, dispatch is not refused for daytime_reserve below the target; it ends by itself at until. usage_status shows it.",
-    SET_USAGE_TARGET_SHAPE,
-    async (input) => {
-      const denied = gate(deps);
-      if (denied !== undefined) return denied;
-      const now = (deps.now ?? (() => new Date()))();
-      const until = parseUntil(input.until, now);
-      if (typeof until === 'string') return until;
+    "Set Kevin's five-hour usage target. Takes no input: the percent and the end time are read from Kevin's own typed message this turn (\"usage target 90% until 17:00\"); refused otherwise. While active, dispatch is not refused for daytime_reserve below the target; it ends by itself. usage_status shows it.",
+    {},
+    async () => {
+      const parsed = parseTarget(deps.turn.current());
+      if (parsed === undefined) {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'set_usage_target', reason: 'not_kevin_text' } });
+        return `refused: ${USAGE_TARGET_REFUSAL}`;
+      }
       if (deps.pacer.setFiveHourTarget === undefined) return 'refused: this pacer cannot store a usage target';
-      deps.pacer.setFiveHourTarget(input.percent / PERCENT_TO_FRACTION, Math.floor(until.getTime() / MS_PER_SECOND));
-      return `five-hour usage target ${input.percent}% until ${until.toISOString()}; normal pacing returns after that`;
+      const now = (deps.now ?? (() => new Date()))();
+      const until = resolveHoldUntil(parsed.untilText, now, deps.tz);
+      deps.pacer.setFiveHourTarget(parsed.percent / PERCENT_TO_FRACTION, Math.floor(until.getTime() / MS_PER_SECOND));
+      return `five-hour usage target ${parsed.percent}% until ${until.toISOString()}; normal pacing returns after that`;
     },
   );
   return [setTarget];

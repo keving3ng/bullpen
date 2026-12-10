@@ -32,6 +32,7 @@ import { leonAllowedTools } from './agent.js';
 import { buildLeonTools, CREATE_DIRECTIVE_SHAPE } from './tools.js';
 import type { LeonToolDeps } from './tools.js';
 import { CREATE_TICKET_SHAPE, ticketIdempotencyKey } from './tools-tickets.js';
+import type { TurnOrigin } from './turn-context.js';
 import { TurnContext } from './turn-context.js';
 
 const PROJECTS: ProjectConfig[] = [
@@ -421,24 +422,30 @@ test('BULLPEN-150: priority is set on create and update only with the flag, and 
   assert.deepEqual(on.updated, [['POUR-1', 1, { priority: 3 }]]);
 });
 
-test('BULLPEN-146: set_usage_target works only in Kevin\'s typed turn, with a bounded future time', async () => {
+test('BULLPEN-146: set_usage_target reads percent and end time only from Kevin\'s own typed text', async () => {
   const h = harness(PROJECTS, [], false, false, true);
-  const hour = 3600_000;
-  const args = { percent: 90, until: new Date(Date.now() + 4 * hour).toISOString() };
-  h.turn.begin({ kind: 'heartbeat' });
-  assert.match((await call(h, 'set_usage_target', args)).text, /^refused: the usage target can only be set/);
-  h.turn.end();
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'sprint until 5', voice: true });
-  assert.match((await call(h, 'set_usage_target', args)).text, /^refused: a voice message/);
-  h.turn.end();
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'sprint until 5' });
-  for (const until of ['17:00', new Date(Date.now() - hour).toISOString(), new Date(Date.now() + 48 * hour).toISOString()]) {
-    assert.match((await call(h, 'set_usage_target', { percent: 90, until })).text, /^refused: /, until);
+  const good = 'set a usage target of 90% until 17:00';
+  const refused: [string, TurnOrigin][] = [
+    ['heartbeat turn', { kind: 'heartbeat' }],
+    ['voice transcript', { kind: 'kevin_telegram', messageId: 4, text: good, voice: true }],
+    ['button tap', { kind: 'kevin_telegram', messageId: 5, text: good, tapped: true }],
+    ['no usage-target phrase', { kind: 'kevin_telegram', messageId: 6, text: 'go to 90% until 17:00' }],
+    ['negated', { kind: 'kevin_telegram', messageId: 7, text: "don't set a usage target of 90% until 17:00" }],
+    ['no percent', { kind: 'kevin_telegram', messageId: 8, text: 'usage target until 17:00' }],
+    ['no end time', { kind: 'kevin_telegram', messageId: 9, text: 'usage target 90%' }],
+    ['percent above the hard ceiling', { kind: 'kevin_telegram', messageId: 10, text: 'usage target 99% until 17:00' }],
+  ];
+  for (const [label, origin] of refused) {
+    h.turn.begin(origin);
+    assert.match((await call(h, 'set_usage_target', {})).text, /^refused: /, label);
+    h.turn.end();
   }
   assert.deepEqual(h.targets, []);
-  assert.match((await call(h, 'set_usage_target', args)).text, /usage target 90%/);
-  assert.deepEqual(h.targets, [[0.9, Math.floor(Date.parse(args.until) / 1000)]]);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 11, text: good });
+  assert.match((await call(h, 'set_usage_target', { percent: 50, until: '2030-01-01T00:00:00Z' })).text, /usage target 90%/);
   h.turn.end();
+  assert.equal(h.targets.length, 1);
+  assert.equal(h.targets[0]?.[0], 0.9);
 });
 
 test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\'s own turn', async () => {
