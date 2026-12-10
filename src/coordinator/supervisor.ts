@@ -49,6 +49,7 @@ import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
+import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
@@ -295,6 +296,8 @@ const DOCS_CHECK_DIR_PREFIX = 'bullpen-docs-check-';
 const LEASE_SECONDS = 1800;
 const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
+/** BULLPEN-115: the Workbench agent name the check tickets are filed under. */
+const CHECK_LOOP_AGENT = 'bullpen-check-loop';
 const LEON_ACTOR = 'leon';
 const FROM_LEON_LABEL = 'From Leon (not Kevin):';
 const LEON_NOTES_HEADING = '## Messages from Leon (not Kevin) since your last attempt';
@@ -1343,7 +1346,8 @@ export class Supervisor {
       await this.deliverPullRequest(run, delivered);
       return;
     }
-    const checked = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
+    const live = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
+    const checked = live.kind === 'done' ? await this.flagMissingCheck(run, live) : live;
     await this.finish(run, checked);
     this.afterPushDeploy(run, checked);
   }
@@ -1421,6 +1425,53 @@ export class Supervisor {
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'live_check_base', message: errorMessage(error) });
     }
     await this.deps.liveCheck?.captureBefore(run.runId, run.project);
+  }
+
+  // ---- BULLPEN-115: a blocker that comes back gets a check ticket; a fix with no check is flagged --------------------
+
+  /** Whether this run fixes a recorded blocker or finding: a check-labelled ticket, or one that was blocked before. */
+  private isCheckFixRun(run: ActiveRun): boolean {
+    if (run.project.kind === 'docs' || run.project.prototype !== undefined) return false;
+    return isCheckFix(run.ticket?.labels ?? [], ticketWasBlockedBefore(this.deps.db, run.project.name, run.ticketId));
+  }
+
+  /** Before the coordinator runs: main's head, the base of the path list, for a fix run the live check did not already read. */
+  private async recordCheckBaseline(run: ActiveRun): Promise<void> {
+    if (run.liveBase !== undefined || !this.isCheckFixRun(run)) return;
+    try {
+      run.liveBase = await this.mainHead(run.project);
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'check_loop_base', message: errorMessage(error) });
+    }
+  }
+
+  /** A done fix whose commits change no test, check script or lint config says so in its summary and a health event. Never throws. */
+  private async flagMissingCheck(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+    try {
+      if (!this.isCheckFixRun(run)) return decision;
+      const changedPaths = await this.liveChangedPaths(run.project, run.liveBase, decision.result.evidence.commit);
+      const note = missingCheckNote(true, changedPaths);
+      if (note === undefined) return decision;
+      this.runEvent(run, 'health', { runId: run.runId, stage: 'check_missing', note });
+      return { kind: 'done', result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'check_loop', message: errorMessage(error) });
+      return decision;
+    }
+  }
+
+  /** After a blocked outcome is stored: files "Add a check for: <reason>" when the same reason has come back. Never throws. */
+  private async fileCheckForRecurringBlocker(run: ActiveRun, reason: string): Promise<void> {
+    try {
+      await fileCheckTicketIfRecurring({
+        db: this.deps.db,
+        redactor: this.deps.redactor,
+        now: this.deps.now,
+        createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      }, { project: run.project.name, workbenchProject: run.project.workbenchProject, reason });
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'check_loop', message: errorMessage(error) });
+    }
   }
 
   /** Every path the run's commits changed on main (base..commit, walked by Bullpen); undefined when it cannot tell. */
@@ -1887,6 +1938,7 @@ export class Supervisor {
     const env = await this.prepareRun(run);
     // BULLPEN-90: after setup (a guarded run's kill-all comes first), before any coordinator starts.
     await this.recordLiveBaseline(run);
+    await this.recordCheckBaseline(run);
     const first = await this.runModelPass(run, env);
     const from = run.model;
     if (!first.modelFixable || first.decision.kind !== 'blocked' || from === undefined || isOpusModel(from)) return first.decision;
@@ -2568,6 +2620,8 @@ export class Supervisor {
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
+      // BULLPEN-115: only a coordinator's own blocker_reason counts, never one Bullpen made (setup, live check, push guards, no result).
+      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input') await this.fileCheckForRecurringBlocker(run, decision.reason);
       // Logged after the outcome so the run's latest error-ish event is the finalize failure.
       if (failure !== undefined) {
         finalizeFailed = true;

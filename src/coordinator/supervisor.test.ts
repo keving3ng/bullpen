@@ -13,9 +13,10 @@ import { ticketSummary } from '../store/ticket-summaries.js';
 import { listRecentWriteups } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import { openDatabase } from '../store/db.js';
-import { listEvents } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import { MISSING_CHECK_NOTE } from './check-loop.js';
 import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
@@ -337,8 +338,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         if (options.getTicketFails === true) throw new WorkbenchError('unreachable', 0);
         return { ...makeTicket(), ...options.ticketFields, status: 'in_progress', version: 5, labels: options.ticketLabels ?? [] };
       },
-      async createTicket() {
-        record('createTicket');
+      async createTicket(input) {
+        record('createTicket', input);
         return makeTicket();
       },
       async updateTicket(id, version, patch, claimToken) {
@@ -3998,4 +3999,42 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(plain);
   assert.equal(plain.proposalCalls.length, 0, 'no proposal named: nothing filed');
+});
+
+test('BULLPEN-115: a blocked run whose reason came back files one check ticket for the project, needing a spec', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' } });
+  appendEvent(h.db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: 'overpour', ticket: 'POUR-3', payload: { reason: 'tests fail on main' } });
+  await dispatchAndWait(h);
+  const filed = h.wbCalls.filter((call) => call.method === 'createTicket');
+  assert.equal(filed.length, 1);
+  assert.equal(filed[0]?.agent, 'bullpen-check-loop');
+  const input = filed[0]?.args[0] as Record<string, unknown>;
+  assert.deepEqual([input['projectId'], input['status'], input['labels']], ['pour', 'needs_spec', ['slop-proof', 'check']]);
+  assert.match(String(input['description']), /POUR-3, POUR-7/);
+  const first = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' } });
+  await dispatchAndWait(first);
+  assert.equal(first.wbCalls.filter((call) => call.method === 'createTicket').length, 0, 'a first blocker files nothing');
+});
+
+test('BULLPEN-115: a done fix for a check-labelled ticket that changed no test says so in its summary; one that changed a test does not', async () => {
+  const base = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const run = async (changed: string[]): Promise<string> => {
+    let listings = 0;
+    const h = makeHarness({
+      fixture: 'stream-ok.jsonl',
+      result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: head } },
+      claimLabels: ['correction-check'],
+      liveCheckOff: true,
+      gitResult: (args) => {
+        if (args[0] === 'ls-remote') { listings += 1; return { code: 0, stdout: `${listings === 1 ? base : head}\trefs/heads/main\n` }; }
+        if (args.includes('log')) return { code: 0, stdout: rawDiff(changed) };
+        return undefined;
+      },
+    });
+    await dispatchAndWait(h);
+    return JSON.stringify(finalTicketWrite(h));
+  };
+  assert.ok((await run(['src/web/health.ts'])).includes(MISSING_CHECK_NOTE));
+  assert.ok(!(await run(['src/web/health.ts', 'src/web/health.test.ts'])).includes(MISSING_CHECK_NOTE));
 });
