@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
@@ -16,6 +17,8 @@ import type { GuardRoot, ProcEntry, ProcSource, ResourceGuardDeps, ResourceLimit
 const MIB = 1024 * 1024;
 const MINUTE = 60_000;
 const SELF_PID = 7;
+/** Passed as `skip`: the real-process tests read /proc, which only Linux (and so CI and Jonas) has. Marker: scripts/run-tests.mjs. */
+const NEEDS_LINUX_PROC = process.platform === 'linux' ? false : 'Linux only: reads /proc';
 const COORD_UID = 1001;
 const LIMITS: ResourceLimits = { memoryCapBytes: 1000 * MIB, commandMaxMs: 40 * MINUTE };
 const ROOT: GuardRoot = { pid: 100, runId: 'run-1', project: 'vivi', ticket: 'VIVI-82', agent: 'coord-vivi', directive: 0 };
@@ -355,14 +358,25 @@ test('the limits in force are recorded at the first pass and again only when the
  * A fake `claude`: a shell that runs `command` as its child and prints its exit status. Output goes to a file, as
  * Claude Code's Bash tool does (a socket, like Node's 'pipe', cannot be reopened through /proc).
  */
-function fakeCoordinator(command: string): { pid: number; output: Promise<string> } {
+function fakeCoordinator(t: TestContext, command: string): { pid: number; output: Promise<string> } {
   const file = join(mkdtempSync(join(tmpdir(), 'bullpen-guard-')), 'task.output');
   const fd = openSync(file, 'a');
   const child = spawn('sh', ['-c', `${command} & wait $!; echo "exit=$?"`], { stdio: ['ignore', fd, fd], detached: true });
   closeSync(fd);
   const output = new Promise<string>((resolve) => child.on('close', () => resolve(readFileSync(file, 'utf8'))));
   if (child.pid === undefined) throw new Error('spawn failed');
-  return { pid: child.pid, output };
+  const groupPid = child.pid;
+  // Whatever the test ends with (a failed assert included), nothing it started stays running.
+  t.after(() => killProcessGroup(groupPid));
+  return { pid: groupPid, output };
+}
+
+function killProcessGroup(pid: number): void {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+  }
 }
 
 function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[], minMemoryStopBytes?: number): ResourceGuard {
@@ -386,16 +400,16 @@ function realGuard(rootPid: number, limits: ResourceLimits, events: NewEvent[], 
 }
 
 
-test('real process: a command past the time limit is stopped, the coordinator reads why and carries on', async () => {
+test('real process: a command past the time limit is stopped, the coordinator reads why and carries on', { skip: NEEDS_LINUX_PROC }, async (t) => {
   // A shell, like every Bash tool call (`; true` keeps sh from exec-ing sleep in place).
-  const coordinator = fakeCoordinator(`sh -c 'sleep 30; true'`);
+  const coordinator = fakeCoordinator(t, `sh -c 'sleep 30; true'`);
   const events: NewEvent[] = [];
   const guard = realGuard(coordinator.pid, { memoryCapBytes: 64 * 1024 * MIB, commandMaxMs: 200 }, events);
   await new Promise((resolve) => setTimeout(resolve, 300));
   const started = Date.now();
   await guard.check();
   // Never hang the suite if the guard failed to stop it.
-  if (events.length === 0) process.kill(-coordinator.pid, 'SIGKILL');
+  if (events.length === 0) killProcessGroup(coordinator.pid);
   const output = await coordinator.output;
   await guard.settled();
   assert.ok(Date.now() - started < 10_000);
@@ -405,11 +419,11 @@ test('real process: a command past the time limit is stopped, the coordinator re
   assert.match(String(events[0]?.payload['command']), /sh -c sleep 30; true/);
 });
 
-test('real process: a command over the memory cap is stopped and recorded; the event loop stays responsive', async () => {
+test('real process: a command over the memory cap is stopped and recorded; the event loop stays responsive', { skip: NEEDS_LINUX_PROC }, async (t) => {
   // Holds about 64 MiB of filled buffer (pages really used) until stopped: kept small, since this runs inside Bullpen's
   // own test suite, which a coordinator runs under the real cap; the stop minimum is lowered to match.
   const hog = `${JSON.stringify(process.execPath)} -e "globalThis.b = Buffer.alloc(64 * 1024 * 1024, 1); setInterval(() => {}, 1000)"`;
-  const coordinator = fakeCoordinator(hog);
+  const coordinator = fakeCoordinator(t, hog);
   const events: NewEvent[] = [];
   const guard = realGuard(coordinator.pid, { memoryCapBytes: 64 * MIB, commandMaxMs: 10 * MINUTE }, events, 32 * MIB);
   const rssOf = async (): Promise<number> => (await realProcSource.list()).filter((entry) => entry.ppid === coordinator.pid).reduce((sum, entry) => sum + entry.rssBytes, 0);
@@ -421,7 +435,7 @@ test('real process: a command over the memory cap is stopped and recorded; the e
   }, 10);
   await guard.check();
   // Never hang the suite if the guard failed to stop it.
-  if (events.length === 0) process.kill(-coordinator.pid, 'SIGKILL');
+  if (events.length === 0) killProcessGroup(coordinator.pid);
   const output = await coordinator.output;
   await guard.settled();
   clearInterval(ticker);
@@ -459,7 +473,7 @@ test('the worker /proc source: calls that block time out; one stalled worker is 
   assert.ok(Date.now() - started < 10_000);
 });
 
-test('the real worker /proc source lists this process and reads its cmdline', async () => {
+test('the real worker /proc source lists this process and reads its cmdline', { skip: NEEDS_LINUX_PROC }, async () => {
   const entries = await realProcSource.list();
   const self = entries.find((entry) => entry.pid === process.pid);
   assert.ok(self);
