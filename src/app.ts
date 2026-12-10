@@ -376,6 +376,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redact: (text) => redactor.redact(text),
     dataDir: config.dataDir,
     now: () => Date.now(),
+    perProject: config.liveCheckProjects,
     sleep: (ms) => sleepUnref(ms, pushWatchAbort.signal),
     releases: (service, token) => kegReleases({ method: 'GET', path: `/api/services/${encodeURIComponent(service)}/releases`, token }),
     deployJob: (jobId, token) => kegReleases({ method: 'GET', path: `/api/jobs/${encodeURIComponent(jobId)}`, token }),
