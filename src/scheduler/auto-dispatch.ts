@@ -13,6 +13,7 @@ import { refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
+import { isTrustedCreatorStart } from '../trusted-start.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
@@ -34,7 +35,7 @@ export interface ReadyCandidate {
    * Protected projects only (BULLPEN-74), on a ticket that passed every check but the pacer: Kevin's keg-stamper
    * decision on the text with this fingerprint.
    */
-  start?: { fingerprint: string; status: StartStatus };
+  start?: { fingerprint: string; status: StartStatus; /** BULLPEN-126: set only with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */ trusted?: true };
 }
 
 export interface ReadyCandidateDeps {
@@ -55,6 +56,8 @@ export interface ReadyCandidateDeps {
   authCutover: () => Promise<AuthCutover>;
   /** Kevin's keg-stamper decisions on starting protected projects' tickets (BULLPEN-74). */
   ticketStarts: TicketStartGate;
+  /** BULLPEN_TRUSTED_STARTS=on (BULLPEN-126). Absent or false: starts are asked one at a time per project, as before. */
+  trustedStarts?: boolean;
 }
 
 /** Lowest number first; Array.sort is stable, so Workbench's own order (oldest first) holds within a priority. */
@@ -123,7 +126,8 @@ async function candidateFor(
   }
   const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
-  const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket) } : undefined;
+  const trusted = deps.trustedStarts === true && isTrustedCreatorStart(ticket);
+  const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket), ...(trusted ? { trusted: true as const } : {}) } : undefined;
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
   const decision = await admitOnce(ticket.priority);

@@ -706,6 +706,15 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
 }
 
 /**
+ * BULLPEN-126, with BULLPEN_TRUSTED_STARTS on: the top ticket Keg approves without a tap, asked for while another start waits
+ * for Kevin's answer (never while an approved one is due to run). If Keg would not auto-approve it, it answers 409 and nothing changes.
+ */
+function trustedStartWhileWaiting(startable: ReadyCandidate[]): ReadyCandidate | undefined {
+  if (startable.some((candidate) => candidate.start?.status === 'approved')) return undefined;
+  return startable.find((candidate) => candidate.start?.trusted === true && candidate.start.status === 'unasked');
+}
+
+/**
  * The ticket to ask Kevin about in one protected repo: the top one that could start but for his approval (and the
  * pacer). None while an approved ticket is due to run there, Kevin still owes an answer, or Keg cannot say.
  */
@@ -713,8 +722,8 @@ function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project:
   const startable = state.snapshot.ready.filter(
     (candidate) => candidate.project === project && candidate.start !== undefined && lateRefusal(deps, candidate, now) === undefined,
   );
-  if (startable.some((candidate) => candidate.start?.status !== 'unasked')) return undefined;
-  return startable[0];
+  if (!startable.some((candidate) => candidate.start?.status !== 'unasked')) return startable[0];
+  return deps.trustedStarts === true ? trustedStartWhileWaiting(startable) : undefined;
 }
 
 /** Asks Kevin in keg-stamper about the next ticket of each idle protected repo this beat checked (BULLPEN-74). */

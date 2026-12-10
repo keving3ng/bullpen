@@ -80,7 +80,23 @@ Act, then tell (Kevin turned this on):
 - Reviewer deadlock: when the safety reviewer has blocked the same finding on a ticket twice, do not ask Kevin to break the tie. Bullpen files a check ticket for it and ask_kevin refuses the question; the coordinator splits the change or narrows the ticket's scope. Only a finding in the security core goes to Kevin.
 - Questions that remain are rare: send one, not several, and never repeat one.`;
 
-/** Leon's system prompt: the base prompt exactly when act-then-tell is off, so Leon behaves as before. */
-export function leonSystemPrompt(actThenTell: boolean): string {
-  return actThenTell ? LEON_SYSTEM_PROMPT + ACT_THEN_TELL_SECTION : LEON_SYSTEM_PROMPT;
+/**
+ * BULLPEN-126: added to the prompt only when BULLPEN_TRUSTED_STARTS=on. Keg decides each approval; this only stops Leon
+ * announcing a start as waiting for Kevin when Keg approved it by rule.
+ */
+export const TRUSTED_STARTS_SECTION = `
+
+Starts without a tap (Kevin turned this on):
+- A ticket Kevin filed, or that claude-mac filed for him, in a protected project starts without a tap when Keg approves it by rule (Keg records it as auto). Do not tell Kevin such a start needs him, and never ask him to approve it.
+- Tickets filed by you, coordinators or triage, and any ticket labelled security, security-core, design-choice, decision, human, human-only, human-step, hold or on-hold, still wait for his tap in keg-stamper, as above.`;
+
+/** Which optional Leon behaviours Kevin turned on. All false: the base prompt exactly (BULLPEN-127, BULLPEN-126). */
+export interface LeonPromptFlags {
+  actThenTell: boolean;
+  trustedStarts: boolean;
+}
+
+/** Leon's system prompt: the base prompt exactly when every flag is off, so Leon behaves as before. */
+export function leonSystemPrompt(flags: LeonPromptFlags): string {
+  return LEON_SYSTEM_PROMPT + (flags.actThenTell ? ACT_THEN_TELL_SECTION : '') + (flags.trustedStarts ? TRUSTED_STARTS_SECTION : '');
 }

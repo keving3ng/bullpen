@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'trustedStarts', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -577,4 +577,9 @@ test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none
 test('BULLPEN-127: act-then-tell is off unless BULLPEN_ACT_THEN_TELL is exactly on', () => {
   const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_ACT_THEN_TELL: 'true' }, false], [{ BULLPEN_ACT_THEN_TELL: 'ON' }, false], [{ BULLPEN_ACT_THEN_TELL: '1' }, false], [{ BULLPEN_ACT_THEN_TELL: 'on' }, true]];
   for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).actThenTell, expected, JSON.stringify(env));
+});
+
+test('BULLPEN-126: trusted-creator starts are off unless BULLPEN_TRUSTED_STARTS is exactly on', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_TRUSTED_STARTS: 'true' }, false], [{ BULLPEN_TRUSTED_STARTS: 'ON' }, false], [{ BULLPEN_TRUSTED_STARTS: 'on' }, true]];
+  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).trustedStarts, expected, JSON.stringify(env));
 });
