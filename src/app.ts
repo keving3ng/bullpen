@@ -93,6 +93,7 @@ import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlog
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
+import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
@@ -578,7 +579,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.guardedCoordUser === undefined ? {} : { guardedExec: createCoordExec(config.guardedCoordUser) }),
     ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
-  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget });
+  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride });
   const leon = createLeon({
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
     query,
@@ -880,6 +881,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }
       // BULLPEN-53: a second tap on a question already tapped or answered is a no-op (no second Leon turn).
       if (recordAskTap(db, redactor, tap.data) === 'repeat') return;
+      // BULLPEN-149: Kevin's tap on an offer's "Start despite limit" button is his override for exactly the offered tickets.
+      if (config.usageOverride) grantOverrideOnTap(db, redactor, tap.data);
       const askTap = parseAskTap(tap.data);
       enqueueMessage(askTap === undefined ? { text, messageId: tap.messageId } : { text, messageId: tap.messageId, askTap });
     },

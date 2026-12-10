@@ -58,6 +58,8 @@ export interface LeonToolDeps {
   ticketPriority?: boolean;
   /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target. Absent or false: no such tool. */
   usageTarget?: boolean;
+  /** BULLPEN_USAGE_OVERRIDE=on (BULLPEN-149): offer_usage_override, tap and "those" overrides, and "sprint until". Absent or false: none. */
+  usageOverride?: boolean;
   /** Keg's prototype API; absent (tests): no prototype tools. */
   prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }

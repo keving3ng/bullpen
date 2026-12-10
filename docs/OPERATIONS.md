@@ -1898,3 +1898,11 @@ Off by default: set `BULLPEN_CREDENTIAL_PROBE=on` (exactly `on`) in bullpen's `e
 `GET https://api.github.com/user` per distinct GitHub credential (`github-token`, each project's `github_token_secret`, and `github-keg-cli-token`
 when it exists) at boot and every 30 minutes. A 401 sets the same credential pause as a rejected run and tells Leon once per 6 hours
 (naming the vault secret, never its value); an accepted probe lifts the pause. Other statuses and network errors change nothing.
+
+### Easier usage overrides (BULLPEN-149)
+
+`BULLPEN_USAGE_OVERRIDE=on` (exactly `on`, off by default; set it in bullpen's `env` in jonas-config's `catalog.json`) adds three ways for Kevin to override the daytime usage limit without typing ticket codes. Every one comes from Kevin's own action, decided in code from the turn or the Telegram callback, never from tool input:
+
+- **Button.** Leon's `offer_usage_override` takes ticket ids, builds the message from their Workbench titles and sends it with "Start despite limit" and "Not now" buttons. The ids are stored with the `ask` event. Kevin's tap on the first button (handled in the Telegram callback) records a grant for exactly those ids; in the tapped turn `dispatch` with `override_usage` passes for them for 30 minutes. Sending the offer allows nothing; "Not now" and any other ask grant nothing.
+- **"Those".** A message Kevin types that says "those", "these" or "all of them" and plainly says to go past the limit ("start those despite the usage limit") counts as naming the ids of the newest offer sent in the last 30 minutes, and only those. Voice transcripts, button taps, negation ("don't ...") and Leon's own turns never count.
+- **Sprint.** With the flag on, `set_usage_target` also accepts Kevin's typed "sprint until 17:00" (a slash is fine): the five-hour target is set to the 98% hard ceiling until then, through the same code as BULLPEN-146's usage target (`setFiveHourTarget`), and ends on its own. Pauses, the stale-usage rule and the hard ceiling still apply.
