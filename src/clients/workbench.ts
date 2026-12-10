@@ -109,6 +109,8 @@ export interface CreateTicketInput {
   priority?: number;
   /** Ticket ids this one waits for. */
   dependsOn?: string[];
+  /** Workbench provenance. `external: true` keeps the ticket from being worked until Kevin says so (triage, dispatch). */
+  source?: { external: true; source: string };
 }
 
 export interface CreateDocumentInput {
@@ -339,6 +341,7 @@ function createTicketBody(input: CreateTicketInput): JsonRecord {
   };
   if (input.priority !== undefined) body['priority'] = input.priority;
   if (input.dependsOn !== undefined) body['depends_on'] = input.dependsOn;
+  if (input.source !== undefined) body['source'] = input.source;
   return body;
 }
 
