@@ -207,8 +207,9 @@ function jobsRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiR
   return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job, viewer)));
 }
 
-/** 503 until the first build finishes, so a caller never mistakes "not built yet" for an empty history. */
-function historyRoute(_query: URLSearchParams, deps: ApiDeps): ApiResult {
+/** Only with a session from Kevin's /web link (private, like the chat). 503 until the first build finishes, so a caller never mistakes "not built yet" for an empty history. */
+function historyRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
   const feed = deps.history();
   return feed === undefined ? { status: HTTP_UNAVAILABLE, body: { error: 'not_ready' } } : ok(feed);
 }

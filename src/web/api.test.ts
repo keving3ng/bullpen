@@ -115,6 +115,8 @@ test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page g
     const signedIn = JSON.stringify((await getJson(h, '/api/events', true)).body);
     for (const words of ['kevin-words', 'leon-words', 'leon-question', 'system-turn', 'kevin-answer']) assert.match(signedIn, new RegExp(words), words);
     assert.equal((await getJson(h, '/api/chat', true)).status, 200);
+    assert.equal((await getJson(h, '/api/history')).status, 401, 'BULLPEN-96: the shipped history is private');
+    assert.equal((await getJson(h, '/api/history', true)).status, 200);
   }, (db, redactor) => {
     appendEvent(db, redactor, { actor: 'kevin', kind: 'message', payload: { text: 'kevin-words' } });
     appendEvent(db, redactor, { actor: 'leon', kind: 'message', payload: { text: 'leon-words' } });
