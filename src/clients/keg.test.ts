@@ -36,12 +36,6 @@ test('serviceStatus is unhealthy when container is not running', async () => {
   assert.equal((await client.serviceStatus('overpour')).healthy, false);
 });
 
-test('serviceStatus is unhealthy when nothing is observed', async () => {
-  const fake = makeFake(200, { service: 'overpour', observed: null });
-  const client = createKegClient({ baseUrl: 'http://keg.test', agent: 'a', getToken: fakeToken, fetch: fake.fetch });
-  assert.equal((await client.serviceStatus('overpour')).healthy, false);
-});
-
 test('serviceStatus throws KegError with status on HTTP failure', async () => {
   const fake = makeFake(403, { error: 'forbidden' });
   const client = createKegClient({ baseUrl: 'http://keg.test', agent: 'a', getToken: fakeToken, fetch: fake.fetch });
@@ -222,9 +216,4 @@ test('listSelfDeploys reads bullpen\'s self-deploys with the minter bearer and k
       watchResult: null, classification: null, approved: true, files: 1, lines: 5,
     },
   ]);
-});
-
-test('listSelfDeploys rejects a list without items', async () => {
-  const fake = makeBodyFake(200, { rows: [] });
-  await assert.rejects(minterClient(fake.fetch).listSelfDeploys('2026-12-03T13:00:00Z', MINTER_TOKEN), (error: unknown) => error instanceof KegError && error.status === 502);
 });

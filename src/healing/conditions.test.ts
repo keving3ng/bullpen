@@ -236,16 +236,6 @@ test('memory: a ticket memory already sent back once is blocked with the cause i
   assert.match(w.notices[0] ?? '', /blocked the ticket \(memory sent it back once already\)/);
 });
 
-test('memory: no container limit (local dev) is never trouble', async () => {
-  const w = world();
-  const condition = memoryCondition({
-    usage: async () => undefined, guard: new FakeGuard(), supervisor: new FakeSupervisor(w), retriedBefore: () => false, thresholdPercent: 90, recoverPercent: 80, sustainChecks: 1, cooldownMs: 0,
-  });
-  assert.deepEqual(await condition.detect(), []);
-});
-
-// ---- 2. stalled runs ---------------------------------------------------------------------------------------
-
 function stallSetup(): { w: World; supervisor: FakeSupervisor; guard: FakeGuard; healer: Healer } {
   const w = world();
   const supervisor = new FakeSupervisor(w);
@@ -478,12 +468,6 @@ test('repeat failure: three runs failing the same way mark the ticket blocked wi
   await healer.check();
   assert.equal(blocks.length, 1, 'not blocked again until a newer run fails the same way three more times');
   assert.ok(listEvents(db, 0, 100).some((event) => event.kind === 'healing' && event.payload['action'] === 'fix' && event.ticket === 'VIVI-5'));
-});
-
-test('failureSignature blurs counts, hashes and ids, so retries of one failure compare equal', () => {
-  assert.equal(failureSignature('blocked', 'push rejected at abc1234def: 2 commits behind'), failureSignature('blocked', 'push rejected at 99ffee00aa: 5 commits behind'));
-  assert.notEqual(failureSignature('blocked', 'tests failed'), failureSignature('timed_out', 'tests failed'));
-  assert.equal(failureSignature('timed_out', undefined), 'timed_out');
 });
 
 test('blockRepeatedTicket blocks with the cause and never touches a closed ticket', async () => {

@@ -118,10 +118,6 @@ test('isReservedJobName covers every built-in job name', () => {
   assert.equal(isReservedJobName('news-check'), false);
 });
 
-test('backlog-triage is a reserved built-in name', () => {
-  assert.equal(isReservedJobName('backlog-triage'), true);
-});
-
 test('INFRA-103: job reports carry only active built-in jobs, with epoch ms and status', () => {
   const db = openDatabase(':memory:');
   seedBuiltinJobs(db, HEARTBEAT_MINUTES);

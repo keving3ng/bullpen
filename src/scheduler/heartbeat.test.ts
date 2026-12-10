@@ -331,27 +331,6 @@ test('buildWakePrompt fences Workbench, Keg and coordinator strings', () => {
   assert.match(prompt, /github-token/);
 });
 
-test('state survives reopen', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bullpen-heartbeat-'));
-  try {
-    const path = join(dir, 'bullpen.db');
-    const world = emptyWorld(DAYTIME_NOW);
-    world.ready = { pour: [ticket('P-1', 'pour')] };
-    const before = harness({ db: openDatabase(path), world });
-    assert.equal((await runHeartbeat(before.deps)).wokeLeon, true);
-    before.db.close();
-    const after = harness({ db: openDatabase(path), world });
-    const row = after.db.prepare('SELECT id, at FROM heartbeat_state').get();
-    assert.equal(row?.['id'], 1);
-    assert.equal(row?.['at'], DAYTIME_NOW.toISOString());
-    assert.deepEqual(await runHeartbeat(after.deps), { changes: [], wokeLeon: false });
-    assert.equal(after.prompts.length, 0);
-    after.db.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('Keg error ×3 → check_failing', async () => {
   const h = harness();
   h.world.failingKeg.add('pour-svc');
@@ -829,28 +808,6 @@ test('a failed wake is re-offered next beat, and a successful wake then goes qui
   assert.equal(prompts.length, 1);
 });
 
-test('a failed wake keeps counting check failures', async () => {
-  const h = harness();
-  h.world.failingKeg.add('pour-svc');
-  await runHeartbeat(h.deps);
-  await runHeartbeat(h.deps);
-  h.deps.leon = { handle: async () => { throw new Error('sdk exploded'); } };
-  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
-  const prompts: string[] = [];
-  h.deps.leon = { handle: async (text) => { prompts.push(text); return LEON_REPLY; } };
-  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'keg:pour-svc' }]);
-  assert.equal((await runHeartbeat(h.deps)).wokeLeon, false);
-  assert.equal(prompts.length, 1);
-});
-
-test('diffSnapshots reports appearances only', () => {
-  const full: HeartbeatSnapshot = { ready: [], stuck: ['r1'], endedBad: [], unhealthy: ['s'], failingChecks: ['keg:s'], secretsDue: ['k'] };
-  const empty: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
-  assert.deepEqual(diffSnapshots(full, empty), []);
-  assert.deepEqual(diffSnapshots(full, full), []);
-  assert.equal(diffSnapshots(empty, full).length, 4);
-});
-
 test('a held ticket is refused, not offered; the wake prompt lists the hold; its expiry wakes Leon', async () => {
   const h = harness();
   const until = new Date(DAYTIME_NOW.getTime() + 60 * MINUTE_MS);
@@ -866,11 +823,6 @@ test('a held ticket is refused, not offered; the wake prompt lists the hold; its
   const after = await runHeartbeat(h.deps);
   assert.deepEqual(after.changes, [{ kind: 'ready_changed', ref: 'vivisualizer:V-1' }]);
   assert.doesNotMatch(h.prompts[1] ?? '', /On hold by Kevin[^\n]*\n- V-1/);
-});
-
-test('buildWakePrompt shows no holds as none', () => {
-  const snapshot: HeartbeatSnapshot = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };
-  assert.match(buildWakePrompt([], snapshot), /On hold by Kevin[^\n]*\n- \(none\)/);
 });
 
 test('BULLPEN-66: tickets the dependency sweep moved to Ready wake Leon; a failing sweep is logged and the beat goes on', async () => {

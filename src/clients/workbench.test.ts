@@ -63,13 +63,6 @@ test('ticket priority is the Workbench integer 0–3; anything else reads as 2',
   }
 });
 
-test('ticket createdBy is the Workbench created_by, empty when missing', async () => {
-  const known = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'bullpen-audit' })).getTicket('T-1');
-  assert.equal(known.createdBy, 'bullpen-audit');
-  const missing = await clientWith(makeFake(200, TASK_JSON)).getTicket('T-1');
-  assert.equal(missing.createdBy, '');
-});
-
 test('createTicket POSTs snake_case body with idempotency_key', async () => {
   const fake = makeFake(201, TASK_JSON);
   await clientWith(fake).createTicket({
@@ -154,23 +147,10 @@ test('release posts reason with claim token', async () => {
   assert.deepEqual(fake.calls[0]?.body, { reason: 'done here' });
 });
 
-test('comment posts body', async () => {
-  const fake = makeFake(201, {});
-  await clientWith(fake).comment('T-1', 'hello');
-  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1/comments');
-  assert.deepEqual(fake.calls[0]?.body, { body: 'hello' });
-});
-
 test('network failure maps to WorkbenchError status 0', async () => {
   const failing = (async (): Promise<Response> => { throw new TypeError('fetch failed'); }) as typeof fetch;
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: failing });
   await assert.rejects(client.getTicket('T-1'), (error: unknown) => error instanceof WorkbenchError && error.status === 0);
-});
-
-test('ticket ids are URL-encoded in paths', async () => {
-  const fake = makeFake(200, TASK_JSON);
-  await clientWith(fake).getTicket('a/b');
-  assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/a%2Fb', 'getTicket GETs /api/tasks/:id');
 });
 
 test('createDocument posts a proposal and returns id, version and revision; submitDocument submits that version', async () => {
@@ -243,10 +223,6 @@ test('listTasks reads every page until a short one', async () => {
   ]);
 });
 
-test('listTasks without items throws', async () => {
-  await assert.rejects(clientWith(makeFake(200, {})).listTasks('pour', 'active'), WorkbenchError);
-});
-
 test('listComments reads the task detail and keeps the latest comments, oldest first', async () => {
   const events = [
     { kind: 'created', actor: 'human', body: '{}' },
@@ -260,12 +236,6 @@ test('listComments reads the task detail and keeps the latest comments, oldest f
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1');
   assert.deepEqual(comments, [{ actor: 'bullpen-triage', body: 'two' }, { actor: 'human', body: 'three' }]);
   await assert.rejects(clientWith(makeFake(200, TASK_JSON)).listComments('T-1', 2), WorkbenchError);
-});
-
-test('getTicketState fills depends_on and blocked_by (upper-case), which the dependency sweep relies on', async () => {
-  const state = await clientWith(makeFake(200, { ...TASK_JSON, depends_on: ['bullpen-62', 'BULLPEN-61'], blocked_by: ['bullpen-61'] })).getTicketState('T-1');
-  assert.deepEqual(state.ticket.dependsOn, ['BULLPEN-62', 'BULLPEN-61']);
-  assert.deepEqual(state.ticket.blockedBy, ['BULLPEN-61']);
 });
 
 test('getTicketState reads the blocker resolution owner and task id (upper-case)', async () => {

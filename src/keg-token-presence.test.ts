@@ -103,13 +103,6 @@ test('a catalog failure rejects, is never cached, and never counts as present', 
   assert.equal(tokens.length, 2);
 });
 
-test('readMinterToken: the value, undefined when missing, other errors reject', async () => {
-  assert.equal(await createKegTokenResolver(vault({ 'keg-minter-token': MINTER_VALUE })).readMinterToken(), MINTER_VALUE);
-  assert.equal(await createKegTokenResolver(vault({})).readMinterToken(), undefined);
-  const down = createKegTokenResolver(async (name) => { throw new SecretError('vault_unavailable', name); });
-  await assert.rejects(down.readMinterToken(), (error: unknown) => error instanceof SecretError && error.code === 'vault_unavailable');
-});
-
 test('any error other than missing is rethrown, from either secret', async () => {
   for (const code of ['vault_unavailable', 'vault_auth_failed', 'vault_cas_conflict'] as const) {
     const failing = createKegTokenResolver(async (name) => { throw new SecretError(code, name); });

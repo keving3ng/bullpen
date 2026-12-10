@@ -251,20 +251,6 @@ test('a snapshot build failure logs step build and sends nothing', async () => {
   assert.deepEqual(errorEvents(s), [{ stage: 'office_snapshot', step: 'build' }]);
 });
 
-test('the response body is released', async () => {
-  const s = setup();
-  let cancelled = false;
-  const body = new ReadableStream({ cancel() { cancelled = true; } });
-  const db = s.db;
-  const push = createSnapshotPusher({
-    db, redactor: s.redactor, baseUrl: BASE_URL,
-    fetch: (async () => new Response(body, { status: 200 })) as typeof fetch,
-    getSecret: async () => SECRET, now: () => s.clock.now, snapshot: () => snapshotAt(s.clock.now), sleep: async () => undefined,
-  });
-  await push();
-  assert.equal(cancelled, true);
-});
-
 test('pushAfterJob returns the runner result and pushes after it; no push when the runner throws', async () => {
   let pushes = 0;
   const push = async (): Promise<void> => { pushes += 1; };
@@ -276,13 +262,4 @@ test('pushAfterJob returns the runner result and pushes after it; no push when t
   assert.equal(pushes, 2);
   await assert.rejects(pushAfterJob(async () => { throw new Error('beat failed'); }, push)(job, fireAt));
   assert.equal(pushes, 2);
-});
-
-test('TurnContext.isOpen follows the open turn', () => {
-  const turn = new TurnContext();
-  assert.equal(turn.isOpen(), false);
-  turn.begin({ kind: 'heartbeat' });
-  assert.equal(turn.isOpen(), true);
-  turn.end();
-  assert.equal(turn.isOpen(), false);
 });

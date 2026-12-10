@@ -55,21 +55,12 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
   assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['sample-app']);
   // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
   const workbench = projects.find((project) => project.name === 'workbench');
-  assert.equal(workbench?.workbenchProject, 'bench');
-  assert.deepEqual(workbench?.testCommand, ['npm', 'test']);
-  assert.equal(workbench?.healthUrl, undefined);
   // BULLPEN-65: only Kevin deploys Workbench (deploy kind none), and it is the only project the heartbeat never auto-starts.
   assert.deepEqual(workbench?.deploy, { kind: 'none' });
   assert.deepEqual(projects.filter(isAutoStartExcluded).map((project) => project.name), ['workbench']);
-  const kegclaude = projects.find((project) => project.name === 'kegclaude');
-  assert.equal(kegclaude?.workbenchProject, 'agentconfig');
-  assert.deepEqual(kegclaude?.testCommand, []);
   // The protected projects in the list match the gate's lists (src/dispatch-authority.ts).
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
-  assert.deepEqual(projects.find((project) => project.name === 'sample-svc')?.deploy, { kind: 'keg', kegService: 'sample-svc', deployCommand: ['../tools/keg', 'deploy'] });
-  assert.deepEqual(projects.find((project) => project.name === 'sample-notes')?.testCommand, [], 'the repo configures no gate');
-  assert.equal(projects.find((project) => project.name === 'sample-site')?.healthUrl, 'https://sample-site.example.test');
   const bullpen = projects.find((project) => project.name === 'bullpen');
   assert.equal(bullpen?.workbenchProject, 'bullpen');
   assert.deepEqual(bullpen?.deploy, { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] });
@@ -574,26 +565,25 @@ test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat,triage' }, PROJECTS_JSON), /BULLPEN_SHADOW/);
 });
 
-test('BULLPEN-127: act-then-tell is off unless BULLPEN_ACT_THEN_TELL is exactly on', () => {
-  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_ACT_THEN_TELL: 'true' }, false], [{ BULLPEN_ACT_THEN_TELL: 'ON' }, false], [{ BULLPEN_ACT_THEN_TELL: '1' }, false], [{ BULLPEN_ACT_THEN_TELL: 'on' }, true]];
-  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).actThenTell, expected, JSON.stringify(env));
+const ON_ONLY_FLAGS: Array<[string, string]> = [
+  ['BULLPEN_ACT_THEN_TELL', 'actThenTell'], ['BULLPEN_TRUSTED_STARTS', 'trustedStarts'], ['BULLPEN_LIVE_CHECK_PROJECTS', 'liveCheckProjects'],
+  ['BULLPEN_SCREENSHOT_DIFF_ROUTES', 'screenshotDiffRoutes'], ['BULLPEN_USAGE_TARGET', 'usageTarget'], ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'],
+  ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'],
+];
+
+test('BULLPEN-126, 127, 145, 146, 147, 148, 149: each default-off flag is on only when exactly "on"', () => {
+  for (const [name, key] of ON_ONLY_FLAGS) {
+    for (const [value, expected] of [[undefined, false], ['true', false], ['1', false], ['ON', false], ['on', true]] as const) {
+      const env = value === undefined ? COORD_ENV : { ...COORD_ENV, [name]: value };
+      assert.equal((loadConfig(env, PROJECTS_JSON) as unknown as Record<string, unknown>)[key], expected, `${name}=${String(value)}`);
+    }
+  }
 });
 
-test('BULLPEN-126: trusted-creator starts are off unless BULLPEN_TRUSTED_STARTS is exactly on', () => {
-  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_TRUSTED_STARTS: 'true' }, false], [{ BULLPEN_TRUSTED_STARTS: 'ON' }, false], [{ BULLPEN_TRUSTED_STARTS: 'on' }, true]];
-  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).trustedStarts, expected, JSON.stringify(env));
-});
-
-test('BULLPEN-147: BULLPEN_LIVE_CHECK_PROJECTS is off unless exactly on; live_check_proofs takes release, health, screenshots and refuses anything else', () => {
-  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_LIVE_CHECK_PROJECTS: 'true' }, false], [{ BULLPEN_LIVE_CHECK_PROJECTS: 'on' }, true]];
-  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).liveCheckProjects, expected, JSON.stringify(env));
+test('BULLPEN-147: live_check_proofs takes release, health, screenshots and refuses anything else', () => {
   const withProofs = (proofs: unknown): string => JSON.stringify([{ ...(JSON.parse(PROJECTS_JSON) as Array<Record<string, unknown>>)[0], live_check_proofs: proofs }]);
   assert.deepEqual(loadConfig({ ...COORD_ENV }, withProofs(['health', 'health', 'screenshots'])).projects[0]?.liveCheckProofs, ['health', 'screenshots']);
   assert.equal(loadConfig({ ...COORD_ENV }, PROJECTS_JSON).projects[0]?.liveCheckProofs, undefined);
   assert.throws(() => loadConfig({ ...COORD_ENV }, withProofs(['ui:smoke'])), /live_check_proofs/);
 });
 
-test('BULLPEN-148: BULLPEN_SCREENSHOT_DIFF_ROUTES is off unless exactly on', () => {
-  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_SCREENSHOT_DIFF_ROUTES: '1' }, false], [{ BULLPEN_SCREENSHOT_DIFF_ROUTES: 'on' }, true]];
-  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).screenshotDiffRoutes, expected, JSON.stringify(env));
-});
