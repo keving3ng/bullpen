@@ -6,6 +6,15 @@ import { ProposalRequest } from './repo-proposal.js';
 export const BLOCKER_CAUSES = ['user_input', 'verification'] as const;
 export type BlockerCause = typeof BLOCKER_CAUSES[number];
 
+/** BULLPEN-130: the micro-retro a coordinator appends to its final report; every field is optional and short. */
+export const MAX_RETRO_FIELD_CHARS = 300;
+export const Retro = z.object({
+  slowed_by: z.string().max(MAX_RETRO_FIELD_CHARS).optional(),
+  wrong_or_missing: z.string().max(MAX_RETRO_FIELD_CHARS).optional(),
+  repeated_correction: z.string().max(MAX_RETRO_FIELD_CHARS).optional(),
+});
+export type Retro = z.infer<typeof Retro>;
+
 export const CoordinatorResult = z.object({
   status: z.enum(['done', 'blocked']),
   summary: z.string().min(1),
@@ -35,6 +44,8 @@ export const CoordinatorResult = z.object({
    * A malformed one never invalidates the result.
    */
   proposal: ProposalRequest.optional().catch(undefined),
+  /** BULLPEN-130: what slowed the run and what in the harness was wrong or missing. A malformed one is ignored. */
+  retro: Retro.optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

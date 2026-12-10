@@ -543,6 +543,7 @@ function makeHarness(options: FakeOptions): Harness {
     coordMemoryCapMiB: undefined,
     commandMaxMinutes: 45,
     blogSchedule: undefined,
+    factoryPhase: 'early',
     blogPublishUrl: undefined,
     publicUrl: 'https://bullpen.example.test',
     sttUrl: 'http://stt',
@@ -4014,6 +4015,21 @@ test('BULLPEN-115: a blocked run whose reason came back files one check ticket f
   const first = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail on main' } });
   await dispatchAndWait(first);
   assert.equal(first.wbCalls.filter((call) => call.method === 'createTicket').length, 0, 'a first blocker files nothing');
+});
+
+test('BULLPEN-130: a finished run stores its micro-retro, and the second report of the same gap files one check ticket', async () => {
+  const retro = { wrong_or_missing: 'the proof block gives no hint which line is missing' };
+  const first = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, retro } });
+  await dispatchAndWait(first);
+  assert.equal(first.events().filter((e) => e.kind === 'retro').length, 1);
+  assert.equal(first.wbCalls.filter((call) => call.method === 'createTicket').length, 0, 'one report files nothing');
+  const second = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, retro } });
+  appendEvent(second.db, new Redactor(), { actor: 'retro', kind: 'retro', project: 'overpour', ticket: 'POUR-3', payload: { wrongOrMissing: retro.wrong_or_missing } });
+  await dispatchAndWait(second);
+  const filed = second.wbCalls.filter((call) => call.method === 'createTicket');
+  assert.equal(filed.length, 1);
+  assert.equal(filed[0]?.agent, 'bullpen-check-loop');
+  assert.deepEqual((filed[0]?.args[0] as Record<string, unknown>)['labels'], ['self-improvement', 'slop-proof', 'check']);
 });
 
 test('BULLPEN-115: a done fix for a check-labelled ticket that changed no test says so in its summary; one that changed a test does not', async () => {

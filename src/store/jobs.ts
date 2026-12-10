@@ -1,4 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { primaryAuditSchedule, SELF_AUDIT_JOB, SELF_AUDIT_WEEKLY_JOB, WEEKLY_AUDIT_SCHEDULE } from '../audit/phase.js';
+import type { FactoryPhase } from '../audit/phase.js';
 
 export type JobKind =
   | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage';
@@ -38,7 +40,7 @@ const SEED_JOBS: SeedJob[] = [
   { name: 'overnight-kickoff', kind: 'overnight_kickoff', schedule: 'daily 23:00', delivery: 'none' },
   { name: ROTATION_JOB_NAME, kind: 'rotation', schedule: 'daily 03:30', delivery: 'none' },
   // Task B14: the weekly audit, and its nightly retries (until Monday 07:00) after a pacer denial.
-  { name: 'self-audit', kind: 'audit', schedule: 'days sat 01:00', delivery: 'none' },
+  { name: SELF_AUDIT_JOB, kind: 'audit', schedule: WEEKLY_AUDIT_SCHEDULE, delivery: 'none' },
   { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
   { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
 ];
@@ -80,9 +82,25 @@ export function seedBuiltinJobs(db: DatabaseSync, heartbeatMinutes: number): voi
 /** Task B15: the opt-in blog job. Its row exists only while BULLPEN_BLOG_SCHEDULE is set. */
 export const BLOG_JOB_NAME = 'blog-draft';
 
+/**
+ * BULLPEN-130: applies FACTORY_PHASE to the audit jobs. Seed jobs are insert-if-absent, so a live `self-audit` row
+ * keeps its old schedule unless it is rewritten here on every start: early is daily 03:00 plus a Saturday
+ * `self-audit-weekly` roll-up; mature is the weekly `self-audit` alone (the roll-up row is removed). `active` is never touched.
+ */
+export function syncAuditJobs(db: DatabaseSync, phase: FactoryPhase): void {
+  db.prepare("UPDATE jobs SET schedule = ? WHERE name = ? AND kind = 'audit'").run(primaryAuditSchedule(phase), SELF_AUDIT_JOB);
+  if (phase === 'mature') {
+    db.prepare("DELETE FROM jobs WHERE name = ? AND kind = 'audit'").run(SELF_AUDIT_WEEKLY_JOB);
+    return;
+  }
+  db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'audit', ?, ?, 'none', 1)")
+    .run(SELF_AUDIT_WEEKLY_JOB, WEEKLY_AUDIT_SCHEDULE, SEED_PROMPT);
+  db.prepare("UPDATE jobs SET schedule = ? WHERE name = ? AND kind = 'audit'").run(WEEKLY_AUDIT_SCHEDULE, SELF_AUDIT_WEEKLY_JOB);
+}
+
 /** Names the built-in jobs own; a Leon-created job may not take one. */
 export function isReservedJobName(name: string): boolean {
-  return name === BLOG_JOB_NAME || SEED_JOBS.some((seed) => seed.name === name);
+  return name === BLOG_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || SEED_JOBS.some((seed) => seed.name === name);
 }
 
 /**

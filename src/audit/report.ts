@@ -99,6 +99,9 @@ export interface AuditRecord {
   docId?: string;
   findings?: number;
   reason?: string;
+  /** BULLPEN-130: daily or weekly, and the tokens the query used (input + output). */
+  cadence?: 'daily' | 'weekly';
+  tokens?: number;
 }
 
 /** Whether this week's audit has finished one way or another (only `deferred` leaves it pending). */
@@ -128,4 +131,55 @@ export function latestAuditLine(db: DatabaseSync, now: Date): string | undefined
   const { docId, findings } = payload as Record<string, unknown>;
   if (typeof docId !== 'string' || typeof findings !== 'number') return undefined;
   return `Self-audit: ${findings} findings for review (${docId})`;
+}
+
+const LEARNED_WINDOW_MS = 24 * 60 * 60 * 1000;
+const TOKENS_PER_K = 1000;
+
+interface RecentAudit {
+  findings: number;
+  docId: string | undefined;
+  tokens: number | undefined;
+}
+
+function recentAudit(db: DatabaseSync, since: string, now: Date): RecentAudit | undefined {
+  const row = db
+    .prepare(
+      "SELECT payload FROM events WHERE kind = 'audit' AND json_extract(payload, '$.status') = 'ok' "
+        + "AND json_extract(payload, '$.at') >= ? AND json_extract(payload, '$.at') <= ? ORDER BY id DESC LIMIT 1",
+    )
+    .get(since, now.toISOString());
+  if (row === undefined) return undefined;
+  const payload: unknown = JSON.parse(String(row['payload']));
+  if (typeof payload !== 'object' || payload === null) return undefined;
+  const { docId, findings, tokens } = payload as Record<string, unknown>;
+  return {
+    findings: typeof findings === 'number' ? findings : 0,
+    docId: typeof docId === 'string' ? docId : undefined,
+    tokens: typeof tokens === 'number' ? tokens : undefined,
+  };
+}
+
+function retroCountSince(db: DatabaseSync, since: string): number {
+  const row = db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'retro' AND ts >= ?").get(since);
+  return row === undefined ? 0 : Number(row['n']);
+}
+
+/**
+ * BULLPEN-130: the daily "Learned / changed" line for the morning brief: the last day's audit result and token use,
+ * and how many ticket retros were recorded. Undefined when neither happened, so a quiet day adds no line.
+ */
+export function learnedChangedLine(db: DatabaseSync, now: Date): string | undefined {
+  const since = new Date(now.getTime() - LEARNED_WINDOW_MS).toISOString();
+  const audit = recentAudit(db, since, now);
+  const retros = retroCountSince(db, since);
+  if (audit === undefined && retros === 0) return undefined;
+  const parts: string[] = [];
+  if (audit !== undefined) {
+    const doc = audit.docId === undefined ? '' : ` (${audit.docId})`;
+    parts.push(`${audit.findings} audit findings${doc}`);
+    if (audit.tokens !== undefined && audit.tokens > 0) parts.push(`audit used ${Math.round(audit.tokens / TOKENS_PER_K)}k tokens`);
+  }
+  if (retros > 0) parts.push(`${retros} ticket ${retros === 1 ? 'retro' : 'retros'}`);
+  return `Learned / changed: ${parts.join(', ')}.`;
 }
