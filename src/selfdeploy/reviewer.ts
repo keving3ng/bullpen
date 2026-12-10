@@ -32,6 +32,16 @@ export interface KegReview {
 }
 
 /** The diff is cut here so the prompt stays well inside the model's context; the reviewer is told. */
+/** The model the self-deploy reviewer runs on. */
+export const REVIEWER_MODEL = 'opus';
+/** No tools and no MCP servers: the reviewer reads the prompt and answers, nothing else. */
+const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL];
+
+/** The reviewer's `claude` arguments; `extra` is the fast-mode pin when BULLPEN_RUNTIME_SETTINGS is on. */
+export function reviewerArgs(extra: readonly string[]): string[] {
+  return [...REVIEWER_BASE_ARGS, ...extra];
+}
+
 export const MAX_REVIEW_DIFF_CHARS = 150_000;
 /** Keg's limit on `reviewer_summary`. */
 export const MAX_REVIEWER_SUMMARY_CHARS = 500;

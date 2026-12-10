@@ -130,6 +130,25 @@ test('BULLPEN-149: a Kevin message is stamped on receipt, so an offer made while
   assert.ok(stamp !== undefined && stamp < offerId, `stamped ${String(stamp)} before the offer ${offerId}`);
 });
 
+async function leonSettingsWithFlag(flag: string | undefined): Promise<unknown> {
+  const before = process.env['BULLPEN_RUNTIME_SETTINGS'];
+  if (flag === undefined) delete process.env['BULLPEN_RUNTIME_SETTINGS'];
+  else process.env['BULLPEN_RUNTIME_SETTINGS'] = flag;
+  try {
+    const { fake, leon } = setup([[successResult('ok', 's-1')]]);
+    await leon.handle('hi', kevin('hi'));
+    return fake.calls[0]?.settings;
+  } finally {
+    if (before === undefined) delete process.env['BULLPEN_RUNTIME_SETTINGS'];
+    else process.env['BULLPEN_RUNTIME_SETTINGS'] = before;
+  }
+}
+
+test('BULLPEN-145: Leon\'s query pins fast mode off only with BULLPEN_RUNTIME_SETTINGS=on', async () => {
+  assert.deepEqual(await leonSettingsWithFlag('on'), { fastMode: false });
+  assert.equal(await leonSettingsWithFlag(undefined), undefined);
+});
+
 test('first turn starts without resume', async () => {
   const { db, fake, leon } = setup([[successResult('Hello Kevin.', 's-new')]]);
   await leon.handle('hi', kevin('hi'));

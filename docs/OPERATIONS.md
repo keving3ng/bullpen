@@ -1906,3 +1906,13 @@ when it exists) at boot and every 30 minutes. A 401 sets the same credential pau
 - **Button.** Leon's `offer_usage_override` takes ticket ids, builds the message from their Workbench titles and sends it with "Start despite limit" and "Not now" buttons. The ids are stored with the `ask` event. Kevin's tap on the first button (handled in the Telegram callback) records a grant for exactly those ids; in the tapped turn `dispatch` with `override_usage` passes for them for 30 minutes. Sending the offer allows nothing; "Not now" and any other ask grant nothing.
 - **"Those".** A message Kevin types that says "those", "these" or "all of them" and plainly says to go past the limit ("start those despite the usage limit") counts as naming the ids of the newest offer sent in the last 30 minutes, and only those. Voice transcripts, button taps, negation ("don't ...") and Leon's own turns never count.
 - **Sprint.** With the flag on, `set_usage_target` also accepts Kevin's typed "sprint until 17:00" (a slash is fine): the five-hour target is set to the 98% hard ceiling until then, through the same code as BULLPEN-146's usage target (`setFiveHourTarget`), and ends on its own. Pauses, the stale-usage rule and the hard ceiling still apply.
+
+### Runtime settings (BULLPEN-145)
+
+`BULLPEN_RUNTIME_SETTINGS=on` (exactly `on`, off by default; set it in bullpen's `env` in jonas-config's `catalog.json`) does three things. Step 0 finding: the Claude Code setting is `fastMode` (boolean; absent or false means off), the Agent SDK carries it in `Options.settings`, and the CLI takes `--settings '<json>'`.
+
+- Fast mode is pinned off at every Claude spawn: Leon, the usage probe, the shadow judge, the live check and the isolated queries (Tess, audit, blog, shadow) through SDK `settings: { fastMode: false }`; coordinators and the self-deploy reviewer through `--settings '{"fastMode":false}'`. The flag reaches coordinators through the run env allowlist.
+- Leon gets the read-only `runtime_settings` tool: each part's model, fast mode (off, pinned) and effort (not set), from `src/runtime-parts.ts`, which imports the same model constants the code runs on.
+- The weekly digest gets one line: "Models: fast mode is off everywhere; ask Leon which model each part uses."
+
+There is no Kevin toggle: ask him first if he wants fast mode available.

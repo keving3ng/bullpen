@@ -1,3 +1,4 @@
+import { fastModeOffOptions } from '../runtime-settings.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Options, Query, SDKUserMessage, query } from '@anthropic-ai/claude-agent-sdk';
 import { appendEvent } from '../store/events.js';
@@ -42,6 +43,7 @@ function buildOptions(deps: UsageProbeDeps, abortController: AbortController): O
     tools: [],
     mcpServers: {},
     settingSources: [],
+    ...fastModeOffOptions(),
     cwd: deps.cwd,
     env: deps.env(),
   };

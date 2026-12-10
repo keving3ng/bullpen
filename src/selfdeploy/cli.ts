@@ -12,13 +12,12 @@ import type { Readable, Writable } from 'node:stream';
 import { Redactor } from '../store/redact.js';
 import { buildReviewerEnv, registerReviewerCredentials } from './reviewer-env.js';
 import { EXIT_FAIL, runSelfDeploy } from './run.js';
+import { reviewerArgs } from './reviewer.js';
+import { fastModeOffArgs } from '../runtime-settings.js';
 import { errorMessage } from '../errors.js';
 
 const GIT_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const REVIEWER_TIMEOUT_MS = 15 * 60 * 1000;
-const REVIEWER_MODEL = 'opus';
-/** No tools and no MCP servers: the reviewer reads the prompt and answers, nothing else. */
-const REVIEWER_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL];
 const REVIEWER_DIR_PREFIX = 'bullpen-reviewer-';
 const TEST_COMMAND = 'npm';
 const TEST_ARGS = ['test'];
@@ -68,7 +67,7 @@ function spawnReviewer(prompt: string, dir: string): Promise<string> {
   const env = buildReviewerEnv(process.env, dir);
   // Registered before the child starts, so nothing it or this script prints can carry the credential.
   registerReviewerCredentials(env, (value) => redactor.register(value));
-  const child = spawn('claude', REVIEWER_ARGS, { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS });
+  const child = spawn('claude', reviewerArgs(fastModeOffArgs(process.env)), { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'], timeout: REVIEWER_TIMEOUT_MS });
   const stdout = collectStdout(child);
   // A claude that dies before reading its prompt surfaces through 'close'; the broken pipe is not a second failure.
   child.stdin.on('error', () => undefined);

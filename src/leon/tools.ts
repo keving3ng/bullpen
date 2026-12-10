@@ -23,6 +23,7 @@ import { buildJobTools } from './tools-jobs.js';
 import { buildActTools } from './tools-act.js';
 import { buildUsageTargetTools } from './tools-usage-target.js';
 import { buildUsageOverrideTools } from './tools-usage-override.js';
+import { buildRuntimeSettingsTools } from './tools-runtime-settings.js';
 import { buildHoldTools } from './tools-holds.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
@@ -271,6 +272,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...(deps.actThenTell === true ? buildActTools(deps) : []),
     ...(deps.usageTarget === true || deps.usageOverride === true ? buildUsageTargetTools(deps) : []),
     ...(deps.usageOverride === true ? buildUsageOverrideTools(deps) : []),
+    ...(deps.runtimeSettings === true ? buildRuntimeSettingsTools(deps) : []),
     ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }

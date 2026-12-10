@@ -1,3 +1,4 @@
+import { fastModeOffOptions } from './runtime-settings.js';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from './leon/agent.js';
@@ -47,6 +48,7 @@ export function isolatedOptions(query: IsolatedQuery): Options {
     permissionMode: 'dontAsk',
     settingSources: [],
     persistSession: false,
+    ...fastModeOffOptions(),
     ...query.extra,
   };
 }

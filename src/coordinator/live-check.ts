@@ -1,3 +1,4 @@
+import { fastModeOffOptions } from '../runtime-settings.js';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
@@ -375,6 +376,7 @@ function checkerOptions(deps: CheckerDeps, tools: SdkMcpToolDefinition[], abort:
     tools: [],
     permissionMode: 'dontAsk',
     settingSources: [],
+    ...fastModeOffOptions(),
     persistSession: false,
   };
 }
