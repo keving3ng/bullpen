@@ -94,7 +94,7 @@ export function parkNotice(input: ParkNoticeInput): Notice {
     sizeLine(input.diff),
     `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
   ].join('\n');
-  return { kind: 'approval_request', text, ref: parkNoticeRef(input.selfDeployId) };
+  return { kind: 'approval_request', text, ref: parkNoticeRef(input.selfDeployId), tickets: [{ id: input.ticket, title: titleOf(input) }] };
 }
 
 /** How a parked self-deploy ended, as the awaiting-deploy lifecycle decided it. */
@@ -135,9 +135,12 @@ function resolvedLabel(resolution: SelfDeployResolution): string {
  * keg-stamper step are replaced by one status line; the title, words and size lines stay as Kevin saw them.
  */
 export function resolvedParkText(sent: string, resolution: SelfDeployResolution): string {
-  const lines = sent.split('\n');
-  const kept = lines.filter((line, index) => !(index === 0 && line.startsWith('Bullpen update ready')) && !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
-  return [`Bullpen update: ${resolvedLabel(resolution)}.`, ...kept].join('\n');
+  const status = `Bullpen update: ${resolvedLabel(resolution)}.`;
+  // BULLPEN-101: a ticket header may sit above the lead line; the status line takes the lead's place, under the header.
+  const lead = sent.split('\n').findIndex((line) => line.startsWith('Bullpen update ready'));
+  const lines = sent.split('\n').map((line, index) => (index === lead ? status : line));
+  const withStatus = lead === -1 ? [status, ...lines] : lines;
+  return withStatus.filter((line) => !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`)).join('\n');
 }
 
 export function resolutionNotice(about: TicketAbout, selfDeployId: string, resolution: SelfDeployResolution): Notice {
@@ -150,5 +153,5 @@ export function resolutionNotice(about: TicketAbout, selfDeployId: string, resol
   } else {
     text = `Lost track of a deploy: ${phrase}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`;
   }
-  return { kind: 'job_report', text, ref: resolutionNoticeRef(selfDeployId) };
+  return { kind: 'job_report', text, ref: resolutionNoticeRef(selfDeployId), tickets: [{ id: about.ticket, title: titleOf(about) }] };
 }

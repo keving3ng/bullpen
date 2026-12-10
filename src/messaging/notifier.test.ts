@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY } from './notifier.js';
+import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
 import type { Notice, SendOptions } from './notifier.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { openDatabase } from '../store/db.js';
@@ -248,4 +248,23 @@ test('BULLPEN-100: editByRef edits a sent one-bubble message once and drops its 
   now = new Date(now.getTime() + 48 * HOUR_MS);
   assert.deepEqual(await notifier.editByRef('old', update), ['too_old'], 'Telegram refuses edits after 48 h: nothing is sent');
   assert.equal(edits.length, 1);
+});
+
+test('BULLPEN-101: a notice about tickets starts with "CODE · title", several tickets share the line, and a notice about none is unchanged', async () => {
+  const t = setup();
+  await t.notifier.notify({ kind: 'exception', about: { tickets: ['BULLPEN-89'] }, text: 'Deploy failed.', tickets: [{ id: 'bullpen-89', title: 'Open page at home' }] });
+  await t.notifier.notify({ kind: 'job_report', text: 'Both are live.', tickets: [{ id: 'BULLPEN-1', title: 'First' }, { id: 'BULLPEN-2' }] });
+  await t.notifier.notify({ kind: 'job_report', text: 'Nightly report ready.' });
+  assert.deepEqual(t.sent.map((message) => message.text), [
+    'BULLPEN-89 · Open page at home\n\nDeploy failed.',
+    'BULLPEN-1 · First; BULLPEN-2\n\nBoth are live.',
+    'Nightly report ready.',
+  ]);
+});
+
+test('BULLPEN-101: the header line is not added twice, and a long title is cut', () => {
+  const header = 'BULLPEN-89 · Open page at home';
+  assert.equal(withTicketHeading(`${header}\n\nBody`, [{ id: 'BULLPEN-89', title: 'Open page at home' }]), `${header}\n\nBody`);
+  const long = withTicketHeading('Body', [{ id: 'BULLPEN-9', title: 'x'.repeat(200) }]);
+  assert.ok((long.split('\n')[0] ?? '').length <= 'BULLPEN-9 · '.length + 80, long);
 });

@@ -19,7 +19,7 @@ import { overflowSpentSince } from '../usage/overflow.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
-import type { Notice, Notifier } from './notifier.js';
+import type { Notice, Notifier, TicketHeading } from './notifier.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
@@ -626,6 +626,16 @@ async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | un
   }
 }
 
+/** BULLPEN-101: the ticket with its title when the brief can read it; the code alone when it cannot. */
+async function headingFor(deps: BriefRunnerDeps, id: string): Promise<TicketHeading> {
+  if (deps.ticketState === undefined) return { id };
+  try {
+    return { id, title: (await deps.ticketState(id)).ticket.title };
+  } catch {
+    return { id };
+  }
+}
+
 async function missingKegTokensOrEmpty(deps: BriefRunnerDeps): Promise<string[]> {
   try {
     return await deps.missingKegTokens();
@@ -659,7 +669,7 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
 async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
   for (const question of blockedQuestionsSince(deps.db, since, now)) {
     try {
-      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), buttons: triageButtons(question) });
+      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
     } catch (error) {
       logSendFailure(deps, 'brief_triage_question_send', error);
     }
@@ -699,7 +709,8 @@ async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketA
     const text = `Decision waiting: ${ask.question}`;
     // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
     const ref = askNoticeRef(ask.eventId);
-    const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref } : { kind: 'question', text, ref, buttons: askButtons(ask.eventId, ask.options) };
+    const tickets = [await headingFor(deps, ask.ticket)];
+    const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref, tickets } : { kind: 'question', text, ref, tickets, buttons: askButtons(ask.eventId, ask.options) };
     try {
       await deps.notifier.notify(notice);
     } catch (error) {
