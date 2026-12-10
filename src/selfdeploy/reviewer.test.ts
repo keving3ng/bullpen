@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReviewerPrompt, MAX_REVIEW_DIFF_CHARS, MAX_REVIEWER_SUMMARY_CHARS, parseReviewerOutput, runReviewer, toKegReview } from './reviewer.js';
-import type { ReviewFinding } from './reviewer.js';
+import type { ReviewFinding, ReviewVerdict } from './reviewer.js';
 
 const TICKET = { id: 'BULLPEN-31', title: 'Fix the brief', acceptance: 'Brief lists self-deploys' };
 const DIFF = 'diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n';
@@ -16,6 +16,14 @@ test('blocks on critical or important', async () => {
     assert.equal(review.verdict, 'block', severity);
     assert.equal(toKegReview(review), undefined);
   }
+});
+
+test('BULLPEN-142: objected only for a block with no critical finding, and only when allowed', () => {
+  const important: ReviewVerdict = { verdict: 'block', findings: [{ severity: 'important', text: 'bug' }, { severity: 'minor', text: 'nit' }] };
+  const critical: ReviewVerdict = { verdict: 'block', findings: [{ severity: 'critical', text: 'leak' }, { severity: 'important', text: 'bug' }] };
+  assert.deepEqual(toKegReview(important, true), { reviewer_verdict: 'objected', reviewer_summary: 'important: bug; minor: nit' });
+  assert.equal(toKegReview(important, false), undefined);
+  assert.equal(toKegReview(critical, true), undefined);
 });
 
 test('passes on minor only', async () => {

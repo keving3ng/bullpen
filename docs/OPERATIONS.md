@@ -334,6 +334,11 @@ Other projects get neither the file nor the variable.
    ticket of the project ("This release bundles BULLPEN-x and BULLPEN-y"). To release tickets together on
    purpose, set `BULLPEN_SELF_DEPLOY_ALSO=BULLPEN-y,BULLPEN-z` for the run.
 
+   With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off), a reviewer block with no `critical`
+   finding is still submitted to Keg, as `reviewer_verdict: "objected"` with the findings in
+   `reviewer_summary`; Kevin's Approve in keg-stamper overrules it. A `critical` finding (including
+   "reviewer could not run or parse") and failing tests still refuse and submit nothing.
+
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
    States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,

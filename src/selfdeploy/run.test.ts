@@ -179,6 +179,30 @@ test('a test failure or a reviewer block exits non-zero without submitting', asy
   assert.match(blocking.printed.join('\n'), /reviewer important: misses acceptance/);
 });
 
+const reviewOf = (severity: string, text: string): string => JSON.stringify({ result: JSON.stringify({ findings: [{ severity, text }] }) });
+const OBJECTED_ON = { ...ENV, BULLPEN_SELF_DEPLOY_OBJECTED: 'on' };
+
+test('BULLPEN-142: with the flag on, an important-only block is submitted as objected and waits for Kevin', async () => {
+  const fake = makeFake({ review: reviewOf('important', 'misses acceptance'), polls: [deployView('pending_approval')] });
+  fake.deps.env = OBJECTED_ON;
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_AWAITING_APPROVAL);
+  assert.equal(fake.posts.length, 1);
+  const body = JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>;
+  assert.equal(body['reviewer_verdict'], 'objected');
+  assert.equal(body['reviewer_summary'], 'important: misses acceptance');
+});
+
+test('BULLPEN-142: with the flag on, a critical block or failing tests still refuse and submit nothing', async () => {
+  const critical = makeFake({ review: reviewOf('critical', 'leaks a secret') });
+  critical.deps.env = OBJECTED_ON;
+  assert.equal(await runSelfDeploy(critical.deps), EXIT_FAIL);
+  assert.equal(critical.posts.length, 0);
+  const failing = makeFake({ testsPass: false, review: reviewOf('important', 'misses acceptance') });
+  failing.deps.env = OBJECTED_ON;
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_FAIL);
+  assert.equal(failing.posts.length, 0);
+});
+
 test('a Keg 409 exits non-zero with the code as the reason', async () => {
   const fake = makeFake({ submit: { status: 409, payload: { error: 'frozen', code: 'self_deploy_frozen' } } });
   assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);

@@ -5,8 +5,8 @@ import { REVIEWER_AUTH_FILE_ENV } from '../selfdeploy/reviewer-env.js';
 /** Git credential helper that reads the token from the env at call time, so the token never appears on a command line. */
 export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
 const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
-/** Only PATH comes from Bullpen's own env; HOME is the run's own home dir, never root's. */
-const INHERITED_KEYS = ['PATH'];
+/** Only PATH and the self-deploy objected flag (BULLPEN-142) come from Bullpen's own env; HOME is the run's own home dir, never root's. */
+const INHERITED_KEYS = ['PATH', 'BULLPEN_SELF_DEPLOY_OBJECTED'];
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
 
 /** How the coordinator authenticates to Claude: the subscription OAuth token, or the overflow API key. Never both. */

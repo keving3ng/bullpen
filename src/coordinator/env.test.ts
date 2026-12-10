@@ -27,6 +27,11 @@ const BASE = {
   },
 };
 
+test('BULLPEN-142: the self-deploy objected flag is inherited from Bullpen, other BULLPEN_ vars are not', () => {
+  const env = buildRunEnv({ ...BASE, processEnv: { ...BASE.processEnv, BULLPEN_SELF_DEPLOY_OBJECTED: 'on' } });
+  assert.equal(env['BULLPEN_SELF_DEPLOY_OBJECTED'], 'on');
+});
+
 test('buildRunEnv contains exactly the allowlisted keys', () => {
   const env = buildRunEnv(BASE);
   assert.deepEqual(Object.keys(env).sort(), [
