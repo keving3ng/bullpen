@@ -1,4 +1,5 @@
 import type { NewEvent } from '../store/events.js';
+import { withTimeout } from '../async.js';
 
 /**
  * BULLPEN-73: Bullpen's self-check. Kevin asked (2026-12-06) for Bullpen to notice trouble between its hard limits
@@ -255,18 +256,8 @@ export class Healer {
     this.safeRecord({ actor: HEALING_ACTOR, kind: 'error', payload: { stage: `${HEALING_KIND}_${stage}`, condition: scope, message } });
   }
 
-  private async bounded<T>(work: Promise<T>, what: string): Promise<T> {
-    let timer: NodeJS.Timeout | undefined;
-    const ms = this.deps.stepTimeoutMs ?? STEP_TIMEOUT_MS;
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} took longer than ${ms} ms`)), ms);
-      timer.unref();
-    });
-    try {
-      return await Promise.race([work, timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
+  private bounded<T>(work: Promise<T>, what: string): Promise<T> {
+    return withTimeout(work, this.deps.stepTimeoutMs ?? STEP_TIMEOUT_MS, what);
   }
 
   /** The DB may already be closed at shutdown. */

@@ -10,6 +10,7 @@ import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
 import { LEON_ACTOR } from './tool-kit.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
 import { errorMessage } from '../errors.js';
+import { SerialQueue, abortAfter } from '../async.js';
 
 export const LEON_MODEL = 'claude-opus-5-5';
 export const LEON_MCP_SERVER = 'bullpen';
@@ -247,16 +248,15 @@ export function createLeon(deps: LeonDeps): Leon {
 
   /** The origin is set for exactly the duration of the turn, so tools read it from deps.turn. */
   async function runTurn(text: string, origin: TurnOrigin): Promise<TurnOutcome> {
-    const abort = new AbortController();
     const isKevinTurn = origin.kind === 'kevin_telegram';
     const timeoutMs = isKevinTurn ? (deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS) : (deps.systemTurnTimeoutMs ?? SYSTEM_TURN_TIMEOUT_MS);
-    const timer = setTimeout(() => abort.abort(), timeoutMs);
+    const { abort, cancel: cancelDeadline } = abortAfter(timeoutMs);
     const generation = deps.turn.begin(origin);
     try {
       return await attemptTurnWithAuthRetry(text, abort, generation, isKevinTurn);
     } finally {
       deps.turn.end();
-      clearTimeout(timer);
+      cancelDeadline();
     }
   }
 
@@ -305,12 +305,10 @@ export function createLeon(deps: LeonDeps): Leon {
   }
 
   // One turn at a time: the turn origin lives in a single slot (deps.turn).
-  let previous: Promise<unknown> = Promise.resolve();
+  const turns = new SerialQueue();
   return {
     handle(text, origin) {
-      const next = previous.then(() => handleNow(text, origin));
-      previous = next.catch(() => undefined);
-      return next;
+      return turns.run(() => handleNow(text, origin));
     },
   };
 }

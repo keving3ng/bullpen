@@ -5,6 +5,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { MAX_SNAPSHOT_BYTES, validateOfficeSnapshot } from './snapshot-schema.js';
 import type { OfficeSnapshot } from './snapshot-schema.js';
+import { sleep as defaultSleep } from '../async.js';
 
 /**
  * Pushes the office snapshot to kgeng.dev: PUT <origin>/api/cms/bullpen-snapshot with the CMS bearer
@@ -57,10 +58,6 @@ export function dedupeKeyOf(snapshot: OfficeSnapshot): string {
   return JSON.stringify({ ...snapshot, generated_at: '', agents });
 }
 
-function realSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function putSnapshot(deps: SnapshotPushDeps, body: string, secret: string): Promise<number> {
   const response = await deps.fetch(`${deps.baseUrl}${SNAPSHOT_PATH}`, {
     method: 'PUT',
@@ -82,7 +79,7 @@ async function putSnapshot(deps: SnapshotPushDeps, body: string, secret: string)
 type AttemptResult = 'sent' | 'skipped' | 'failed' | 'backoff';
 
 export function createSnapshotPusher(deps: SnapshotPushDeps): SnapshotPusher {
-  const sleep = deps.sleep ?? realSleep;
+  const sleep = deps.sleep ?? defaultSleep;
   let last: LastPush | undefined;
   let running = false;
   let pending = false;

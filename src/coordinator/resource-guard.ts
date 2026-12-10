@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { totalmem } from 'node:os';
 import type { NewEvent } from '../store/events.js';
+import { sleep, withTimeoutFallback } from '../async.js';
 
 /**
  * BULLPEN-70: keeps one coordinator command from starving the whole container (incident 2026-12-06: a
@@ -486,7 +487,7 @@ export class ResourceGuard {
     for (const root of roots) adjust(root, OOM_SCORE_ADJ_CLAUDE);
     for (const command of commands) adjust(command.root, OOM_SCORE_ADJ_COMMAND);
     for (const key of this.oomAdjusted) if (!live.has(key)) this.oomAdjusted.delete(key);
-    await withTimeout(Promise.all(writes).then(() => undefined), CMDLINE_WAIT_MS, undefined);
+    await withTimeoutFallback(Promise.all(writes).then(() => undefined), CMDLINE_WAIT_MS, undefined);
   }
 
   private async stopCommand(command: Command, reason: BreachReason, totalRss: number, limits: ResourceLimits, why?: string): Promise<void> {
@@ -535,26 +536,18 @@ export class ResourceGuard {
 
   private async cmdlineBounded(entry: ProcEntry): Promise<string> {
     const read = this.deps.proc.cmdline(entry.pid).then((line) => line, () => '');
-    const line = await withTimeout(read, CMDLINE_WAIT_MS, '');
+    const line = await withTimeoutFallback(read, CMDLINE_WAIT_MS, '');
     return line === '' ? entry.comm : line;
   }
 
   private async notifyBounded(entry: ProcEntry, message: string): Promise<boolean> {
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), this.notifyWaitMs);
-    });
     const sent = this.deps.notify(entry.pid, entry.uid, message).then(() => true, () => false);
-    try {
-      return await Promise.race([sent, timeout]);
-    } finally {
-      clearTimeout(timer);
-    }
+    return withTimeoutFallback(sent, this.notifyWaitMs, false);
   }
 
   /** After the grace period: SIGKILL every original member still alive (same start time) and anything they started since. */
   private async escalateLater(key: string, owner: GuardRoot | undefined, rootPid: number, reason: BreachReason): Promise<void> {
-    await new Promise<void>((resolve) => setTimeout(resolve, this.killGraceMs));
+    await sleep(this.killGraceMs);
     const pending = this.pending.get(key);
     this.pending.delete(key);
     if (pending === undefined) return;
@@ -589,18 +582,6 @@ export class ResourceGuard {
     } catch {
       // Nothing else to do: the stop itself already happened.
     }
-  }
-}
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(fallback), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timer);
   }
 }
 

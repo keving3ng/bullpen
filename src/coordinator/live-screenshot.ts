@@ -8,6 +8,7 @@ import type { CoordUser } from '../config.js';
 import { KILL_ALL_COORD_PROCESSES } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
 import type { LiveCheckDeps } from './live-check.js';
+import { SerialQueue, withTimeout } from '../async.js';
 
 /**
  * BULLPEN-90: a PNG of a live page from headless Chromium (the image's `chromium` package), in a fresh profile: no
@@ -186,7 +187,7 @@ async function killAll(exec: CoordExec, dir: string): Promise<void> {
  * every call fails and nothing runs. Over 1 MiB of DOM fails (the exec's buffer): no screenshot.
  */
 export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUser | undefined; exec: CoordExec; timeoutMs?: number }): (url: string) => Promise<{ png: Uint8Array; dom: string }> {
-  let queue: Promise<unknown> = Promise.resolve();
+  const queue = new SerialQueue();
   const shoot = async (url: string, user: CoordUser): Promise<{ png: Uint8Array; dom: string }> => {
     const dir = mkdtempSync(join(opts.dataDir, 'live-shot-'));
     try {
@@ -195,11 +196,7 @@ export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUse
       const proxy = await startOriginProxy(new URL(url).origin);
       let dom: string;
       try {
-        let timer: NodeJS.Timeout | undefined;
-        const deadline = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`chromium took longer than ${SHOT_TIMEOUT_MS / 1000} s`)), opts.timeoutMs ?? SHOT_TIMEOUT_MS);
-        });
-        const run = await Promise.race([opts.exec(chromiumArgs(dir, url, proxy.port), dir), deadline]).finally(() => clearTimeout(timer));
+        const run = await withTimeout(opts.exec(chromiumArgs(dir, url, proxy.port), dir), opts.timeoutMs ?? SHOT_TIMEOUT_MS, 'chromium');
         if (run.code !== 0) throw failure(run);
         dom = run.stdout;
       } finally {
@@ -218,8 +215,6 @@ export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUse
   return (url) => {
     const user = opts.user;
     if (user === undefined) return Promise.reject(new Error(NO_SCREENSHOT_USER));
-    const next = queue.then(() => shoot(url, user));
-    queue = next.catch(() => undefined);
-    return next;
+    return queue.run(() => shoot(url, user));
   };
 }

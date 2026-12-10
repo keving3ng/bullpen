@@ -4,7 +4,7 @@ import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { sleep } from '../async.js';
 
 /** Runs `git <args>` in the worktree; resolves to trimmed stdout, rejects on a non-zero exit. */
 export type GitRunner = (args: string[]) => Promise<string>;

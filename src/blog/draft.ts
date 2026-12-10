@@ -17,6 +17,7 @@ import type { PublicPost } from './check.js';
 import { BLOG_SLUG_PATTERN, insertDraft, isSlugTaken, listRecentBlogPosts, setDraftDocId } from './posts.js';
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
+import { abortAfter } from '../async.js';
 
 /**
  * Leon's blog drafts (Task B15). A separate SDK query, never Leon's conversation, reads Bullpen's own
@@ -241,15 +242,13 @@ async function storeDraft(deps: BlogDraftDeps, draft: PublicPost): Promise<numbe
 export async function runBlogDraft(deps: BlogDraftDeps): Promise<number | undefined> {
   const session: BlogSession = { open: true, draft: undefined };
   const tools = buildBlogTools(deps, session);
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), BLOG_TIMEOUT_MS);
-  timer.unref();
+  const { abort, cancel: cancelDeadline } = abortAfter(BLOG_TIMEOUT_MS);
   let failure: string | undefined;
   try {
     failure = await consumeQuery(deps, tools, abort);
   } finally {
     session.open = false;
-    clearTimeout(timer);
+    cancelDeadline();
   }
   if (session.draft === undefined) {
     if (failure !== undefined) throw new Error(`blog draft query failed: ${failure}`);
