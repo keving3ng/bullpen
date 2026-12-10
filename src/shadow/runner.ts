@@ -1,7 +1,6 @@
 // BULLPEN-129: runs the candidate model (Haiku with the SDK's advisor tool) on a copy of a live turn, off the hot
 // path, and stores both outcomes. It never delays or fails the live reply: every error is logged and dropped.
 import type { DatabaseSync } from 'node:sqlite';
-import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { abortAfter } from '../async.js';
 import { errorMessage } from '../errors.js';
@@ -13,12 +12,12 @@ import type { ToolCall } from './store.js';
 import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL } from './settings.js';
 import type { ShadowFunction, ShadowSettings } from './settings.js';
 import { stubTools } from './tools.js';
+import { isolatedOptions } from '../sdk-query.js';
 
 export const SHADOW_TIMEOUT_MS = 5 * 60_000;
 export const SHADOW_MAX_TURNS = 20;
 const SHADOW_ACTOR = 'shadow';
 const SHADOW_MCP_SERVER = 'bullpen';
-const MCP_SERVER_VERSION = '1.0.0';
 const ADVISOR_BLOCK_NAME = 'advisor';
 const TIMEOUT_ERROR = 'shadow run timed out';
 
@@ -61,27 +60,13 @@ interface ShadowOutcome {
   advisorCalls: number;
 }
 
-function defaultServer(tools: SdkMcpToolDefinition[]): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: SHADOW_MCP_SERVER, version: MCP_SERVER_VERSION, tools });
-}
-
 function shadowOptions(deps: ShadowDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
-  return {
-    abortController: abort,
-    systemPrompt: deps.systemPrompt,
-    model: SHADOW_CANDIDATE_MODEL,
+  return isolatedOptions({
+    abort, systemPrompt: deps.systemPrompt, model: SHADOW_CANDIDATE_MODEL, maxTurns: SHADOW_MAX_TURNS, serverName: SHADOW_MCP_SERVER,
+    tools, toolNames: tools.map((tool) => tool.name), buildServer: deps.buildServer,
     // The SDK's native advisor tool: the candidate may consult the stronger model.
-    settings: { advisorModel: SHADOW_ADVISOR_MODEL },
-    maxTurns: SHADOW_MAX_TURNS,
-    mcpServers: { [SHADOW_MCP_SERVER]: (deps.buildServer ?? defaultServer)(tools) },
-    allowedTools: tools.map((tool) => `mcp__${SHADOW_MCP_SERVER}__${tool.name}`),
-    tools: [],
-    permissionMode: 'dontAsk',
-    settingSources: [],
-    persistSession: false,
-    cwd: deps.cwd,
-    env: deps.env(),
-  };
+    extra: { settings: { advisorModel: SHADOW_ADVISOR_MODEL }, cwd: deps.cwd, env: deps.env() },
+  });
 }
 
 function advisorCallsIn(message: SDKMessage): number {

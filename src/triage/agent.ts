@@ -1,10 +1,9 @@
-import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
-import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance, Options, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { QueryFn } from '../leon/agent.js';
 import { SUBMIT_DECISION_SHAPE } from './decision.js';
 import { TRIAGE_SYSTEM_PROMPT } from './prompt.js';
-import { errorMessage } from '../errors.js';
+import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { abortAfter } from '../async.js';
 
 /**
@@ -18,7 +17,6 @@ export const TRIAGE_MAX_TURNS = 4;
 export const TRIAGE_TIMEOUT_MS = 2 * 60_000;
 export const TRIAGE_MCP_SERVER = 'bullpen-triage';
 export const TRIAGE_TOOL_NAMES = ['submit_decision'] as const;
-const MCP_SERVER_VERSION = '1.0.0';
 const STALE_TOOL_CALL_ERROR = 'error: this triage has ended; nothing was done';
 const ALREADY_SUBMITTED_ERROR = 'error: a decision was already submitted; stop now';
 const RECEIVED_TEXT = 'decision received. Stop now.';
@@ -72,42 +70,11 @@ export function buildTriageTools(session: QuerySession): SdkMcpToolDefinition[] 
   }];
 }
 
-function defaultServer(tools: SdkMcpToolDefinition[]): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: TRIAGE_MCP_SERVER, version: MCP_SERVER_VERSION, tools });
-}
-
 function triageOptions(deps: TriageQueryDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
-  const buildServer = deps.buildServer ?? defaultServer;
-  return {
-    abortController: abort,
-    systemPrompt: TRIAGE_SYSTEM_PROMPT,
-    model: TRIAGE_MODEL,
-    maxTurns: TRIAGE_MAX_TURNS,
-    mcpServers: { [TRIAGE_MCP_SERVER]: buildServer(tools) },
-    allowedTools: TRIAGE_TOOL_NAMES.map((name) => `mcp__${TRIAGE_MCP_SERVER}__${name}`),
-    tools: [],
-    permissionMode: 'dontAsk',
-    settingSources: [],
-    persistSession: false,
-  };
-}
-
-function failureOf(message: SDKMessage): string | undefined {
-  if (message.type !== 'result') return undefined;
-  if (message.subtype === 'success' && !message.is_error) return undefined;
-  return message.subtype === 'success' ? message.result : `${message.subtype}: ${message.errors.join('; ')}`;
-}
-
-async function consumeQuery(deps: TriageQueryDeps, prompt: string, tools: SdkMcpToolDefinition[], abort: AbortController): Promise<string | undefined> {
-  let failure: string | undefined;
-  try {
-    for await (const message of deps.query({ prompt, options: triageOptions(deps, tools, abort) })) {
-      failure = failureOf(message) ?? failure;
-    }
-  } catch (error) {
-    return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
-  }
-  return failure;
+  return isolatedOptions({
+    abort, systemPrompt: TRIAGE_SYSTEM_PROMPT, model: TRIAGE_MODEL, maxTurns: TRIAGE_MAX_TURNS, serverName: TRIAGE_MCP_SERVER,
+    tools, toolNames: TRIAGE_TOOL_NAMES, buildServer: deps.buildServer,
+  });
 }
 
 /** Runs one triage query (TRIAGE_TIMEOUT_MS limit). Never throws. */
@@ -117,7 +84,7 @@ export async function runTriageQuery(deps: TriageQueryDeps, prompt: string): Pro
   const { abort, cancel: cancelDeadline } = abortAfter(TRIAGE_TIMEOUT_MS);
   let failure: string | undefined;
   try {
-    failure = await consumeQuery(deps, prompt, tools, abort);
+    failure = await consumeQuery(deps.query, { prompt, options: triageOptions(deps, tools, abort) }, TIMEOUT_ERROR);
   } finally {
     session.open = false;
     cancelDeadline();

@@ -1,6 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
-import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance, Options, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { buildAuditReadTools } from '../audit/agent.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
@@ -18,6 +17,7 @@ import { BLOG_SLUG_PATTERN, insertDraft, isSlugTaken, listRecentBlogPosts, setDr
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { abortAfter } from '../async.js';
+import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 
 /**
  * Leon's blog drafts (Task B15). A separate SDK query, never Leon's conversation, reads Bullpen's own
@@ -41,7 +41,6 @@ export const MAX_MARKDOWN_CHARS = 20_000;
 /** Pacer priority: an ordinary (P2) autonomous job, so it obeys every limit. */
 const BLOG_PRIORITY = 2;
 const BLOG_ACTOR = 'blog';
-const MCP_SERVER_VERSION = '1.0.0';
 const RECENT_POST_LIMIT = 50;
 const RECENT_RUN_LIMIT = 50;
 const SOURCES_LOOKBACK_MS = 30 * 24 * 60 * 60 * 1000;
@@ -142,44 +141,12 @@ export function buildBlogTools(deps: BlogDraftDeps, session: BlogSession): SdkMc
   ];
 }
 
-function defaultServer(tools: SdkMcpToolDefinition[]): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: BLOG_MCP_SERVER, version: MCP_SERVER_VERSION, tools });
-}
-
 /** A fresh, unsaved session: no resume, no persisted transcript, no built-in tools, no settings files. */
 function blogOptions(deps: BlogDraftDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
-  const buildServer = deps.buildServer ?? defaultServer;
-  return {
-    abortController: abort,
-    systemPrompt: BLOG_SYSTEM_PROMPT,
-    model: BLOG_MODEL,
-    maxTurns: BLOG_MAX_TURNS,
-    mcpServers: { [BLOG_MCP_SERVER]: buildServer(tools) },
-    allowedTools: BLOG_TOOL_NAMES.map((name) => `mcp__${BLOG_MCP_SERVER}__${name}`),
-    tools: [],
-    permissionMode: 'dontAsk',
-    settingSources: [],
-    persistSession: false,
-  };
-}
-
-function failureOf(message: SDKMessage): string | undefined {
-  if (message.type !== 'result') return undefined;
-  if (message.subtype === 'success' && !message.is_error) return undefined;
-  return message.subtype === 'success' ? message.result : `${message.subtype}: ${message.errors.join('; ')}`;
-}
-
-/** Runs the query to its end; returns why it failed, or undefined. Never throws. */
-async function consumeQuery(deps: BlogDraftDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Promise<string | undefined> {
-  let failure: string | undefined;
-  try {
-    for await (const message of deps.query({ prompt: BLOG_PROMPT, options: blogOptions(deps, tools, abort) })) {
-      failure = failureOf(message) ?? failure;
-    }
-  } catch (error) {
-    return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
-  }
-  return failure;
+  return isolatedOptions({
+    abort, systemPrompt: BLOG_SYSTEM_PROMPT, model: BLOG_MODEL, maxTurns: BLOG_MAX_TURNS, serverName: BLOG_MCP_SERVER,
+    tools, toolNames: BLOG_TOOL_NAMES, buildServer: deps.buildServer,
+  });
 }
 
 /** Category names only: the agent can read the event log, so no matched text, title or slug is logged. */
@@ -245,7 +212,7 @@ export async function runBlogDraft(deps: BlogDraftDeps): Promise<number | undefi
   const { abort, cancel: cancelDeadline } = abortAfter(BLOG_TIMEOUT_MS);
   let failure: string | undefined;
   try {
-    failure = await consumeQuery(deps, tools, abort);
+    failure = await consumeQuery(deps.query, { prompt: BLOG_PROMPT, options: blogOptions(deps, tools, abort) }, TIMEOUT_ERROR);
   } finally {
     session.open = false;
     cancelDeadline();
