@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { runtimeDigestLine } from '../runtime-parts.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
@@ -95,6 +96,12 @@ test('golden digest from fixture, in the brief\'s style', () => {
       '- Audit: 2 stale memories pruned',
     ].join('\n'),
   );
+});
+
+test('BULLPEN-145: the digest carries the models line only when the runner passes one', () => {
+  const base = { db: seededDb(), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, overflowUsd: 0 };
+  assert.equal(buildDigest(base).includes('Models:'), false);
+  assert.match(buildDigest({ ...base, runtimeLine: runtimeDigestLine() }), /^- Models: fast mode is off everywhere/m);
 });
 
 test('the digest mentions usage only when it peaked high', () => {

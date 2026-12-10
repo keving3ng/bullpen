@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { runtimePartsTable } from '../runtime-parts.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
@@ -465,6 +466,17 @@ test('BULLPEN-146: set_usage_target reads percent and end time only from Kevin\'
   h.turn.end();
   assert.equal(h.targets.length, 1);
   assert.equal(h.targets[0]?.[0], 0.9);
+});
+
+test('BULLPEN-145: runtime_settings exists only with its flag and returns exactly the runtime table', async () => {
+  const off = harness();
+  assert.equal(off.tools.some((tool) => tool.name === 'runtime_settings'), false, 'default off: no such tool');
+  const h = harness();
+  h.deps.runtimeSettings = true;
+  const on = buildLeonTools(h.deps);
+  const tool = findTool(on, 'runtime_settings');
+  const result = await tool.handler({}, {});
+  assert.equal((result.content[0] as { text: string }).text, JSON.stringify(runtimePartsTable()));
 });
 
 test('BULLPEN-149: offer_usage_override sends code-built buttons; a tap, not tool input, lets dispatch override', async () => {

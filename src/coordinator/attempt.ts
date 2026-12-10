@@ -28,8 +28,8 @@ const MAX_STDERR_CHARS = 2_000;
  * `--mcp-config` (BULLPEN-70): no MCP server from a repo's `.mcp.json` or any settings file is started, so `claude`
  * has no long-lived children and the resource guard's time limit can apply to every command it starts.
  */
-export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number }): string[] {
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', model, '--strict-mcp-config'];
+export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number; extraArgs?: readonly string[] }): string[] {
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', model, '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
   if (opts?.maxBudgetUsd === undefined) return args;
   return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }

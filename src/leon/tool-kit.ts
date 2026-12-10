@@ -60,6 +60,8 @@ export interface LeonToolDeps {
   usageTarget?: boolean;
   /** BULLPEN_USAGE_OVERRIDE=on (BULLPEN-149): offer_usage_override, tap and "those" overrides, and "sprint until". Absent or false: none. */
   usageOverride?: boolean;
+  /** BULLPEN_RUNTIME_SETTINGS=on (BULLPEN-145): Leon has runtime_settings. Absent or false: no such tool. */
+  runtimeSettings?: boolean;
   /** Keg's prototype API; absent (tests): no prototype tools. */
   prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }

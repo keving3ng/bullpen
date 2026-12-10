@@ -1,3 +1,4 @@
+import { fastModeOffOptions } from '../runtime-settings.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, query, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
@@ -132,6 +133,7 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
     tools: [],
     permissionMode: 'dontAsk',
     settingSources: [],
+    ...fastModeOffOptions(),
     cwd: deps.cwd,
     env,
   };

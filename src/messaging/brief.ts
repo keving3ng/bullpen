@@ -97,6 +97,8 @@ export interface DigestInput {
   readings: WindowReading[];
   overflowUsd: number;
   auditLine?: string;
+  /** BULLPEN-145: one line on the models and fast mode, only with BULLPEN_RUNTIME_SETTINGS=on. */
+  runtimeLine?: string;
   titles?: ReadonlyMap<string, string>;
   resolved?: ReadonlySet<string>;
 }
@@ -577,7 +579,7 @@ export function buildDigest(input: DigestInput): string {
     quiet,
     ...done,
     ...stuck,
-    ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine]),
+    ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine)]),
   ]).join('\n');
 }
 
@@ -607,6 +609,8 @@ export interface BriefRunnerDeps {
   missingKegTokens: () => Promise<string[]>;
   /** The latest weekly audit summary, when there is one. */
   auditLine?: () => string | undefined;
+  /** BULLPEN-145: the weekly digest's models-and-fast-mode line; absent (flag off): none. */
+  runtimeLine?: () => string | undefined;
   /** BULLPEN-130: the daily "Learned / changed" line for the morning brief. */
   learnedLine?: () => string | undefined;
   /** Keg's bullpen self-deploys since an ISO time. A failure only omits the Self-deploys lines; none: never listed. */
@@ -807,6 +811,11 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
 }
 
 /** Job runner for the `digest` kind. */
+function runtimeLineOf(deps: BriefRunnerDeps): { runtimeLine?: string } {
+  const line = deps.runtimeLine?.();
+  return line === undefined ? {} : { runtimeLine: line };
+}
+
 export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
@@ -822,6 +831,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       titles,
       resolved,
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
+      ...runtimeLineOf(deps),
     });
     try {
       await deps.notifier.notify({ kind: 'digest', text });

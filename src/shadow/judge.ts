@@ -1,3 +1,4 @@
+import { fastModeOffOptions } from '../runtime-settings.js';
 // BULLPEN-129: the nightly blind pairwise comparison of each shadowed turn: the live reply against the candidate's.
 import type { DatabaseSync } from 'node:sqlite';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -86,6 +87,7 @@ function judgeOptions(deps: JudgeDeps, abort: AbortController): Options {
     tools: [],
     permissionMode: 'dontAsk',
     settingSources: [],
+    ...fastModeOffOptions(),
     persistSession: false,
     cwd: deps.cwd,
     env: deps.env(),

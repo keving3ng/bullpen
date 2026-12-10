@@ -43,6 +43,7 @@ import {
 } from '../usage/overflow.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
+import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
@@ -2568,7 +2569,9 @@ export class Supervisor {
     const model = this.modelFor(run, ticket);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const prompt = this.promptFor(run, ticket);
-    const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd });
+    // BULLPEN-145: with BULLPEN_RUNTIME_SETTINGS=on, fast mode is pinned off for the run.
+    const extraArgs = fastModeOffArgs();
+    const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
     const child = this.deps.spawnClaude(args, {
       cwd: run.paths.worktreeDir,
       env: { ...env, ...buildTicketEnv(ticket) },
