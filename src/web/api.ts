@@ -2,6 +2,7 @@ import type { ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
+import type { HistoryFeed } from '../history/feed.js';
 import type { Directive } from '../directives.js';
 import { isJobApproved } from '../job-approval.js';
 import { readEventsAfter, readLatestEvents, readLatestMessages } from '../store/events.js';
@@ -34,11 +35,12 @@ const HTTP_BAD_REQUEST = 400;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 const HTTP_INTERNAL_ERROR = 500;
+const HTTP_UNAVAILABLE = 503;
 const ERROR_STAGE = 'web_api';
 /** /api/runs is cached this long: it is the heaviest read and the UI may poll it. */
 export const RUNS_CACHE_MS = 5_000;
 
-/** What the read API reads. Every source is data Bullpen already holds: no network call is made for a request. */
+/** What the read API reads. Every source is data Bullpen already holds: no request waits on a network call. */
 export interface ApiDeps {
   db: DatabaseSync;
   redactor: Redactor;
@@ -51,6 +53,8 @@ export interface ApiDeps {
   tz: string;
   /** BULLPEN-141: a ticket's last known Workbench status, so the front page leaves out tickets finished elsewhere. */
   ticketStatus?(ticket: string): string | undefined;
+  /** BULLPEN-96: the daily shipped history, undefined until first built. */
+  history(): HistoryFeed | undefined;
 }
 
 interface ApiResult {
@@ -203,6 +207,13 @@ function jobsRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiR
   return ok(listJobs(deps.db, false).map((job) => jobView(deps.db, job, viewer)));
 }
 
+/** Only with a session from Kevin's /web link (private, like the chat). 503 until the first build finishes, so a caller never mistakes "not built yet" for an empty history. */
+function historyRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
+  const feed = deps.history();
+  return feed === undefined ? { status: HTTP_UNAVAILABLE, body: { error: 'not_ready' } } : ok(feed);
+}
+
 const ROUTES = new Map<string, ApiRoute>([
   ['/api/events', eventsRoute],
   ['/api/queue', queueRoute],
@@ -213,6 +224,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],
   ['/api/overview', (_query, deps, viewer) => ok(overviewView(deps, viewer))],
+  ['/api/history', historyRoute],
 ]);
 
 function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
