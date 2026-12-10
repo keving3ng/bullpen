@@ -160,6 +160,26 @@ CREATE TABLE IF NOT EXISTS ticket_summaries (
   why TEXT,
   at TEXT NOT NULL
 );
+-- BULLPEN-129: shadow runs of a candidate model beside a live turn, and the judge's verdict (src/shadow/store.ts). Retention-limited.
+CREATE TABLE IF NOT EXISTS shadow_turns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fn TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  live_reply TEXT NOT NULL,
+  shadow_reply TEXT NOT NULL,
+  live_tools TEXT NOT NULL,
+  shadow_tools TEXT NOT NULL,
+  live_tokens INTEGER NOT NULL,
+  shadow_tokens INTEGER NOT NULL,
+  live_ms INTEGER NOT NULL,
+  shadow_ms INTEGER NOT NULL,
+  advisor_calls INTEGER NOT NULL,
+  error TEXT,
+  verdict TEXT,
+  action_diverged INTEGER,
+  reason TEXT
+);
 -- BULLPEN-125: the plain note a run writes for Kevin when it finishes a ticket (src/store/writeups.ts).
 CREATE TABLE IF NOT EXISTS run_writeups (
   run_id TEXT PRIMARY KEY,

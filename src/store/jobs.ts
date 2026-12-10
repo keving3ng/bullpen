@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { primaryAuditSchedule, SELF_AUDIT_JOB, SELF_AUDIT_WEEKLY_JOB, WEEKLY_AUDIT_SCHEDULE } from '../audit/phase.js';
 import type { FactoryPhase } from '../audit/phase.js';
+import { SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE } from '../shadow/settings.js';
 
 export type JobKind =
-  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage';
+  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge';
 export type JobDelivery = 'telegram' | 'none';
 export type JobRunStatus = 'ok' | 'skipped' | 'error';
 
@@ -98,9 +99,22 @@ export function syncAuditJobs(db: DatabaseSync, phase: FactoryPhase): void {
   db.prepare("UPDATE jobs SET schedule = ? WHERE name = ? AND kind = 'audit'").run(WEEKLY_AUDIT_SCHEDULE, SELF_AUDIT_WEEKLY_JOB);
 }
 
+/**
+ * BULLPEN-129: the nightly shadow judge. Its row exists only while shadow mode is on for some function (BULLPEN_SHADOW),
+ * so an unset setting means no job at all. `active` is never touched.
+ */
+export function syncShadowJudgeJob(db: DatabaseSync, shadowOn: boolean): void {
+  if (!shadowOn) {
+    db.prepare("DELETE FROM jobs WHERE name = ? AND kind = 'shadow_judge'").run(SHADOW_JUDGE_JOB);
+    return;
+  }
+  db.prepare("INSERT OR IGNORE INTO jobs (name, kind, schedule, prompt, delivery, active) VALUES (?, 'shadow_judge', ?, ?, 'none', 1)")
+    .run(SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE, SEED_PROMPT);
+}
+
 /** Names the built-in jobs own; a Leon-created job may not take one. */
 export function isReservedJobName(name: string): boolean {
-  return name === BLOG_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || SEED_JOBS.some((seed) => seed.name === name);
+  return name === BLOG_JOB_NAME || name === SELF_AUDIT_WEEKLY_JOB || name === SHADOW_JUDGE_JOB || SEED_JOBS.some((seed) => seed.name === name);
 }
 
 /**

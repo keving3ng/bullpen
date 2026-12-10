@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -566,4 +566,10 @@ test('BULLPEN-130: FACTORY_PHASE defaults to early, accepts mature and rejects a
   assert.equal(loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'mature' }, PROJECTS_JSON).factoryPhase, 'mature');
   assert.throws(() => loadConfig({ ...FULL_ENV, FACTORY_PHASE: 'weekly' }, PROJECTS_JSON), (error: unknown) =>
     error instanceof ConfigError && /FACTORY_PHASE/.test(error.message));
+});
+
+test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none, and an unknown name refuses to start', () => {
+  assert.deepEqual(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).shadow, { functions: [], dailyTokenCap: 300_000 });
+  assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat', BULLPEN_SHADOW_DAILY_TOKENS: '5000' }, PROJECTS_JSON).shadow, { functions: ['leon_chat'], dailyTokenCap: 5000 });
+  assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat,triage' }, PROJECTS_JSON), /BULLPEN_SHADOW/);
 });

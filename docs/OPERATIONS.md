@@ -1811,3 +1811,18 @@ run is refused.
 Bullpen rewrites those two job rows from this setting on every start, so changing it is one env change and a redeploy. Each audit event records its cadence and token use, and the morning brief shows a "Learned / changed" line.
 
 Coordinators may add a `retro` object to their result (`slowed_by`, `wrong_or_missing`, `repeated_correction`). Bullpen stores it as a `retro` event (no model call) for the audit, and files one `needs_spec` check ticket in the ticket's own project when the same gap is reported twice within 7 days.
+
+## Shadow mode (BULLPEN-129)
+
+An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus) answers a copy of each live Leon chat turn, and the two outputs are compared afterwards. Opus stays Leon's live model and Kevin only ever sees the live reply.
+
+| Variable | Meaning |
+| --- | --- |
+| `BULLPEN_SHADOW` | Comma-separated functions to shadow. Only `leon_chat` exists. Unset or empty: shadow mode is off and no `shadow-judge` job exists. An unknown name refuses to start. |
+| `BULLPEN_SHADOW_DAILY_TOKENS` | Input plus output tokens the shadow runs may use per UTC day (default 300000). Past it, turns are not shadowed until the next day. |
+
+- The shadow run starts after the live reply is ready, one at a time, and asks the usage guard at the lowest priority first. A failure is stored as a failed row and dropped.
+- Its tools are stubs: a call the live turn also made with the same input gets the live result, anything else gets "not executed". No live handler is reachable, so Telegram, Workbench writes, Keg and dispatch cannot happen from a shadow run.
+- Turns, both tool-call lists, tokens, latency and advisor calls are stored in `shadow_turns` for 30 days.
+- The nightly `shadow-judge` job (04:00) has Opus compare each reply pair blind (A/B order fixed per turn, never labelled live or candidate) and store same, better or worse, whether the actions differed, and a reason. The morning brief's "Learned / changed" line summarises the last day.
+- Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet.

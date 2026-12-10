@@ -1,0 +1,209 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { DatabaseSync } from 'node:sqlite';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { z } from 'zod';
+import type { QueryFn } from '../leon/agent.js';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import { isReservedJobName, listJobs, syncShadowJudgeJob } from '../store/jobs.js';
+import { Redactor } from '../store/redact.js';
+import { learnedChangedLine } from '../audit/report.js';
+import { createShadowJudgeRunner, judgePendingTurns, judgePrompt, parseJudgeAnswer, verdictForShadow } from './judge.js';
+import { createShadow } from './runner.js';
+import type { LiveTurn, ShadowDeps } from './runner.js';
+import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL, SHADOW_OFF, SHADOW_RETENTION_DAYS } from './settings.js';
+import type { ShadowSettings } from './settings.js';
+import { insertShadowTurn, pruneShadowTurns, shadowTokensToday, unjudgedTurns } from './store.js';
+import type { ShadowTurnRecord } from './store.js';
+import { NOT_EXECUTED_TEXT, stubTools } from './tools.js';
+
+const NOW = new Date('2026-12-10T15:00:00Z');
+const ON: ShadowSettings = { functions: ['leon_chat'], dailyTokenCap: 1000 };
+const SECRET = 'sk-ant-oat-shadow-secret-value';
+
+function result(text: string, tokens: number): SDKMessage {
+  return { type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: tokens - 10, output_tokens: 10 } } as unknown as SDKMessage;
+}
+
+function advisorBlock(): SDKMessage {
+  return { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'advisor', input: {} }, { type: 'text', text: 'hmm' }] } } as unknown as SDKMessage;
+}
+
+let liveSendCount = 0;
+const SEND_TOOL: SdkMcpToolDefinition = {
+  name: 'send_message',
+  description: 'sends a Telegram message',
+  inputSchema: { text: z.string() },
+  handler: async () => { liveSendCount += 1; return { content: [{ type: 'text', text: 'sent' }] }; },
+};
+const READ_TOOL: SdkMcpToolDefinition = {
+  name: 'list_queue',
+  description: 'reads the queue',
+  inputSchema: { project: z.string() },
+  handler: async () => ({ content: [{ type: 'text', text: 'live queue: POUR-1' }] }),
+};
+
+const LIVE: LiveTurn = {
+  fn: 'leon_chat', prompt: `status?\nmy key is ${SECRET}`, reply: 'Two tickets ready.', tokens: 900, ms: 1200,
+  tools: [{ name: 'list_queue', input: { project: 'pour' }, output: 'live queue: POUR-1' }],
+};
+
+interface Harness {
+  db: DatabaseSync;
+  seen: Options[];
+  deps: ShadowDeps;
+}
+
+/** The scripted candidate calls each (name, input) through the tools it was given, then answers. */
+function harness(options: { settings?: ShadowSettings; calls?: Array<[string, unknown]>; fail?: Error; admit?: boolean; messages?: SDKMessage[] } = {}): Harness {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  redactor.register(SECRET);
+  const seen: Options[] = [];
+  let given: SdkMcpToolDefinition[] = [];
+  const query: QueryFn = (params) => {
+    seen.push(params.options ?? {});
+    return (async function* (): AsyncGenerator<SDKMessage> {
+      if (options.fail !== undefined) throw options.fail;
+      for (const message of options.messages ?? []) yield message;
+      for (const [name, input] of options.calls ?? []) await given.find((tool) => tool.name === name)?.handler(input as Record<string, unknown>, {});
+      yield result('Shadow reply.', 500);
+    })();
+  };
+  const deps: ShadowDeps = {
+    query, db, redactor, settings: options.settings ?? ON, tools: [SEND_TOOL, READ_TOOL], systemPrompt: 'persona',
+    env: () => ({}), cwd: '/data', now: () => NOW, admit: async () => options.admit ?? true,
+    buildServer: (tools) => { given = tools; return createSdkMcpServer({ name: 'bullpen', version: '1.0.0', tools }); },
+  };
+  return { db, seen, deps };
+}
+
+function waitForRow(db: DatabaseSync): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (Number(db.prepare('SELECT COUNT(*) AS n FROM shadow_turns').get()?.['n']) > 0) { clearInterval(timer); resolve(); }
+      else if (Date.now() - started > 3000) { clearInterval(timer); reject(new Error('no shadow row')); }
+    }, 5);
+  });
+}
+
+test('BULLPEN-129: shadow mode is off by default and a turn of a function that is not named runs nothing', async () => {
+  const h = harness({ settings: SHADOW_OFF });
+  createShadow(h.deps).observe(LIVE);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(h.seen.length, 0);
+  assert.equal(Number(h.db.prepare('SELECT COUNT(*) AS n FROM shadow_turns').get()?.['n']), 0);
+});
+
+test('BULLPEN-129: the candidate is Haiku with the SDK advisor set to Opus, no resume, and its tools never reach a live handler', async () => {
+  const h = harness({ messages: [advisorBlock(), advisorBlock()], calls: [['send_message', { text: 'hi' }], ['list_queue', { project: 'pour' }]] });
+  createShadow(h.deps).observe(LIVE);
+  await waitForRow(h.db);
+  const options = h.seen[0];
+  assert.equal(options?.model, SHADOW_CANDIDATE_MODEL);
+  assert.deepEqual(options?.settings, { advisorModel: SHADOW_ADVISOR_MODEL });
+  assert.equal(options?.resume, undefined);
+  assert.equal(options?.persistSession, false);
+  assert.deepEqual(options?.tools, []);
+  const [turn] = unjudgedTurns(h.db, 5);
+  assert.deepEqual([turn?.shadowReply, turn?.liveReply, turn?.shadowTokens, turn?.liveTokens, turn?.advisorCalls], ['Shadow reply.', 'Two tickets ready.', 500, 900, 2]);
+  assert.doesNotMatch(turn?.prompt ?? '', new RegExp(SECRET), 'secrets are redacted before storing');
+  assert.equal(liveSendCount, 0);
+  assert.deepEqual(turn?.shadowTools.map((call) => [call.name, call.output]), [['send_message', undefined], ['list_queue', 'live queue: POUR-1']]);
+});
+
+test('BULLPEN-129: stubbed tools record every call, replay a result the live turn also got, and answer anything else as not executed', async () => {
+  const calls: Array<{ name: string; input: unknown; output?: string }> = [];
+  const tools = stubTools([SEND_TOOL, READ_TOOL], LIVE.tools, calls);
+  const read = await tools[1]?.handler({ project: 'pour' }, {});
+  const other = await tools[1]?.handler({ project: 'other' }, {});
+  const send = await tools[0]?.handler({ text: 'hello' }, {});
+  const text = (value: typeof read): string => (value?.content[0]?.type === 'text' ? value.content[0].text : '');
+  assert.deepEqual([text(read), text(other), text(send)], ['live queue: POUR-1', NOT_EXECUTED_TEXT, NOT_EXECUTED_TEXT]);
+  assert.deepEqual(calls.map((call) => [call.name, call.input]), [['list_queue', { project: 'pour' }], ['list_queue', { project: 'other' }], ['send_message', { text: 'hello' }]]);
+  assert.equal(liveSendCount, 0, 'the live send handler never ran');
+});
+
+test('BULLPEN-129: a shadow run that fails is stored as a failed row, the caller sees nothing, and a denied or capped run starts nothing', async () => {
+  const failing = harness({ fail: new Error(`boom ${SECRET}`) });
+  createShadow(failing.deps).observe(LIVE);
+  await waitForRow(failing.db);
+  const row = failing.db.prepare('SELECT error FROM shadow_turns').get();
+  assert.match(String(row?.['error']), /boom/);
+  assert.doesNotMatch(String(row?.['error']), new RegExp(SECRET));
+  const denied = harness({ admit: false });
+  createShadow(denied.deps).observe(LIVE);
+  const capped = harness();
+  insertShadowTurn(capped.db, record({ shadowTokens: 1000, ts: NOW.toISOString() }));
+  createShadow(capped.deps).observe(LIVE);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(denied.seen.length + capped.seen.length, 0);
+});
+
+function record(extra: Partial<ShadowTurnRecord> = {}): ShadowTurnRecord {
+  return {
+    fn: 'leon_chat', ts: NOW.toISOString(), prompt: 'status?', liveReply: 'live', shadowReply: 'shadow', liveTools: [], shadowTools: [],
+    liveTokens: 100, shadowTokens: 50, liveMs: 10, shadowMs: 20, advisorCalls: 0, ...extra,
+  };
+}
+
+test('BULLPEN-129: the daily token total counts only today, and turns past the retention limit are deleted', () => {
+  const db = openDatabase(':memory:');
+  const old = new Date(NOW.getTime() - (SHADOW_RETENTION_DAYS + 1) * 86_400_000).toISOString();
+  insertShadowTurn(db, record({ ts: old, shadowTokens: 70 }));
+  insertShadowTurn(db, record({ ts: NOW.toISOString(), shadowTokens: 30 }));
+  assert.equal(shadowTokensToday(db, NOW), 30);
+  assert.equal(pruneShadowTurns(db, NOW), 1);
+  assert.equal(Number(db.prepare('SELECT COUNT(*) AS n FROM shadow_turns').get()?.['n']), 1);
+});
+
+test('BULLPEN-129: the judge never labels which reply is live, and maps its A/B verdict back to the candidate for either order', () => {
+  const db = openDatabase(':memory:');
+  for (const id of [2, 3]) {
+    const prompt = judgePrompt({ ...record(), id, liveReply: 'REPLY-ONE', shadowReply: 'REPLY-TWO' });
+    assert.doesNotMatch(prompt, /\b(live|shadow|candidate)\b/i);
+    assert.equal(prompt.indexOf('REPLY-ONE') < prompt.indexOf('REPLY-TWO'), id % 2 === 0, 'live is A on even ids only');
+  }
+  assert.deepEqual(
+    [verdictForShadow({ verdict: 'a_better' }, { id: 2 }), verdictForShadow({ verdict: 'a_better' }, { id: 3 }), verdictForShadow({ verdict: 'b_better' }, { id: 2 }), verdictForShadow({ verdict: 'same' }, { id: 3 })],
+    ['worse', 'better', 'better', 'same'],
+  );
+  assert.throws(() => parseJudgeAnswer('no json here'));
+});
+
+test('BULLPEN-129: the nightly judge stores a verdict and reason per turn, skips an unusable answer, and the runner idles with nothing to judge', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const first = insertShadowTurn(db, record());
+  const second = insertShadowTurn(db, record());
+  const answers = ['{"verdict":"same","action_diverged":false,"reason":"Equivalent."}', 'not json'];
+  const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> { yield result(answers.shift() ?? '', 10); })();
+  assert.equal(await judgePendingTurns({ query, db, redactor, cwd: '/data', env: () => ({}) }), 1);
+  assert.deepEqual(unjudgedTurns(db, 5).map((turn) => turn.id), [second]);
+  const row = db.prepare('SELECT verdict, reason FROM shadow_turns WHERE id = ?').get(first);
+  assert.deepEqual([row?.['verdict'], row?.['reason']], ['same', 'Equivalent.']);
+  assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'warn').length, 1);
+  let judged = 0;
+  const runner = createShadowJudgeRunner({ db, pacer: { admit: async () => ({ allow: true, band: 'overnight' }) }, activeRuns: () => 0, judge: async () => { judged += 1; return 0; } });
+  const stub = { id: 1, name: 'shadow-judge', kind: 'shadow_judge', schedule: 'daily 04:00', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined } as const;
+  assert.equal(await runner(stub, NOW), 'ok');
+  db.prepare('UPDATE shadow_turns SET verdict = ?').run('same');
+  assert.equal(await runner(stub, NOW), 'skipped');
+  assert.equal(judged, 1);
+});
+
+test('BULLPEN-129: the judge job exists only while shadow mode is on, and the brief line reports the shadow result', () => {
+  const db = openDatabase(':memory:');
+  syncShadowJudgeJob(db, true);
+  syncShadowJudgeJob(db, true);
+  assert.deepEqual(listJobs(db, false).map((job) => [job.name, job.kind, job.schedule]), [['shadow-judge', 'shadow_judge', 'daily 04:00']]);
+  assert.equal(isReservedJobName('shadow-judge'), true);
+  const id = insertShadowTurn(db, record({ ts: '2026-12-10T10:00:00.000Z' }));
+  db.prepare("UPDATE shadow_turns SET verdict = 'better', action_diverged = 1 WHERE id = ?").run(id);
+  assert.equal(learnedChangedLine(db, NOW), 'Learned / changed: shadow 1 turns (1 judged: 1 better, 0 same, 0 worse, 1 acted differently).');
+  syncShadowJudgeJob(db, false);
+  assert.deepEqual(listJobs(db, false), []);
+});
