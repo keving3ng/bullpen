@@ -1,5 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
+import { ProposalRequest } from './repo-proposal.js';
 
 /** Workbench blocker causes a coordinator may report: Kevin must act (`user_input`), or the work did not verify. */
 export const BLOCKER_CAUSES = ['user_input', 'verification'] as const;
@@ -29,6 +30,11 @@ export const CoordinatorResult = z.object({
    * `plain`, a missing or malformed one never invalidates the result: Bullpen then writes one from `plain` or `summary`.
    */
   writeup: z.object({ text: z.string().min(1).max(2000), link: z.string().max(300).optional() }).optional().catch(undefined),
+  /**
+   * BULLPEN-85: a finished doc on main Bullpen files in Kevin's Workbench review queue (src/coordinator/repo-proposal.ts).
+   * A malformed one never invalidates the result.
+   */
+  proposal: ProposalRequest.optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

@@ -23,6 +23,7 @@ import type { WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients
 import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
+import type { RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
@@ -215,6 +216,8 @@ interface FakeOptions {
   ticketFields?: Partial<WorkbenchTicket>;
   /** BULLPEN-71: the result each successive coordinator spawn writes (the last repeats); overrides `result`. */
   results?: unknown[];
+  /** BULLPEN-85: what the fake proposal filer answers (default: filed as doc-1); an Error rejects. */
+  proposalOutcome?: RepoProposalOutcome | Error;
 }
 
 interface MintCall {
@@ -255,6 +258,8 @@ interface FsCall {
 }
 
 interface Harness {
+  /** BULLPEN-85: every request to file a doc on main as a proposal, with the Workbench identity it was given. */
+  proposalCalls: (RepoProposalInput & { order: number })[];
   /** BULLPEN-90: every input the fake live check was asked to verify. */
   liveChecks: LiveCheckInput[];
   guardedInputs: GuardedPushInput[];
@@ -361,11 +366,12 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async comment(id, body) {
         record('comment', id, body);
       },
-      async createDocument() {
-        throw new Error('not used');
+      async createDocument(input) {
+        record('createDocument', input);
+        return { id: 'doc-1', version: 1, revision: 1 };
       },
-      async submitDocument() {
-        throw new Error('not used');
+      async submitDocument(id) {
+        record('submitDocument', id);
       },
       async listProjects() {
         throw new Error('not used');
@@ -669,6 +675,14 @@ function makeHarness(options: FakeOptions): Harness {
       return answer;
     },
   };
+  const proposalCalls: Harness['proposalCalls'] = [];
+  const fileProposal = async (input: RepoProposalInput): Promise<RepoProposalOutcome> => {
+    proposalCalls.push({ ...input, order: guardedInputs.length });
+    const answer = options.proposalOutcome ?? { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40) };
+    if (answer instanceof Error) throw answer;
+    if (answer.kind === 'filed') await input.workbench.createDocument({ projectId: input.projectId, kind: 'proposal', title: input.request.title, content: 'doc' });
+    return answer;
+  };
   const liveChecks: LiveCheckInput[] = [];
   const liveCheck: NonNullable<SupervisorDeps['liveCheck']> = {
     captureBefore: async () => undefined,
@@ -682,6 +696,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.liveCheck === null ? {} : { liveCheck }),
     guardedPush,
     guardedSeed,
+    fileProposal,
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
     guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
     prototypeGit: makeFakeGit(prototypeGitCalls, false, options.onGit, options.gitResult),
@@ -725,6 +740,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
   });
   return {
+    proposalCalls,
     liveChecks,
     guardedInputs,
     guardedGitCalls,
@@ -3952,4 +3968,34 @@ test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected proj
     assert.deepEqual(h.spawns.map(modelArg), models, name);
     assert.deepEqual([h.runRow(runId)?.['model'], h.runRow(runId)?.['retry_model'], h.runRow(runId)?.['cost_usd']], [models[0], null, null], name);
   }
+});
+
+// ---- BULLPEN-85: a finished doc on main, filed for Kevin's review by Bullpen ------------------------------
+
+const PROPOSAL = { path: 'docs/specs/idea.md', title: 'Idea to prototype' };
+const BLOCKED_RESULT = { status: 'blocked', summary: 'Design written', blocker_reason: 'Kevin must review the design', evidence: {} };
+
+test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its proposal identity, never the coordinator\'s', async () => {
+  const cases: [string, () => Harness, string, RegExp][] = [
+    ['done', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md in Kevin's Workbench review queue \(document doc-1\)/],
+    ['blocked, filing refused', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...BLOCKED_RESULT, proposal: PROPOSAL }, proposalOutcome: new Error('docs/specs/idea.md is not a regular file on main') }), 'blocked', /could not file docs\/specs\/idea\.md for Kevin's review: .*not a regular file on main/],
+    ['guarded push first', () => deniedHarness({ result: { ...COMMITTED_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md/],
+  ];
+  for (const [name, harness, status, note] of cases) {
+    const h = harness();
+    await dispatchAndWait(h);
+    assert.equal(h.proposalCalls.length, 1, name);
+    const call = h.proposalCalls[0];
+    assert.deepEqual([call?.request, call?.projectId, call?.ticketId, call?.repoUrl], [PROPOSAL, 'pour', TICKET_ID, 'https://github.com/keving3ng/overpour.git'], name);
+    assert.ok(call?.authEnv['GITHUB_TOKEN'] !== undefined && call.authEnv['GITHUB_TOKEN'] !== '', name);
+    assert.equal(call?.order, h.guardedInputs.length, `${name}: a guarded project's doc is read only after Bullpen pushed it`);
+    const documents = h.wbCalls.filter((c) => c.method === 'createDocument');
+    assert.deepEqual(documents.map((c) => c.agent), status === 'done' ? ['bullpen-proposals'] : [], name);
+    assert.equal(patches(h).at(-1)?.['status'], status, name);
+    assert.match(JSON.stringify(h.wbCalls.filter((c) => c.method !== 'createDocument')), note, name);
+    assert.equal(h.events().filter((e) => e.kind === 'proposal').length, 1, name);
+  }
+  const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(plain);
+  assert.equal(plain.proposalCalls.length, 0, 'no proposal named: nothing filed');
 });

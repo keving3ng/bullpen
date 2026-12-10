@@ -73,6 +73,8 @@ import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
+import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
+import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { CoordinatorResult } from './result.js';
 import { needsLiveCheck } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
@@ -196,6 +198,8 @@ export interface SupervisorDeps {
   liveCheck?: Pick<LiveCheckGate, 'captureBefore' | 'verify' | 'discard'>;
   /** Bullpen's checked push for denied_paths projects (src/coordinator/guarded-push.ts); replaced in tests. */
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
+  /** BULLPEN-85: Bullpen's filing of a coordinator-named doc on main as a proposal (repo-proposal.ts); replaced in tests. */
+  fileProposal?: (input: RepoProposalInput) => Promise<RepoProposalOutcome>;
   /** Bullpen's fetch of a guarded project's main into a bundle (guarded-push.ts seedMainBundle); replaced in tests. */
   guardedSeed?: (input: SeedInput) => Promise<SeedBundle>;
   /**
@@ -399,6 +403,8 @@ interface ActiveRun {
   reportedCostUsd: number | undefined;
   /** BULLPEN-90: main's head (ls-remote, as Bullpen) before the coordinator ran; the base of the live check's path list. */
   liveBase: string | undefined;
+  /** BULLPEN-85: the doc on main the latest attempt's result asked Bullpen to file for Kevin's review. */
+  proposal: ProposalRequest | undefined;
 }
 
 /** BULLPEN-71: a coordinator pass on one model, and whether its block is one a stronger model could fix. */
@@ -1155,6 +1161,7 @@ export class Supervisor {
       modelRetryNote: undefined,
       reportedCostUsd: undefined,
       liveBase: undefined,
+      proposal: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key;
@@ -1323,13 +1330,16 @@ export class Supervisor {
     await run.heartbeatInFlight;
     // B: a lost lease overrides any earlier termination (e.g. a 409 landing after stop()).
     if (run.leaseLost) decision = { kind: 'lost_claim' };
+    // BULLPEN-85: the coordinator pushed its doc itself; a denied_paths project's is on main only after the guarded push.
+    if (!hasGuardedPush(run.project)) decision = await this.fileRequestedProposal(run, decision);
     const end = await this.selfDeployRunEnd(run, decision);
     if (end.kind === 'await') {
       await this.handToAwaiting(run, end.record, end.step);
       return;
     }
     // BULLPEN-62: a denied_paths project's coordinator cannot push; Bullpen checks and pushes its done work here.
-    const delivered = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
+    const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
+    const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, pushed) : pushed;
     if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') {
       await this.deliverPullRequest(run, delivered);
       return;
@@ -1337,6 +1347,57 @@ export class Supervisor {
     const checked = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
     await this.finish(run, checked);
     this.afterPushDeploy(run, checked);
+  }
+
+  // ---- BULLPEN-85: a finished doc on main, filed for Kevin's review ------------------------------
+
+  /**
+   * When the coordinator's result named a doc (`proposal`) and the run ended done or blocked, Bullpen reads it from
+   * main itself and files and submits it as a Workbench proposal under PROPOSAL_AGENT; the coordinator never holds a
+   * Workbench document tool. The same file content is filed once per project. The outcome is an event and a line
+   * appended to the decision's summary or block reason; a failure never changes the decision's kind.
+   */
+  private async fileRequestedProposal(run: ActiveRun, decision: Decision): Promise<Decision> {
+    const request = run.proposal;
+    if (request === undefined || (decision.kind !== 'done' && decision.kind !== 'blocked')) return decision;
+    run.proposal = undefined;
+    let note: string;
+    try {
+      if (run.project.prototype !== undefined) throw new Error('a prototype repo is never read with Bullpen\'s GitHub token');
+      const checkParentDir = this.guardedCheckParentDir();
+      const outcome = await (this.deps.fileProposal ?? fileRepoProposal)({
+        request,
+        trustedGit: this.trustedGit,
+        checkParentDir,
+        repoUrl: run.project.repo,
+        authEnv: buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), checkParentDir),
+        projectId: run.project.workbenchProject,
+        ticketId: run.ticketId,
+        workbench: this.deps.workbench(PROPOSAL_AGENT),
+        redact: (text) => this.deps.redactor.redact(text),
+        alreadyFiled: (blob) => this.proposalFiled(run.project.name, blob),
+      });
+      const { kind: status, ...rest } = outcome;
+      this.runEvent(run, 'proposal', { runId: run.runId, status, path: request.path, ...rest });
+      note = outcome.kind === 'filed'
+        ? `Bullpen filed ${request.path} in Kevin's Workbench review queue (document ${outcome.docId}).`
+        : `${request.path} was already in Kevin's Workbench review queue with this content.`;
+    } catch (error) {
+      const message = this.deps.redactor.redact(errorMessage(error));
+      this.runEvent(run, 'proposal', { runId: run.runId, status: 'failed', path: request.path, message });
+      note = `Bullpen could not file ${request.path} for Kevin's review: ${message}`;
+    }
+    if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
+    return { ...decision, reason: `${decision.reason}\n${note}` };
+  }
+
+  /** Whether this file content (its git blob id) of this project was already filed. */
+  private proposalFiled(project: string, blob: string): boolean {
+    const row = this.deps.db.prepare(
+      "SELECT 1 FROM events WHERE kind = 'proposal' AND project = ? AND json_extract(payload, '$.status') = 'filed' "
+        + "AND json_extract(payload, '$.blob') = ? LIMIT 1",
+    ).get(project, blob);
+    return row !== undefined;
   }
 
   // ---- BULLPEN-90: the independent live check ---------------------------------------------------
@@ -1861,6 +1922,7 @@ export class Supervisor {
       }
       if (outcome.kind === 'ok') {
         const result = readResult(run.paths.resultFile);
+        run.proposal = result?.proposal;
         // BULLPEN-80: the run's plain "what and why" for Kevin's notices about this ticket (approval, live, failed), redacted like events.
         const plain = result?.plain;
         if (plain !== undefined) {

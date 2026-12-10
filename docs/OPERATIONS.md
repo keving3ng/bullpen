@@ -1159,6 +1159,22 @@ writes are redacted before they reach the disk, and coordinators are told never 
   is root-only, so its quota is enforced when Leon writes (a write that would exceed 200 files or 2 MiB
   is refused) and its files are written through an `O_NOFOLLOW` descriptor, mode 0600.
 
+## Design docs for Kevin's review (BULLPEN-85)
+
+Coordinators never create Workbench documents. A coordinator whose ticket asks for a design to go to Kevin's
+review queue pushes the doc to main and names it in its result: `"proposal": {"path": "docs/...md", "title": "..."}`.
+When the run ends done or blocked, Bullpen fetches main into a fresh repository it owns (with the project's GitHub
+token, never the coordinator's clone), reads that file at main's head, and files and submits it as a **proposal
+document** in the project's Workbench project (agent `bullpen-proposals`), with a first line naming the ticket,
+path and commit. Title and content are redacted.
+
+- Only a regular Markdown file under `docs/` (plain path segments, no symlink or submodule), at most 256 KiB.
+- The same file content (git blob) is filed once per project; a rerun with an unchanged doc files nothing.
+- Outcome: a `proposal` event (`filed`, `already_filed` or `failed`) and one line appended to the run's done
+  summary or block reason. A failure never changes the run's outcome.
+- Denied-paths projects file after Bullpen's guarded push; PR-mode projects' docs are not on main at run end,
+  so filing fails there (merge first, then rerun). Prototype repos are never read this way.
+
 ## Self-audit
 
 A weekly read-only review of Bullpen itself. It files a Workbench **proposal document** in project
