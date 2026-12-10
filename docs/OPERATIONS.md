@@ -1861,3 +1861,7 @@ On:
 ### Ticket priority for Leon (BULLPEN-150)
 
 `BULLPEN_TICKET_PRIORITY=on` (exactly `on`) lets Leon's `create_ticket` and `update_ticket` take an optional `priority` (0-3). Off by default: a given priority is refused and nothing else changes. P0 is accepted only while Leon handles Kevin's own Telegram message; any other turn is refused, so untrusted text cannot escalate a ticket. Turn it on in bullpen's `env` in `services/keg-config/catalog.json` (jonas-config).
+
+### Five-hour usage target (BULLPEN-146)
+
+Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window still has a per-band ceiling (daytime 50%, morning 70%, overnight 90%), which is why starts were refused with `daytime_reserve` during sprint mode at 61% used. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target(percent, until)`: Kevin's own typed message sets a five-hour target (50-98%, at most 24 h ahead) that replaces the band ceiling until `until`, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.

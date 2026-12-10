@@ -17,6 +17,7 @@ const SCREENSHOT_DIFF_ROUTES_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
 const ACT_THEN_TELL_ON_VALUE = 'on';
 const TICKET_PRIORITY_ON_VALUE = 'on';
+const USAGE_TARGET_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
 const LIVE_CHECK_PROJECTS_ON_VALUE = 'on';
 /** BULLPEN-147: what a live check can rest on: Keg's release row, the health URL, and before/after screenshots. */
@@ -237,6 +238,8 @@ export interface AppConfig {
   actThenTell: boolean;
   /** BULLPEN_TICKET_PRIORITY=on (BULLPEN-150): create_ticket and update_ticket accept a priority. Anything else: a given priority is refused. */
   ticketPriority: boolean;
+  /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target, Kevin's time-boxed five-hour usage target. Anything else: no such tool. */
+  usageTarget: boolean;
   /**
    * BULLPEN_TRUSTED_STARTS=on (BULLPEN-126): Bullpen's half of tap-free starts for tickets a trusted creator filed in a
    * protected project (Keg's half is INFRA-123, which decides the approval). Off by default: Bullpen asks one start at a
@@ -424,6 +427,7 @@ const envSchema = z.object({
   BULLPEN_ROTATION_WRITES: z.string().optional(),
   BULLPEN_ACT_THEN_TELL: z.string().optional(),
   BULLPEN_TICKET_PRIORITY: z.string().optional(),
+  BULLPEN_USAGE_TARGET: z.string().optional(),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
   BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
@@ -761,6 +765,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: values.BULLPEN_ACT_THEN_TELL === ACT_THEN_TELL_ON_VALUE,
     ticketPriority: values.BULLPEN_TICKET_PRIORITY === TICKET_PRIORITY_ON_VALUE,
+    usageTarget: values.BULLPEN_USAGE_TARGET === USAGE_TARGET_ON_VALUE,
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
     liveCheckProjects: values.BULLPEN_LIVE_CHECK_PROJECTS === LIVE_CHECK_PROJECTS_ON_VALUE,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,

@@ -41,7 +41,7 @@ export interface LeonToolDeps {
   /** The running turn's origin (who started it); never taken from tool input. */
   turn: Pick<TurnContext, 'current'>;
   /** Subscription usage pacer, read by usage_status. */
-  pacer: Pick<Pacer, 'status'>;
+  pacer: Pick<Pacer, 'status'> & Partial<Pick<Pacer, 'setFiveHourTarget'>>;
   /** BULLPEN_TZ: shown to Kevin in the text of a proposed job, so he sees when it will run. */
   tz: string;
   /** BULLPEN_SELF_TRUSTED_CREATORS: extra Workbench creators trusted for Bullpen self-improvement tickets. */
@@ -56,6 +56,8 @@ export interface LeonToolDeps {
   actThenTell?: boolean;
   /** BULLPEN_TICKET_PRIORITY=on (BULLPEN-150): create_ticket and update_ticket accept a priority. Absent or false: a given priority is refused. */
   ticketPriority?: boolean;
+  /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target. Absent or false: no such tool. */
+  usageTarget?: boolean;
   /** Keg's prototype API; absent (tests): no prototype tools. */
   prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }

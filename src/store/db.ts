@@ -287,6 +287,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'notices', column: 'settled', definition: 'TEXT' },
   // BULLPEN-125: the ticket's plain title as the web page shows it for a running ticket.
   { table: 'runs', column: 'plain_title', definition: 'TEXT' },
+  // BULLPEN-146: Kevin's time-boxed five-hour usage target (a fraction) and when it ends (Unix seconds); NULL when none.
+  { table: 'pacer_state', column: 'five_hour_target', definition: 'REAL' },
+  { table: 'pacer_state', column: 'five_hour_target_until', definition: 'INTEGER' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {
