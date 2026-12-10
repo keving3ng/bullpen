@@ -5,6 +5,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { SUBMIT_DECISION_SHAPE } from './decision.js';
 import { TRIAGE_SYSTEM_PROMPT } from './prompt.js';
 import { errorMessage } from '../errors.js';
+import { abortAfter } from '../async.js';
 
 /**
  * One triage query per ticket: a fresh, unsaved SDK session on a cheap model whose only tool is
@@ -113,15 +114,13 @@ async function consumeQuery(deps: TriageQueryDeps, prompt: string, tools: SdkMcp
 export async function runTriageQuery(deps: TriageQueryDeps, prompt: string): Promise<TriageQueryResult> {
   const session: QuerySession = { open: true, submitted: undefined };
   const tools = buildTriageTools(session);
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), TRIAGE_TIMEOUT_MS);
-  timer.unref();
+  const { abort, cancel: cancelDeadline } = abortAfter(TRIAGE_TIMEOUT_MS);
   let failure: string | undefined;
   try {
     failure = await consumeQuery(deps, prompt, tools, abort);
   } finally {
     session.open = false;
-    clearTimeout(timer);
+    cancelDeadline();
   }
   return { submitted: session.submitted, failure };
 }

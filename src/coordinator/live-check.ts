@@ -9,6 +9,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { fenceUntrusted, neutraliseTag } from '../untrusted.js';
 import { isDocPath } from './docs-guard.js';
+import { abortAfter } from '../async.js';
 
 /**
  * BULLPEN-90 (Factory 1): a run that changes a live app is not done on its builder's word. Before a done is
@@ -359,9 +360,7 @@ export async function runChecker(input: CheckerInput, deps: CheckerDeps): Promis
       },
     },
   ];
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), deps.timeoutMs ?? LIVE_CHECK_TIMEOUT_MS);
-  timer.unref();
+  const { abort, cancel: cancelDeadline } = abortAfter(deps.timeoutMs ?? LIVE_CHECK_TIMEOUT_MS);
   let failure: string | undefined;
   try {
     for await (const message of deps.query({ prompt: buildCheckerPrompt(input), options: checkerOptions(deps, tools, abort) })) {
@@ -371,7 +370,7 @@ export async function runChecker(input: CheckerInput, deps: CheckerDeps): Promis
     failure = abort.signal.aborted ? 'the checker timed out' : `the checker could not run: ${deps.redact(errorMessage(error))}`;
   } finally {
     ended = true;
-    clearTimeout(timer);
+    cancelDeadline();
   }
   if (submitted === undefined) return { kind: 'error', reason: failure ?? 'the checker gave no verdict' };
   return verdictOf(submitted.criteria, submitted.visibleChange, fetches);

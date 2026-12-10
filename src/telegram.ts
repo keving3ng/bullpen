@@ -2,7 +2,7 @@ import { layoutForPhone, phoneBubbles } from './messaging/phone-format.js';
 import { SendFailure } from './messaging/send-failure.js';
 import type { NewEvent } from './store/events.js';
 import { isRecord } from './errors.js';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { sleep } from './async.js';
 
 /** A text message from Kevin (already past the owner gate). */
 export interface OwnerMessage {

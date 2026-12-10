@@ -2,7 +2,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
 import type { BlockerCause, CoordinatorResult } from './result.js';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { sleep } from '../async.js';
 
 /**
  * Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). BULLPEN-73's self-check

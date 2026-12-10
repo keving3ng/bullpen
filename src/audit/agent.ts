@@ -17,6 +17,7 @@ import type { AuditRecord, AuditStatus, Finding } from './report.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
+import { abortAfter } from '../async.js';
 
 /**
  * The weekly self-improvement audit (Task B14). A separate SDK query, never Leon's conversation, reads
@@ -285,15 +286,13 @@ export async function runAudit(deps: AuditDeps): Promise<AuditResult | undefined
   pruneTranscripts(deps.transcriptsDir, deps.now());
   const session: AuditSession = { open: true, findings: undefined };
   const tools = buildAuditTools(deps, session);
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), AUDIT_TIMEOUT_MS);
-  timer.unref();
+  const { abort, cancel: cancelDeadline } = abortAfter(AUDIT_TIMEOUT_MS);
   let failure: string | undefined;
   try {
     failure = await consumeQuery(deps, tools, abort);
   } finally {
     session.open = false;
-    clearTimeout(timer);
+    cancelDeadline();
   }
   if (session.findings === undefined) {
     if (failure !== undefined) throw new Error(`audit query failed: ${failure}`);

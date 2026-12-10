@@ -5,11 +5,11 @@ import type { Redactor } from '../store/redact.js';
 import { readingsFromUsageResponse } from './readings.js';
 import type { WindowReading } from './readings.js';
 import { errorMessage } from '../errors.js';
+import { TimeoutError, withTimeout } from '../async.js';
 
 const PROBE_TIMEOUT_MS = 20_000;
 const PROBE_ACTOR = 'usage-probe';
 const UNAVAILABLE_STAGE = 'usage_probe_unavailable';
-const TIMEOUT_MESSAGE = 'usage probe timed out';
 /** How long `interrupt()` may take before the probe stops waiting for it. */
 const INTERRUPT_TIMEOUT_MS = 2_000;
 const NULL_LIMITS_MESSAGE = 'usage response has no rate_limits';
@@ -36,13 +36,6 @@ async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage
   }
 }
 
-class ProbeTimeoutError extends Error {
-  constructor() {
-    super(TIMEOUT_MESSAGE);
-    this.name = 'ProbeTimeoutError';
-  }
-}
-
 function buildOptions(deps: UsageProbeDeps, abortController: AbortController): Options {
   return {
     abortController,
@@ -52,15 +45,6 @@ function buildOptions(deps: UsageProbeDeps, abortController: AbortController): O
     cwd: deps.cwd,
     env: deps.env(),
   };
-}
-
-/** Rejects after `ms`; `cancel` clears the timer so a finished probe leaves nothing pending. */
-function timeoutAfter(ms: number): { promise: Promise<never>; cancel: () => void } {
-  let timer: NodeJS.Timeout | undefined;
-  const promise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new ProbeTimeoutError()), ms);
-  });
-  return { promise, cancel: () => clearTimeout(timer) };
 }
 
 /**
@@ -80,34 +64,29 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
   async function interruptQuietly(handle: Pick<Query, 'interrupt'> | undefined): Promise<void> {
     if (handle === undefined) return;
     // Bounded: after a timeout the SDK process is the likeliest thing to be stuck, so interrupt may never settle.
-    const bound = timeoutAfter(INTERRUPT_TIMEOUT_MS);
     try {
-      await Promise.race([handle.interrupt(), bound.promise]);
+      await withTimeout(handle.interrupt(), INTERRUPT_TIMEOUT_MS, 'interrupt');
     } catch {
       // The probe is finished either way; a failed or stuck interrupt must not mask its result.
-    } finally {
-      bound.cancel();
     }
   }
 
   return async function probe(): Promise<WindowReading[] | undefined> {
     if (disabled) return undefined;
     const abortController = new AbortController();
-    const timeout = timeoutAfter(timeoutMs);
     let handle: Pick<Query, 'interrupt'> | undefined;
     try {
       const opened = deps.query({ prompt: silentPrompt(abortController.signal), options: buildOptions(deps, abortController) });
       handle = opened;
       const usage = opened.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
-      const response: unknown = await Promise.race([usage, timeout.promise]);
+      const response: unknown = await withTimeout(usage, timeoutMs, 'usage probe');
       const readings = readingsFromUsageResponse(response, deps.now().toISOString());
       if (readings === undefined) disable(NULL_LIMITS_MESSAGE);
       return readings;
     } catch (error) {
-      if (!(error instanceof ProbeTimeoutError)) disable(errorMessage(error));
+      if (!(error instanceof TimeoutError)) disable(errorMessage(error));
       return undefined;
     } finally {
-      timeout.cancel();
       abortController.abort();
       await interruptQuietly(handle);
     }

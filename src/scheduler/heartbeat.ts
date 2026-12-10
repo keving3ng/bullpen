@@ -22,6 +22,7 @@ import { readyCandidates } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
+import { SerialQueue } from '../async.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -793,11 +794,9 @@ export async function heartbeatAfterRunEnd(deps: HeartbeatDeps, run: Pick<RunSum
 
 /** Job runners for the `heartbeat` and `overnight_kickoff` kinds and the run-end hook, serialised so beats never interleave. */
 export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
-  let queue: Promise<unknown> = Promise.resolve();
+  const queue = new SerialQueue();
   function serial<T>(work: () => Promise<T>): Promise<T> {
-    const result = queue.then(work);
-    queue = result.catch(() => undefined);
-    return result;
+    return queue.run(work);
   }
   const runBeat = async (options: HeartbeatOptions): Promise<JobRunStatus> => {
     const outcome = await serial(() => beat(deps, options));

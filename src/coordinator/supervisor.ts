@@ -85,6 +85,7 @@ import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 import { errorMessage } from '../errors.js';
+import { SerialQueue } from '../async.js';
 
 export type { ChildProcessLike } from './attempt.js';
 
@@ -512,7 +513,7 @@ export class Supervisor {
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
   /** Dispatches run one at a time, so a pacer verdict (taken across an await) still holds when the run starts. */
-  private dispatching: Promise<unknown> = Promise.resolve();
+  private readonly dispatching = new SerialQueue();
   /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
   private readonly kegTokens: KegTokenResolver;
   private readonly repoLocks = new KeyedLock();
@@ -553,9 +554,7 @@ export class Supervisor {
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
   async dispatch(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     if (!TICKET_ID_PATTERN.test(input.ticket)) throw new Error(`invalid ticket id: ${input.ticket}`);
-    const result = this.dispatching.then(() => this.dispatchNow(input));
-    this.dispatching = result.catch(() => undefined);
-    return result;
+    return this.dispatching.run(() => this.dispatchNow(input));
   }
 
   /**

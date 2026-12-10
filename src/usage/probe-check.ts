@@ -10,7 +10,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { sleep } from '../async.js';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig } from '../config.js';
 import { hardenProcess } from '../isolation.js';

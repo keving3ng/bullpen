@@ -5,6 +5,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
+import { SerialQueue } from '../async.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
@@ -408,28 +409,22 @@ function takeHeldNotices(deps: NotifierDeps): HeldNotices {
  * Calls are serialised, so two notices with one ref cannot both pass the duplicate check.
  */
 export function createNotifier(deps: NotifierDeps): Notifier {
-  let queue: Promise<unknown> = Promise.resolve();
+  const queue = new SerialQueue();
   return {
     notify(notice) {
-      const result = queue.then(() => notifyNow(deps, notice));
-      queue = result.catch(() => undefined);
-      return result;
+      return queue.run(() => notifyNow(deps, notice));
     },
     takeHeld() {
       return takeHeldNotices(deps);
     },
     resendPending() {
-      const result = queue.then(() => resendPendingNow(deps));
-      queue = result.catch(() => undefined);
-      return result;
+      return queue.run(() => resendPendingNow(deps));
     },
     markAnswered(messageId) {
       markAnsweredNow(deps, messageId);
     },
     editByRef(ref, update) {
-      const result = queue.then(() => editByRefNow(deps, ref, update));
-      queue = result.catch(() => undefined);
-      return result;
+      return queue.run(() => editByRefNow(deps, ref, update));
     },
   };
 }
