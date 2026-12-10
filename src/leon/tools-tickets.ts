@@ -23,6 +23,12 @@ function protectedEditRefusal(name: string): string {
   return `refused: tickets in protected project ${name} can only be edited by Kevin or the self-audit`;
 }
 const READY_STATUS = 'ready';
+const MAX_PRIORITY = 3;
+/** P0 jumps the usage pacer, so only Kevin's own message may ask for it; untrusted text must not escalate a ticket. */
+const URGENT_PRIORITY = 0;
+const PRIORITY_OFF_REFUSAL = 'refused: setting a ticket priority is not enabled (BULLPEN_TICKET_PRIORITY)';
+const P0_REFUSAL = "refused: P0 is only allowed while handling Kevin's own message";
+const PRIORITY_DESCRIPTION = 'Optional priority 0-3 (P0 to P3). P0 only while handling Kevin\'s own message.';
 
 export const CREATE_TICKET_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
@@ -32,6 +38,7 @@ export const CREATE_TICKET_SHAPE = {
   directive_id: z.number().int().min(0).describe('The directive this work traces to (required)'),
   status: z.enum(['needs_spec', 'ready']).default(DEFAULT_NEW_STATUS)
     .describe('ready by default; needs_spec only when an agent would have to guess what to build or what done looks like'),
+  priority: z.number().int().min(URGENT_PRIORITY).max(MAX_PRIORITY).optional().describe(PRIORITY_DESCRIPTION),
 };
 
 export const UPDATE_TICKET_SHAPE = {
@@ -41,6 +48,7 @@ export const UPDATE_TICKET_SHAPE = {
   description: z.string().optional(),
   acceptance: z.string().optional(),
   status: z.enum(['needs_spec', 'cancelled']).optional(),
+  priority: z.number().int().min(URGENT_PRIORITY).max(MAX_PRIORITY).optional().describe(PRIORITY_DESCRIPTION),
 };
 
 export const GET_TICKET_SHAPE = {
@@ -88,12 +96,21 @@ function needsSpecRefusal(ticket: WorkbenchTicket, input: UpdateTicketInput): st
   return `refused: a ticket can only be moved back to needs_spec from ready (ticket is ${fenceUntrusted('workbench', ticket.status)}); needs_spec tickets are re-triaged`;
 }
 
+/** Returns the refusal for a priority Leon may not set: the flag is off, or P0 outside Kevin's own message. */
+function priorityRefusal(deps: LeonToolDeps, priority: number | undefined): string | undefined {
+  if (priority === undefined) return undefined;
+  if (deps.ticketPriority !== true) return PRIORITY_OFF_REFUSAL;
+  if (priority === URGENT_PRIORITY && deps.turn.current().kind !== 'kevin_telegram') return P0_REFUSAL;
+  return undefined;
+}
+
 function buildPatch(input: UpdateTicketInput): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
   if (input.title !== undefined) patch['title'] = input.title;
   if (input.description !== undefined) patch['description'] = input.description;
   if (input.acceptance !== undefined) patch['acceptance'] = input.acceptance;
   if (input.status !== undefined) patch['status'] = input.status;
+  if (input.priority !== undefined) patch['priority'] = input.priority;
   return patch;
 }
 
@@ -146,10 +163,12 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const createTicket = defineTool(
     deps,
     'create_ticket',
-    'Create a Workbench ticket under a directive. Every ticket must name the directive it serves.',
+    'Create a Workbench ticket under a directive. Every ticket must name the directive it serves. Optional priority 0-3; P0 only while handling Kevin\'s own message.',
     CREATE_TICKET_SHAPE,
     async (input) => {
       if (input.directive_id === READY_QUEUE_DIRECTIVE_ID) throw new Error(RESERVED_DIRECTIVE_ERROR);
+      const priorityDenied = priorityRefusal(deps, input.priority);
+      if (priorityDenied !== undefined) return priorityDenied;
       requireActiveDirective(deps, input.directive_id);
       const project = resolveProject(deps.projects, input.project);
       const ticket = await deps.workbench.createTicket({
@@ -159,6 +178,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         acceptance: input.acceptance,
         labels: [directiveLabel(input.directive_id)],
         status: input.status,
+        ...(input.priority === undefined ? {} : { priority: input.priority }),
         idempotencyKey: ticketIdempotencyKey(input.project, input.title, input.directive_id),
       });
       linkTicket(deps.db, ticket.id, input.directive_id);
@@ -171,7 +191,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed ticket in a managed project (title, description, acceptance, or status needs_spec/cancelled). Status needs_spec only demotes a ready ticket. Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only in Kevin\'s own message, or status needs_spec/cancelled). Status needs_spec only demotes a ready ticket. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
@@ -183,7 +203,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);
-      const refusal = needsSpecRefusal(current, input);
+      const refusal = needsSpecRefusal(current, input) ?? priorityRefusal(deps, input.priority);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);
