@@ -121,6 +121,17 @@ test('removeToolWorktree is best-effort and skips a missing cache', async () => 
   const cacheDir = join(root, 'jonas-config');
   mkdirSync(cacheDir, { recursive: true });
   const calls: GitCall[] = [];
-  await removeToolWorktree(recordingGit(calls, 'worktree'), cacheDir, '/x/jonas-config');
-  assert.deepEqual(calls.map((c) => c.args), [['worktree', 'remove', '--force', '/x/jonas-config'], ['worktree', 'prune']]);
+  const worktreeDir = join(root, 'run-jonas-config');
+  mkdirSync(worktreeDir);
+  await removeToolWorktree(recordingGit(calls, 'worktree'), cacheDir, worktreeDir);
+  assert.deepEqual(calls.map((c) => c.args), [['worktree', 'remove', '--force', worktreeDir], ['worktree', 'prune']]);
+});
+
+test('BULLPEN-133: removeToolWorktree does not try to remove a worktree that was never added', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bullpen-tool-'));
+  mkdirSync(join(root, 'jonas-config'));
+  const calls: GitCall[] = [];
+  const failures = await removeToolWorktree(recordingGit(calls), join(root, 'jonas-config'), join(root, 'never-added'));
+  assert.deepEqual(calls.map((c) => c.args), [['worktree', 'prune']]);
+  assert.deepEqual(failures, []);
 });

@@ -16,6 +16,8 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import { listRecentRuns } from '../store/runs.js';
+import { githubAuthPaused, recordGithubAuthFailure } from './credential-pause.js';
 import { MISSING_CHECK_NOTE } from './check-loop.js';
 import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { handleOwnerCommand } from '../owner-commands.js';
@@ -1465,7 +1467,7 @@ test('a throwing worktree removal does not skip the jonas-config removal, the wo
   assert.ok(h.gitCalls.some((c) => c.args[1] === 'remove' && c.args[3] === join(workDir, 'jonas-config')), 'tool worktree removal still ran');
   assert.equal(existsSync(workDir), false, 'work dir deleted');
   assert.ok(h.gitCalls.some((c) => c.cwd === repoDir && c.args[0] === 'branch' && c.args[2] === 'bullpen/POUR-3'), 'branch cleanup ran');
-  assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('git runner crashed')));
+  assert.ok(h.events().some((e) => e.kind === 'warn' && String(e.payload['message']).includes('git runner crashed')));
 });
 
 test('orphan cleanup skips a work dir that is empty or outside repos, and logs it', async () => {
@@ -1479,7 +1481,7 @@ test('orphan cleanup skips a work dir that is empty or outside repos, and logs i
   }
   await h.sup.reconcileOnStartup();
   assert.ok(existsSync(outside), 'a path outside repos is never deleted');
-  const refusals = h.events().filter((e) => e.kind === 'error' && String(e.payload['message']).includes('refusing to clean up'));
+  const refusals = h.events().filter((e) => e.kind === 'warn' && String(e.payload['message']).includes('refusing to clean up'));
   assert.equal(refusals.length, 2);
   assert.equal(h.gitCalls.length, 0);
 });
@@ -1553,6 +1555,31 @@ test('a jonas-config setup failure blocks the ticket as setup_failed without spa
   assert.equal(h.spawns.length, 0);
   assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed');
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
+});
+
+test('BULLPEN-133: a setup failure keeps its own reason when the cleanup after it also fails', async () => {
+  const h = makeHarness({
+    fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true,
+    gitResult: (args) => (args[0] === 'worktree' && args[1] === 'remove' ? { code: 128, stdout: '' } : undefined),
+  });
+  const runId = await dispatchAndWait(h);
+  const reason = listRecentRuns(h.db, { limit: 5 }).find((run) => run.runId === runId)?.reason ?? '';
+  assert.doesNotMatch(reason, /worktree removal/);
+  assert.match(reason, /clone|jonas-config|git/i);
+});
+
+test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready, tells Leon once naming the secret, and pauses auto-starts', async () => {
+  const authFailure = 'git fetch of main failed (exit 128): remote: Invalid username or token. Password authentication is not supported';
+  const first = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onGit: async (args) => { if (args[0] === 'fetch' || args[0] === 'clone') throw new Error(authFailure); } });
+  const runId = await dispatchAndWait(first);
+  assert.equal(first.spawns.length, 0);
+  assert.notEqual(first.runRow(runId)?.['status'], 'blocked');
+  const errors = first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth');
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]?.payload['message']), /kv\/projects\/bullpen\/github-token/);
+  recordGithubAuthFailure(first.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9' });
+  assert.equal(first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth').length, 1, 'one exception only');
+  assert.equal(githubAuthPaused(first.db, new Date()), true);
 });
 
 const COORD_USER: CoordUser = { uid: 1001, gid: 1001 };

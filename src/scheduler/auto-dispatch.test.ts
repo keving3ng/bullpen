@@ -31,7 +31,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[] }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -61,6 +61,10 @@ function setup(): Setup {
         listComments: async () => { throw new Error('not used'); },
         getTicketState: async () => { throw new Error('not used'); },
       };
+      if (options.githubAuthFailedAt !== undefined) {
+        const at = options.githubAuthFailedAt;
+        db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'bullpen', 'warn', NULL, NULL, NULL, ?)").run(at.toISOString(), JSON.stringify({ stage: 'github_auth' }));
+      }
       const decision = options.decision ?? (() => ALLOW);
       return readyCandidates({
         db,
@@ -311,4 +315,11 @@ test('BULLPEN-131: a paused Workbench project with a ready ticket yields no cand
   const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
   const candidates = await s.run({ ready, paused: ['pour'] });
   assert.deepEqual(candidates.map((candidate) => candidate.ticket), ['V-1']);
+});
+
+test('BULLPEN-133: auto-starts wait for 30 minutes after GitHub rejected the token, then try again', async () => {
+  const s = setup();
+  assert.deepEqual(await s.run({ githubAuthFailedAt: new Date(NOW.getTime() - 5 * 60_000) }), []);
+  const later = setup();
+  assert.equal((await later.run({ githubAuthFailedAt: new Date(NOW.getTime() - 45 * 60_000) })).length, 1);
 });
