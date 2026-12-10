@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
+import { enrolledProofs, isEnrolled } from './live-check-proofs.js';
 import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
 import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.js';
@@ -408,4 +409,42 @@ test('release fix: Bullpen\'s own ticket passes on the self-deploy record and he
   assert.deepEqual([f.queries.length, f.fetched], [0, [`${ORIGIN}/healthz`]]);
   // Without the self-deploy record the same run is not waved through.
   assert.equal((await gate.verify(input({ releaseVerified: false }))).kind, 'blocked');
+});
+
+test('BULLPEN-147: only vivisualizer is enrolled by default; a project\'s own live_check_proofs wins, an empty list opts out; per-project off enrols everyone', () => {
+  const named = (name: string, liveCheckProofs?: ProjectConfig['liveCheckProofs']): ProjectConfig => (liveCheckProofs === undefined ? { ...KEG_PROJECT, name } : { ...KEG_PROJECT, name, liveCheckProofs });
+  const cases: Array<[ProjectConfig, boolean, boolean, string]> = [
+    [named('vivisualizer'), true, true, 'built-in enrolment'],
+    [named('overpour'), true, false, 'default is off'],
+    [named('overpour', ['health']), true, true, 'enrolled by its own list'],
+    [named('vivisualizer', []), true, false, 'empty list opts out'],
+    [named('overpour'), false, true, 'flag off: everything is checked as before'],
+  ];
+  for (const [project, perProject, expected, label] of cases) assert.equal(isEnrolled(perProject, project), expected, label);
+  assert.deepEqual(enrolledProofs(named('vivisualizer')), ['release', 'health', 'screenshots']);
+});
+
+test('BULLPEN-147: with per-project enrolment on, a proof the project does not name is not required; with it off every proof counts', async () => {
+  const wrongCommit = { release: { items: [{ id: 'rel-0', commit: 'b'.repeat(40), state: 'live' }] } };
+  const healthOnly: ProjectConfig = { ...KEG_PROJECT, liveCheckProofs: ['health'] };
+  const f = fixture({ calls: [FETCH_HOME, MET] }, wrongCommit);
+  const skipped = await new LiveCheckGate({ ...f.deps, perProject: true }).verify(input({ project: healthOnly }));
+  assert.equal(skipped.kind, 'pass', 'release row not enrolled: not read');
+  const g = fixture({ calls: [FETCH_HOME, MET] }, wrongCommit);
+  for (const perProject of [false, undefined]) {
+    const counted = await new LiveCheckGate({ ...g.deps, perProject }).verify(input({ project: healthOnly }));
+    assert.equal(counted.kind, 'blocked', `perProject ${String(perProject)}: the release row still counts`);
+  }
+});
+
+test('BULLPEN-147: screenshots are taken only for a project whose enrolled proofs include them (and only with per-project enrolment on, else as before)', async () => {
+  const cases: Array<[boolean, ProjectConfig['liveCheckProofs'], number]> = [[true, ['release', 'health'], 0], [true, ['screenshots'], 1], [false, ['release', 'health'], 1]];
+  for (const [perProject, proofs, sent] of cases) {
+    const f = fixture({ calls: [FETCH_HOME, MET] });
+    const gate = new LiveCheckGate({ ...f.deps, perProject });
+    const project: ProjectConfig = { ...KEG_PROJECT, liveCheckProofs: proofs ?? [] };
+    await gate.captureBefore('run-1', project);
+    assert.equal((await gate.verify(input({ project }))).kind, 'pass');
+    assert.equal(f.sent.length, sent, JSON.stringify([perProject, proofs]));
+  }
 });

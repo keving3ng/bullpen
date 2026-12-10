@@ -16,6 +16,10 @@ const SCREENSHOTS_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
 const ACT_THEN_TELL_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
+const LIVE_CHECK_PROJECTS_ON_VALUE = 'on';
+/** BULLPEN-147: what a live check can rest on: Keg's release row, the health URL, and before/after screenshots. */
+export const LIVE_PROOFS = ['release', 'health', 'screenshots'] as const;
+export type LiveProof = (typeof LIVE_PROOFS)[number];
 const ALLOW_UNISOLATED_VALUE = '1';
 /** BULLPEN_ROTATION_WRITES: on by default (the vault lets Bullpen write only the canary); this value turns it off. */
 const ROTATION_WRITES_OFF_VALUE = '0';
@@ -90,6 +94,11 @@ export interface ProjectConfig {
    * prompt says to begin with it and keep command output small. Unset: no list, no extra prompt text.
    */
   readingList?: boolean;
+  /**
+   * `live_check_proofs` (BULLPEN-147): which proof sources the live check counts for this project. Read only when
+   * BULLPEN_LIVE_CHECK_PROJECTS=on. Unset: the built-in enrolment (src/coordinator/live-check-proofs.ts), else not enrolled.
+   */
+  liveCheckProofs?: LiveProof[];
   /** Set only for a project Bullpen reads from Keg's catalog: the prototype's name (src/prototypes/). Never in projects.json. */
   prototype?: string;
 }
@@ -225,6 +234,12 @@ export interface AppConfig {
    * time per project and Leon's prompt is unchanged. Kevin turns it on himself (docs/OPERATIONS.md, "Trusted-creator starts").
    */
   trustedStarts: boolean;
+  /**
+   * BULLPEN_LIVE_CHECK_PROJECTS=on (BULLPEN-147): with BULLPEN_LIVE_CHECK=on, the live check applies only to enrolled
+   * projects and counts only the proof sources each names (`live_check_proofs`). Off by default: every Keg or push
+   * project is checked with every proof, as before. Has no effect while BULLPEN_LIVE_CHECK is off.
+   */
+  liveCheckProjects: boolean;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
@@ -400,6 +415,7 @@ const envSchema = z.object({
   BULLPEN_ROTATION_WRITES: z.string().optional(),
   BULLPEN_ACT_THEN_TELL: z.string().optional(),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
+  BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
   BULLPEN_CANARY_MAX_AGE_DAYS: z.preprocess(
     emptyToUndefined,
     z.string().refine(isPositiveDecimal, 'must be a positive number of days').default(DEFAULT_CANARY_MAX_AGE_DAYS),
@@ -466,6 +482,7 @@ const projectSchema = z
       if (problem !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
     })).optional(),
     reading_list: z.boolean().optional(),
+    live_check_proofs: z.array(z.enum(LIVE_PROOFS)).optional(),
   })
   .superRefine((project, ctx) => {
     if ((project.denied_paths?.length ?? 0) > 0 && project.deploy.kind === 'keg') {
@@ -549,6 +566,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
   if (project.ticket_prefix !== undefined) config.ticketPrefix = project.ticket_prefix.toUpperCase();
   if (project.denied_paths !== undefined && project.denied_paths.length > 0) config.deniedPaths = [...project.denied_paths];
   if (project.reading_list === true) config.readingList = true;
+  if (project.live_check_proofs !== undefined) config.liveCheckProofs = [...new Set(project.live_check_proofs)];
   return config;
 }
 
@@ -731,6 +749,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: values.BULLPEN_ACT_THEN_TELL === ACT_THEN_TELL_ON_VALUE,
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
+    liveCheckProjects: values.BULLPEN_LIVE_CHECK_PROJECTS === LIVE_CHECK_PROJECTS_ON_VALUE,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),

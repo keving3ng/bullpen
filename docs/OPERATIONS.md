@@ -39,6 +39,7 @@
 | `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
 | `BULLPEN_ACT_THEN_TELL` | no | `on` turns on act-then-tell (BULLPEN-127): see "Act, then tell". Anything else, or unset (the default): Leon's prompt, tools and questions are unchanged |
 | `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged |
+| `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all three). Anything else, or unset (the default): every Keg or push project is checked with every proof, as before. No effect while `BULLPEN_LIVE_CHECK` is off |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret

@@ -9,6 +9,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { fenceUntrusted, neutraliseTag } from '../untrusted.js';
 import { isDocPath } from './docs-guard.js';
+import { proofCounts } from './live-check-proofs.js';
 import { abortAfter } from '../async.js';
 
 /**
@@ -458,6 +459,8 @@ export interface LiveCheckDeps extends CheckerDeps {
   /** Logs a step that did not stop the check (a screenshot skipped or failed). */
   log: (runId: string, stage: string, message: string) => void;
   deployWaitMs?: number;
+  /** BULLPEN_LIVE_CHECK_PROJECTS: count only the proof sources each project names. Absent or false: every proof counts. */
+  perProject?: boolean;
 }
 
 export interface LiveCheckInput {
@@ -530,9 +533,14 @@ export class LiveCheckGate {
     this.pruneOld();
     const dir = this.runDir(runId);
     const origin = liveOriginOf(project);
-    if (dir === undefined || origin === undefined || !mayPhotograph(project)) return;
+    if (dir === undefined || origin === undefined || !this.mayPhotographProject(project)) return;
     await this.keepBefore(runId, dir, BEFORE_FILE, `${origin}/`);
     for (const route of pages) await this.keepBefore(runId, dir, beforeFileOf(route), `${origin}${route}`);
+  }
+
+  /** BULLPEN-147: photographs only when the project's enrolled proofs include screenshots (every project, when per-project enrolment is off). */
+  private mayPhotographProject(project: ProjectConfig): boolean {
+    return mayPhotograph(project) && proofCounts(this.deps.perProject === true, project, 'screenshots');
   }
 
   private async keepBefore(runId: string, dir: string, file: string, url: string): Promise<void> {
@@ -585,7 +593,7 @@ export class LiveCheckGate {
     if (verdict.kind === 'unobservable') {
       return blocked(`the release is live and healthy, but the checker could see none of the acceptance on the live site, so it is not a pass; Kevin decides: ${criteriaLine(verdict.criteria)}`, 'user_input');
     }
-    if (verdict.visibleChange && mayPhotograph(project)) await this.sendPair(input, origin);
+    if (verdict.visibleChange && this.mayPhotographProject(project)) await this.sendPair(input, origin);
     return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; acceptance met on the live site. ${criteriaLine(verdict.criteria)}` };
   }
 
@@ -608,7 +616,8 @@ export class LiveCheckGate {
   /** Why `commit` is not shown live and healthy, or undefined. */
   private async liveProblem(input: LiveCheckInput, commit: string, origin: string): Promise<string | undefined> {
     const { project } = input;
-    if (project.deploy.kind === 'keg' && !input.releaseVerified) {
+    const perProject = this.deps.perProject === true;
+    if (project.deploy.kind === 'keg' && !input.releaseVerified && proofCounts(perProject, project, 'release')) {
       const problem = await this.kegReleaseProblem(project.deploy.kegService, commit, await input.kegTokens());
       if (problem !== undefined) return problem;
     }
@@ -617,6 +626,7 @@ export class LiveCheckGate {
       const problem = await this.pushDeployProblem(project, commit);
       if (problem !== undefined) return problem;
     }
+    if (!proofCounts(perProject, project, 'health')) return undefined;
     const healthUrl = project.healthUrl ?? `${origin}/`;
     try {
       const page = await readPage(this.deps.fetch, healthUrl);

@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'trustedStarts', 'tz',
+  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'trustedStarts', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -582,4 +582,13 @@ test('BULLPEN-127: act-then-tell is off unless BULLPEN_ACT_THEN_TELL is exactly 
 test('BULLPEN-126: trusted-creator starts are off unless BULLPEN_TRUSTED_STARTS is exactly on', () => {
   const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_TRUSTED_STARTS: 'true' }, false], [{ BULLPEN_TRUSTED_STARTS: 'ON' }, false], [{ BULLPEN_TRUSTED_STARTS: 'on' }, true]];
   for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).trustedStarts, expected, JSON.stringify(env));
+});
+
+test('BULLPEN-147: BULLPEN_LIVE_CHECK_PROJECTS is off unless exactly on; live_check_proofs takes release, health, screenshots and refuses anything else', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_LIVE_CHECK_PROJECTS: 'true' }, false], [{ BULLPEN_LIVE_CHECK_PROJECTS: 'on' }, true]];
+  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).liveCheckProjects, expected, JSON.stringify(env));
+  const withProofs = (proofs: unknown): string => JSON.stringify([{ ...(JSON.parse(PROJECTS_JSON) as Array<Record<string, unknown>>)[0], live_check_proofs: proofs }]);
+  assert.deepEqual(loadConfig({ ...COORD_ENV }, withProofs(['health', 'health', 'screenshots'])).projects[0]?.liveCheckProofs, ['health', 'screenshots']);
+  assert.equal(loadConfig({ ...COORD_ENV }, PROJECTS_JSON).projects[0]?.liveCheckProofs, undefined);
+  assert.throws(() => loadConfig({ ...COORD_ENV }, withProofs(['ui:smoke'])), /live_check_proofs/);
 });

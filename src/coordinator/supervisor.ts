@@ -83,6 +83,7 @@ import { readResult } from './result.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { CoordinatorResult } from './result.js';
+import { isEnrolled } from './live-check-proofs.js';
 import { needsLiveCheck, pagesNamedBy } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
@@ -1471,7 +1472,7 @@ export class Supervisor {
 
   /** Off unless BULLPEN_LIVE_CHECK=on: then nothing is read before a run and no done waits for or is blocked by it. */
   private liveCheckApplies(project: ProjectConfig): boolean {
-    return this.deps.config.liveCheck && needsLiveCheck(project);
+    return this.deps.config.liveCheck && needsLiveCheck(project) && isEnrolled(this.deps.config.liveCheckProjects, project);
   }
 
   /** Before the coordinator starts: main's head (the path list's base) and the before screenshot. Never throws. */
