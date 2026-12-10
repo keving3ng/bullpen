@@ -111,6 +111,25 @@ test('handle resumes stored session and persists new session_id', async () => {
   assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-2');
 });
 
+test('BULLPEN-149: a Kevin message is stamped on receipt, so an offer made while it queued has a higher event id', async () => {
+  const seen: TurnOrigin[] = [];
+  const live: { db?: DatabaseSync; turn?: TurnContext } = {};
+  let offerId = 0;
+  const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> {
+    const origin = live.turn?.current();
+    if (origin !== undefined) seen.push(origin);
+    if (seen.length === 1 && live.db !== undefined) offerId = appendEvent(live.db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'q', options: ['a', 'b'], overrideTickets: ['POUR-1'] } });
+    yield successResult('ok', `s-${seen.length}`);
+  })();
+  const { db, leon, turn } = setup([], undefined, query);
+  live.db = db;
+  live.turn = turn;
+  await Promise.all([leon.handle('first', kevin('first')), leon.handle('start those despite the limit', kevin('start those despite the limit'))]);
+  const second = seen[1];
+  const stamp = second?.kind === 'kevin_telegram' ? second.receivedAfterEvent : undefined;
+  assert.ok(stamp !== undefined && stamp < offerId, `stamped ${String(stamp)} before the offer ${offerId}`);
+});
+
 test('first turn starts without resume', async () => {
   const { db, fake, leon } = setup([[successResult('Hello Kevin.', 's-new')]]);
   await leon.handle('hi', kevin('hi'));
@@ -248,7 +267,7 @@ test('the turn origin is visible to tools during the turn and cleared afterwards
   context = turn;
   await leon.handle('ship it', { kind: 'kevin_telegram', messageId: 77, text: 'ship it' });
   await leon.handle('heartbeat', { kind: 'system' });
-  assert.deepEqual(seen, [{ kind: 'kevin_telegram', messageId: 77, text: 'ship it' }, { kind: 'system' }]);
+  assert.deepEqual(seen, [{ kind: 'kevin_telegram', messageId: 77, text: 'ship it', receivedAfterEvent: 0 }, { kind: 'system' }]);
   assert.deepEqual(turn.current(), { kind: 'system' });
 });
 

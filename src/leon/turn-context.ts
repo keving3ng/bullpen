@@ -3,7 +3,7 @@
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
  */
 export type TurnOrigin =
-  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; voice?: boolean }
+  | { kind: 'kevin_telegram'; messageId: number; text: string; tapped?: boolean; voice?: boolean; /** BULLPEN-149: the newest event id when the message was received (set by Leon's handle(), before it queues for a turn). */ receivedAfterEvent?: number }
   | { kind: 'system' }
   | { kind: 'heartbeat' }
   | { kind: 'job'; jobId: number; directiveId: number | undefined };
