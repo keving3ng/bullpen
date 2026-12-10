@@ -4,6 +4,8 @@ import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
+import { baseProblem, parseAlsoTickets, scopeProblem } from './scope-check.js';
+import type { RangeCommit } from './scope-check.js';
 import { sleep } from '../async.js';
 
 /** Runs `git <args>` in the worktree; resolves to trimmed stdout, rejects on a non-zero exit. */
@@ -195,11 +197,34 @@ async function ticketRangeBaseOrUndefined(deps: SelfDeployDeps, ticketId: string
  * Only the reviewer sees this diff; Keg classifies against its own recorded base.
  */
 export async function chooseDiffBase(deps: SelfDeployDeps, connection: KegConnection, ticketId: string): Promise<string> {
-  const live = await kegBase(deps, connection);
+  return chooseDiffBaseFrom(deps, await kegBase(deps, connection), ticketId);
+}
+
+async function chooseDiffBaseFrom(deps: SelfDeployDeps, live: string | undefined, ticketId: string): Promise<string> {
   if (live !== undefined && (await isAncestor(deps.git, live))) return live;
   const ticketBase = await ticketRangeBaseOrUndefined(deps, ticketId);
   if (ticketBase !== undefined && (await isAncestor(deps.git, ticketBase))) return ticketBase;
   return FALLBACK_DIFF_BASE;
+}
+
+/** The commits `base..HEAD` carries, newest first. */
+async function commitsInRange(git: GitRunner, base: string): Promise<RangeCommit[]> {
+  const log = await git(['log', `--format=%H${FIELD_SEPARATOR_FORMAT}%B${RECORD_SEPARATOR_FORMAT}`, `${base}..HEAD`]);
+  const commits: RangeCommit[] = [];
+  for (const record of log.split(RECORD_SEPARATOR)) {
+    const [sha, message] = record.trim().split(FIELD_SEPARATOR);
+    if (sha === undefined || message === undefined || !COMMIT_SHA_PATTERN.test(sha)) continue;
+    commits.push({ sha, subject: message.split('\n')[0] ?? '' });
+  }
+  return commits;
+}
+
+/** BULLPEN-109: refuses before the tests and the reviewer run, so they only ever see a scoped diff. */
+async function requireScopedRelease(deps: SelfDeployDeps, settings: RunSettings, live: string | undefined, base: string): Promise<void> {
+  const wrongBase = baseProblem(live, base);
+  if (wrongBase !== undefined) throw new Refusal(wrongBase);
+  const problem = scopeProblem({ ticketId: settings.ticket.id, alsoTickets: parseAlsoTickets(deps.env['BULLPEN_SELF_DEPLOY_ALSO']), commits: await commitsInRange(deps.git, base) });
+  if (problem !== undefined) throw new Refusal(problem);
 }
 
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
@@ -279,7 +304,9 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
-  const base = await chooseDiffBase(deps, connection, settings.ticket.id);
+  const live = await kegBase(deps, connection);
+  const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
+  await requireScopedRelease(deps, settings, live, base);
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
   const review = toKegReview(await testAndReview(deps, diff, settings.ticket));

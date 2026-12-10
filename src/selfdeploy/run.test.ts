@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
+import { ticketsNamedBy } from './scope-check.js';
 
 const TOKEN = 'minted-keg-token-value';
 const HEAD = 'a'.repeat(40);
@@ -184,12 +185,11 @@ test('a Keg 409 exits non-zero with the code as the reason', async () => {
   assert.equal(fake.printed.at(-1), 'self-deploy failed: keg refused: self_deploy_frozen');
 });
 
-test('the diff base falls back to HEAD~1 when Keg has no succeeded self-deploy or it is not an ancestor', async () => {
+test('the diff base falls back to HEAD~1 when Keg has no succeeded self-deploy', async () => {
   const cases: FakeOptions[] = [
     { recent: { status: 404, payload: { error: 'Endpoint not found' } } },
     { recent: { status: 200, payload: { items: [] } } },
     { recent: { status: 200, payload: [{ state: 'succeeded', commit_sha: LIVE }] } },
-    { liveIsAncestor: false },
   ];
   for (const options of cases) {
     const fake = makeFake(options);
@@ -285,6 +285,8 @@ test('with no Keg base, the diff covers every recent commit naming the ticket', 
     logRecord(LIVE, 'Earlier work (BULLPEN-3)'),
   ].join('');
   const fake = makeFake({ releases: { status: 200, payload: { items: [{ id: 'r1', commit: null }] } }, recent: { status: 200, payload: { items: [] } }, log });
+  // The fake git returns the whole log for the range too, so the older tickets in it are named on purpose.
+  fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-310,BULLPEN-3' };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), `${FIRST_TICKET_COMMIT}~1`);
   const logArgs = fake.gitCalls.find((args) => args[0] === 'log') ?? [];
@@ -294,6 +296,7 @@ test('with no Keg base, the diff covers every recent commit naming the ticket', 
 test('with no Keg base and no commit naming the ticket, the diff base is HEAD~1', async () => {
   const log = logRecord(HEAD, 'Something (BULLPEN-310)') + logRecord(OTHER_COMMIT, 'Other (XBULLPEN-31)');
   const fake = makeFake({ recent: { status: 200, payload: { items: [] } }, log });
+  fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-310' };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.equal(diffBaseOf(fake), FALLBACK_DIFF_BASE);
 });
@@ -308,7 +311,7 @@ test('a failing git log falls back to HEAD~1 instead of aborting', async () => {
   const fake = makeFake({ recent: { status: 200, payload: { items: [] } } });
   const fakeGit = fake.deps.git;
   fake.deps.git = async (args) => {
-    if (args[0] === 'log') throw new Error('git log failed');
+    if (args[0] === 'log' && args.includes('-n')) throw new Error('git log failed');
     return fakeGit(args);
   };
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
@@ -340,4 +343,43 @@ test('parseShortstat reads files, insertions and deletions', () => {
   assert.deepEqual(parseShortstat(' 2 files changed, 1 deletion(-)'), { files: 2, insertions: 0, deletions: 1 });
   assert.deepEqual(parseShortstat(''), { files: 0, insertions: 0, deletions: 0 });
   assert.equal(parseShortstat('+const x = 1;'), undefined);
+});
+
+const OTHER_TICKET_COMMIT = '4'.repeat(40);
+
+test('BULLPEN-109: a release whose range carries another ticket is refused before the tests and the reviewer, naming it; naming it on purpose lets it through', async () => {
+  // BULLPEN-54, 1st refusal: no Keg base, so the diff was HEAD~1..HEAD, an unrelated later change (BULLPEN-90).
+  const unrelatedLater = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off unless BULLPEN_LIVE_CHECK=on') });
+  assert.equal(await runSelfDeploy(unrelatedLater.deps), EXIT_FAIL);
+  // BULLPEN-54, 2nd refusal: the ticket's own commits are already live; only a later docs commit of another ticket remains.
+  const nothingNew = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-85: file the design doc') });
+  assert.equal(await runSelfDeploy(nothingNew.deps), EXIT_FAIL);
+  for (const [label, fake, other] of [['unrelated later change', unrelatedLater, 'BULLPEN-90'], ['nothing new to ship', nothingNew, 'BULLPEN-85']] as const) {
+    const printed = fake.printed.join('\n');
+    assert.match(printed, new RegExp(`This release bundles BULLPEN-31 and ${other}\\. Release them together on purpose`), label);
+    assert.ok(printed.includes(OTHER_TICKET_COMMIT.slice(0, 8)), `${label}: names the extra commit`);
+    assert.deepEqual(fake.order, [], `${label}: no tests, reviewer or submit`);
+    assert.deepEqual(fake.gitCalls.filter((args) => args[0] === 'diff'), [], `${label}: no diff for the reviewer`);
+  }
+  const onPurpose = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
+  onPurpose.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'bullpen-90' };
+  assert.equal(await runSelfDeploy(onPurpose.deps), EXIT_OK);
+});
+
+test('BULLPEN-109: Keg\'s base that is not an ancestor of HEAD is refused before the reviewer instead of reviewing HEAD~1', async () => {
+  // BULLPEN-40: the reviewer was shown the wrong base.
+  const fake = makeFake({ liveIsAncestor: false });
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
+  assert.match(fake.printed.join('\n'), new RegExp(`Keg classifies against its own base ${LIVE}, which is not an ancestor of HEAD`));
+  assert.deepEqual(fake.order, []);
+});
+
+test('BULLPEN-109: only same-project ticket ids in a commit subject count, so SHA-256 and a longer number do not', () => {
+  const cases: [string, string[]][] = [
+    ['BULLPEN-82/83: two tickets', ['BULLPEN-82', 'BULLPEN-83']],
+    ['Fix (BULLPEN-7)', ['BULLPEN-7']],
+    ['use SHA-256 and UTF-8, not XBULLPEN-9', []],
+    ['BULLPEN-310 is not BULLPEN-31 by prefix', ['BULLPEN-310', 'BULLPEN-31']],
+  ];
+  for (const [subject, expected] of cases) assert.deepEqual(ticketsNamedBy(subject, 'BULLPEN'), expected, subject);
 });

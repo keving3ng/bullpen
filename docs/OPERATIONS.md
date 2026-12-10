@@ -325,6 +325,11 @@ registers the value with its redactor before starting the reviewer, and never pr
 the failure names both ("neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is in the environment, and BULLPEN_REVIEWER_AUTH_FILE is not set").
 Other projects get neither the file nor the variable.
 
+   Before the tests and the reviewer run, a deterministic scope check (BULLPEN-109, `src/selfdeploy/scope-check.ts`)
+   refuses when Keg's base is not an ancestor of HEAD, or when a commit in the diff range names another
+   ticket of the project ("This release bundles BULLPEN-x and BULLPEN-y"). To release tickets together on
+   purpose, set `BULLPEN_SELF_DEPLOY_ALSO=BULLPEN-y,BULLPEN-z` for the run.
+
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
    States: `queued`, `fetching`, `building`, `classified`, `pending_approval`, `deploying`,
