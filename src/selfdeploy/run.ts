@@ -196,10 +196,6 @@ async function ticketRangeBaseOrUndefined(deps: SelfDeployDeps, ticketId: string
  * 3. else HEAD~1.
  * Only the reviewer sees this diff; Keg classifies against its own recorded base.
  */
-export async function chooseDiffBase(deps: SelfDeployDeps, connection: KegConnection, ticketId: string): Promise<string> {
-  return chooseDiffBaseFrom(deps, await kegBase(deps, connection), ticketId);
-}
-
 async function chooseDiffBaseFrom(deps: SelfDeployDeps, live: string | undefined, ticketId: string): Promise<string> {
   if (live !== undefined && (await isAncestor(deps.git, live))) return live;
   const ticketBase = await ticketRangeBaseOrUndefined(deps, ticketId);

@@ -9,11 +9,10 @@ import { createDependencySweeper, FULL_SWEEP_INTERVAL_MS, unblockDoneDependencie
 import { protectedUnblockRefusal } from '../dispatch-authority.js';
 import type { DependencyWorkbench } from './dependency-unblock.js';
 
-const PROJECTS: ProjectConfig[] = [
-  {
-    name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
-  },
-];
+const BULLPEN_PROJECT: ProjectConfig = {
+  name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/bullpen.git', testCommand: ['npm', 'test'], deploy: { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'deploy'] }, healthUrl: 'https://example.invalid/',
+};
+const PROJECTS: ProjectConfig[] = [BULLPEN_PROJECT];
 
 interface Spec {
   status: string;
@@ -23,6 +22,12 @@ interface Spec {
   blockedBy?: string[];
   /** Default: the blocker's task, when it names one. */
   dependsOn?: string[];
+}
+
+function specOf(tickets: Record<string, Spec>, id: string): Spec {
+  const spec = tickets[id];
+  if (spec === undefined) throw new Error(`no fixture ticket ${id}`);
+  return spec;
 }
 
 function detail(id: string, spec: Spec): WorkbenchTaskDetail {
@@ -161,8 +166,8 @@ test('a user-owned dependency blocker clears when its dependency is done', async
 test('each auto-clear guard refuses: cause, managed project, human-step/human-only, owner, protected project', async () => {
   const projects: ProjectConfig[] = [
     ...PROJECTS,
-    { ...PROJECTS[0]!, name: 'workbench', workbenchProject: 'bench' },
-    { ...PROJECTS[0]!, name: 'kegclaude', workbenchProject: 'agentconfig' },
+    { ...BULLPEN_PROJECT, name: 'workbench', workbenchProject: 'bench' },
+    { ...BULLPEN_PROJECT, name: 'kegclaude', workbenchProject: 'agentconfig' },
   ];
   const tickets: Record<string, Spec> = {
     'BULLPEN-62': { status: 'done' },
@@ -177,15 +182,15 @@ test('each auto-clear guard refuses: cause, managed project, human-step/human-on
   const h = harness(tickets);
   const workbench: DependencyWorkbench = {
     listTasks: async (projectId) => Object.entries(tickets).filter(([, spec]) => (spec.projectId ?? 'bullpen') === projectId && spec.status !== 'done').map(([id, spec]) => detail(id, spec)),
-    getTicketState: async (id) => ({ ticket: detail(id, tickets[id]!), blocker: tickets[id]!.blocker }),
-    getTicket: async (id) => detail(id, tickets[id]!),
+    getTicketState: async (id) => ({ ticket: detail(id, specOf(tickets, id)), blocker: specOf(tickets, id).blocker }),
+    getTicket: async (id) => detail(id, specOf(tickets, id)),
     updateTicket: async (id) => { h.updates.push([id, {}]); return detail(id, { status: 'ready' }); },
     comment: async () => undefined,
   };
   const unblocked = await unblockDoneDependencies({ db: h.db, redactor: new Redactor(), projects, workbench });
   assert.deepEqual(unblocked, []);
   assert.deepEqual(h.updates, []);
-  assert.equal(protectedUnblockRefusal(detail('BENCH-1', tickets['BENCH-1']!), projects), 'tickets in protected project workbench can only be edited by Kevin or the self-audit');
+  assert.equal(protectedUnblockRefusal(detail('BENCH-1', specOf(tickets, 'BENCH-1')), projects), 'tickets in protected project workbench can only be edited by Kevin or the self-audit');
   assert.equal(protectedUnblockRefusal(detail('BULLPEN-39', { status: 'blocked' }), projects), undefined, "Bullpen's own tickets are the ticket's example");
 });
 

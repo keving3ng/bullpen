@@ -1,0 +1,19 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/main.ts",
+    "src/selfdeploy/cli.ts",
+    "web/app.ts",
+    "src/blog/publish-check-cli.ts",
+    "src/usage/probe-check.ts",
+    "scripts/*.mjs",
+    "src/**/*.test.ts",
+    "web/**/*.test.ts"
+  ],
+  "project": [
+    "src/**/*.ts",
+    "web/**/*.ts",
+    "scripts/*.mjs"
+  ],
+  "ignoreExportsUsedInFile": true
+}

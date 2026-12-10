@@ -1,0 +1,51 @@
+{
+  "bullpen/max-depth": {
+    "ticket": "BULLPEN-116",
+    "files": {
+      "scripts/check-tests.mjs": 1,
+      "src/audit/agent.ts": 1,
+      "src/clients/keg-self-deploys.ts": 1,
+      "src/coordinator/finalize.ts": 1,
+      "src/coordinator/guarded-push.ts": 3,
+      "src/coordinator/live-check.ts": 3,
+      "src/coordinator/live-screenshot.ts": 2,
+      "src/coordinator/resource-guard.ts": 3,
+      "src/coordinator/supervisor.test.ts": 1,
+      "src/coordinator/supervisor.ts": 8,
+      "src/coordinator/worktree.ts": 2,
+      "src/import-boundaries.test.ts": 5,
+      "src/leon/agent.ts": 1,
+      "src/leon/dependency-unblock.ts": 2,
+      "src/leon/tools.test.ts": 1,
+      "src/messaging/brief.ts": 3,
+      "src/messaging/notifier.ts": 2,
+      "src/messaging/stale-asks.ts": 1,
+      "src/rotation/rotate.test.ts": 1,
+      "src/scheduler/auto-dispatch.ts": 11,
+      "src/scheduler/heartbeat.ts": 2,
+      "src/selfdeploy/scope-check.ts": 1,
+      "src/shadow/runner.ts": 2,
+      "src/store/db.test.ts": 1,
+      "src/store/docs-check.ts": 1,
+      "src/telegram.ts": 5
+    }
+  },
+  "no-restricted-globals": {
+    "ticket": "BULLPEN-112",
+    "files": {
+      "src/app.ts": 2,
+      "src/coordinator/awaiting-deploy.ts": 2,
+      "src/coordinator/pr-watch.ts": 1,
+      "src/coordinator/resource-guard.ts": 2,
+      "src/coordinator/supervisor.ts": 5,
+      "src/healing/healer.ts": 1,
+      "src/messaging/notifier.ts": 1,
+      "src/messaging/stale-asks.ts": 1,
+      "src/messaging/typing-indicator.ts": 2,
+      "src/prototypes/sync.ts": 1,
+      "src/rotation/first-run.ts": 1,
+      "src/telegram.ts": 1,
+      "src/web/stream.ts": 2
+    }
+  }
+}

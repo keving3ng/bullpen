@@ -2,7 +2,6 @@ import { el, replaceContent } from '../escape.js';
 import type { WebEvent } from '../events.js';
 import { formatTime, summarizePayload } from '../format.js';
 
-export const CHAT_ACTORS = ['kevin', 'leon'] as const;
 const MESSAGE_KIND = 'message';
 const MAX_CHAT_MESSAGES = 200;
 /** Within this many pixels of the bottom counts as "following" the chat, so a new message scrolls into view. */
