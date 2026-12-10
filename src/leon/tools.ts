@@ -11,6 +11,7 @@ import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
 import { repeatedAsk } from './repeat-ask.js';
+import { deadlockAskRefusal } from '../coordinator/reviewer-deadlock.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
 import type { WindowReading } from '../usage/readings.js';
@@ -19,6 +20,7 @@ import type { LeonToolDeps } from './tool-kit.js';
 import { buildRunTools } from './tools-runs.js';
 import { proposeStanding } from './standing-proposal.js';
 import { buildJobTools } from './tools-jobs.js';
+import { buildActTools } from './tools-act.js';
 import { buildHoldTools } from './tools-holds.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
@@ -144,6 +146,9 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     async (input) => {
       const resolved = resolveAskOptions(input.question, input.options);
       if (!resolved.ok) return resolved.reason;
+      // BULLPEN-127: with act-then-tell on, a reviewer deadlock is split by the coordinator, never handed to Kevin.
+      const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
+      if (deadlock !== undefined) return deadlock;
       const options = resolved.options;
       let question = input.question;
       let extra: Record<string, unknown> = {};
@@ -260,6 +265,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildMemoryTools(deps),
     ...buildTriageTools(deps),
     ...buildHoldTools(deps),
+    ...(deps.actThenTell === true ? buildActTools(deps) : []),
     ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }

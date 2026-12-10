@@ -37,6 +37,7 @@
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
 | `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. The browser runs as its own user and its requests reach only the page's own site; code that escapes it is not network-isolated: see "Independent live check" |
 | `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
+| `BULLPEN_ACT_THEN_TELL` | no | `on` turns on act-then-tell (BULLPEN-127): see "Act, then tell". Anything else, or unset (the default): Leon's prompt, tools and questions are unchanged |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -1826,3 +1827,17 @@ An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus)
 - Turns, both tool-call lists, tokens, latency and advisor calls are stored in `shadow_turns` for 30 days.
 - The nightly `shadow-judge` job (04:00) has Opus compare each reply pair blind (A/B order fixed per turn, never labelled live or candidate) and store same, better or worse, whether the actions differed, and a reason. The morning brief's "Learned / changed" line summarises the last day.
 - Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet.
+
+## Act, then tell (BULLPEN-127)
+
+**Off by default (`BULLPEN_ACT_THEN_TELL`, exactly `on` enables).** Kevin turns it on himself; it is his switch. While off, Leon's system prompt is the unchanged base prompt, `act_and_tell` is not one of his tools, `ask_kevin` is never refused for a reviewer deadlock, and the coordinator prompt has no deadlock note.
+
+To turn it on, add `"BULLPEN_ACT_THEN_TELL": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config, next to `BULLPEN_SELF_TRUSTED_CREATORS`) and let Keg apply the config. To turn it off, remove the line.
+
+With it on:
+
+- **Act, then tell.** `act_and_tell` does a reversible step Leon recommends and sends one line (kind `job_report`) with an Undo button that works for 24 hours, once (`src/act-undo.ts`; the button is `undo:<event id>`, handled in code in `onButton`). Only a hold exists (Undo lifts Leon's hold, never one Kevin set later), and only in a turn Kevin started and not from a voice message, the same gates as `hold_ticket`. Muting push alerts is not offered: it suppresses security detection, so it stays Kevin's `/mute-pushes`. It refuses, and Leon asks as before, for a ticket labelled `security`, `security-core`, `design-choice`, `decision`, `human`, `human-only` or `human-step`, and for a ticket that is already on hold. The persona still lists what Leon asks first: anything irreversible or destructive, the security core, money or anything public, and a choice only Kevin can make. Closing, retrying, filing follow-ups, starting work, choosing between equivalent options and splitting a release use Leon's existing tools and are announced in one line; they have no Undo button yet.
+- **Reviewer deadlock.** After 2 `blocked` rounds on the same reviewer finding for one ticket (same normalised first line, reason names the reviewer), `ask_kevin` for that ticket is refused and the coordinator prompt gets a note to split the change or narrow the scope (`src/coordinator/reviewer-deadlock.ts`). The check ticket is the existing recurring-blocker loop (BULLPEN-115, `fileCheckTicketIfRecurring`), not a new filer. A finding that mentions the security core (approvals, auth, secrets, vault, tokens, release gate, instruction files) is still asked.
+- **Digest batching (not built).** Remaining questions are not yet batched into one digest every few hours; P2/P3 ticket questions already wait for the morning brief.
+
+**Measuring it.** Count Leon's questions per day from the events table, for the 7 days before and the 7 days after the day the flag was turned on (note that date): `SELECT date(ts, 'localtime') AS day, COUNT(*) FROM events WHERE kind = 'ask' AND actor = 'leon' GROUP BY day ORDER BY day;`. Steps taken without a question are the `warn` events with `stage = 'act_and_tell'`; Undo taps are `stage = 'act_and_tell_undone'`.

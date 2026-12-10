@@ -22,6 +22,8 @@ import { recordAskTap } from '../messaging/ask-buttons.js';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
+import { handleUndoTap, UNDO_WINDOW_MS } from '../act-undo.js';
+import { isPushMuted } from '../store/push-mutes.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { StoredEvent } from '../store/events.js';
 import { realFsOps } from '../fs-ops.js';
@@ -89,7 +91,7 @@ function notUsed(): never {
   throw new Error('not used in this test');
 }
 
-function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = []): Harness {
+function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string[] = [], actThenTell = false): Harness {
   const db = openDatabase(':memory:');
   seedDirectiveZero(db);
   const redactor = new Redactor();
@@ -165,6 +167,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     authCutover: async () => ({}),
     ticketStarts: { status: async () => 'approved' },
     memory: { dataDir: '/nonexistent-bullpen-data', fs: realFsOps, exec: notUsed },
+    actThenTell,
   };
   return {
     deps, db, tools: buildLeonTools(deps), created, dispatched, sent, notices, updated, comments, turn,
@@ -1411,4 +1414,111 @@ test('comment_ticket refuses tickets outside the managed projects', async () => 
 test('isHumanOnlyTicket: exactly human-step and human-only, trimmed and case-insensitive', () => {
   for (const labels of [['human-step'], ['human-only'], ['x', ' Human-Step ']]) assert.equal(isHumanOnlyTicket({ labels }), true, labels.join(','));
   for (const labels of [[], ['human'], ['human-stepper'], ['not-human-only'], ['human_step'], ['directive:0']]) assert.equal(isHumanOnlyTicket({ labels }), false, labels.join(','));
+});
+
+const REVIEWER_BLOCK = 'the reviewer blocked the change: the new loop has no limit';
+function recordBlocked(h: Harness, ticketId: string, reason: string, times: number): void {
+  for (let round = 0; round < times; round += 1) {
+    h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES ('t', 'bullpen', 'blocked', ?, ?)").run(ticketId, JSON.stringify({ reason }));
+  }
+}
+
+test('BULLPEN-127: act_and_tell exists only with the flag on, and the flag-off tool list is unchanged', () => {
+  assert.equal(harness().tools.some((definition) => definition.name === 'act_and_tell'), false);
+  assert.equal(harness(PROJECTS, [], true).tools.some((definition) => definition.name === 'act_and_tell'), true);
+});
+
+test('BULLPEN-127: a reversible hold is done and announced with Undo, not asked; Undo lifts it once', async () => {
+  const h = harness(PROJECTS, [], true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'hold it' });
+  const done = await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'the deploy is flaky' });
+  assert.match(done.text, /^done and Kevin told/);
+  assert.deepEqual(listActiveHolds(h.db, new Date()).map((held) => [held.ticket, held.setBy]), [['POUR-1', 'leon']]);
+  assert.equal(h.notices.length, 1);
+  assert.equal(h.notices[0]?.kind, 'job_report');
+  assert.equal(events(h.db).some((event) => event.kind === 'ask'), false);
+  const undo = h.notices[0]?.buttons?.[0];
+  assert.equal(undo?.label, 'Undo');
+  assert.match(handleUndoTap(h.db, new Redactor(), undo?.data ?? '', new Date()) ?? '', /is released/);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 0);
+  assert.match(handleUndoTap(h.db, new Redactor(), undo?.data ?? '', new Date()) ?? '', /Already undone/);
+});
+
+test('BULLPEN-127: act_and_tell cannot mute push alerts (security detection stays Kevin\'s /mute-pushes)', async () => {
+  const h = harness(PROJECTS, [], true);
+  const result = await call(h, 'act_and_tell', { action: 'mute_pushes', project: 'overpour', reason: 'noise' });
+  assert.equal(result.isError, true);
+  assert.equal(isPushMuted(h.db, 'overpour'), false);
+  assert.equal(h.notices.length, 0);
+});
+
+test('BULLPEN-127: Undo works for 24 hours only', async () => {
+  const h = harness(PROJECTS, [], true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'hold it' });
+  await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'flaky' });
+  const undo = h.notices[0]?.buttons?.[0]?.data ?? '';
+  const tooLate = new Date(Date.now() + UNDO_WINDOW_MS + 60_000);
+  assert.match(handleUndoTap(h.db, new Redactor(), undo, tooLate) ?? '', /expired/);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 1);
+});
+
+test('BULLPEN-127: act_and_tell hold has the gates of hold_ticket: refused outside a Kevin turn and for a voice message', async () => {
+  const h = harness(PROJECTS, [], true);
+  const outside = await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' });
+  assert.match(outside.text, /^refused: holds can only be set/);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'hold it', voice: true });
+  const voiced = await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' });
+  assert.match(voiced.text, /^refused: a voice message/);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 0);
+  assert.equal(h.notices.length, 0);
+});
+
+test('BULLPEN-127: Undo never lifts a hold Kevin set later with /hold', async () => {
+  const h = harness(PROJECTS, [], true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'hold it' });
+  await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'flaky' });
+  placeHold(h.db, new Redactor(), { ticket: 'POUR-1', reason: 'set with /hold', actor: 'kevin', until: undefined, now: new Date() });
+  assert.match(handleUndoTap(h.db, new Redactor(), h.notices[0]?.buttons?.[0]?.data ?? '', new Date()) ?? '', /held by you/);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 1);
+});
+
+test('BULLPEN-127: security-labelled or already-held tickets are refused, so Leon asks as before', async () => {
+  const labelled = harness(PROJECTS, [], true);
+  labelled.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold it' });
+  for (const label of ['security', 'security-core', 'design-choice', 'decision', 'human-only']) {
+    labelled.setTicketLabels([label]);
+    const refused = await call(labelled, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' });
+    assert.match(refused.text, /^refused: .*ask Kevin/, label);
+  }
+  assert.equal(listActiveHolds(labelled.db, new Date()).length, 0);
+  assert.equal(labelled.notices.length, 0);
+  const held = harness(PROJECTS, [], true);
+  held.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'hold it' });
+  placeHold(held.db, new Redactor(), { ticket: 'POUR-1', reason: 'set with /hold', actor: 'kevin', until: undefined, now: new Date() });
+  assert.match((await call(held, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' })).text, /^refused: .*already on hold/);
+  assert.equal(held.notices.length, 0);
+});
+
+test('BULLPEN-127: 2 blocked reviewer rounds on one finding suppress the question to Kevin, only with the flag on', async () => {
+  const cases: Array<[string, boolean, number, string, boolean]> = [
+    ['flag on, 2 rounds', true, 2, REVIEWER_BLOCK, false],
+    ['flag on, 1 round', true, 1, REVIEWER_BLOCK, true],
+    ['flag on, security-core finding', true, 2, 'the reviewer blocked the change: it weakens the approval check', true],
+    ['flag off, 2 rounds', false, 2, REVIEWER_BLOCK, true],
+  ];
+  for (const [name, flag, rounds, reason, sends] of cases) {
+    const h = harness(PROJECTS, [], flag);
+    recordBlocked(h, 'POUR-1', reason, rounds);
+    const result = await call(h, 'ask_kevin', { question: 'Which way should we go?', options: ['Split it', 'Ship as is'], ticket: 'POUR-1' });
+    // A question that is allowed goes on to the ticket-decision path, which this harness does not stub; only the deadlock refusal is asserted.
+    assert.equal(result.text.startsWith('not sent: the reviewer has blocked'), !sends, `${name}: ${result.text}`);
+    if (!sends) assert.equal(h.notices.length, 0, name);
+  }
+});
+
+test('BULLPEN-127: a destructive or security question is still asked with the flag on', async () => {
+  const h = harness(PROJECTS, [], true);
+  const result = await call(h, 'ask_kevin', { question: 'Delete the old release data for good?', options: ['Delete', 'Keep'] });
+  assert.equal(result.text, 'asked');
+  assert.equal(h.notices.length, 1);
 });

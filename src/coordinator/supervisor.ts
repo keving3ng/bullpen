@@ -70,6 +70,7 @@ import {
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt } from './prompt.js';
+import { deadlockPromptNote } from './reviewer-deadlock.js';
 import type { Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
@@ -2633,7 +2634,9 @@ export class Supervisor {
 
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck);
+    // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
+    const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + deadlockNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.

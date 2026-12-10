@@ -65,6 +65,8 @@ export interface LeonDeps {
   buildEnv: (oauthToken: string) => Record<string, string>;
   /** Working directory for the Claude Code process: the Bullpen data dir. */
   cwd: string;
+  /** Leon's system prompt; absent: LEON_SYSTEM_PROMPT exactly (BULLPEN-127 passes leonSystemPrompt(config.actThenTell)). */
+  systemPrompt?: string;
   model?: string;
   pathToClaudeCodeExecutable?: string;
   /** Default LEON_TURN_TIMEOUT_MS. */
@@ -122,7 +124,7 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
   const tools = recordLiveCalls(bindToolsToTurn(deps.tools, deps.turn, generation), liveCalls);
   const options: Options = {
     abortController,
-    systemPrompt: LEON_SYSTEM_PROMPT,
+    systemPrompt: deps.systemPrompt ?? LEON_SYSTEM_PROMPT,
     model: deps.model ?? LEON_MODEL,
     // A fresh server instance per turn (an in-process MCP server binds to one transport), with tools bound to this turn.
     mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools }) },
