@@ -39,10 +39,10 @@ function parseJson(raw: unknown): unknown {
   }
 }
 
-/** The ids of the newest offer sent within the TTL and before `sentBefore` (when Kevin's message arrived), or undefined. Read from Bullpen's own record. */
-export function offerFor(db: DatabaseSync, now: Date, sentBefore: Date): { askEventId: number; tickets: string[] } | undefined {
+/** The ids of the newest offer sent within the TTL whose event id is at most `lastEventId` (the newest event when Kevin's message arrived), or undefined. Read from Bullpen's own record. */
+export function offerFor(db: DatabaseSync, now: Date, lastEventId: number): { askEventId: number; tickets: string[] } | undefined {
   const since = new Date(now.getTime() - OVERRIDE_OFFER_TTL_MINUTES * MS_PER_MINUTE).toISOString();
-  const rows = db.prepare("SELECT id, payload FROM events WHERE kind = 'ask' AND actor = 'leon' AND ts >= ? AND ts < ? AND json_type(payload, '$.overrideTickets') = 'array' ORDER BY id DESC LIMIT 1").all(since, sentBefore.toISOString());
+  const rows = db.prepare("SELECT id, payload FROM events WHERE kind = 'ask' AND actor = 'leon' AND ts >= ? AND id <= ? AND json_type(payload, '$.overrideTickets') = 'array' ORDER BY id DESC LIMIT 1").all(since, lastEventId);
   const row = rows[0];
   if (row === undefined) return undefined;
   const tickets = ticketsIn(parseJson(row['payload']));

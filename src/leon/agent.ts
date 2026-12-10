@@ -179,6 +179,10 @@ export const KEVIN_REPLY_FORMAT_REMINDER =
   + 'under 15 words. Blank line between sections. No **bold** or headings. Anything he must decide goes last under "Decision:", '
   + 'and for a choice call ask_kevin with the choices in its options field (buttons), never listed in the question text.';
 
+function newestEventId(db: DatabaseSync): number {
+  return Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events').get()?.['id'] ?? 0);
+}
+
 /** Questions Leon asked Kevin (`ask` events) since Kevin's last Telegram message. */
 export function pendingAskQuestions(db: DatabaseSync): string[] {
   const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
@@ -332,7 +336,9 @@ export function createLeon(deps: LeonDeps): Leon {
   const turns = new SerialQueue();
   return {
     handle(text, origin) {
-      return turns.run(() => handleNow(text, origin));
+      // BULLPEN-149: stamped on receipt, before the message queues behind another turn.
+      const received = origin.kind === 'kevin_telegram' ? { ...origin, receivedAfterEvent: newestEventId(deps.db) } : origin;
+      return turns.run(() => handleNow(text, received));
     },
   };
 }

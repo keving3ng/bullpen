@@ -34,13 +34,13 @@ function typedByKevin(origin: TurnOrigin): origin is Extract<TurnOrigin, { kind:
  * without his typing its code: his tap on an offer's button for it (a grant recorded by code), or a typed "start those
  * ... despite the limit" while the ticket is on the newest offer sent before his message. Voice, negation and Leon's own turns never count.
  */
-export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket: string, now: Date, turnStartedAt: Date | undefined): boolean {
+export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket: string, now: Date): boolean {
   if (mayOverrideUsage(origin, ticket)) return true;
   if (origin.kind === 'kevin_telegram' && origin.tapped === true && origin.voice !== true) return hasTapGrant(db, ticket, now);
   if (!typedByKevin(origin)) return false;
   if (!REFERS_BACK.test(origin.text) || !OVERRIDE_PHRASE.test(origin.text) || NEGATION.test(origin.text)) return false;
-  // The offer must have been sent before this message arrived: one Leon makes during the turn is not what Kevin saw.
-  if (turnStartedAt === undefined) return false;
-  const offer = offerFor(db, now, turnStartedAt);
+  // The offer must have been sent before this message arrived: one Leon makes later, even while the message queues, is not what Kevin saw.
+  if (origin.receivedAfterEvent === undefined) return false;
+  const offer = offerFor(db, now, origin.receivedAfterEvent);
   return offer !== undefined && offer.tickets.some((offered) => offered.toUpperCase() === ticket.toUpperCase());
 }
