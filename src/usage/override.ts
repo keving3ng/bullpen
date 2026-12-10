@@ -10,7 +10,7 @@ const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
 export const OVERRIDE_REFUSAL =
   'usage override needs Kevin\'s own typed message in this turn, naming the ticket id and saying to start it despite the usage limit (for example "start BENCH-95 regardless of usage")';
 
-function namesTicket(text: string, ticket: string): boolean {
+export function namesTicket(text: string, ticket: string): boolean {
   const escaped = ticket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?<![A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`, 'i').test(text);
 }
