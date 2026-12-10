@@ -12,7 +12,7 @@ import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
-import { WorkbenchError } from '../clients/workbench.js';
+import { isProjectPausedError, WorkbenchError } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import { copyCoordFile, guardedPush, seedMainBundle } from './guarded-push.js';
@@ -299,6 +299,8 @@ const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
 /** BULLPEN-115: the Workbench agent name the check tickets are filed under. */
 const CHECK_LOOP_AGENT = 'bullpen-check-loop';
+const PAUSED_PROJECT_OUTCOME = 'project_paused';
+const PAUSED_PROJECT_REASON = "the project is paused in Workbench; nothing was started";
 const LEON_ACTOR = 'leon';
 const FROM_LEON_LABEL = 'From Leon (not Kevin):';
 const LEON_NOTES_HEADING = '## Messages from Leon (not Kevin) since your last attempt';
@@ -1270,11 +1272,20 @@ export class Supervisor {
       this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(claimed.claimToken, run.runId);
       return true;
     } catch (error) {
+      if (isProjectPausedError(error)) return this.skipPausedProject(run);
       this.runEvent(run, 'error', { runId: run.runId, message: `claim failed: ${errorMessage(error)}` });
       this.endRow(run.runId, 'ended', 'claim_failed');
       this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: 'claim_failed' });
       return false;
     }
+  }
+
+  /** BULLPEN-131: Workbench refused the claim because the project is paused: a skip, not a failure. Nothing was claimed or started. */
+  private skipPausedProject(run: ActiveRun): false {
+    this.runEvent(run, 'refused', { runId: run.runId, reason: PAUSED_PROJECT_REASON });
+    this.endRow(run.runId, 'ended', PAUSED_PROJECT_OUTCOME);
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: PAUSED_PROJECT_OUTCOME });
+    return false;
   }
 
   /** I-6: a claimed ticket from another Workbench project is handed back untouched. */

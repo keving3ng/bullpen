@@ -195,11 +195,11 @@ test('createDocument rejects a response without id, version or revision', async 
   );
 });
 
-test('listProjects GETs every Workbench project and keeps id and name', async () => {
-  const fake = makeFake(200, { items: [{ id: 'pour', name: 'Overpour', locations: {} }, { id: 'infra', name: 'Infra' }] });
+test('listProjects GETs every Workbench project and keeps id, name and status (a missing status reads as active)', async () => {
+  const fake = makeFake(200, { items: [{ id: 'pour', name: 'Overpour', locations: {} }, { id: 'infra', name: 'Infra', status: 'paused' }, { id: 'old', name: 'Old', status: 'archived' }] });
   const projects = await clientWith(fake).listProjects();
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/projects');
-  assert.deepEqual(projects, [{ id: 'pour', name: 'Overpour' }, { id: 'infra', name: 'Infra' }]);
+  assert.deepEqual(projects, [{ id: 'pour', name: 'Overpour', status: 'active' }, { id: 'infra', name: 'Infra', status: 'paused' }, { id: 'old', name: 'Old', status: 'archived' }]);
 });
 
 test('listTasks maps created_at, claim_active, work_type and upper-cases depends_on', async () => {

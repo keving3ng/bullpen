@@ -155,6 +155,8 @@ interface FakeOptions {
   echo?: string;
   heartbeatError?: number;
   claimFails?: boolean;
+  /** The claim gets Workbench's 409 project_paused. */
+  claimPaused?: boolean;
   heartbeatMs?: number;
   failSecret?: SecretName;
   /** failSecret only throws from this many reads of that secret onward (the presence check is the first read). */
@@ -352,6 +354,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async claim(id, leaseSeconds) {
         record('claim', id, leaseSeconds);
+        if (options.claimPaused === true) throw new WorkbenchError('project is paused', 409, 'project_paused');
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
         return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), ...options.ticketFields, projectId: options.claimProjectId ?? 'pour', labels: options.claimLabels ?? [] } };
       },
@@ -1229,6 +1232,16 @@ test('claim failure ends the run with claim_failed and never spawns', async () =
   assert.equal(row?.['outcome'], 'claim_failed');
   assert.equal(h.spawns.length, 0);
   assert.ok(h.events().some((e) => e.kind === 'error'));
+  assert.deepEqual(writes(h.wbCalls), []);
+});
+
+test('BULLPEN-131: a claim refused with 409 project_paused is a skip: no error event, nothing spawned or written', async () => {
+  const h = makeHarness({ claimPaused: true });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['outcome'], 'project_paused');
+  assert.equal(h.spawns.length, 0);
+  assert.equal(h.events().some((e) => e.kind === 'error'), false);
+  assert.ok(h.events().some((e) => e.kind === 'refused'));
   assert.deepEqual(writes(h.wbCalls), []);
 });
 

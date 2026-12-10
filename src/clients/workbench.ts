@@ -76,9 +76,22 @@ export interface WorkbenchComment {
   body: string;
 }
 
+/** Workbench project status (BENCH-124): only an `active` project is worked; `paused` and `archived` are left alone. */
+export type WorkbenchProjectStatus = 'active' | 'paused' | 'archived';
+
 export interface WorkbenchProject {
   id: string;
   name: string;
+  /** A missing or unknown status reads as active, so an older Workbench changes nothing. */
+  status: WorkbenchProjectStatus;
+}
+
+/** The code of the 409 a claim gets in a paused project. */
+export const PROJECT_PAUSED_CODE = 'project_paused';
+
+/** Whether this is Workbench refusing a claim because the ticket's project is paused. */
+export function isProjectPausedError(error: unknown): boolean {
+  return error instanceof WorkbenchError && error.status === HTTP_CONFLICT && error.code === PROJECT_PAUSED_CODE;
 }
 
 /** Status filter of GET /api/tasks: one status, or `active` (every status but done and cancelled). */
@@ -159,6 +172,7 @@ export class WorkbenchError extends Error {
   }
 }
 
+const HTTP_CONFLICT = 409;
 const REQUEST_TIMEOUT_MS = 15_000;
 const MIN_PRIORITY = 0;
 const MAX_PRIORITY = 3;
@@ -303,7 +317,8 @@ function projectFromJson(raw: unknown): WorkbenchProject {
   if (!isRecord(raw)) throw new WorkbenchError('workbench returned a non-object project', STATUS_BAD_RESPONSE);
   const id = stringField(raw, 'id');
   if (id === '') throw new WorkbenchError('workbench project had no id', STATUS_BAD_RESPONSE);
-  return { id, name: stringField(raw, 'name') };
+  const status = raw['status'];
+  return { id, name: stringField(raw, 'name'), status: status === 'paused' || status === 'archived' ? status : 'active' };
 }
 
 function itemsOf(payload: unknown, what: string): unknown[] {
