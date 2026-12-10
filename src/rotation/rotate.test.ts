@@ -492,6 +492,10 @@ test('BULLPEN-63: github-keg-cli-token is manual at 90 days; absent it is skippe
   t.vault.seed('rotation-canary', OLD_CANARY, 1, daysAgo(1));
   assert.ok(!(await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));
   assert.ok(!metadataErrors(t.db).some((payload) => (payload as Record<string, unknown>)['secret'] === 'github-keg-cli-token'), 'absent CLI token logged an error');
+  await createSecretsDue(t.deps)();
+  const notes = t.db.prepare("SELECT payload FROM events WHERE kind = 'warn' AND actor = 'rotation'").all().map((row) => JSON.parse(String(row['payload'])) as Record<string, unknown>);
+  assert.equal(notes.filter((payload) => payload['secret'] === 'github-keg-cli-token').length, 1, 'BULLPEN-57: noted once, not on every check');
+  assert.ok(notes.some((payload) => payload['secret'] === 'anthropic-overflow-key'), 'BULLPEN-57: the optional overflow key is noted, not errored');
   assert.ok(metadataErrors(t.db).some((payload) => (payload as Record<string, unknown>)['secret'] === 'github-token'), 'other absent secrets still log');
   t.vault.seed('github-keg-cli-token', 'github_pat_readonly-0001', 1, daysAgo(80));
   assert.ok((await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));

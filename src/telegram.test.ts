@@ -99,14 +99,23 @@ test('onMessage error is logged, polling continues, offset advances', async () =
   assert.match(t.calls[1]?.url ?? '', /offset=7&allowed_updates=/);
 });
 
-test('network error in pollOnce logs error and does not throw; token never logged', async () => {
+test('BULLPEN-57: one network error in pollOnce logs a warning, not an error, and does not throw; token never logged', async () => {
   const t = setup(() => new Error(`connect failed to https://api.telegram.org/bot${TOKEN}/getUpdates`));
   await t.telegram.pollOnce();
   assert.equal(t.events.length, 1);
-  assert.equal(t.events[0]?.kind, 'error');
+  assert.equal(t.events[0]?.kind, 'warn');
   assert.ok(!JSON.stringify(t.events).includes('SECRET'));
   assert.ok(!JSON.stringify(t.events).includes('api.telegram.org'));
   assert.equal(t.telegram.lastPollOkAt(), undefined);
+});
+
+test('BULLPEN-57: three polls failing in a row raise exactly one error; a success starts the count again', async () => {
+  const t = setup((_call, index) => (index === 3 ? updatesResponse([]) : new Response('bad gateway', { status: 502 })));
+  for (let poll = 0; poll < 3; poll += 1) await t.telegram.pollOnce();
+  assert.deepEqual(t.events.map((event) => event.kind), ['warn', 'error']);
+  await t.telegram.pollOnce();
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.events.map((event) => event.kind), ['warn', 'error'], 'no second error after one success and one failure');
 });
 
 test('http error logs method and status only', async () => {
