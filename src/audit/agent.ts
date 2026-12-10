@@ -1,5 +1,4 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchClient } from '../clients/workbench.js';
@@ -20,6 +19,7 @@ import { errorResult, textResult } from '../tool-results.js';
 import { abortAfter } from '../async.js';
 import { auditScopeFor, SELF_AUDIT_JOB, WEEKLY_AUDIT_SCHEDULE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
+import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 
 /**
  * The weekly self-improvement audit (Task B14). A separate SDK query, never Leon's conversation, reads
@@ -45,7 +45,6 @@ const AUDIT_PRIORITY = 2;
 const RETRY_AHEAD_DAYS: readonly string[] = ['sat', 'sun'];
 
 const AUDIT_ACTOR = 'audit';
-const MCP_SERVER_VERSION = '1.0.0';
 const DEFAULT_EVENT_LIMIT = 100;
 const MAX_EVENT_LIMIT = 200;
 const MAX_PAYLOAD_CHARS = 2000;
@@ -247,50 +246,15 @@ export function buildAuditTools(deps: AuditDeps, session: AuditSession): SdkMcpT
   ];
 }
 
-function defaultServer(tools: SdkMcpToolDefinition[]): McpSdkServerConfigWithInstance {
-  return createSdkMcpServer({ name: AUDIT_MCP_SERVER, version: MCP_SERVER_VERSION, tools });
-}
-
-/** A fresh, unsaved session: no resume, no persisted transcript, no built-in tools, no settings files. */
 function auditOptions(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController, scope: AuditScope): Options {
-  const buildServer = deps.buildServer ?? defaultServer;
-  return {
-    abortController: abort,
-    systemPrompt: auditSystemPrompt(scope),
-    model: AUDIT_MODEL,
-    maxTurns: AUDIT_MAX_TURNS,
-    maxBudgetUsd: scope.budgetUsd,
-    mcpServers: { [AUDIT_MCP_SERVER]: buildServer(tools) },
-    allowedTools: AUDIT_TOOL_NAMES.map((name) => `mcp__${AUDIT_MCP_SERVER}__${name}`),
-    tools: [],
-    permissionMode: 'dontAsk',
-    settingSources: [],
-    persistSession: false,
-  };
-}
-
-function failureOf(message: SDKMessage): string | undefined {
-  if (message.type !== 'result') return undefined;
-  if (message.subtype === 'success' && !message.is_error) return undefined;
-  return message.subtype === 'success' ? message.result : `${message.subtype}: ${message.errors.join('; ')}`;
+  return isolatedOptions({
+    abort, systemPrompt: auditSystemPrompt(scope), model: AUDIT_MODEL, maxTurns: AUDIT_MAX_TURNS, serverName: AUDIT_MCP_SERVER,
+    tools, toolNames: AUDIT_TOOL_NAMES, buildServer: deps.buildServer, extra: { maxBudgetUsd: scope.budgetUsd },
+  });
 }
 
 function tokensOf(message: SDKMessage): number | undefined {
   return message.type === 'result' ? message.usage.input_tokens + message.usage.output_tokens : undefined;
-}
-
-/** Runs the query to its end; returns why it failed, or undefined. Never throws. */
-async function consumeQuery(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController, scope: AuditScope, usage: AuditUsage): Promise<string | undefined> {
-  let failure: string | undefined;
-  try {
-    for await (const message of deps.query({ prompt: auditPrompt(scope), options: auditOptions(deps, tools, abort, scope) })) {
-      failure = failureOf(message) ?? failure;
-      usage.tokens = tokensOf(message) ?? usage.tokens;
-    }
-  } catch (error) {
-    return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);
-  }
-  return failure;
 }
 
 async function fileReport(deps: AuditDeps, submitted: readonly Finding[]): Promise<AuditResult | undefined> {
@@ -319,7 +283,9 @@ export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT
   const { abort, cancel: cancelDeadline } = abortAfter(AUDIT_TIMEOUT_MS);
   let failure: string | undefined;
   try {
-    failure = await consumeQuery(deps, tools, abort, scope, usage);
+    failure = await consumeQuery(deps.query, { prompt: auditPrompt(scope), options: auditOptions(deps, tools, abort, scope) }, TIMEOUT_ERROR, (message) => {
+      usage.tokens = tokensOf(message) ?? usage.tokens;
+    });
   } finally {
     session.open = false;
     cancelDeadline();
