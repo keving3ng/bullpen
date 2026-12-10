@@ -52,7 +52,7 @@ function harness(options: HarnessOptions): Harness {
   const h: Harness = { db, prompts: [], updates: [], comments: [], docsAsked: [], deps: undefined as unknown as TriageRunDeps };
   const workbench: TriageRunDeps['workbench'] = {
     async listProjects(): Promise<WorkbenchProject[]> {
-      return Object.keys(options.projects).map((id) => ({ id, name: id }));
+      return Object.keys(options.projects).map((id) => ({ id, name: id, status: 'active' as const }));
     },
     async listTasks(projectId): Promise<WorkbenchTaskDetail[]> {
       return options.projects[projectId] ?? [];

@@ -31,7 +31,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[] }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -56,7 +56,7 @@ function setup(): Setup {
         comment: async () => { throw new Error('not used'); },
         createDocument: async () => { throw new Error('not used'); },
         submitDocument: async () => { throw new Error('not used'); },
-        listProjects: async () => { throw new Error('not used'); },
+        listProjects: async () => (options.paused ?? []).map((id) => ({ id, name: id, status: 'paused' as const })),
         listTasks: async () => { throw new Error('not used'); },
         listComments: async () => { throw new Error('not used'); },
         getTicketState: async () => { throw new Error('not used'); },
@@ -304,4 +304,11 @@ test('BULLPEN-69: auto-dispatch never starts a needs_spec ticket, even if a list
   const s = setup();
   const [verdict] = await verdictOf(s, { ...ticket('P-1', 'pour', 0), status: 'needs_spec' });
   assert.equal(verdict, 'refused');
+});
+
+test('BULLPEN-131: a paused Workbench project with a ready ticket yields no candidate; an active one still does', async () => {
+  const s = setup();
+  const ready = { pour: [ticket('P-1', 'pour', 2)], vivi: [ticket('V-1', 'vivi', 2)] };
+  const candidates = await s.run({ ready, paused: ['pour'] });
+  assert.deepEqual(candidates.map((candidate) => candidate.ticket), ['V-1']);
 });

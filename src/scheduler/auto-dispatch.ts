@@ -66,6 +66,18 @@ function withDispatchPriority(project: ProjectConfig, ticket: WorkbenchTicket): 
   return { ...ticket, priority: dispatchPriorityOf(project, ticket.priority) };
 }
 
+/**
+ * Workbench project ids whose status is not active. If the project list cannot be read, nothing is skipped here:
+ * Workbench still refuses the claim of a paused project's ticket, and the supervisor treats that as a skip.
+ */
+async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient, 'listProjects'>): Promise<Set<string>> {
+  try {
+    return new Set((await workbench.listProjects()).filter((project) => project.status !== 'active').map((project) => project.id));
+  } catch {
+    return new Set();
+  }
+}
+
 function pacerReason(decision: PacerDecision): string {
   return decision.allow ? '' : decision.reason;
 }
@@ -93,10 +105,13 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
   let cutover: AuthCutover | undefined;
   const cutoverOnce = async (): Promise<AuthCutover> => (cutover ??= await deps.authCutover());
 
+  const inactive = await inactiveWorkbenchProjects(deps.workbench);
   const candidates: ReadyCandidate[] = [];
   for (const project of deps.projects) {
     if (only !== undefined && !only.includes(project.name)) continue;
     if (busy.has(project.name)) continue;
+    // BULLPEN-131: a paused or archived Workbench project is left alone, as Workbench's own queue does.
+    if (inactive.has(project.workbenchProject)) continue;
     // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
     if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
     const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);

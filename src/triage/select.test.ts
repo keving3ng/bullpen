@@ -33,7 +33,7 @@ test('gatherOpenTickets lists every Workbench project and reports one that fails
   const listed: string[] = [];
   const listing: TriageListing = {
     async listProjects(): Promise<WorkbenchProject[]> {
-      return [{ id: 'pour', name: 'Overpour' }, { id: 'bench', name: 'Bench' }, { id: 'infra', name: 'Infra' }];
+      return [{ id: 'pour', name: 'Overpour', status: 'active' }, { id: 'bench', name: 'Bench', status: 'active' }, { id: 'infra', name: 'Infra', status: 'active' }];
     },
     async listTasks(projectId, status): Promise<WorkbenchTaskDetail[]> {
       listed.push(`${projectId}:${status}`);
