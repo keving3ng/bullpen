@@ -68,3 +68,16 @@ export function routesFromDiff(project: Pick<ProjectConfig, 'repo'>, changedPath
   });
   return [...new Set(routes)];
 }
+
+/** A page file written in ticket text, with or without a leading folder (`web/src/pages/settings.tsx`, `src/pages/About.tsx`). */
+const PAGE_FILE_PATTERN = /(?<![\w/.-])(?:web\/)?src\/pages\/[A-Za-z0-9_-]+\.tsx/g;
+
+/**
+ * BULLPEN-154: the pages a change is expected to touch, predicted at dispatch from the page files its ticket names (the
+ * diff itself exists only after the run). Same table and exclusions as routesFromDiff, so a wrong guess only costs a
+ * before image nobody uses.
+ */
+export function routesFromTicketFiles(project: Pick<ProjectConfig, 'repo'>, ...texts: readonly string[]): string[] {
+  const paths = texts.flatMap((text) => text.match(PAGE_FILE_PATTERN) ?? []);
+  return routesFromDiff(project, paths);
+}

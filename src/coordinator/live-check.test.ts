@@ -12,7 +12,7 @@ import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
 import { routesFromDiff } from './diff-routes.js';
 import { enrolledProofs, isEnrolled } from './live-check-proofs.js';
-import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, releaseProblem, screenshotRefusal } from './live-check.js';
+import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, pagesToCapture, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
 import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.js';
 import type { CoordExec } from './coord-exec.js';
@@ -477,4 +477,17 @@ test('BULLPEN-148: with diff routes on, a page the diff touched is photographed 
     assert.deepEqual(f.sent.map((pair) => pair.caption), captions, `diffRoutes ${String(diffRoutes)}`);
     assert.ok(!f.fetched.some((url) => url.endsWith('/tags')), 'the cap keeps a third page out');
   }
+});
+
+test('BULLPEN-154: a page the ticket names only as a file gets a before image at dispatch, so the diff-derived route sends a pair; the cap of two still holds and off predicts nothing', async () => {
+  const project: ProjectConfig = { ...KEG_PROJECT, repo: 'https://github.com/keving3ng/vivisualizer.git' };
+  const ticket = { description: 'Edit web/src/pages/settings.tsx, web/src/pages/exports.tsx and web/src/pages/tags.tsx; the timer in /stats stays' };
+  assert.deepEqual(pagesToCapture(project, ticket, true), ['/stats', '/settings'], 'named pages first, then predicted, two in all');
+  assert.deepEqual(pagesToCapture(project, ticket, false), ['/stats'], 'off: only the pages the ticket names');
+  assert.deepEqual(pagesToCapture(project, { description: 'Edit web/src/pages/settings.tsx' }, true), ['/settings']);
+  const f = fixture({ calls: [FETCH_HOME, MET] }, { shots: [PNG_BEFORE, new Uint8Array([7]), PNG_AFTER, new Uint8Array([8])] });
+  const gate = new LiveCheckGate({ ...f.deps, diffRoutes: true });
+  await gate.captureBefore('run-1', project, pagesToCapture(project, { description: 'Edit web/src/pages/settings.tsx' }, true));
+  assert.equal((await gate.verify(input({ project, changedPaths: ['web/src/pages/settings.tsx'] }))).kind, 'pass');
+  assert.deepEqual(f.sent.map((pair) => pair.caption), ['Live now: The pour page shows a countdown timer', 'Live now: The pour page shows a countdown timer (/settings)']);
 });
