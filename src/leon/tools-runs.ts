@@ -56,7 +56,7 @@ async function announceRuleFired(deps: LeonToolDeps, project: string, ticket: Wo
   if (getDirective(deps.db, directiveId)?.kind !== 'standing') return;
   const text = ruleFiredNotice(directiveId, project, ticket.id, ticket.title, deps.projects.map(ticketPrefixOf));
   try {
-    await deps.notify({ kind: 'rule_fired', ref: `${directiveId}:${ticket.id}`, text });
+    await deps.notify({ kind: 'rule_fired', ref: `${directiveId}:${ticket.id}`, text, tickets: [{ id: ticket.id, title: ticket.title }] });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'error', project, ticket: ticket.id, directive: directiveId, payload: { stage: 'rule_fired_notice', message } });

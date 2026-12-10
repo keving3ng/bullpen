@@ -28,9 +28,18 @@ export interface NoticeAbout {
   subject?: string;
 }
 
+/** BULLPEN-101: a ticket a notice is about, for the header line at the top of the message. */
+export interface TicketHeading {
+  id: string;
+  /** The ticket's title; undefined or empty when it could not be read: the header is then the code alone. */
+  title?: string | undefined;
+}
+
 export interface Notice {
   kind: NoticeKind;
   text: string;
+  /** BULLPEN-101: the tickets this notice is about. Code puts `CODE · title` (one entry per ticket, joined by `; `) on the first line. */
+  tickets?: readonly TicketHeading[];
   /** Code-chosen ref. Ignored when `about` is set: the ref is then built from it (noticeRef). */
   ref?: string;
   about?: NoticeAbout;
@@ -208,9 +217,30 @@ function plainLabels(buttons: NoticeButton[] | undefined): NoticeButton[] | unde
   return plain.map((button, index) => ({ ...button, label: button.label === '' ? `Option ${index + 1}` : `${button.label} (option ${index + 1})` }));
 }
 
+const HEADING_TITLE_MAX_CHARS = 80;
+const HEADING_SEPARATOR = ' \u00b7 ';
+
+function headingEntry(heading: TicketHeading): string {
+  const id = heading.id.trim().toUpperCase();
+  const title = (heading.title ?? '').replace(/\s+/g, ' ').trim();
+  if (title === '') return id;
+  return `${id}${HEADING_SEPARATOR}${title.length > HEADING_TITLE_MAX_CHARS ? `${title.slice(0, HEADING_TITLE_MAX_CHARS - 1)}\u2026` : title}`;
+}
+
+/**
+ * BULLPEN-101: `text` under a first line naming the tickets it is about ("BULLPEN-89 \u00b7 Open page at home"), so Kevin
+ * sees at a glance what a message covers. Text that already starts with that line is left alone (a resend or an edit).
+ */
+export function withTicketHeading(text: string, tickets: readonly TicketHeading[] | undefined): string {
+  const entries = (tickets ?? []).filter((heading) => heading.id.trim() !== '').map(headingEntry);
+  if (entries.length === 0) return text;
+  const line = entries.join('; ');
+  return text.startsWith(`${line}\n`) ? text : `${line}\n\n${text}`;
+}
+
 async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {
   // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
-  const redacted = deps.redactor.redact(original.text);
+  const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
   const text = plainMessage(redacted);
   const silent = bandAt(deps.now(), deps.tz) === 'overnight';
   // Deduped kinds always carry a ref: the caller's, else the redacted text before plainRefs, so notices that differ only in a file still differ.

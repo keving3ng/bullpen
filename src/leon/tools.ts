@@ -6,7 +6,7 @@ import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
 import { resolveAskOptions } from './ask-options.js';
 import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
-import type { Notice, NoticeAbout } from '../messaging/notifier.js';
+import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
@@ -173,6 +173,19 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
+/** BULLPEN-101: each ticket with its Workbench title, for a notice's header; a title that cannot be read leaves the code alone. */
+async function headingsFor(deps: LeonToolDeps, ids: readonly string[]): Promise<TicketHeading[]> {
+  return Promise.all(ids.map(async (id) => ({ id, title: await titleOrUndefined(deps, id) })));
+}
+
+async function titleOrUndefined(deps: LeonToolDeps, id: string): Promise<string | undefined> {
+  try {
+    return (await deps.workbench.getTicket(id)).title;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
@@ -191,7 +204,8 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (unknown !== undefined) return `refused: ${unknown.slice(0, 64)} is not a ticket id of a managed project; pass real ticket ids, or a cause.`;
       if (input.cause === 'other' && input.subject === undefined) return 'refused: cause other needs a subject (one word for what it is about), then send it again.';
       const about: NoticeAbout = input.cause === undefined ? { tickets: input.tickets ?? [] } : { cause: input.cause, ...(input.subject === undefined ? {} : { subject: input.subject }) };
-      const result = await deps.notify({ kind: input.category, about, text: input.text });
+      const headings = await headingsFor(deps, input.tickets ?? []);
+      const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }) });
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;

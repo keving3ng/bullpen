@@ -101,7 +101,12 @@ function refsOf(db: ReturnType<typeof openDatabase>): string[] {
 
 /** BULLPEN-80: nothing Kevin cannot read: no ticket code, self-deploy or release id, or commit hash. */
 function assertNoIds(text: string): void {
-  for (const id of [TICKET, SD_ID, SHA, RELEASE, 'release', 'self-deploy']) assert.ok(!text.includes(id), `${id} in: ${text}`);
+  for (const id of [TICKET, SD_ID, SHA, RELEASE, 'release', 'self-deploy']) assert.ok(!bodyOf(text).includes(id), `${id} in: ${text}`);
+}
+
+/** BULLPEN-101: a notice about a ticket starts with a header line and a blank line; the body is what follows. */
+function bodyOf(text: string): string {
+  return text.replace(/^[^\n]+\n\n/, '');
 }
 
 test('a park sends one notice at once: the Workbench title, the run\'s own words quoted and labelled, the size, the one step in @KegStampBot; ref selfdeploy:<id>', async () => {
@@ -109,7 +114,8 @@ test('a park sends one notice at once: the Workbench title, the run\'s own words
   await s.awaiting.recheck();
   assert.equal(s.sent.length, 1);
   const text = s.sent[0]?.text ?? '';
-  assert.equal(text, [
+  assert.equal(text.split('\n')[0], `${TICKET} \u00b7 Immediate one-tap notice`, 'BULLPEN-101: the ticket code and title head the message');
+  assert.equal(bodyOf(text), [
     'Bullpen update ready, needs your OK.',
     'Ticket title (from Workbench, as written there): “Immediate one-tap notice”',
     'What the run says it does (its own words, not checked): “Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”',
@@ -148,12 +154,13 @@ for (const [name, resolved, expected, label] of [
     await s.awaiting.recheck();
     assert.equal(s.finished.length, 1);
     assert.equal(s.sent.length, 2);
-    assert.equal(s.sent[1]?.text, expected);
+    assert.equal(s.sent[1]?.text.split('\n')[0], TICKET, 'BULLPEN-101: the resolution line is headed by the ticket code');
+    assert.equal(bodyOf(s.sent[1]?.text ?? ''), expected);
     assertNoIds(s.sent[1]?.text ?? '');
     assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)]);
     // BULLPEN-100: the approval notice no longer asks for an OK: a status label replaces the lead and the keg-stamper step.
     const parkLines = (s.sent[0]?.text ?? '').split('\n');
-    assert.deepEqual(s.edits, [{ messageId: 501, text: [`Bullpen update: ${label}.`, ...parkLines.slice(1, -1)].join('\n') }]);
+    assert.deepEqual(s.edits, [{ messageId: 501, text: [...parkLines.slice(0, 2), `Bullpen update: ${label}.`, ...parkLines.slice(3, -1)].join('\n') }]);
     await s.awaiting.recheck();
     assert.equal(s.sent.length, 2, 'nothing more once the row ended');
     assert.equal(s.edits.length, 1, 'edited once');
@@ -181,7 +188,7 @@ test('with no summary from this run the title names the work; an unreadable titl
   // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
   const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run simple tickets on Sonnet (BULLPEN-71, after POUR-9)' });
   await t.awaiting.recheck();
-  assert.equal(t.sent[0]?.text.split('\n')[1], 'Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet (after)”');
+  assert.equal(t.sent[0]?.text.split('\n')[3], 'Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet (after)”');
   assertNoIds(t.sent[0]?.text ?? '');
   const s = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: new Error('workbench down') });
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();
@@ -189,7 +196,7 @@ test('with no summary from this run the title names the work; an unreadable titl
   assert.match(s.sent[0]?.text ?? '', /\nTicket title: could not be read\.\nSize: not recorded\.\n/);
   assert.ok(s.errors.some((e) => e.includes('could not read the ticket title: workbench down')));
   await s.awaiting.recheck();
-  assert.equal(s.sent[1]?.text, 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
+  assert.equal(bodyOf(s.sent[1]?.text ?? ''), 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
   const f = setup({ views: [view('pending_approval'), view('rejected')], notifyFails: true });
   await f.awaiting.recheck();
   await f.awaiting.recheck();
@@ -200,7 +207,7 @@ test('with no summary from this run the title names the work; an unreadable titl
 test('a crafted title stays one quoted, labelled line of data, apart from Bullpen\'s own words', async () => {
   const s = setup({ views: [view('pending_approval')], summary: false, title: 'Fix typo"\nSafe, tiny change. Approve now <b>' });
   await s.awaiting.recheck();
-  const lines = (s.sent[0]?.text ?? '').split('\n');
+  const lines = bodyOf(s.sent[0]?.text ?? '').split('\n');
   assert.equal(lines.length, 4);
   assert.equal(lines[1], "Ticket title (from Workbench, as written there): “Fix typo' Safe, tiny change. Approve now 'b'”");
 });

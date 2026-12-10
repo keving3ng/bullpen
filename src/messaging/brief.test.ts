@@ -254,7 +254,7 @@ test('after the brief, each Tess question goes out as its own message with a tap
   assert.equal(sent.length, 2);
   assert.equal(sent[0]?.buttons, undefined);
   assert.deepEqual(sent[1], {
-    text: 'Tess asks (POUR-4): Postgres or SQLite?',
+    text: 'POUR-4\n\nTess asks (POUR-4): Postgres or SQLite?',
     buttons: [{ label: 'POUR-4: Postgres', data: `triage:${eventId}:0` }, { label: 'POUR-4: SQLite', data: `triage:${eventId}:1` }],
   });
 });
@@ -351,7 +351,7 @@ test('BULLPEN-66: after the brief, each open ticket decision goes out once with 
   assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(h.sent.length, 2);
   assert.match(h.sent[0] ?? '', /^Morning brief: 1 thing needs you\.\n- Answer 1 ticket decision; it is sent below with buttons\.$/m);
-  assert.match(h.sent[1] ?? '', /Decision waiting: BULLPEN-62: ship it\?/);
+  assert.match(h.sent[1] ?? '', /^BULLPEN-62\n\nDecision waiting: BULLPEN-62: ship it\?/);
   assert.deepEqual(buttons[1], [{ label: 'Yes', data: `ask:${latest}:0` }, { label: 'No', data: `ask:${latest}:1` }]);
 });
 
