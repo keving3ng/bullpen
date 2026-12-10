@@ -37,6 +37,7 @@
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
 | `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. The browser runs as its own user and its requests reach only the page's own site; code that escapes it is not network-isolated: see "Independent live check" |
 | `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
+| `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -1826,3 +1827,16 @@ An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus)
 - Turns, both tool-call lists, tokens, latency and advisor calls are stored in `shadow_turns` for 30 days.
 - The nightly `shadow-judge` job (04:00) has Opus compare each reply pair blind (A/B order fixed per turn, never labelled live or candidate) and store same, better or worse, whether the actions differed, and a reason. The morning brief's "Learned / changed" line summarises the last day.
 - Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet.
+
+## Trusted-creator starts (BULLPEN-126)
+
+Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
+
+**Off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
+
+On:
+
+- A ticket that matches Keg's rule (`src/trusted-start.ts`, kept equal to `auto_approval_rule`) is asked for even while another ticket of the project waits for Kevin's tap, unless an approved start is due to run. If Keg would not auto-approve it, Keg answers 409 `start_pending` and nothing changes. A ticket created by Leon, a coordinator or triage, with a human-held label, or not authenticated, is never asked for out of turn.
+- Leon's prompt gains a short section: he no longer announces such a start as needing Kevin.
+
+**Factory 2 allowlist (BULLPEN-91, BULLPEN-117).** The narrow allowlist (`src/factory/allowlist.ts`, `src/factory/switch.ts`, `/factory`) is superseded by this policy but left in place: it is off and unwired, and deleting it would delete tests. Kevin cancels those two tickets; remove the code in a later ticket once this flag has proved out.

@@ -1,4 +1,4 @@
-import { LEON_SYSTEM_PROMPT } from './leon/persona.js';
+import { leonSystemPrompt } from './leon/persona.js';
 import { judgePendingTurns, createShadowJudgeRunner } from './shadow/judge.js';
 import { createShadow } from './shadow/runner.js';
 import { isShadowOn, SHADOW_PRIORITY } from './shadow/settings.js';
@@ -575,13 +575,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg });
   const leon = createLeon({
+    systemPrompt: leonSystemPrompt(config.trustedStarts),
     query,
     turn,
     db,
     redactor,
     tools: leonTools,
     shadow: createShadow({
-      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: LEON_SYSTEM_PROMPT,
+      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: leonSystemPrompt(config.trustedStarts),
       env: () => startupEnv, cwd: config.dataDir, now: () => new Date(),
       admit: async () => (await pacer.admit({ priority: SHADOW_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
     }),
@@ -616,6 +617,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now,
     secretsDue,
     ticketStarts,
+    trustedStarts: config.trustedStarts,
     // BULLPEN-52: each beat and run end starts the top runnable #0 ticket of every idle repo.
     dispatcher: supervisor,
     // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).

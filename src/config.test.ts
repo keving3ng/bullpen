@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'tz',
+  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'trustedStarts', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -572,4 +572,9 @@ test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none
   assert.deepEqual(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).shadow, { functions: [], dailyTokenCap: 300_000 });
   assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat', BULLPEN_SHADOW_DAILY_TOKENS: '5000' }, PROJECTS_JSON).shadow, { functions: ['leon_chat'], dailyTokenCap: 5000 });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat,triage' }, PROJECTS_JSON), /BULLPEN_SHADOW/);
+});
+
+test('BULLPEN-126: trusted-creator starts are off unless BULLPEN_TRUSTED_STARTS is exactly on', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_TRUSTED_STARTS: 'true' }, false], [{ BULLPEN_TRUSTED_STARTS: 'ON' }, false], [{ BULLPEN_TRUSTED_STARTS: 'on' }, true]];
+  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).trustedStarts, expected, JSON.stringify(env));
 });

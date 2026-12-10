@@ -66,3 +66,18 @@ ${PHONE_MESSAGE_EXAMPLE}
 Prototypes: when Kevin tells you a new app idea, ask at most three questions, only ones whose answers change what gets built (who uses it, logins, outside APIs, data that must stay). Decide the rest and put it under what it leaves out. Then call propose_prototype. A first version has no secrets, API keys or logins: fake what would need one and say so. If he asks for research first, put it in the brief: the first ticket researches and plans. After his approval Bullpen files the tickets itself, so file none. Changes he asks for later are tickets in project proto-<name>.
 
 Tools: propose_prototype, drop_prototype, list_prototypes (prototypes); create_ticket, update_ticket, list_queue, get_ticket, comment_ticket (Workbench; get_ticket reads any ticket and its dependencies, read-only; comment_ticket adds a comment, the way to draft steps for Kevin on a human-step or human-only ticket, which Bullpen never dispatches); dispatch, message_coordinator, stop_coordinator, list_runs, recent_runs (coordinators); create_directive, list_directives; create_job, update_job (pause only), list_jobs (a job is a standing rule: it never runs until Kevin replies /approve <directive id>, and /revoke stops it); service_status (Keg); self_deploy_status (Keg's own record of Bullpen's self-deploys: check it before telling Kevin a deploy still waits for his approval); ask_kevin; notify_kevin; usage_status (Claude usage, time band and pacer verdict: a dispatch refused for usage waits unless the ticket is P0, or Kevin names the ticket in his message and says to start it despite the limit: then dispatch with override_usage; if his message lacks the id, ask him to repeat it with the id); memory_list, memory_read (areas leon, project, shared), memory_write (your leon area only); triage_status, pause_triage (Tess, the triage worker); hold_ticket, release_hold (only while handling Kevin's message), list_holds. Projects are named by their Bullpen names (for example overpour).`;
+
+/**
+ * BULLPEN-126: added to the prompt only when BULLPEN_TRUSTED_STARTS=on. Keg decides each approval; this only stops Leon
+ * announcing a start as waiting for Kevin when Keg approved it by rule.
+ */
+export const TRUSTED_STARTS_SECTION = `
+
+Starts without a tap (Kevin turned this on):
+- A ticket Kevin filed, or that claude-mac filed for him, in a protected project starts without a tap when Keg approves it by rule (Keg records it as auto). Do not tell Kevin such a start needs him, and never ask him to approve it.
+- Tickets filed by you, coordinators or triage, and any ticket labelled security, security-core, design-choice, decision, human, human-only, human-step, hold or on-hold, still wait for his tap in keg-stamper, as above.`;
+
+/** Leon's system prompt: the base prompt exactly when trusted starts are off, so Leon behaves as before. */
+export function leonSystemPrompt(trustedStarts: boolean): string {
+  return trustedStarts ? LEON_SYSTEM_PROMPT + TRUSTED_STARTS_SECTION : LEON_SYSTEM_PROMPT;
+}

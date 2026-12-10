@@ -14,6 +14,7 @@ import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 const DEFAULT_DATA_DIR = '/data';
 const SCREENSHOTS_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
+const TRUSTED_STARTS_ON_VALUE = 'on';
 const ALLOW_UNISOLATED_VALUE = '1';
 /** BULLPEN_ROTATION_WRITES: on by default (the vault lets Bullpen write only the canary); this value turns it off. */
 const ROTATION_WRITES_OFF_VALUE = '0';
@@ -211,6 +212,12 @@ export interface AppConfig {
    * finished tickets until the gaps listed in docs/OPERATIONS.md ("Independent live check") are closed.
    */
   liveCheck: boolean;
+  /**
+   * BULLPEN_TRUSTED_STARTS=on (BULLPEN-126): Bullpen's half of tap-free starts for tickets a trusted creator filed in a
+   * protected project (Keg's half is INFRA-123, which decides the approval). Off by default: Bullpen asks one start at a
+   * time per project and Leon's prompt is unchanged. Kevin turns it on himself (docs/OPERATIONS.md, "Trusted-creator starts").
+   */
+  trustedStarts: boolean;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
@@ -384,6 +391,7 @@ const envSchema = z.object({
     z.string().refine((value) => HEARTBEAT_MINUTES_ALLOWED.includes(value), `must be one of ${HEARTBEAT_MINUTES_ALLOWED.join(', ')}`).default(DEFAULT_HEARTBEAT_MINUTES),
   ),
   BULLPEN_ROTATION_WRITES: z.string().optional(),
+  BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_CANARY_MAX_AGE_DAYS: z.preprocess(
     emptyToUndefined,
     z.string().refine(isPositiveDecimal, 'must be a positive number of days').default(DEFAULT_CANARY_MAX_AGE_DAYS),
@@ -713,6 +721,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     screenshotUser,
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
+    trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
