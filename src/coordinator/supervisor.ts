@@ -84,7 +84,7 @@ import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { CoordinatorResult } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
-import { needsLiveCheck, pagesNamedBy } from './live-check.js';
+import { needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { RunOutcome } from './stream.js';
@@ -1480,7 +1480,7 @@ export class Supervisor {
     if (!this.liveCheckApplies(run.project)) return;
     // A prototype's repo is read only with its own Keg-issued token, never Bullpen's GitHub token: no base, so the checker runs.
     if (run.project.prototype !== undefined) {
-      await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesNamedBy(run.ticket?.title ?? '', run.ticket?.description ?? '', run.ticket?.acceptance ?? ''));
+      await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesToCapture(run.project, run.ticket, this.deps.config.screenshotDiffRoutes));
       return;
     }
     try {
@@ -1489,7 +1489,7 @@ export class Supervisor {
       // No base: the check then runs the checker whatever the change (never skips it).
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'live_check_base', message: errorMessage(error) });
     }
-    await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesNamedBy(run.ticket?.title ?? '', run.ticket?.description ?? '', run.ticket?.acceptance ?? ''));
+    await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesToCapture(run.project, run.ticket, this.deps.config.screenshotDiffRoutes));
   }
 
   // ---- BULLPEN-115: a blocker that comes back gets a check ticket; a fix with no check is flagged --------------------

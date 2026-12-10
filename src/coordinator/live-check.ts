@@ -9,7 +9,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { fenceUntrusted, neutraliseTag } from '../untrusted.js';
 import { isDocPath } from './docs-guard.js';
-import { routesFromDiff } from './diff-routes.js';
+import { routesFromDiff, routesFromTicketFiles } from './diff-routes.js';
 import { proofCounts } from './live-check-proofs.js';
 import { abortAfter } from '../async.js';
 
@@ -114,6 +114,17 @@ function isPageRoute(text: string, match: RegExpMatchArray): boolean {
   const after = text.slice((match.index ?? 0) + route.length);
   const root = route.slice(1).split('/')[0] ?? '';
   return !ROUTE_FILE_FOLLOWER.test(after) && !NON_PAGE_ROOTS.includes(root);
+}
+
+/**
+ * The pages to photograph before a run: the ones its ticket names and, with BULLPEN_SCREENSHOT_DIFF_ROUTES on (BULLPEN-154),
+ * the pages of the page files it names, since the diff exists only after the run. At most MAX_EXTRA_PAGES in all, as after it.
+ */
+export function pagesToCapture(project: Pick<ProjectConfig, 'repo'>, ticket: Partial<CheckTicket> | undefined, diffRoutes: boolean): string[] {
+  const texts = [ticket?.title ?? '', ticket?.description ?? '', ticket?.acceptance ?? ''];
+  const named = pagesNamedBy(...texts);
+  if (!diffRoutes) return named;
+  return [...new Set([...named, ...routesFromTicketFiles(project, ...texts)])].slice(0, MAX_EXTRA_PAGES);
 }
 
 function beforeFileOf(route: string): string {
