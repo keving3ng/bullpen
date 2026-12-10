@@ -20,7 +20,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import type { WorkbenchClient } from './clients/workbench.js';
@@ -408,6 +408,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     config,
     pacer,
     workbench: workbenchFor,
+    audit: (agent) => createWorkbenchAuditWriter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     getSecret,
     git: createGitRunner(gitRunnerOptions(config)),
     // The docs-only check runs git as Bullpen itself, in a directory no coordinator can write.
