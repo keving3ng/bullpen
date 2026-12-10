@@ -2019,7 +2019,7 @@ export class Supervisor {
    * result, not one asking Kevin for input, or no valid result) is retried once on Opus in the same worktree.
    */
   private async runCoordinatorAttempts(run: ActiveRun): Promise<Decision> {
-    const env = await this.prepareRun(run);
+    const env = await this.timedSetup(run);
     // BULLPEN-90: after setup (a guarded run's kill-all comes first), before any coordinator starts.
     await this.recordLiveBaseline(run);
     await this.recordCheckBaseline(run);
@@ -2031,6 +2031,20 @@ export class Supervisor {
     this.deps.db.prepare('UPDATE runs SET retry_model = ? WHERE id = ?').run(OPUS_MODEL, run.runId);
     this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason: first.decision.reason });
     return (await this.runModelPass(run, env)).decision;
+  }
+
+  /**
+   * BULLPEN-94: with BULLPEN_SETUP_TIMING=on, records how long Bullpen's own workspace setup took (secrets, clone or
+   * fetch, worktree, run dir) and how long after the dispatch it finished, so setup costs can be compared per project
+   * before any cache is built. Installing dependencies happens inside the coordinator and is not measured here.
+   */
+  private async timedSetup(run: ActiveRun): Promise<Record<string, string>> {
+    if (!this.deps.config.setupTiming) return this.prepareRun(run);
+    const began = this.deps.now().getTime();
+    const env = await this.prepareRun(run);
+    const done = this.deps.now().getTime();
+    this.runEvent(run, 'setup_timing', { runId: run.runId, prepareMs: done - began, sinceDispatchMs: done - Date.parse(run.startedAt) });
+    return env;
   }
 
   private async runModelPass(run: ActiveRun, env: Record<string, string>): Promise<ModelPass> {

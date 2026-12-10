@@ -1865,3 +1865,7 @@ On:
 ### Five-hour usage target (BULLPEN-146)
 
 Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window still has a per-band ceiling (daytime 50%, morning 70%, overnight 90%), which is why starts were refused with `daytime_reserve` during sprint mode at 61% used. `BULLPEN_USAGE_TARGET=on` (exactly `on`) gives Leon `set_usage_target`, which takes no input: it reads the percent and the end time from Kevin's own typed message this turn (not a button tap, not voice, no negation), which must say "usage target", a percent and "until HH:MM" local time, for example "set a usage target of 90% until 17:00". The target (50-98%) replaces the band ceiling until that time, then normal pacing returns on its own. The hard ceiling (98%), pauses and the stale-usage rule still apply, so 99% is capped at 98%. `usage_status` shows `fiveHourTarget`. Off by default; turn on in bullpen's `env` in jonas-config's `catalog.json`.
+
+### Setup timing (BULLPEN-94)
+
+`BULLPEN_SETUP_TIMING=on` (exactly `on`) makes each run log a `setup_timing` event: `prepareMs` (Bullpen's own workspace setup: secrets, fetch, worktree, run dir) and `sinceDispatchMs` (dispatch to coordinator start). Compare per project with `SELECT project, avg(json_extract(payload,'$.prepareMs')) FROM events WHERE kind='setup_timing' GROUP BY project`. Dependency installs run inside the coordinator and are not measured here. This is step one of Factory 7: no cache exists yet, so nothing can be poisoned. Off by default.
