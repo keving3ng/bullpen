@@ -1,3 +1,5 @@
+import { DEFAULT_SHADOW_DAILY_TOKENS, isShadowFunction, SHADOW_FUNCTIONS } from './shadow/settings.js';
+import type { ShadowFunction, ShadowSettings } from './shadow/settings.js';
 import { DEFAULT_FACTORY_PHASE, FACTORY_PHASES } from './audit/phase.js';
 import type { FactoryPhase } from './audit/phase.js';
 import { isIP } from 'node:net';
@@ -221,6 +223,8 @@ export interface AppConfig {
   canaryMaxAgeDays: number;
   /** FACTORY_PHASE: `early` (default) audits daily plus a weekly roll-up; `mature` audits weekly. One switch (BULLPEN-130). */
   factoryPhase: FactoryPhase;
+  /** BULLPEN_SHADOW and BULLPEN_SHADOW_DAILY_TOKENS: which live functions a candidate model shadows (BULLPEN-129). Off by default. */
+  shadow: ShadowSettings;
   /** BULLPEN_BLOG_SCHEDULE: when the `blog-draft` job runs. Undefined: no blog job (opt-in). */
   blogSchedule: string | undefined;
   /** Origin of BULLPEN_BLOG_PUBLISH_URL (kgeng.dev). Undefined: `/publish` only approves (SITE-31 pending). */
@@ -274,6 +278,15 @@ export class ConfigError extends Error {
 const requiredString = z.string().min(1);
 
 /** An env var set to the empty string (e.g. `BULLPEN_KEG_CLI_REPO=`) counts as unset. */
+/** The functions BULLPEN_SHADOW names (comma-separated); an unknown name refuses to start, so a typo cannot silently shadow nothing. */
+function shadowFunctionsOf(text: string | undefined): ShadowFunction[] {
+  if (text === undefined) return [];
+  const names = text.split(',').map((name) => name.trim()).filter((name) => name !== '');
+  const unknown = names.filter((name) => !isShadowFunction(name));
+  if (unknown.length > 0) throw new ConfigError(`BULLPEN_SHADOW: unknown function ${unknown.join(', ')}; known: ${SHADOW_FUNCTIONS.join(', ')}`);
+  return names.filter(isShadowFunction);
+}
+
 function emptyToUndefined(value: unknown): unknown {
   return value === '' ? undefined : value;
 }
@@ -376,6 +389,8 @@ const envSchema = z.object({
     z.string().refine(isPositiveDecimal, 'must be a positive number of days').default(DEFAULT_CANARY_MAX_AGE_DAYS),
   ),
   FACTORY_PHASE: z.preprocess(emptyToUndefined, z.enum(FACTORY_PHASES).default(DEFAULT_FACTORY_PHASE)),
+  BULLPEN_SHADOW: z.preprocess(emptyToUndefined, z.string().optional()),
+  BULLPEN_SHADOW_DAILY_TOKENS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).default(DEFAULT_SHADOW_DAILY_TOKENS)),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
   /** Where the owner reaches the web UI. Required: there is no default host in the repo (BULLPEN-118). */
@@ -704,6 +719,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     rotationWrites: values.BULLPEN_ROTATION_WRITES !== ROTATION_WRITES_OFF_VALUE,
     canaryMaxAgeDays: Number(values.BULLPEN_CANARY_MAX_AGE_DAYS),
     factoryPhase: values.FACTORY_PHASE,
+    shadow: { functions: shadowFunctionsOf(values.BULLPEN_SHADOW), dailyTokenCap: values.BULLPEN_SHADOW_DAILY_TOKENS },
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,
     publicUrl: new URL(values.BULLPEN_PUBLIC_URL).origin,

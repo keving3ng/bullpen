@@ -1,3 +1,5 @@
+import { shadowSummarySince } from '../shadow/store.js';
+import type { ShadowSummary } from '../shadow/store.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
@@ -173,7 +175,8 @@ export function learnedChangedLine(db: DatabaseSync, now: Date): string | undefi
   const since = new Date(now.getTime() - LEARNED_WINDOW_MS).toISOString();
   const audit = recentAudit(db, since, now);
   const retros = retroCountSince(db, since);
-  if (audit === undefined && retros === 0) return undefined;
+  const shadow = shadowSummarySince(db, since);
+  if (audit === undefined && retros === 0 && shadow.turns === 0) return undefined;
   const parts: string[] = [];
   if (audit !== undefined) {
     const doc = audit.docId === undefined ? '' : ` (${audit.docId})`;
@@ -181,5 +184,13 @@ export function learnedChangedLine(db: DatabaseSync, now: Date): string | undefi
     if (audit.tokens !== undefined && audit.tokens > 0) parts.push(`audit used ${Math.round(audit.tokens / TOKENS_PER_K)}k tokens`);
   }
   if (retros > 0) parts.push(`${retros} ticket ${retros === 1 ? 'retro' : 'retros'}`);
+  if (shadow.turns > 0) parts.push(shadowPart(shadow));
   return `Learned / changed: ${parts.join(', ')}.`;
+}
+
+/** BULLPEN-129: how the candidate model did against the live one on yesterday's shadowed turns. */
+function shadowPart(shadow: ShadowSummary): string {
+  const judged = shadow.better + shadow.same + shadow.worse;
+  const failed = shadow.failed === 0 ? '' : `, ${shadow.failed} failed`;
+  return `shadow ${shadow.turns} turns (${judged} judged: ${shadow.better} better, ${shadow.same} same, ${shadow.worse} worse, ${shadow.diverged} acted differently${failed})`;
 }

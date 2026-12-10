@@ -11,6 +11,9 @@ import { LEON_ACTOR } from './tool-kit.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
 import { errorMessage } from '../errors.js';
 import { SerialQueue, abortAfter } from '../async.js';
+import type { Shadow } from '../shadow/runner.js';
+import { recordLiveCalls } from '../shadow/tools.js';
+import type { ToolCall } from '../shadow/store.js';
 
 export const LEON_MODEL = 'claude-opus-5-5';
 export const LEON_MCP_SERVER = 'bullpen';
@@ -74,6 +77,8 @@ export interface LeonDeps {
   turn: TurnContext;
   /** Managed project names. When set, every Kevin turn starts with a code-built status snapshot (status-preface.ts). */
   projectNames?: readonly string[];
+  /** BULLPEN-129: when set, each Kevin turn is copied to the candidate model after its reply is ready. Never affects the reply. */
+  shadow?: Shadow;
 }
 
 export interface Leon {
@@ -85,7 +90,7 @@ export interface Leon {
 }
 
 type TurnOutcome =
-  | { ok: true; reply: string; sessionId: string }
+  | { ok: true; reply: string; sessionId: string; tokens: number }
   | { ok: false; error: string; timedOut: boolean };
 
 function isAuthFailure(outcome: TurnOutcome): boolean {
@@ -113,8 +118,8 @@ export function bindToolsToTurn(tools: SdkMcpToolDefinition[], turn: TurnContext
   }));
 }
 
-function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: string | undefined, abortController: AbortController, generation: number): Options {
-  const tools = bindToolsToTurn(deps.tools, deps.turn, generation);
+function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: string | undefined, abortController: AbortController, generation: number, liveCalls: ToolCall[]): Options {
+  const tools = recordLiveCalls(bindToolsToTurn(deps.tools, deps.turn, generation), liveCalls);
   const options: Options = {
     abortController,
     systemPrompt: LEON_SYSTEM_PROMPT,
@@ -136,17 +141,17 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
 function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
   if (message.type !== 'result') return undefined;
   if (message.subtype === 'success' && !message.is_error) {
-    return { ok: true, reply: message.result, sessionId: message.session_id };
+    return { ok: true, reply: message.result, sessionId: message.session_id, tokens: message.usage.input_tokens + message.usage.output_tokens };
   }
   const detail = message.subtype === 'success' ? message.result : message.errors.join('; ');
   return { ok: false, error: `${message.subtype}: ${detail}`, timedOut: false };
 }
 
 /** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
-async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number): Promise<TurnOutcome> {
+async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number, liveCalls: ToolCall[]): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
   try {
-    for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation) })) {
+    for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation, liveCalls) })) {
       if (message.type === 'rate_limit_event') deps.onRateLimit?.(message.rate_limit_info);
       outcome = outcomeFromResult(message) ?? outcome;
     }
@@ -205,6 +210,14 @@ export function createLeon(deps: LeonDeps): Leon {
   // Replaced after an authentication failure with an env built from a re-read token.
   let currentEnv: () => Record<string, string> = deps.env;
 
+  // The tool calls of the live query now running (the latest attempt), kept for the shadow copy of the turn.
+  let liveCalls: ToolCall[] = [];
+
+  function runLive(text: string, resume: string | undefined, abort: AbortController, generation: number): Promise<TurnOutcome> {
+    liveCalls = [];
+    return runQuery(deps, currentEnv(), text, resume, abort, generation, liveCalls);
+  }
+
   function log(actor: string, kind: 'message' | 'error', payload: Record<string, unknown>): void {
     appendEvent(deps.db, deps.redactor, { actor, kind, payload });
   }
@@ -216,13 +229,13 @@ export function createLeon(deps: LeonDeps): Leon {
    */
   async function attemptTurn(text: string, abort: AbortController, generation: number, isKevinTurn: boolean): Promise<TurnOutcome> {
     // System turns never resume (or later clear) Kevin's conversation.
-    if (!isKevinTurn) return runQuery(deps, currentEnv(), text, undefined, abort, generation);
+    if (!isKevinTurn) return runLive(text, undefined, abort, generation);
     const resume = getConversationSession(deps.db, MAIN_CONVERSATION);
-    const first = await runQuery(deps, currentEnv(), text, resume, abort, generation);
+    const first = await runLive(text, resume, abort, generation);
     // An auth failure says nothing about the session, so keep it for the retry with a fresh token.
     if (first.ok || first.timedOut || resume === undefined || isAuthFailure(first)) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
-    const fresh = await runQuery(deps, currentEnv(), text, undefined, abort, generation);
+    const fresh = await runLive(text, undefined, abort, generation);
     if (!fresh.ok) clearConversationSession(deps.db, MAIN_CONVERSATION);
     return fresh;
   }
@@ -288,7 +301,10 @@ export function createLeon(deps: LeonDeps): Leon {
     // Computed before logging so Kevin's own message does not hide the asks it answers.
     const prefaces = origin.kind === 'kevin_telegram' ? kevinTurnPrefaces() : [];
     logIncoming(text, origin);
-    const outcome = await runTurn([...prefaces, text].join('\n\n'), origin);
+    const prompt = [...prefaces, text].join('\n\n');
+    const started = Date.now();
+    const outcome = await runTurn(prompt, origin);
+    const liveMs = Date.now() - started;
     if (!outcome.ok && isAuthFailure(outcome)) {
       // The event carries no error text: the token is never logged, even redacted.
       log(LEON_ACTOR, 'error', { stage: 'claude_auth', message: 'Claude rejected the OAuth token' });
@@ -301,6 +317,7 @@ export function createLeon(deps: LeonDeps): Leon {
     if (origin.kind === 'kevin_telegram') saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
     const reply = deps.redactor.redact(outcome.reply);
     log(LEON_ACTOR, 'message', { text: reply });
+    if (origin.kind === 'kevin_telegram') deps.shadow?.observe({ fn: 'leon_chat', prompt, reply, tools: liveCalls, tokens: outcome.tokens, ms: liveMs });
     return reply;
   }
 

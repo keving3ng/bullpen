@@ -1,3 +1,7 @@
+import { LEON_SYSTEM_PROMPT } from './leon/persona.js';
+import { judgePendingTurns, createShadowJudgeRunner } from './shadow/judge.js';
+import { createShadow } from './shadow/runner.js';
+import { isShadowOn, SHADOW_PRIORITY } from './shadow/settings.js';
 import { createVoiceHandler } from './voice.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
@@ -77,7 +81,7 @@ import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
-import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob } from './store/jobs.js';
+import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncShadowJudgeJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
@@ -269,6 +273,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   seedBuiltinJobs(db, config.heartbeatMinutes);
   syncAuditJobs(db, config.factoryPhase);
   syncBlogJob(db, config.blogSchedule);
+  syncShadowJudgeJob(db, isShadowOn(config.shadow));
   const redactor = new Redactor();
   logLayoutProblems(db, redactor, layoutProblems);
   const transcriptsDir = transcriptsDirFor(config.dataDir);
@@ -562,12 +567,18 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.guardedCoordUser === undefined ? {} : { guardedExec: createCoordExec(config.guardedCoordUser) }),
     ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
+  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg });
   const leon = createLeon({
     query,
     turn,
     db,
     redactor,
-    tools: buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg }),
+    tools: leonTools,
+    shadow: createShadow({
+      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: LEON_SYSTEM_PROMPT,
+      env: () => startupEnv, cwd: config.dataDir, now: () => new Date(),
+      admit: async () => (await pacer.admit({ priority: SHADOW_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
+    }),
     env: () => startupEnv,
     getSecret,
     buildEnv: buildLeonEnv,
@@ -661,6 +672,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       now,
     }, scope, usage),
   });
+  // BULLPEN-129: the nightly blind comparison of shadowed Leon turns (the job exists only while shadow mode is on).
+  const shadowJudge = createShadowJudgeRunner({
+    db,
+    pacer,
+    activeRuns: () => supervisor.activeRuns().length,
+    judge: () => judgePendingTurns({ query, db, redactor, cwd: config.dataDir, env: () => startupEnv }),
+  });
   // Leon's blog (opt-in): a separate read-only drafting query; nothing is published without Kevin's /publish.
   const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {
     blog: createBlogRunner({
@@ -721,6 +739,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       rotation,
       prompt: createPromptRunner({ leon, notifier, db }),
       audit,
+      shadow_judge: shadowJudge,
       triage,
       ...blogRunners,
     },

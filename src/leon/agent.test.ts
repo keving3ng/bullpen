@@ -15,6 +15,7 @@ import { bindToolsToTurn, createLeon, KEVIN_REPLY_FORMAT_REMINDER, LeonTurnError
 import type { QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
+import type { LiveTurn, Shadow } from '../shadow/runner.js';
 import { ASK_FIRST_CASES, LEON_SYSTEM_PROMPT, PHONE_MESSAGE_EXAMPLE } from './persona.js';
 import { layoutForPhone, phoneFormatProblems } from '../messaging/phone-format.js';
 
@@ -35,7 +36,7 @@ interface FakeQuery {
 
 /** Test fixtures carry only the fields Leon reads; the cast is confined to these builders. */
 function successResult(result: string, sessionId: string): SDKMessage {
-  return { type: 'result', subtype: 'success', is_error: false, result, session_id: sessionId } as unknown as SDKMessage;
+  return { type: 'result', subtype: 'success', is_error: false, result, session_id: sessionId, usage: { input_tokens: 40, output_tokens: 2 } } as unknown as SDKMessage;
 }
 
 function errorResult(errors: string[]): SDKMessage {
@@ -82,14 +83,15 @@ interface Setup {
   turn: TurnContext;
 }
 
-function setup(scripts: Script[], turnTimeoutMs?: number, queryOverride?: QueryFn): Setup {
+function setup(scripts: Script[], turnTimeoutMs?: number, queryOverride?: QueryFn, shadow?: Shadow): Setup {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   redactor.register(SECRET);
   const fake = fakeQuery(scripts);
   const turn = new TurnContext();
   const base = { query: queryOverride ?? fake.fn, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: (token: string) => ({ ...ENV, CLAUDE_CODE_OAUTH_TOKEN: token }), cwd: '/data', turn };
-  const leon = createLeon(turnTimeoutMs === undefined ? base : { ...base, turnTimeoutMs });
+  const withShadow = shadow === undefined ? base : { ...base, shadow };
+  const leon = createLeon(turnTimeoutMs === undefined ? withShadow : { ...withShadow, turnTimeoutMs });
   return { db, fake, leon, turn };
 }
 
@@ -565,4 +567,15 @@ test('the persona sets phone rules, and its own example follows them', () => {
   assert.deepEqual(phoneFormatProblems(PHONE_MESSAGE_EXAMPLE), []);
   assert.equal(layoutForPhone(PHONE_MESSAGE_EXAMPLE), PHONE_MESSAGE_EXAMPLE);
   assert.match(PHONE_MESSAGE_EXAMPLE, /\n\nDecision: .+\n- .+\n- .+$/);
+});
+
+test('BULLPEN-129: a Kevin turn is handed to the shadow after its reply is ready, a system turn is not, and the reply is unchanged', async () => {
+  const seen: LiveTurn[] = [];
+  const shadow: Shadow = { observe: (turn) => { seen.push(turn); } };
+  const { leon } = setup([[successResult('Live reply.', 's-1')], [successResult('Heartbeat done.', 's-2')]], undefined, undefined, shadow);
+  assert.equal(await leon.handle('status?', kevin('status?')), 'Live reply.');
+  await leon.handle('tick', { kind: 'heartbeat' });
+  assert.equal(seen.length, 1);
+  assert.deepEqual([seen[0]?.fn, seen[0]?.reply, seen[0]?.tokens, seen[0]?.tools], ['leon_chat', 'Live reply.', 42, []]);
+  assert.match(seen[0]?.prompt ?? '', /status\?$/);
 });
