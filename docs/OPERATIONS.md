@@ -25,7 +25,8 @@
 | `BULLPEN_BLOG_PUBLISH_URL` | no | https origin of kgeng.dev (no path), e.g. `https://kgeng.dev`. Unset or empty: `/publish <id>` only records Kevin's approval and nothing is sent Anything but an https origin refuses to start |
 | `BULLPEN_TRUSTED_PROXY` | for the web page | Comma-separated addresses of the reverse proxy in front of the web UI. Unset: the web page is refused to everyone |
 | `BULLPEN_WEB_CLIENT_NETS` | no | Comma-separated `address/prefix` networks the web UI may be read from. A built-in default applies. Anything invalid refuses to start |
-| `BULLPEN_PUBLIC_URL` | no | https origin Kevin reaches Bullpen at, default `https://bullpen.example.test`. The web UI's address: the only `Host` the web answers and the stream's only `Origin`; `/web` replies with it. Anything but an https origin (no path) refuses to start. See "Web access" |
+| `BULLPEN_PROJECTS_FILE` | no | Path of the real projects list; default `$BULLPEN_DATA_DIR/projects.json`. Missing or empty refuses to start |
+| `BULLPEN_PUBLIC_URL` | yes | https origin Kevin reaches Bullpen at (no default in the repo). The web UI's address: the only `Host` the web answers and the stream's only `Origin`; `/web` replies with it. Anything but an https origin (no path) refuses to start. See "Web access" |
 | `BULLPEN_BLOG_PRIVATE_TERMS` | no | Comma-separated extra terms blog drafts must not contain (case-insensitive; entries trimmed, empty entries ignored) |
 | `BULLPEN_PUBLIC_PROJECTS` | no | `all` (every project in `config/projects.json`, including ones added later) or comma-separated Bullpen project names the public office snapshot may name (entries trimmed, empty entries ignored). Default empty: no project is listed and every coordinator shows project `null`. See "Public office snapshot" |
 | `BULLPEN_SELF_TRUSTED_CREATORS` | no | Comma-separated extra Workbench `created_by` values trusted for Bullpen self-improvement tickets (and so never "from outside" when dispatching any ticket), beyond the built-in `human`, `claude-mac`, `bullpen-audit` (entries trimmed, empty entries ignored). See "Directives and approvals" |
@@ -51,7 +52,9 @@ listed here. No secret value ever reaches a coordinator beyond what its run need
 
 ## Managed projects
 
-`config/projects.json` lists the projects coordinators work on. Each entry has `name`, an optional `kind`,
+The real project list is not in this repository. Bullpen reads it from `BULLPEN_PROJECTS_FILE`, or `projects.json` in the data
+directory (`/data/projects.json`) when that is unset, and refuses to start if the file is missing or empty (it never falls
+back to the example). `config/projects.example.json` shows the shape with made-up entries. The file lists the projects coordinators work on. Each entry has `name`, an optional `kind`,
 `workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, an optional
 `delivery`, an optional `github_token_secret`, an optional `denied_paths`, and `deploy`.
 `ticket_prefix` is the prefix of the project's Workbench ticket ids (`BULLPEN` in `BULLPEN-51`). It defaults to the upper-cased
@@ -180,14 +183,13 @@ This is defence in depth: GitHub's workflow scope and CODEOWNERS still apply. jo
 - its tickets are low urgency: dispatch offers and paces them as P3 whatever their own priority, and Tess triages
   docs projects' tickets after every other project's.
 
-Today:
-- `keg`: `overpour`, `vivisualizer`, `vball-tracker`, `bullpen` (gated self-deploy: see Self-deploy) and `kwant`.
-  Auto-dispatch skips kwant until its Keg catalog entry lists `deployers: ["bullpen"]`. Its `../jonas-config/scripts/keg`
-  deploy command resolves to the run's own jonas-config worktree (as for `vball-tracker`).
-- `push`: `kgeng.dev`, `matchamap` and `keg-discord`.
-- `none`: `partiful-api`, `keg-watch`, `vivoot` (Keg registration-only; Compose owns it), `claudespace`, `workbench`
-  (Workbench id `bench`), `kegrun` and `icloud-mover`.
-- `docs`: `kegclaude` (Workbench id `agentconfig`) and `tv-but-better`.
+The owner's real list sets each project's kind. In outline:
+- `keg`: the services Keg runs, Bullpen itself among them (gated self-deploy: see Self-deploy). Auto-dispatch skips a
+  Keg project until its Keg catalog entry lists `deployers: ["bullpen"]`. A deploy command such as
+  `../<infra repo>/scripts/keg` resolves to the run's own worktree of that repo.
+- `push`: sites and libraries published by pushing main.
+- `none`: projects Bullpen never deploys, `workbench` (Workbench id `bench`) among them.
+- `docs`: `kegclaude` (Workbench id `agentconfig`) and other Markdown-only repos.
 
 Protected projects (BULLPEN-58; `PROTECTED_PROJECTS` in src/dispatch-authority.ts): `bullpen`, `workbench` and
 `kegclaude`, matched by Bullpen name or by Workbench id (`bullpen`, `bench`, `agentconfig`), so the rule holds even
@@ -219,9 +221,9 @@ Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Wor
 configuration (`WORKBENCH_AUTH_MODE`, the admin password hash). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the
 agent instruction files.
 
-Python projects with dependencies (`kwant`, `kegrun`) run their tests with `uv`, whose version the image pins.
-`kegrun` runs `uv run --locked`, so a stale `uv.lock` fails the gate. `kwant` has no `uv.lock` yet, so its
-dependencies resolve at test time; add a lock to kwant, then `--locked` to its test command.
+Python projects with dependencies run their tests with `uv`, whose version the image pins. A project whose test
+command uses `uv run --locked` fails the gate on a stale `uv.lock`; one without a lock resolves its dependencies at
+test time.
 
 Push-deploy health check (BULLPEN-35): after a `done` run on a `push` project with a `health_url`, Bullpen
 probes that URL every 60 s for up to 15 minutes in the background. Three failed probes in a row (a non-200
@@ -431,8 +433,8 @@ denied paths, pull requests, push health watch) still apply. Fix these before tu
 
 1. Keg's release rows have no `state` and no `commit` for ordinary deploys, so every Keg app would block. Match the
    run's release id and the release's creation time instead.
-2. Push projects here record no GitHub deployments (accept a successful check run or commit status), and `matchamap`
-   and `keg-discord` have no `health_url`.
+2. Push projects here record no GitHub deployments (accept a successful check run or commit status), and some of them
+   have no `health_url`.
 3. A prototype ticket that only checks something and deploys nothing blocks.
 4. The check run later, after a pull request merges, reads Keg with a token Keg refuses.
 5. Screenshots (`BULLPEN_SCREENSHOTS`, separate switch): the browser runs as its own user and its requests reach

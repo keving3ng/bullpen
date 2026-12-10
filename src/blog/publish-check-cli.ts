@@ -6,17 +6,16 @@
  * the secret is registered with the redactor and every printed line is redacted.
  * Exit 0 = pass, 1 = fail or error, 3 = the check post is public.
  */
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { loadConfig } from '../config.js';
 import { hardenProcess } from '../isolation.js';
+import { readProjectsFile } from '../projects-file.js';
 import { createSecretReader } from '../secrets.js';
 import { Redactor } from '../store/redact.js';
 import { CMS_SECRET_NAME } from './publish.js';
 import { EXIT_FAIL, runPublishCheck } from './publish-check.js';
 import { errorMessage } from '../errors.js';
 
-const PROJECTS_FILE = new URL('../../config/projects.json', import.meta.url);
 
 const redactor = new Redactor();
 
@@ -26,7 +25,7 @@ function print(line: string): void {
 
 async function main(): Promise<number> {
   hardenProcess(process);
-  const config = loadConfig(process.env, readFileSync(PROJECTS_FILE, 'utf8'));
+  const config = loadConfig(process.env, readProjectsFile(process.env));
   if (config.blogPublishUrl === undefined) {
     print('verdict: FAIL (BULLPEN_BLOG_PUBLISH_URL is not set in this container)');
     return EXIT_FAIL;

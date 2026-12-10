@@ -1,3 +1,6 @@
 .superpowers/
 dist/
 node_modules/
+
+# The real project list lives outside the repo (BULLPEN_PROJECTS_FILE, default /data/projects.json).
+config/projects.json

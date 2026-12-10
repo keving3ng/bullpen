@@ -339,9 +339,6 @@ function isHttpsOrigin(value: string): boolean {
   return url.username === '' && url.password === '' && url.search === '' && url.hash === '' && url.pathname === '/';
 }
 
-/** Where Kevin reaches Bullpen's web UI (the Keg route); BULLPEN_PUBLIC_URL overrides it. */
-const DEFAULT_PUBLIC_URL = 'https://bullpen.keglab.dev';
-
 const envSchema = z.object({
   BULLPEN_DATA_DIR: requiredString.default(DEFAULT_DATA_DIR),
   WORKBENCH_URL: requiredString,
@@ -376,7 +373,8 @@ const envSchema = z.object({
   ),
   BULLPEN_BLOG_SCHEDULE: z.preprocess(emptyToUndefined, z.string().refine(isValidSchedule, 'must be a valid schedule').optional()),
   BULLPEN_BLOG_PUBLISH_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').optional()),
-  BULLPEN_PUBLIC_URL: z.preprocess(emptyToUndefined, z.string().refine(isHttpsOrigin, 'must be an https origin with no path').default(DEFAULT_PUBLIC_URL)),
+  /** Where the owner reaches the web UI. Required: there is no default host in the repo (BULLPEN-118). */
+  BULLPEN_PUBLIC_URL: z.string().min(1).refine(isHttpsOrigin, 'must be an https origin with no path'),
   BULLPEN_WEB_CLIENT_NETS: z.preprocess(emptyToUndefined, z.string().refine(isNetList, 'must be a comma-separated list of address/prefix networks').optional()),
   BULLPEN_TRUSTED_PROXY: z.preprocess(emptyToUndefined, z.string().refine(isIpList, 'must be a comma-separated list of IP addresses').optional()),
   BULLPEN_STT_URL: z.preprocess(emptyToUndefined, z.string().url().default('http://stt:8000')),

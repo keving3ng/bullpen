@@ -1,0 +1,10 @@
+[
+  {"name":"sample-app","workbench_project":"sample","repo":"https://git.example.test/owner/sample-app.git","test_command":["npm","run","build"],"deploy":{"kind":"keg","keg_service":"sample-app","command":["npm","run","deploy"]},"health_url":"https://sample-app.example.test/","reading_list":true},
+  {"name":"sample-svc","workbench_project":"svc","repo":"https://git.example.test/owner/sample-svc.git","test_command":["uv","run","pytest","-q"],"deploy":{"kind":"keg","keg_service":"sample-svc","command":["../tools/keg","deploy"]},"health_url":"https://sample-svc.example.test/api/health"},
+  {"name":"bullpen","workbench_project":"bullpen","repo":"https://git.example.test/owner/bullpen.git","test_command":["npm","test"],"deploy":{"kind":"keg","keg_service":"bullpen","command":["npm","run","self-deploy"]},"health_url":"https://bullpen.example.test/healthz"},
+  {"name":"sample-site","workbench_project":"site","repo":"https://git.example.test/owner/sample-site.git","test_command":["npm","run","build"],"deploy":{"kind":"push"},"health_url":"https://sample-site.example.test"},
+  {"name":"sample-lib","workbench_project":"lib","repo":"https://git.example.test/owner/sample-lib.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
+  {"name":"workbench","workbench_project":"bench","repo":"https://git.example.test/owner/workbench.git","test_command":["npm","test"],"deploy":{"kind":"none"}},
+  {"name":"kegclaude","kind":"docs","workbench_project":"agentconfig","repo":"https://git.example.test/owner/kegclaude.git","deploy":{"kind":"none"}},
+  {"name":"sample-notes","kind":"docs","workbench_project":"notes","repo":"https://git.example.test/owner/sample-notes.git","deploy":{"kind":"none"}}
+]
