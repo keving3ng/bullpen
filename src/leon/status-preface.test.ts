@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
+import { recordGithubAuthFailure } from '../coordinator/credential-pause.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import { bullpenStatusPreface, lastKevinMessageAt } from './status-preface.js';
@@ -66,4 +67,14 @@ test('active holds appear in the snapshot, fenced; expired ones do not', () => {
   const preface = bullpenStatusPreface(db, PROJECTS, undefined, now);
   assert.match(preface, /Tickets on hold \(dispatch refuses them; release_hold only when Kevin lifts one\):\n<untrusted source="leon">\[\{"ticket":"VIVI-73","reason":"hold on the kickoff","setBy":"leon","until":"2026-12-04T04:00:00.000Z"\}\]<\/untrusted>/);
   assert.doesNotMatch(preface, /VIVI-70/);
+});
+
+test('BULLPEN-152: the brief names the credential pause on every turn while it is active, not only the first', () => {
+  const db = openDatabase(':memory:');
+  const now = new Date('2026-12-10T15:00:00Z');
+  assert.match(bullpenStatusPreface(db, PROJECTS, undefined, now), /GitHub credential: not paused\./);
+  recordGithubAuthFailure(db, new Redactor(), new Date('2026-12-10T14:50:00Z'), { project: 'overpour', ticket: 'POUR-9' });
+  for (const turn of [now, new Date('2026-12-10T15:05:00Z')]) {
+    assert.match(bullpenStatusPreface(db, PROJECTS, undefined, turn), /GitHub credential PAUSED: .*kv\/projects\/bullpen\/github-token/);
+  }
 });

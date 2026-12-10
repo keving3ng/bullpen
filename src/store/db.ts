@@ -254,6 +254,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'jobs', column: 'last_status', definition: 'TEXT' },
   // Plan B pacer: the run's five-hour utilization delta (last minus first reading; NULL when unknown or negative).
   { table: 'runs', column: 'usage_delta', definition: 'REAL' },
+  // BULLPEN-152: why a run ended without finishing the ticket (a requeue's reason); NULL otherwise.
+  { table: 'runs', column: 'reason', definition: 'TEXT' },
   // Plan B overflow: set only by Kevin's `/urgent <id>`; an urgent directive may use the overflow API key.
   { table: 'directives', column: 'urgent', definition: 'INTEGER NOT NULL DEFAULT 0' },
   // INFRA-57: the id (never the token) of the Keg credential minted for the run; NULL once revoked or when none was minted.
