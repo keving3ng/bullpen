@@ -116,7 +116,7 @@ export type FactoryVerdict =
   | { ok: true; paths: string[]; lines: number }
   | { ok: false; paths: string[]; reasons: string[]; offending: string[] };
 
-/** Whether the project has a tap-free list at all (only Bullpen, for now). */
+/** Whether the project has a tap-free list at all (today only Bullpen has one). */
 export function hasFactoryAllowlist(project: string): boolean {
   return project === BULLPEN_PROJECT;
 }
