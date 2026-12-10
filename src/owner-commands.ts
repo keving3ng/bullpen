@@ -6,6 +6,7 @@ import { flattenDirectiveText } from './directive-notice.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
+import { handlePushMuteCommand, PUSH_MUTE_COMMAND_WORDS, PUSH_MUTE_SYNTAX_REPLY } from './push-mute-command.js';
 import type { HoldCommandDeps } from './hold-command.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -31,7 +32,7 @@ const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
 const URGENT_OFF_PATTERN = /^\/urgent (\d+) off$/;
 const PUBLISH_PATTERN = /^\/publish (\d+)$/;
-const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory)/i;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory|mute-pushes|unmute-pushes)/i;
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
@@ -81,6 +82,7 @@ function nearMissReply(text: string): string | undefined {
   if (lower === TRIAGE_COMMAND_WORD) return TRIAGE_SYNTAX_REPLY;
   if (lower === FACTORY_COMMAND_WORD) return FACTORY_SYNTAX_REPLY;
   if (HOLD_COMMAND_WORDS.includes(lower)) return HOLD_SYNTAX_REPLY;
+  if (PUSH_MUTE_COMMAND_WORDS.includes(lower)) return PUSH_MUTE_SYNTAX_REPLY;
   return SYNTAX_REPLY;
 }
 
@@ -188,6 +190,8 @@ export async function handleOwnerCommand(
   if (webReply !== undefined) return webReply;
   const holdReply = await handleHoldCommand(db, redactor, text, holdDeps);
   if (holdReply !== undefined) return holdReply;
+  const muteReply = handlePushMuteCommand(db, redactor, text, holdDeps.now());
+  if (muteReply !== undefined) return muteReply;
   const parsed = parseCommand(text);
   if (parsed === undefined) return nearMissReply(text);
   const id = Number(parsed.digits);

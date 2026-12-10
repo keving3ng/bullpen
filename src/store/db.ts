@@ -106,6 +106,16 @@ CREATE TABLE IF NOT EXISTS ticket_holds (
   set_at TEXT NOT NULL,
   until_iso TEXT
 );
+-- BULLPEN-123: projects whose "someone outside Bullpen pushed" alert is muted; the pushes are still recorded as events.
+CREATE TABLE IF NOT EXISTS push_mutes (
+  project TEXT PRIMARY KEY,
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_mute_seeded (id INTEGER PRIMARY KEY CHECK(id = 1));
+-- Kevin muted kegclaude on 2026-12-10, once: later /unmute-pushes must not bring the row back.
+INSERT INTO push_mutes (project, set_by, set_at) SELECT 'kegclaude', 'kevin', '2026-12-10T00:00:00.000Z' WHERE NOT EXISTS (SELECT 1 FROM push_mute_seeded);
+INSERT OR IGNORE INTO push_mute_seeded (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS auth_cutover (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   since REAL,
