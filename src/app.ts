@@ -29,7 +29,7 @@ import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
-import { DEFAULT_GITHUB_TOKEN_SECRET, githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
+import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
 import { isProtectedProject } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
@@ -46,6 +46,8 @@ import type { Healer } from './healing/healer.js';
 import { cgroupMemoryUsage, diskUsage, httpReachable } from './healing/probes.js';
 import { realFsOps } from './fs-ops.js';
 import { networkInterfaces } from 'node:os';
+import { probeGithubToken } from './clients/github-credential.js';
+import { createCredentialProbe, githubSecretNames, runCredentialProbe } from './coordinator/credential-probe.js';
 import { createHealthServer } from './health.js';
 import { createConnectionGuard } from './web/connection-guard.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
@@ -213,9 +215,7 @@ async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectCo
  * not reported here: coordinators fail on it when they start.
  */
 async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor, projects: readonly ProjectConfig[]): Promise<void> {
-  const names = new Set<SecretName>([DEFAULT_GITHUB_TOKEN_SECRET, 'github-keg-cli-token']);
-  for (const project of projects) if (project.githubTokenSecret !== undefined) names.add(project.githubTokenSecret);
-  for (const name of names) {
+  for (const name of githubSecretNames(projects)) {
     try {
       checkSecretShape(db, redactor, name, await getSecret(name), [GITHUB_FINE_GRAINED_PREFIX, GITHUB_CLASSIC_PREFIX]);
     } catch {
@@ -936,6 +936,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     now: () => new Date(),
   };
+  // BULLPEN-153: /readyz always reports the credential's state; the probe itself runs only with BULLPEN_CREDENTIAL_PROBE=on.
+  const credentialProbe = createCredentialProbe({ db, redactor, check: (token) => probeGithubToken(deps.fetch, token), getSecret, projects: () => config.projects, now: () => new Date() });
   const server = createHealthServer({
     botkit: {
       db,
@@ -945,6 +947,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       token: () => readIfPresent(getSecret, 'botkit-api-token'),
     },
     isDbOk: () => isDbOk(db),
+    githubCredential: () => credentialProbe.state(),
     lastPollOkAt: () => telegram.lastPollOkAt(),
     lastSchedulerTickAt: () => scheduler.lastTickAt(),
     jobReports: () => jobReports(db),
@@ -1008,6 +1011,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       supervisor.startBackgroundChecks();
       // Prototypes: read Keg's list now and every minute (never holds up /healthz).
       runPrototypeSync(prototypeSync, abort.signal, loopCrash('prototype_sync'));
+      if (config.credentialProbe) void runCredentialProbe(credentialProbe, abort.signal, loopCrash('credential_probe'));
       // BULLPEN-70: memory cap and per-command time limit for coordinator commands.
       resourceGuard.start();
       // BULLPEN-73: the self-check, every minute (off with BULLPEN_HEALING=off).

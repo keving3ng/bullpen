@@ -3,6 +3,7 @@ import type { BotkitRouteDeps } from './web/botkit-routes.js';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
+import type { CredentialState } from './coordinator/credential-probe.js';
 import { API_PREFIX } from './web/api.js';
 import type { ApiRouter } from './web/api.js';
 import { handleLoginPage, handleLoginSubmit, hasSession } from './web/auth.js';
@@ -43,6 +44,8 @@ export interface HealthDeps {
   lastSchedulerTickAt(): number | undefined;
   /** The scheduled jobs reported by /readyz?deep=1, for Keg's late-job alarm (INFRA-103). */
   jobReports?(): JobReport[];
+  /** BULLPEN-153: the GitHub credential's state, reported beside readiness and never part of it. Absent: not reported. */
+  githubCredential?(): CredentialState;
   /** Epoch ms when this process started (reported by /readyz?deep=1). */
   startedAt: number;
   now(): number;
@@ -95,6 +98,7 @@ export interface DeepReadiness {
   last_scheduler_tick_at: number | null;
   last_poll_ok_at: number | null;
   jobs?: JobReport[];
+  github_credential?: CredentialState;
   /** BULLPEN-113: present only while a proxy warning is active today. */
   warnings?: string[];
 }
@@ -152,14 +156,25 @@ export function deepReadiness(deps: HealthDeps): DeepReadiness {
     last_scheduler_tick_at: deps.lastSchedulerTickAt() ?? null,
     last_poll_ok_at: deps.lastPollOkAt() ?? null,
     ...(jobs === undefined ? {} : { jobs }),
+    ...credentialField(deps),
     ...(warnings.length === 0 ? {} : { warnings }),
   };
+}
+
+/** The credential state for the body, or nothing: a failing read must never crash a health probe or fail readiness. */
+function credentialField(deps: HealthDeps): { github_credential?: CredentialState } {
+  if (deps.githubCredential === undefined) return {};
+  try {
+    return { github_credential: deps.githubCredential() };
+  } catch {
+    return { github_credential: 'unknown' };
+  }
 }
 
 function sendReadiness(deps: HealthDeps, res: ServerResponse, deep: boolean): void {
   if (!deep) {
     const ready = isReady(deps);
-    return sendJson(res, ready ? HTTP_OK : HTTP_UNAVAILABLE, { ready });
+    return sendJson(res, ready ? HTTP_OK : HTTP_UNAVAILABLE, { ready, ...credentialField(deps) });
   }
   const body = deepReadiness(deps);
   return sendJson(res, body.ready ? HTTP_OK : HTTP_UNAVAILABLE, { ...body });

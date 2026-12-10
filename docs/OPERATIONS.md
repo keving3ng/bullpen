@@ -1883,3 +1883,13 @@ Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window
 ### Setup timing (BULLPEN-94)
 
 `BULLPEN_SETUP_TIMING=on` (exactly `on`) makes each run log a `setup_timing` event: `prepareMs` (Bullpen's own workspace setup: secrets, fetch, worktree, run dir) and `sinceDispatchMs` (dispatch to coordinator start). Compare per project with `SELECT project, avg(json_extract(payload,'$.prepareMs')) FROM events WHERE kind='setup_timing' GROUP BY project`. Dependency installs run inside the coordinator and are not measured here. This is step one of Factory 7: no cache exists yet, so nothing can be poisoned. Off by default.
+
+## GitHub credential probe (BULLPEN-153)
+
+`/readyz` and `/readyz?deep=1` carry `github_credential`: `ok` (the last probe was accepted), `rejected` (the credential pause is on) or `unknown`
+(not probed yet, probe off, or GitHub could not be reached). It never changes the readiness verdict.
+
+Off by default: set `BULLPEN_CREDENTIAL_PROBE=on` (exactly `on`) in bullpen's `env` in jonas-config's `catalog.json`. On, Bullpen sends one
+`GET https://api.github.com/user` per distinct GitHub credential (`github-token`, each project's `github_token_secret`, and `github-keg-cli-token`
+when it exists) at boot and every 30 minutes. A 401 sets the same credential pause as a rejected run and tells Leon once per 6 hours
+(naming the vault secret, never its value); an accepted probe lifts the pause. Other statuses and network errors change nothing.

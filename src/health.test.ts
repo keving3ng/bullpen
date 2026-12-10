@@ -197,3 +197,14 @@ function stageBody(dockerfile: string, name: string): string {
   const next = rest.search(/^FROM /m);
   return next === -1 ? rest : rest.slice(0, next);
 }
+
+test('BULLPEN-153: readyz and deep readyz report the GitHub credential state without failing readiness', async () => {
+  const deps: HealthDeps = { startedAt: NOW_MS, isDbOk: () => true, lastPollOkAt: () => NOW_MS, lastSchedulerTickAt: () => NOW_MS, now: () => NOW_MS, githubCredential: () => 'rejected' };
+  await withServer(deps, async (base) => {
+    for (const path of ['/readyz', '/readyz?deep=1']) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 200, path);
+      assert.equal(((await response.json()) as { github_credential?: string }).github_credential, 'rejected', path);
+    }
+  });
+});
