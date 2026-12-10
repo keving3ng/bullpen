@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
-import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, releaseProblem, screenshotRefusal } from './live-check.js';
+import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
 import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.js';
 import type { CoordExec } from './coord-exec.js';
@@ -123,8 +123,8 @@ function fixture(script: Script, overrides: { home?: string; dom?: string; relea
     const text = String(url);
     fetched.push(text);
     const path = new URL(text).pathname;
-    const body = path === '/' ? overrides.home ?? '<title>Pour</title><p>Timer: 3:00</p>' : path === '/healthz' ? 'ok' : 'not found';
-    return new Response(body, { status: path === '/' || path === '/healthz' ? 200 : 404 });
+    const body = path === '/' || path === '/settings' ? overrides.home ?? '<title>Pour</title><p>Timer: 3:00</p>' : path === '/healthz' ? 'ok' : 'not found';
+    return new Response(body, { status: path === '/' || path === '/healthz' || path === '/settings' ? 200 : 404 });
   }) as typeof fetch;
   const deps: LiveCheckDeps = {
     query,
@@ -184,6 +184,33 @@ test('BULLPEN-90: a passing check sends Kevin before and after screenshots with 
   assert.equal(f.sent[0]?.caption, 'Live now: The pour page shows a countdown timer');
   assert.deepEqual([...(f.sent[0]?.before ?? [])], [...PNG_BEFORE]);
   assert.deepEqual([...(f.sent[0]?.after ?? [])], [...PNG_AFTER]);
+});
+
+test('BULLPEN-98: pagesNamedBy takes plain routes from ticket text, not files, folders, commands, URLs or the home page', () => {
+  const cases: Array<[string, string[]]> = [
+    ['The /settings page shows a timer', ['/settings']],
+    ['Look at `/stats/weekly` and /settings, then /about and /extra', ['/stats/weekly', '/settings']],
+    ['edit src/leon/agent.ts and /src/app.ts and /tmp/x.png', []],
+    ['Reply /hold or /approve; GET /api/users and /healthz', []],
+    ['see https://example.com/pricing and the / page, a/b too', []],
+    ['/settings and again /settings', ['/settings']],
+    ['/Settings.json and /UPPER', []],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(pagesNamedBy(text), expected, text);
+});
+
+test('BULLPEN-98: a ticket naming /settings gets a before and after pair for that page too, captioned with the route', async () => {
+  const b2 = new Uint8Array([7]);
+  const a2 = new Uint8Array([8]);
+  const f = fixture({ calls: [FETCH_HOME, MET] }, { shots: [PNG_BEFORE, b2, PNG_AFTER, a2] });
+  const gate = new LiveCheckGate(f.deps);
+  await gate.captureBefore('run-1', KEG_PROJECT, ['/settings']);
+  const ticket = { id: 'POUR-7', title: 'Add pour timer', description: 'Timer on the /settings page', acceptance: 'The home page shows a timer' };
+  const outcome = await gate.verify(input({ ticket }));
+  assert.equal(outcome.kind, 'pass');
+  assert.deepEqual(f.sent.map((pair) => pair.caption), ['Live now: The pour page shows a countdown timer', 'Live now: The pour page shows a countdown timer (/settings)']);
+  assert.deepEqual([...(f.sent[1]?.before ?? [])], [...b2]);
+  assert.deepEqual([...(f.sent[1]?.after ?? [])], [...a2]);
 });
 
 test('BULLPEN-90: a broken change, a checker that cannot run, and a release that is not the commit all block; none is a pass', async () => {
