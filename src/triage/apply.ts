@@ -56,12 +56,30 @@ function listLines(title: string, entries: readonly string[]): string[] {
   return entries.length === 0 ? [] : [title, ...entries.map((entry) => `- ${entry}`)];
 }
 
-/** The description with the reading list at its end, replacing the one an earlier triage appended (always the last). */
+/** The lines of an earlier triage's list: its heading, then "Start here:" / "Skip:" titles and "- " entries, to the first other line. */
+const LIST_TITLES = new Set(['Start here:', 'Skip:']);
+
+function endOfReadingList(lines: string[], markerLine: number): number {
+  let end = markerLine + 1;
+  while (end < lines.length) {
+    const line = lines[end] ?? '';
+    if (!LIST_TITLES.has(line) && !line.startsWith('- ')) break;
+    end += 1;
+  }
+  return end;
+}
+
+/**
+ * The description with a new reading list in place of the one an earlier triage wrote (BULLPEN-72). BULLPEN-87:
+ * whatever someone wrote below that old list stays, after the new one. With no earlier list the new one is appended.
+ */
 export function withReadingList(description: string, list: ReadingList): string {
-  const earlier = description.lastIndexOf(`\n\n${READING_LIST_MARKER}`);
-  const own = (earlier === -1 ? description : description.slice(0, earlier)).trimEnd();
-  const section = [READING_LIST_MARKER, ...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)].join('\n');
-  return own === '' ? section : `${own}\n\n${section}`;
+  const section = [READING_LIST_MARKER, ...listLines('Start here:', list.startHere), ...listLines('Skip:', list.skip)];
+  const lines = description.split('\n');
+  const markerLine = lines.lastIndexOf(READING_LIST_MARKER);
+  const own = (markerLine === -1 ? description : lines.slice(0, markerLine).join('\n')).trimEnd();
+  const below = markerLine === -1 ? '' : lines.slice(endOfReadingList(lines, markerLine)).join('\n').trim();
+  return [own, section.join('\n'), below].filter((part) => part !== '').join('\n\n');
 }
 
 /** The decision with its model text cleaned as it will be written (so events and the brief match Workbench). */

@@ -33,6 +33,10 @@ const CASES: readonly [string, string][] = [
   ['Node.js 22 on kgeng.dev and t.me, e.g. deadbeef or 2026120.', 'Node.js 22 on kgeng.dev and t.me, e.g. deadbeef or 2026120.'],
   ['Run 3f2a1b4c-1d2e-4f5a-9b8c-0d1e2f3a4b5c on bullpen/BULLPEN-79 for Keg/jonas-config', 'Run 3f2a1b4c-1d2e-4f5a-9b8c-0d1e2f3a4b5c on bullpen/BULLPEN-79 for Keg/jonas-config'],
   ['P0/P1/P2 wait', 'P0/P1/P2 wait'],
+  // BULLPEN-87: word lists with slashes stay; short paths, C files and two hashes joined by a slash go.
+  ['Pick yes/no/maybe, or iOS/Android/web.', 'Pick yes/no/maybe, or iOS/Android/web.'],
+  ['Edit src/leon and main.c', 'Edit 2 files'],
+  ['Compare abc1234def/fed4321cba now', 'Compare now'],
   // A long run of spaces must not hang Bullpen (minutes before the fix).
   [`${' '.repeat(20_000)}a${' '.repeat(20_000)}b 771276d`, `${' '.repeat(20_000)}a b`],
   ['  - indented line\n\nsecond', '  - indented line\n\nsecond'],

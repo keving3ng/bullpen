@@ -18,8 +18,13 @@ const FILE_EXTENSIONS = [
   'md', 'mdx', 'ts', 'tsx', 'mts', 'cts', 'js', 'mjs', 'cjs', 'jsx', 'json', 'jsonl', 'yml', 'yaml', 'toml', 'sh', 'bash',
   'py', 'go', 'rs', 'rb', 'java', 'kt', 'swift', 'cpp', 'hpp', 'css', 'scss', 'html', 'htm', 'sql', 'txt', 'lock', 'log',
   'conf', 'cfg', 'ini', 'xml', 'csv', 'db', 'sqlite', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'pdf', 'zip', 'tar', 'gz', 'tgz',
-  'patch', 'diff', 'env', 'service', 'tsbuildinfo',
+  'patch', 'diff', 'env', 'service', 'tsbuildinfo', 'c', 'h', 'cc', 'cs', 'php', 'lua', 'dart', 'scala', 'zig',
 ];
+/** BULLPEN-87: top-level folders that make "src/leon" a path, though it has no extension and only two parts. */
+const CODE_FOLDERS = new Set([
+  'src', 'lib', 'dist', 'build', 'test', 'tests', 'docs', 'doc', 'scripts', 'bin', 'app', 'apps', 'packages', 'node_modules', 'public',
+  'config', 'vendor', 'internal', 'cmd', 'pkg', 'assets', 'components', 'pages', 'utils', 'services', 'functions', 'migrations', 'static', 'templates', 'types', 'hooks',
+]);
 /** Product names that look like file names. */
 const NOT_FILES = new Set(['node.js', 'next.js', 'nuxt.js', 'vue.js', 'deno.js', 'express.js', 'three.js', 'd3.js', 'chart.js']);
 const BARE_FILE = new RegExp(`(?<![\\w/.@~-])[\\w@+-][\\w.@+-]*\\.(?:${FILE_EXTENSIONS.join('|')})(?![\\w-])`, 'gi');
@@ -30,6 +35,8 @@ const SLASHED = /(?<![\w/.@~*+-])(?:~|\.{1,2})?\/?(?:[\w.@*+-]+\/)+[\w.@*+-]*/g;
 const LINE_NUMBER = /(?<=[\u0001\u0002])(?::\d+)+/g;
 /** A single-segment absolute path ("/data") is told from a bot command ("/hold") by the usual filesystem roots. */
 const ROOT_FOLDER = /(?<![\w/.~@-])\/(?:data|tmp|etc|usr|var|home|root|opt|srv|mnt|proc|sys|dev|run|bin|lib|app|workspace)(?![\w/-])/g;
+/** Two hashes joined by a slash ("abc1234/def5678"): each is one, so both are dropped. */
+const HASH_PAIR = /(?<![\w./-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\/(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-])/g;
 const HASH_RANGE = /(?<![\w./-])[0-9a-f]{7,40}\.{2,3}[0-9a-f]{7,40}(?![\w/-])/g;
 /** 7 to 40 lower-case hex characters with at least one digit and one letter ("deadbeef" or "2026120" stay); not a bot command's argument. */
 const HASH = /(?<![\w./-])(?<!(?:^|\s)\/[a-z]+ )(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w/-])/g;
@@ -44,7 +51,10 @@ function pathKind(token: string): 'file' | 'folder' | undefined {
   // A link written without its scheme ("kgeng.dev/web/login") is an address, not a file.
   const first = segments[0] ?? '';
   if (!token.startsWith('/') && /^[\w-]+(?:\.[\w-]+)+$/.test(first) && !EXTENSION.test(first)) return undefined;
-  if (segments.length >= 2 && (token.startsWith('/') || token.split('/').length >= 3)) return kind;
+  if (segments.length >= 2 && token.startsWith('/')) return kind;
+  if (segments.length >= 2 && CODE_FOLDERS.has(first.toLowerCase())) return kind;
+  // "yes/no/maybe" and "iOS/Android/web" are lists of words: a longer relative path needs a dot, underscore or hyphen in it.
+  if (segments.length >= 3 && segments.some((segment) => /[._-]/.test(segment))) return kind;
   if (EXTENSION.test(token) || token.endsWith('/') || token.includes('*')) return kind;
   return undefined;
 }
@@ -68,6 +78,7 @@ const MARK_RUN = /[\u0001\u0002](?:(?:\s*,\s*|\s+(?:and|or|&)\s+|\s+)[\u0001\u00
 
 function stripPart(part: string): string {
   return part
+    .replace(HASH_PAIR, DROP_MARK)
     .replace(HASH_RANGE, DROP_MARK)
     .replace(SLASHED, (match) => {
       // A sentence's full stop is not part of the path.

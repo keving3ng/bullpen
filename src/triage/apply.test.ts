@@ -130,6 +130,13 @@ test('acceptance is redacted and capped at 4000 characters', () => {
   assert.ok(clean.endsWith('…'));
 });
 
+test('BULLPEN-87: text written below an earlier reading list survives a new triage, after the new list', () => {
+  const decision: TriageDecision = { action: 'ready', fields: { ...READY.fields, readingList: { startHere: ['a.ts'], skip: [] } } };
+  const description = `Kevin text\n\n${READING_LIST_MARKER}\nStart here:\n- old.ts\nSkip:\n- x\n\nAdded later by Kevin.`;
+  const patched = String(triagePatch(task({ description }), decision, IDENTITY)['description']);
+  assert.equal(patched, `Kevin text\n\n${READING_LIST_MARKER}\nStart here:\n- a.ts\n\nAdded later by Kevin.`);
+});
+
 test('BULLPEN-72: the reading list goes at the end of the description, redacted, and replaces an earlier one', () => {
   const decision: TriageDecision = { action: 'ready', fields: { ...READY.fields, readingList: { startHere: ['src/app.ts', 'key sk-SECRET'], skip: ['dist/'] } } };
   const redact = (text: string): string => text.replace('sk-SECRET', '[redacted]');
