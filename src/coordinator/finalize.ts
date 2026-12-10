@@ -20,7 +20,8 @@ export type Termination =
 /** What finalize must do with the ticket. `setup_failed.message` must already be redacted. */
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause }
+  /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string }
   | Termination;
@@ -71,8 +72,8 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
   const reason = result.blocker_reason ?? result.summary;
-  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason };
-  return { kind: 'blocked', reason, cause: result.blocker_cause };
+  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true };
+  return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true };
 }
 
 function setupFailureReason(message: string): string {

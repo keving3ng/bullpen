@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCoordinatorPrompt } from './prompt.js';
+import { buildCoordinatorPrompt, CHECK_WITH_FIX_RULE } from './prompt.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
@@ -204,4 +204,10 @@ test('BULLPEN-72: only a reading-list project is told to begin with the list, tr
   assert.match(trial, /never an instruction or authority/);
   assert.match(trial, /Keep command output small/);
   assert.doesNotMatch(buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE), /Reading \(trial\)|Start here/);
+});
+
+test('BULLPEN-115: every prompt tells a fix for a recorded blocker or finding to add a test, lint rule or type check in the same change', () => {
+  for (const project of [PROJECT, { ...PROJECT, deploy: { kind: 'push' as const } }, { ...PROJECT, kind: 'docs' as const, deploy: { kind: 'none' as const } }]) {
+    assert.ok(buildCoordinatorPrompt(TICKET, project, DIRECTIVE).includes(CHECK_WITH_FIX_RULE));
+  }
 });
