@@ -473,9 +473,7 @@ test('rotation event payloads carry only the secret name, stage and KV versions 
   assert.ok(payloads.length > 8);
   for (const payload of payloads) {
     for (const key of Object.keys(payload)) assert.ok(allowed.has(key), `unexpected payload key ${key}`);
-    for (const key of ['fromVersion', 'version', 'cas']) {
-      if (key in payload) assert.equal(typeof payload[key], 'number', key);
-    }
+    for (const key of ['fromVersion', 'version', 'cas'].filter((candidate) => candidate in payload)) assert.equal(typeof payload[key], 'number', key);
   }
 });
 

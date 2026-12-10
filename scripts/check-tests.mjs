@@ -28,15 +28,23 @@ let tests = 0;
 // computed names (table-driven cases) are skipped: they are generated, so duplicates show at run time.
 const NAME = /^\s*(?:test|it)(?:\.only|\.skip)?\(\s*(['"])((?:\\.|(?!\1).)*)\1/gm;
 
+// Each name that appears again after its first use, once per repeat.
+function duplicates(names) {
+  const seen = new Set();
+  const repeated = [];
+  for (const name of names) {
+    if (seen.has(name)) repeated.push(name);
+    seen.add(name);
+  }
+  return repeated;
+}
+
 for (const file of files) {
   const text = readFileSync(file, 'utf8');
   lines += text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
-  const seen = new Set();
-  for (const m of text.matchAll(NAME)) {
-    tests += 1;
-    if (seen.has(m[2])) problems.push(`${relative(root, file)}: duplicate test name ${JSON.stringify(m[2])}`);
-    seen.add(m[2]);
-  }
+  const names = [...text.matchAll(NAME)].map((m) => m[2]);
+  tests += names.length;
+  for (const name of duplicates(names)) problems.push(`${relative(root, file)}: duplicate test name ${JSON.stringify(name)}`);
 }
 
 if (files.length > budget.maxFiles) problems.push(`${files.length} test files, budget ${budget.maxFiles}`);

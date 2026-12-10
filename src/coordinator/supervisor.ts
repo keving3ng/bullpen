@@ -1063,21 +1063,33 @@ export class Supervisor {
     const leftovers: Array<{ project: string; ticket: string; workDir: string }> = [];
     for (const parent of [reposDirFor(dataDir), guardedReposDirFor(dataDir), prototypeReposDirFor(dataDir)]) {
       if (this.fs.kind(parent) !== 'directory') continue;
-      for (const entry of this.fs.listDir(parent)) {
-        if (entry.kind !== 'directory') continue;
-        const workDir = join(parent, entry.name);
-        if (used.has(workDir)) continue;
-        for (const project of this.deps.config.projects) {
-          const prefix = `${project.name}--`;
-          const ticket = entry.name.slice(prefix.length);
-          if (!entry.name.startsWith(prefix) || !TICKET_ID_PATTERN.test(ticket)) continue;
-          if (!this.isRunWorkDir(project.name, workDir)) continue;
-          leftovers.push({ project: project.name, ticket, workDir });
-          break;
-        }
-      }
+      leftovers.push(...this.leftoversIn(parent, used));
     }
     return leftovers;
+  }
+
+  /** The work dirs directly under `parent` that no run uses and that belong to a configured project's ticket. */
+  private leftoversIn(parent: string, used: Set<string>): Array<{ project: string; ticket: string; workDir: string }> {
+    const found: Array<{ project: string; ticket: string; workDir: string }> = [];
+    for (const entry of this.fs.listDir(parent)) {
+      const workDir = join(parent, entry.name);
+      if (entry.kind !== 'directory' || used.has(workDir)) continue;
+      const leftover = this.leftoverOf(entry.name, workDir);
+      if (leftover !== undefined) found.push(leftover);
+    }
+    return found;
+  }
+
+  /** The configured project and ticket a work dir named `<project>--<ticket>` belongs to, when it is a run work dir. */
+  private leftoverOf(name: string, workDir: string): { project: string; ticket: string; workDir: string } | undefined {
+    for (const project of this.deps.config.projects) {
+      const prefix = `${project.name}--`;
+      const ticket = name.slice(prefix.length);
+      if (!name.startsWith(prefix) || !TICKET_ID_PATTERN.test(ticket)) continue;
+      if (!this.isRunWorkDir(project.name, workDir)) continue;
+      return { project: project.name, ticket, workDir };
+    }
+    return undefined;
   }
 
   /**
@@ -1091,15 +1103,19 @@ export class Supervisor {
       // (repo_busy) while its work dir is being cleaned, so a fresh run's work dir is never removed mid-setup.
       const leftover = this.leftoverWorkDirs().find((entry) => entry.workDir === candidate.workDir);
       if (leftover === undefined) continue;
-      this.cleaningWorkDirs.add(leftover.workDir);
-      try {
-        const kept = await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
-        if (!kept) removed.push(leftover.workDir);
-      } finally {
-        this.cleaningWorkDirs.delete(leftover.workDir);
-      }
+      if (!(await this.cleanLeftover(leftover))) removed.push(leftover.workDir);
     }
     return removed;
+  }
+
+  /** Marks the work dir as being cleaned (synchronously, before any await), removes it, and returns whether it was kept. */
+  private async cleanLeftover(leftover: { project: string; ticket: string; workDir: string }): Promise<boolean> {
+    this.cleaningWorkDirs.add(leftover.workDir);
+    try {
+      return await this.removeWorktreeLogged(leftover.project, leftover.ticket, leftover.workDir, `leftover-${randomUUID()}`, true);
+    } finally {
+      this.cleaningWorkDirs.delete(leftover.workDir);
+    }
   }
 
   /** BULLPEN-73: leftover work dirs being removed right now (cleanupLeftoverWorkDirs); their ticket cannot start meanwhile. */
@@ -2013,23 +2029,28 @@ export class Supervisor {
         this.deps.pacer?.onLimitHit(outcome.resetsAt);
         return fixed({ kind: 'limit_hit', resetsAt: outcome.resetsAt });
       }
-      if (outcome.kind === 'ok') {
-        const result = readResult(run.paths.resultFile);
-        run.proposal = result?.proposal;
-        // BULLPEN-80: the run's plain "what and why" for Kevin's notices about this ticket (approval, live, failed), redacted like events.
-        const plain = result?.plain;
-        if (plain !== undefined) {
-          const why = plain.why === undefined ? undefined : this.deps.redactor.redact(plain.why);
-          const codePrefixes = this.deps.config.projects.map(ticketPrefixOf);
-          recordTicketSummary(this.deps.db, { ticket: run.ticketId, runId: run.runId, what: this.deps.redactor.redact(plain.what), why, codePrefixes, now: this.deps.now() });
-        }
-        if (result?.status === 'done') this.recordRunWriteup(run, result);
-        return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
-      }
+      if (outcome.kind === 'ok') return this.passFromResult(run);
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
     }
     return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
+  }
+
+  /** The pass a finished attempt leads to: its result file read, its proposal, plain summary and writeup recorded. */
+  private passFromResult(run: ActiveRun): ModelPass {
+    const result = readResult(run.paths.resultFile);
+    run.proposal = result?.proposal;
+    this.recordPlainSummary(run, result?.plain);
+    if (result?.status === 'done') this.recordRunWriteup(run, result);
+    return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
+  }
+
+  /** BULLPEN-80: the run's plain "what and why" for Kevin's notices about this ticket (approval, live, failed), redacted like events. */
+  private recordPlainSummary(run: ActiveRun, plain: CoordinatorResult['plain']): void {
+    if (plain === undefined) return;
+    const why = plain.why === undefined ? undefined : this.deps.redactor.redact(plain.why);
+    const codePrefixes = this.deps.config.projects.map(ticketPrefixOf);
+    recordTicketSummary(this.deps.db, { ticket: run.ticketId, runId: run.runId, what: this.deps.redactor.redact(plain.what), why, codePrefixes, now: this.deps.now() });
   }
 
   /**

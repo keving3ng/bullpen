@@ -1117,18 +1117,22 @@ test('dispatch of a Workbench or kegclaude ticket needs a trusted, believable cr
   }
 });
 
+async function dispatchBenchInTurn(h: Harness, origin: Parameters<Harness['turn']['begin']>[0]): ReturnType<typeof call> {
+  h.turn.begin(origin);
+  const result = await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 });
+  h.turn.end();
+  return result;
+}
+
 test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper approval or in Kevin\'s own turn', async () => {
   for (const status of ['unasked', 'waiting', 'unavailable'] as const) {
     const h = harness(PROTECTED_MANAGED);
     h.deps.ticketStarts = { status: async () => status };
     h.setTicketProject('bench');
-    for (const origin of [{ kind: 'heartbeat' }, { kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1' }] as const) {
-      h.turn.begin(origin);
-      const result = await call(h, 'dispatch', { project: 'workbench', ticket: 'BENCH-1', directive_id: 0 });
-      h.turn.end();
-      if (origin.kind === 'heartbeat') assert.equal(result.text, `refused: ${START_UNAPPROVED_REASON}`, status);
-      else assert.match(result.text, /^dispatched/, status);
-    }
+    const fromHeartbeat = await dispatchBenchInTurn(h, { kind: 'heartbeat' });
+    assert.equal(fromHeartbeat.text, `refused: ${START_UNAPPROVED_REASON}`, status);
+    const fromKevin = await dispatchBenchInTurn(h, { kind: 'kevin_telegram', messageId: 1, text: 'start BENCH-1' });
+    assert.match(fromKevin.text, /^dispatched/, status);
     assert.deepEqual(h.dispatched, [{ project: 'workbench', ticket: 'BENCH-1', directiveId: 0, priority: 2, autonomous: false }], status);
   }
   const approved = harness(PROTECTED_MANAGED);

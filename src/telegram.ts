@@ -172,6 +172,13 @@ function parseUpdates(payload: unknown): TelegramUpdate[] {
   return updates;
 }
 
+/** A line cut into pieces of at most MAX_MESSAGE_LENGTH; an empty line is one empty piece. */
+function linePieces(line: string): string[] {
+  const pieces: string[] = [];
+  for (let start = 0; start < Math.max(line.length, 1); start += MAX_MESSAGE_LENGTH) pieces.push(line.slice(start, start + MAX_MESSAGE_LENGTH));
+  return pieces;
+}
+
 export function splitMessage(text: string): string[] {
   const chunks: string[] = [];
   let current = '';
@@ -179,13 +186,10 @@ export function splitMessage(text: string): string[] {
     if (current.length > 0) chunks.push(current);
     current = '';
   };
-  for (const line of text.split('\n')) {
-    for (let start = 0; start < Math.max(line.length, 1); start += MAX_MESSAGE_LENGTH) {
-      const piece = line.slice(start, start + MAX_MESSAGE_LENGTH);
-      const joined = current.length === 0 ? piece : `${current}\n${piece}`;
-      if (joined.length > MAX_MESSAGE_LENGTH) flush();
-      current = current.length === 0 ? piece : `${current}\n${piece}`;
-    }
+  for (const piece of text.split('\n').flatMap(linePieces)) {
+    const joined = current.length === 0 ? piece : `${current}\n${piece}`;
+    if (joined.length > MAX_MESSAGE_LENGTH) flush();
+    current = current.length === 0 ? piece : `${current}\n${piece}`;
   }
   flush();
   return chunks;
@@ -195,6 +199,24 @@ export function splitMessage(text: string): string[] {
 export function phoneChunks(text: string): string[] {
   const chunks = phoneBubbles(layoutForPhone(text)).flatMap((bubble) => splitMessage(bubble));
   return chunks.length > 0 ? chunks : splitMessage(text);
+}
+
+type Attempt<T> = { ok: true; value: T } | { ok: false; cause: unknown };
+
+/** Runs `action`, returning its result or the thrown value, so a retry loop needs no nested try/catch. */
+async function attempted<T>(action: () => Promise<T>): Promise<Attempt<T>> {
+  try {
+    return { ok: true, value: await action() };
+  } catch (cause) {
+    return { ok: false, cause };
+  }
+}
+
+/** How long to wait before trying again, or undefined when the failure is final (not retryable, no delay left, or Telegram asks for too long). */
+function retryWaitMs(cause: unknown, delayMs: number | undefined, maxRetryAfterMs: number): number | undefined {
+  const retryAfterMs = cause instanceof TelegramApiError && cause.retryAfterS !== undefined ? cause.retryAfterS * 1000 : 0;
+  if (!isRetryable(cause) || delayMs === undefined || retryAfterMs > maxRetryAfterMs) return undefined;
+  return Math.max(delayMs, retryAfterMs);
 }
 
 function errorName(cause: unknown): string {
@@ -285,17 +307,12 @@ export function createTelegram(opts: TelegramOptions): Telegram {
    */
   async function postWithRetry(method: string, body: Record<string, unknown>): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
-      try {
-        await callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ACK_TIMEOUT_MS) });
-        return;
-      } catch (cause) {
-        const delay = ackRetryDelaysMs[attempt];
-        const retryAfterMs = cause instanceof TelegramApiError && cause.retryAfterS !== undefined ? cause.retryAfterS * 1000 : 0;
-        if (!isRetryable(cause) || delay === undefined || retryAfterMs > ACK_MAX_WAIT_MS) throw cause;
-        const waitMs = Math.max(delay, retryAfterMs);
-        logError(`${describeFailure(method, cause)}; retry ${attempt + 1} of ${ackRetryDelaysMs.length} in ${waitMs} ms`);
-        await sleep(waitMs);
-      }
+      const outcome = await attempted(() => callApi(method, '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(ACK_TIMEOUT_MS) }));
+      if (outcome.ok) return;
+      const waitMs = retryWaitMs(outcome.cause, ackRetryDelaysMs[attempt], ACK_MAX_WAIT_MS);
+      if (waitMs === undefined) throw outcome.cause;
+      logError(`${describeFailure(method, outcome.cause)}; retry ${attempt + 1} of ${ackRetryDelaysMs.length} in ${waitMs} ms`);
+      await sleep(waitMs);
     }
   }
 
@@ -410,18 +427,13 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       body['reply_markup'] = inlineKeyboard(buttons);
     }
     for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await sendChunkOnce(body);
-      } catch (cause) {
-        const message = describeFailure('sendMessage', cause);
-        const retryable = isRetryable(cause);
-        const delay = retryDelaysMs[attempt];
-        const retryAfterMs = cause instanceof TelegramApiError && cause.retryAfterS !== undefined ? cause.retryAfterS * 1000 : 0;
-        if (!retryable || delay === undefined || retryAfterMs > MAX_RETRY_AFTER_MS) throw new SendChunkError(message, retryable);
-        const waitMs = Math.max(delay, retryAfterMs);
-        logError(`${message}; retry ${attempt + 1} of ${retryDelaysMs.length} in ${waitMs} ms`);
-        await sleep(waitMs);
-      }
+      const outcome = await attempted(() => sendChunkOnce(body));
+      if (outcome.ok) return outcome.value;
+      const message = describeFailure('sendMessage', outcome.cause);
+      const waitMs = retryWaitMs(outcome.cause, retryDelaysMs[attempt], MAX_RETRY_AFTER_MS);
+      if (waitMs === undefined) throw new SendChunkError(message, isRetryable(outcome.cause));
+      logError(`${message}; retry ${attempt + 1} of ${retryDelaysMs.length} in ${waitMs} ms`);
+      await sleep(waitMs);
     }
   }
 
@@ -439,14 +451,10 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       const messageIds: number[] = [];
       for (let index = skip; index < chunks.length; index += 1) {
         const chunk = chunks[index] ?? '';
-        try {
-          const messageId = await sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs);
-          if (messageId !== undefined) messageIds.push(messageId);
-        } catch (cause) {
-          // Bubbles before `index` were delivered: a resend skips them.
-          if (cause instanceof SendChunkError) throw new SendFailure(cause.message, cause.retryable, index);
-          throw cause;
-        }
+        const outcome = await attempted(() => sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs));
+        // Bubbles before `index` were delivered: a resend skips them.
+        if (!outcome.ok) throw outcome.cause instanceof SendChunkError ? new SendFailure(outcome.cause.message, outcome.cause.retryable, index) : outcome.cause;
+        if (outcome.value !== undefined) messageIds.push(outcome.value);
       }
       return messageIds;
     },

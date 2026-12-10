@@ -188,18 +188,22 @@ export function screenshotRefusal(page: PageRead, redact: (text: string) => stri
 async function readCapped(response: Response): Promise<string> {
   const reader = response.body?.getReader();
   if (reader === undefined) return '';
-  const decoder = new TextDecoder();
-  let text = '';
   try {
-    while (text.length < MAX_PAGE_CHARS) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-    }
+    return (await readTextUpTo(reader)).slice(0, MAX_PAGE_CHARS);
   } finally {
     await reader.cancel().catch(() => undefined);
   }
-  return text.slice(0, MAX_PAGE_CHARS);
+}
+
+async function readTextUpTo(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  while (text.length < MAX_PAGE_CHARS) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+  }
+  return text;
 }
 
 /** Anonymous GET, no cookies, redirects not followed; the body is cut at MAX_PAGE_CHARS. */
@@ -364,7 +368,7 @@ export async function runChecker(input: CheckerInput, deps: CheckerDeps): Promis
   let failure: string | undefined;
   try {
     for await (const message of deps.query({ prompt: buildCheckerPrompt(input), options: checkerOptions(deps, tools, abort) })) {
-      if (message.type === 'result' && (message.subtype !== 'success' || message.is_error)) failure = `the checker ended with ${message.subtype}`;
+      failure = checkerEndFailure(message) ?? failure;
     }
   } catch (error) {
     failure = abort.signal.aborted ? 'the checker timed out' : `the checker could not run: ${deps.redact(errorMessage(error))}`;
@@ -444,6 +448,21 @@ function captionOf(line: string): string {
 }
 
 const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
+
+/** Why the checker's session ended badly, when this message says so. */
+function checkerEndFailure(message: { type: string; subtype?: string; is_error?: boolean }): string | undefined {
+  if (message.type !== 'result') return undefined;
+  if (message.subtype === 'success' && message.is_error !== true) return undefined;
+  return `the checker ended with ${message.subtype}`;
+}
+
+/** Deletes the entries of `dir` last modified before `cutoffMs`. */
+function removeShotsOlderThan(dir: string, cutoffMs: number): void {
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).mtimeMs < cutoffMs) rmSync(path, { recursive: true, force: true });
+  }
+}
 
 export class LiveCheckGate {
   constructor(private readonly deps: LiveCheckDeps) {}
@@ -643,11 +662,7 @@ export class LiveCheckGate {
 
   private pruneOld(): void {
     try {
-      const cutoff = this.deps.now() - SHOT_MAX_AGE_MS;
-      for (const name of readdirSync(this.shotsDir())) {
-        const path = join(this.shotsDir(), name);
-        if (statSync(path).mtimeMs < cutoff) rmSync(path, { recursive: true, force: true });
-      }
+      removeShotsOlderThan(this.shotsDir(), this.deps.now() - SHOT_MAX_AGE_MS);
     } catch {
       // No dir yet, or a race with another prune: nothing to do.
     }

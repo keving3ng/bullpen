@@ -11,12 +11,17 @@ export function readDocsCheckBase(db: DatabaseSync, project: string): Map<string
   try {
     const parsed: unknown = JSON.parse(String(row['refs']));
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-    const refs = new Map<string, string>();
-    for (const [ref, sha] of Object.entries(parsed)) if (typeof sha === 'string') refs.set(ref, sha);
-    return refs;
+    return stringEntries(parsed);
   } catch {
     return undefined;
   }
+}
+
+/** The entries of `record` whose value is a string. */
+function stringEntries(record: object): Map<string, string> {
+  const refs = new Map<string, string>();
+  for (const [ref, sha] of Object.entries(record)) if (typeof sha === 'string') refs.set(ref, sha);
+  return refs;
 }
 
 /** Records the refs a docs project's remote had at a check. */

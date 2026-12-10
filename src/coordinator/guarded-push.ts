@@ -69,6 +69,19 @@ async function step(git: GitRunner, args: string[], cwd: string, env: Record<str
   return result.stdout;
 }
 
+/** Copies `input` to `output` in bounded chunks; throws once more than `maxBytes` were read. */
+function copyChunks(input: number, output: number, maxBytes: number): void {
+  const buffer = Buffer.alloc(COPY_CHUNK_BYTES);
+  let total = 0;
+  let read = readSync(input, buffer, 0, buffer.length, null);
+  while (read > 0) {
+    total += read;
+    if (total > maxBytes) throw new StepError(`the commit bundle is larger than ${maxBytes} bytes`);
+    writeSync(output, buffer, 0, read);
+    read = readSync(input, buffer, 0, buffer.length, null);
+  }
+}
+
 /** Copies a coord-written file Bullpen must not follow: regular file only, no symlink, no FIFO, bounded. */
 export function copyCoordFile(source: string, target: string, maxBytes: number = MAX_BUNDLE_BYTES): void {
   const input = openSync(source, READ_SAFELY);
@@ -76,15 +89,7 @@ export function copyCoordFile(source: string, target: string, maxBytes: number =
     if (!fstatSync(input).isFile()) throw new StepError('the commit bundle is not a regular file');
     const output = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
     try {
-      const buffer = Buffer.alloc(COPY_CHUNK_BYTES);
-      let total = 0;
-      for (;;) {
-        const read = readSync(input, buffer, 0, buffer.length, null);
-        if (read === 0) break;
-        total += read;
-        if (total > maxBytes) throw new StepError(`the commit bundle is larger than ${maxBytes} bytes`);
-        writeSync(output, buffer, 0, read);
-      }
+      copyChunks(input, output, maxBytes);
     } finally {
       closeSync(output);
     }

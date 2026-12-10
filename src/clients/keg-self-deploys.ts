@@ -50,10 +50,16 @@ function firstString(record: JsonRecord, keys: readonly string[]): string | null
 
 function firstCount(records: JsonRecord[], keys: readonly string[]): number | null {
   for (const record of records) {
-    for (const key of keys) {
-      const value = record[key];
-      if (typeof value === 'number' && Number.isInteger(value) && value >= 0) return value;
-    }
+    const value = firstCountIn(record, keys);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
+function firstCountIn(record: JsonRecord, keys: readonly string[]): number | null {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0) return value;
   }
   return null;
 }

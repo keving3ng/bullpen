@@ -325,7 +325,7 @@ export class ResourceGuard {
       totalRss += rootEntry.rssBytes;
       for (const child of children.get(rootEntry.pid) ?? []) {
         const command = subtree(child, children, owner);
-        for (const member of command.pids) inTrees.add(member.pid);
+        addPids(inTrees, command);
         totalRss += command.rssBytes;
         commands.push(command);
       }
@@ -555,12 +555,7 @@ export class ResourceGuard {
       const entries = await this.deps.proc.list();
       const alive = new Map(entries.map((entry) => [keyOf(entry), entry]));
       const children = childrenOf(entries);
-      const targets = new Map<number, ProcEntry>();
-      for (const member of pending.members) {
-        const current = alive.get(keyOf(member));
-        if (current === undefined) continue;
-        for (const entry of subtree(current, children, undefined).pids) targets.set(entry.pid, entry);
-      }
+      const targets = killTargets(pending.members, alive, children);
       if (targets.size === 0) return;
       for (const entry of targets.values()) this.stopping.add(keyOf(entry));
       for (const pid of targets.keys()) this.deps.proc.signal(pid, 'SIGKILL');
@@ -594,6 +589,21 @@ function childrenOf(entries: ProcEntry[]): Map<number, ProcEntry[]> {
     else list.push(entry);
   }
   return children;
+}
+
+/** Every original member still alive (same start time) and anything they started since, by pid. */
+function killTargets(members: ProcEntry[], alive: Map<string, ProcEntry>, children: Map<number, ProcEntry[]>): Map<number, ProcEntry> {
+  const targets = new Map<number, ProcEntry>();
+  for (const member of members) {
+    const current = alive.get(keyOf(member));
+    if (current === undefined) continue;
+    for (const entry of subtree(current, children, undefined).pids) targets.set(entry.pid, entry);
+  }
+  return targets;
+}
+
+function addPids(into: Set<number>, command: Command): void {
+  for (const member of command.pids) into.add(member.pid);
 }
 
 function subtree(top: ProcEntry, children: Map<number, ProcEntry[]>, owner: GuardRoot | undefined): Command {

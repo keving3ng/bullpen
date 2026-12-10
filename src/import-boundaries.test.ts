@@ -115,29 +115,33 @@ function resolveImport(from: string, specifier: string): string | undefined {
   return posix.normalize(posix.join(posix.dirname(from), specifier)).replace(/\.js$/, '.ts');
 }
 
+function violationsOfImport(file: SourceFile, ref: ImportRef): string[] {
+  const target = resolveImport(file.path, ref.specifier);
+  if (target === undefined) return [];
+  const violations: string[] = [];
+  if (file.path.startsWith('web/') && target.startsWith('src/')) {
+    violations.push(`${file.path}: the browser bundle imports ${target}. Call the server through web/api-client.ts (HTTP) ${ASK_KEVIN}`);
+  }
+  const guarded = PROTECTED_MODULES.find((m) => m.path === target);
+  if (guarded !== undefined && !guarded.importers.includes(file.path)) {
+    violations.push(`${file.path}: imports ${target}. ${BOUNDARY_MESSAGE} Call it through ${guarded.api} ${ASK_KEVIN}`);
+  }
+  if (file.path.startsWith(PROTOTYPE_DIR) && PROTOTYPE_GUARDED_MODULES.includes(target)) {
+    const allowed = PROTOTYPE_ALLOWED_NAMES[target] ?? [];
+    const extra = ref.names.filter((n) => !allowed.includes(n));
+    if (extra.length > 0) {
+      const api = allowed.length > 0 ? allowed.join(', ') : 'nothing from it';
+      violations.push(`${file.path}: imports ${extra.join(', ')} from ${target}. ${BOUNDARY_MESSAGE} Prototypes may call only ${api} ${ASK_KEVIN}`);
+    }
+  }
+  return violations;
+}
+
 function findBoundaryViolations(files: readonly SourceFile[]): string[] {
   const violations: string[] = [];
   for (const file of files) {
     if (file.path.endsWith('.test.ts')) continue;
-    for (const ref of importsOf(file)) {
-      const target = resolveImport(file.path, ref.specifier);
-      if (target === undefined) continue;
-      if (file.path.startsWith('web/') && target.startsWith('src/')) {
-        violations.push(`${file.path}: the browser bundle imports ${target}. Call the server through web/api-client.ts (HTTP) ${ASK_KEVIN}`);
-      }
-      const guarded = PROTECTED_MODULES.find((m) => m.path === target);
-      if (guarded !== undefined && !guarded.importers.includes(file.path)) {
-        violations.push(`${file.path}: imports ${target}. ${BOUNDARY_MESSAGE} Call it through ${guarded.api} ${ASK_KEVIN}`);
-      }
-      if (file.path.startsWith(PROTOTYPE_DIR) && PROTOTYPE_GUARDED_MODULES.includes(target)) {
-        const allowed = PROTOTYPE_ALLOWED_NAMES[target] ?? [];
-        const extra = ref.names.filter((n) => !allowed.includes(n));
-        if (extra.length > 0) {
-          const api = allowed.length > 0 ? allowed.join(', ') : 'nothing from it';
-          violations.push(`${file.path}: imports ${extra.join(', ')} from ${target}. ${BOUNDARY_MESSAGE} Prototypes may call only ${api} ${ASK_KEVIN}`);
-        }
-      }
-    }
+    for (const ref of importsOf(file)) violations.push(...violationsOfImport(file, ref));
     const mayFetch = file.path.startsWith(CLIENTS_DIR) || RAW_FETCH_FILES.includes(file.path);
     if (file.path.startsWith('src/') && !mayFetch && callsRawFetch(file)) {
       violations.push(`${file.path}: calls fetch directly. Send the request through a client in src/clients/ ${ASK_KEVIN}`);

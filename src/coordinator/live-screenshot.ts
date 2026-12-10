@@ -182,6 +182,29 @@ async function killAll(exec: CoordExec, dir: string): Promise<void> {
   if (unexpected.length > 0) throw new Error(`could not stop the screenshot user's processes: ${unexpected.join('; ')}`);
 }
 
+type ShotOptions = { exec: CoordExec; timeoutMs?: number };
+
+/** Loads `url` in Chromium behind a proxy that allows only its origin; returns the rendered DOM. Stops everything it started. */
+async function renderDom(opts: ShotOptions, dir: string, url: string): Promise<string> {
+  const proxy = await startOriginProxy(new URL(url).origin);
+  try {
+    const run = await withTimeout(opts.exec(chromiumArgs(dir, url, proxy.port), dir), opts.timeoutMs ?? SHOT_TIMEOUT_MS, 'chromium');
+    if (run.code !== 0) throw failure(run);
+    return run.stdout;
+  } finally {
+    // Nothing of the browser outlives the shot, and nothing of it runs while the directory is read and removed.
+    await stopBrowser(opts.exec, dir, proxy);
+  }
+}
+
+async function stopBrowser(exec: CoordExec, dir: string, proxy: { close: () => Promise<void> }): Promise<void> {
+  try {
+    await killAll(exec, dir);
+  } finally {
+    await proxy.close();
+  }
+}
+
 /**
  * The rendered DOM and the PNG of one load. `exec` must run as `user`, the dedicated screenshot user; with no user
  * every call fails and nothing runs. Over 1 MiB of DOM fails (the exec's buffer): no screenshot.
@@ -193,20 +216,7 @@ export function createChromiumScreenshot(opts: { dataDir: string; user: CoordUse
     try {
       chownSync(dir, user.uid, user.gid);
       await killAll(opts.exec, dir);
-      const proxy = await startOriginProxy(new URL(url).origin);
-      let dom: string;
-      try {
-        const run = await withTimeout(opts.exec(chromiumArgs(dir, url, proxy.port), dir), opts.timeoutMs ?? SHOT_TIMEOUT_MS, 'chromium');
-        if (run.code !== 0) throw failure(run);
-        dom = run.stdout;
-      } finally {
-        // Nothing of the browser outlives the shot, and nothing of it runs while the directory is read and removed.
-        try {
-          await killAll(opts.exec, dir);
-        } finally {
-          await proxy.close();
-        }
-      }
+      const dom = await renderDom(opts, dir, url);
       return { png: readShot(join(dir, SHOT_FILE)), dom };
     } finally {
       rmSync(dir, { recursive: true, force: true });

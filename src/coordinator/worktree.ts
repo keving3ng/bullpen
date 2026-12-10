@@ -122,6 +122,27 @@ export function looksLikeSecret(path: string): boolean {
 
 const SNAPSHOT_IDENTITY = { GIT_AUTHOR_NAME: 'Bullpen', GIT_AUTHOR_EMAIL: 'bullpen@localhost', GIT_COMMITTER_NAME: 'Bullpen', GIT_COMMITTER_EMAIL: 'bullpen@localhost' };
 
+type SavedTip =
+  | { kind: 'saved'; branch: string; nextSuffix: number }
+  | { kind: 'failed'; outcome: SaveUnpushedOutcome }
+  | { kind: 'exhausted' };
+
+/** Names a new branch `base`, `base-2`, ... (the first not taken, from `suffixStart`) at `tip`. */
+async function saveTipAsBranch(git: GitRunner, repoDir: string, base: string, tip: string, suffixStart: number): Promise<SavedTip> {
+  let suffix = suffixStart;
+  while (suffix <= MAX_SAVED_NAME_TRIES) {
+    const branch = suffix === 1 ? base : `${base}-${suffix}`;
+    suffix += 1;
+    const taken = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repoDir);
+    if (taken.code === 0) continue;
+    // Without -f: git itself refuses an existing name, so a saved branch is never overwritten.
+    const created = await git(['branch', branch, tip], repoDir);
+    if (created.code !== 0) return { kind: 'failed', outcome: gitFailure('branch', created) };
+    return { kind: 'saved', branch, nextSuffix: suffix };
+  }
+  return { kind: 'exhausted' };
+}
+
 function gitFailure(what: string, result: { code: number; stderr: string }): SaveUnpushedOutcome {
   return { kind: 'failed', message: `git ${what} exited ${result.code}: ${result.stderr.slice(0, MAX_STDERR_CHARS)}` };
 }
@@ -211,19 +232,11 @@ export async function saveUnpushedBranch(git: GitRunner, repoDir: string, ticket
   const branches: string[] = [];
   let suffix = 1;
   for (const tip of keep) {
-    let saved = false;
-    while (!saved && suffix <= MAX_SAVED_NAME_TRIES) {
-      const branch = suffix === 1 ? base : `${base}-${suffix}`;
-      suffix += 1;
-      const taken = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], repoDir);
-      if (taken.code === 0) continue;
-      // Without -f: git itself refuses an existing name, so a saved branch is never overwritten.
-      const created = await git(['branch', branch, tip], repoDir);
-      if (created.code !== 0) return gitFailure('branch', created);
-      branches.push(branch);
-      saved = true;
-    }
-    if (!saved) return { kind: 'failed', message: `every saved branch name from ${base} is taken` };
+    const result = await saveTipAsBranch(git, repoDir, base, tip, suffix);
+    if (result.kind === 'failed') return result.outcome;
+    if (result.kind === 'exhausted') return { kind: 'failed', message: `every saved branch name from ${base} is taken` };
+    branches.push(result.branch);
+    suffix = result.nextSuffix;
   }
   return { kind: 'saved', branches, commits, uncommitted };
 }
