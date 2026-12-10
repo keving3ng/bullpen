@@ -1860,7 +1860,7 @@ On:
 
 ### Ticket priority for Leon (BULLPEN-150)
 
-`BULLPEN_TICKET_PRIORITY=on` (exactly `on`) lets Leon's `create_ticket` and `update_ticket` take an optional `priority` (0-3). Off by default: a given priority is refused and nothing else changes. P0 is accepted only while Leon handles Kevin's own Telegram message; any other turn is refused, so untrusted text cannot escalate a ticket. Turn it on in bullpen's `env` in `services/keg-config/catalog.json` (jonas-config).
+`BULLPEN_TICKET_PRIORITY=on` (exactly `on`) lets Leon's `create_ticket` and `update_ticket` take an optional `priority` (0-3). Off by default: a given priority is refused and nothing else changes. P0 is accepted only when Kevin's own typed message (no tap, no voice, no negation) asks for P0, and, to change an existing ticket, names it; anything else is refused, so untrusted text cannot escalate a ticket. Turn it on in bullpen's `env` in `services/keg-config/catalog.json` (jonas-config).
 
 ### Five-hour usage target (BULLPEN-146)
 

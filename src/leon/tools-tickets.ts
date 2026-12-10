@@ -7,6 +7,8 @@ import { isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { namesTicket } from '../usage/override.js';
+import type { TurnOrigin } from './turn-context.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
@@ -27,8 +29,10 @@ const MAX_PRIORITY = 3;
 /** P0 jumps the usage pacer, so only Kevin's own message may ask for it; untrusted text must not escalate a ticket. */
 const URGENT_PRIORITY = 0;
 const PRIORITY_OFF_REFUSAL = 'refused: setting a ticket priority is not enabled (BULLPEN_TICKET_PRIORITY)';
-const P0_REFUSAL = "refused: P0 is only allowed while handling Kevin's own message";
-const PRIORITY_DESCRIPTION = 'Optional priority 0-3 (P0 to P3). P0 only while handling Kevin\'s own message.';
+const P0_REFUSAL = "refused: P0 needs Kevin's own typed message that asks for P0 (and, to change a ticket, names it)";
+const P0_PHRASE = /\b(p0|p-0|priority 0|priority zero)\b/i;
+const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
+const PRIORITY_DESCRIPTION = 'Optional priority 0-3 (P0 to P3). P0 only when Kevin\'s own typed message asks for P0.';
 
 export const CREATE_TICKET_SHAPE = {
   project: z.string().min(1).describe('Bullpen project name, e.g. overpour'),
@@ -97,11 +101,18 @@ function needsSpecRefusal(ticket: WorkbenchTicket, input: UpdateTicketInput): st
 }
 
 /** Returns the refusal for a priority Leon may not set: the flag is off, or P0 outside Kevin's own message. */
-function priorityRefusal(deps: LeonToolDeps, priority: number | undefined): string | undefined {
+function priorityRefusal(deps: LeonToolDeps, priority: number | undefined, ticketId?: string): string | undefined {
   if (priority === undefined) return undefined;
   if (deps.ticketPriority !== true) return PRIORITY_OFF_REFUSAL;
-  if (priority === URGENT_PRIORITY && deps.turn.current().kind !== 'kevin_telegram') return P0_REFUSAL;
+  if (priority === URGENT_PRIORITY && !kevinAskedForP0(deps.turn.current(), ticketId)) return P0_REFUSAL;
   return undefined;
+}
+
+/** Same bar as mayOverrideUsage: Kevin's own typed text (no tap, no voice), plainly asking for P0, no negation; an edit also names the ticket. */
+function kevinAskedForP0(origin: TurnOrigin, ticketId: string | undefined): boolean {
+  if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return false;
+  if (!P0_PHRASE.test(origin.text) || NEGATION.test(origin.text)) return false;
+  return ticketId === undefined || namesTicket(origin.text, ticketId);
 }
 
 function buildPatch(input: UpdateTicketInput): Record<string, unknown> {
@@ -163,7 +174,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const createTicket = defineTool(
     deps,
     'create_ticket',
-    'Create a Workbench ticket under a directive. Every ticket must name the directive it serves. Optional priority 0-3; P0 only while handling Kevin\'s own message.',
+    'Create a Workbench ticket under a directive. Every ticket must name the directive it serves. Optional priority 0-3; P0 only when Kevin\'s own typed message asks for P0.',
     CREATE_TICKET_SHAPE,
     async (input) => {
       if (input.directive_id === READY_QUEUE_DIRECTIVE_ID) throw new Error(RESERVED_DIRECTIVE_ERROR);
@@ -191,7 +202,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const updateTicket = defineTool(
     deps,
     'update_ticket',
-    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only in Kevin\'s own message, or status needs_spec/cancelled). Status needs_spec only demotes a ready ticket. Needs the current version.',
+    'Edit an unclaimed ticket in a managed project (title, description, acceptance, priority 0-3 with P0 only when Kevin\'s typed message asks for it, or status needs_spec/cancelled). Status needs_spec only demotes a ready ticket. Needs the current version.',
     UPDATE_TICKET_SHAPE,
     async (input) => {
       const current = await requireManagedTicket(deps, input.id);
@@ -203,7 +214,7 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       if (isSelfTicket(current, deps.projects)) return SELF_TICKET_EDIT_REFUSAL;
       const protectedName = protectedProjectOfTicket(current, deps.projects);
       if (protectedName !== undefined) return protectedEditRefusal(protectedName);
-      const refusal = needsSpecRefusal(current, input) ?? priorityRefusal(deps, input.priority);
+      const refusal = needsSpecRefusal(current, input) ?? priorityRefusal(deps, input.priority, input.id);
       if (refusal !== undefined) return refusal;
       const ticket = await deps.workbench.updateTicket(input.id, input.version, buildPatch(input));
       return summarize(ticket);

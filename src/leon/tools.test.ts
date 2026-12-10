@@ -410,16 +410,33 @@ test('BULLPEN-150: priority is set on create and update only with the flag, and 
   const live = createDirective(on.db, on.deps.redactor, 'direct', 'Pace work');
   const args = { ...base, directive_id: live.id };
   on.turn.begin({ kind: 'heartbeat' });
-  assert.match((await call(on, 'create_ticket', { ...args, priority: 0 })).text, /^refused: P0 is only allowed/);
-  assert.match((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0 })).text, /^refused: P0 is only allowed/);
+  assert.match((await call(on, 'create_ticket', { ...args, priority: 0 })).text, /^refused: P0 needs/);
+  assert.match((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0 })).text, /^refused: P0 needs/);
   assert.equal((await call(on, 'create_ticket', { ...args, priority: 1 })).isError, false);
   assert.equal((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 3 })).isError, false);
+  on.turn.end();
+  const refusedP0: [string, TurnOrigin][] = [
+    ['tap', { kind: 'kevin_telegram', messageId: 4, text: 'file a P0', tapped: true }],
+    ['voice', { kind: 'kevin_telegram', messageId: 5, text: 'file a P0', voice: true }],
+    ['negated', { kind: 'kevin_telegram', messageId: 6, text: "don't make it P0" }],
+    ['no P0 ask', { kind: 'kevin_telegram', messageId: 7, text: 'file a ticket for the timer' }],
+  ];
+  for (const [label, origin] of refusedP0) {
+    on.turn.begin(origin);
+    assert.match((await call(on, 'create_ticket', { ...args, priority: 0 })).text, /^refused: P0 needs/, label);
+    on.turn.end();
+  }
+  on.turn.begin({ kind: 'kevin_telegram', messageId: 8, text: 'make it P0' });
+  assert.match((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0 })).text, /^refused: P0 needs/, 'edit must name the ticket');
   on.turn.end();
   on.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'file a P0' });
   assert.equal((await call(on, 'create_ticket', { ...args, title: 'P0 one', priority: 0 })).isError, false);
   on.turn.end();
+  on.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'make POUR-1 P0' });
+  assert.equal((await call(on, 'update_ticket', { id: 'POUR-1', version: 1, priority: 0 })).isError, false);
+  on.turn.end();
   assert.deepEqual(on.created.map((input) => input.priority), [1, 0]);
-  assert.deepEqual(on.updated, [['POUR-1', 1, { priority: 3 }]]);
+  assert.deepEqual(on.updated, [['POUR-1', 1, { priority: 3 }], ['POUR-1', 1, { priority: 0 }]]);
 });
 
 test('BULLPEN-146: set_usage_target reads percent and end time only from Kevin\'s own typed text', async () => {
