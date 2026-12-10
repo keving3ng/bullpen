@@ -74,6 +74,17 @@ function buildLists(trustedProxies: readonly string[], interfaces: Interfaces): 
   return { own, containers, allowed };
 }
 
+/**
+ * BULLPEN-113: true when `remoteAddress` is the gateway of one of Bullpen's Docker networks, the address a reverse
+ * proxy publishing the port arrives from. Trusted proxies are not consulted, so this also holds for a trusted one.
+ */
+export function isDockerGateway(remoteAddress: string | undefined, interfaces: () => Interfaces): boolean {
+  const address = plainAddress(remoteAddress ?? '');
+  const kind = family(address);
+  if (kind === undefined) return false;
+  return buildLists([], interfaces()).allowed.check(address, kind);
+}
+
 /** Builds the guard from Bullpen's own interfaces (os.networkInterfaces, read per connection) and BULLPEN_TRUSTED_PROXY. */
 export function createConnectionGuard(trustedProxies: readonly string[], interfaces: () => Interfaces): ConnectionGuard {
   return (remoteAddress) => {
