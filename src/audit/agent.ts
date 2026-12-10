@@ -275,13 +275,17 @@ function failureOf(message: SDKMessage): string | undefined {
   return message.subtype === 'success' ? message.result : `${message.subtype}: ${message.errors.join('; ')}`;
 }
 
+function tokensOf(message: SDKMessage): number | undefined {
+  return message.type === 'result' ? message.usage.input_tokens + message.usage.output_tokens : undefined;
+}
+
 /** Runs the query to its end; returns why it failed, or undefined. Never throws. */
 async function consumeQuery(deps: AuditDeps, tools: SdkMcpToolDefinition[], abort: AbortController, scope: AuditScope, usage: AuditUsage): Promise<string | undefined> {
   let failure: string | undefined;
   try {
     for await (const message of deps.query({ prompt: auditPrompt(scope), options: auditOptions(deps, tools, abort, scope) })) {
       failure = failureOf(message) ?? failure;
-      if (message.type === 'result') usage.tokens = message.usage.input_tokens + message.usage.output_tokens;
+      usage.tokens = tokensOf(message) ?? usage.tokens;
     }
   } catch (error) {
     return abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error);

@@ -32,8 +32,7 @@ test('openDatabase leaves the db and its WAL/SHM files at mode 0600', () => {
     const path = join(dir, 'bullpen.db');
     const db = openDatabase(path);
     db.exec("INSERT INTO conversations (id) VALUES ('c')");
-    for (const file of [path, `${path}-wal`, `${path}-shm`]) {
-      if (!existsSync(file)) continue;
+    for (const file of [path, `${path}-wal`, `${path}-shm`].filter((candidate) => existsSync(candidate))) {
       assert.equal(statSync(file).mode & 0o777, 0o600, file);
     }
     assert.equal(existsSync(`${path}-wal`), true, 'WAL file expected in WAL mode');

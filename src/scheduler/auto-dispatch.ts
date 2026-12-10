@@ -83,6 +83,53 @@ function pacerReason(decision: PacerDecision): string {
   return decision.allow ? '' : decision.reason;
 }
 
+type CandidateBase = Pick<ReadyCandidate, 'project' | 'ticket' | 'title' | 'priority' | 'version'>;
+type CutoverOnce = () => Promise<AuthCutover>;
+type AdmitOnce = (priority: number) => Promise<PacerDecision>;
+
+function refused(base: CandidateBase, directiveId: number | undefined, reason: string): ReadyCandidate {
+  return { ...base, directiveId, verdict: 'refused', reason };
+}
+
+/** The first refusal that needs no directive, in the order the dispatch guard checks them. */
+async function refusalBeforeDirective(deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, cutoverOnce: CutoverOnce): Promise<string | undefined> {
+  const humanRefusal = refuseHumanOnlyTicket(ticket);
+  if (humanRefusal !== undefined) return humanRefusal;
+  const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
+  if (selfRefusal !== undefined) return selfRefusal;
+  const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
+  if (externalRefusal !== undefined) return externalRefusal;
+  return refuseUnmetDependencies(ticket) ?? refuseHeldTicket(deps.db, ticket.id, deps.now());
+}
+
+/** One ready ticket's verdict: refused or capped with the reason, or admissible when the pacer allows it. */
+async function candidateFor(
+  deps: ReadyCandidateDeps,
+  project: ProjectConfig,
+  ticket: WorkbenchTicket,
+  busy: Set<string>,
+  cutoverOnce: CutoverOnce,
+  admitOnce: AdmitOnce,
+): Promise<ReadyCandidate> {
+  const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version };
+  const earlyRefusal = await refusalBeforeDirective(deps, project, ticket, cutoverOnce);
+  if (earlyRefusal !== undefined) return refused(base, undefined, earlyRefusal);
+  const directive = resolveDispatchDirective(deps.db, ticket, undefined);
+  if (!directive.ok) return refused(base, undefined, directive.reason);
+  // The same check the dispatch guard makes, so a revoked #0 or revoked standing rule is never offered.
+  if (getDirective(deps.db, directive.directiveId)?.active !== true) return refused(base, directive.directiveId, INACTIVE_DIRECTIVE_REASON);
+  if (isAutoDispatchCapped(deps.db, ticket.id, deps.now(), ticket.version)) {
+    return { ...base, directiveId: directive.directiveId, verdict: 'capped', reason: AUTO_CAP_REASON };
+  }
+  const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
+  if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
+  const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket) } : undefined;
+  const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
+  if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
+  const decision = await admitOnce(ticket.priority);
+  return decision.allow ? { ...passed, verdict: 'admissible' } : { ...passed, verdict: 'refused', reason: pacerReason(decision) };
+}
+
 /**
  * Ready tickets of each idle project, most urgent first, each with its directive resolution and the
  * pacer's verdict. Decision 3 as amended by BULLPEN-52: the heartbeat starts the top admissible
@@ -118,62 +165,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
     if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
     const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
-    for (const ticket of tickets) {
-      const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version };
-      const humanRefusal = refuseHumanOnlyTicket(ticket);
-      if (humanRefusal !== undefined) {
-        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: humanRefusal });
-        continue;
-      }
-      const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
-      if (selfRefusal !== undefined) {
-        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: selfRefusal });
-        continue;
-      }
-      const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
-      if (externalRefusal !== undefined) {
-        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: externalRefusal });
-        continue;
-      }
-      const dependencyRefusal = refuseUnmetDependencies(ticket);
-      if (dependencyRefusal !== undefined) {
-        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: dependencyRefusal });
-        continue;
-      }
-      const holdRefusal = refuseHeldTicket(deps.db, ticket.id, deps.now());
-      if (holdRefusal !== undefined) {
-        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: holdRefusal });
-        continue;
-      }
-      const directive = resolveDispatchDirective(deps.db, ticket, undefined);
-      if (!directive.ok) {
-        candidates.push({ ...base, directiveId: undefined, verdict: 'refused', reason: directive.reason });
-        continue;
-      }
-      // The same check the dispatch guard makes, so a revoked #0 or revoked standing rule is never offered.
-      if (getDirective(deps.db, directive.directiveId)?.active !== true) {
-        candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: INACTIVE_DIRECTIVE_REASON });
-        continue;
-      }
-      if (isAutoDispatchCapped(deps.db, ticket.id, deps.now(), ticket.version)) {
-        candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'capped', reason: AUTO_CAP_REASON });
-        continue;
-      }
-      const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
-      if (prototypeRefusal !== undefined) {
-        candidates.push({ ...base, directiveId: directive.directiveId, verdict: 'refused', reason: prototypeRefusal });
-        continue;
-      }
-      const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket) } : undefined;
-      const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
-      if (start !== undefined && start.status !== 'approved') {
-        candidates.push({ ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON });
-        continue;
-      }
-      const decision = await admitOnce(ticket.priority);
-      if (decision.allow) candidates.push({ ...passed, verdict: 'admissible' });
-      else candidates.push({ ...passed, verdict: 'refused', reason: pacerReason(decision) });
-    }
+    for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, cutoverOnce, admitOnce));
   }
   return candidates.sort((a, b) => a.priority - b.priority);
 }

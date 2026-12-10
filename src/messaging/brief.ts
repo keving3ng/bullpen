@@ -280,14 +280,13 @@ interface BlockedGroup {
 /** Groups blocked tickets by project and kind of blocker, in the order the groups first appear. */
 function groupBlocked(stats: WindowStats, wantKevin: boolean, skip: ReadonlySet<string>): BlockedGroup[] {
   const groups = new Map<string, BlockedGroup>();
-  for (const [project, data] of stats.projects) {
-    for (const item of data.blocked) {
-      if (item.blocker.needsKevin !== wantKevin || skip.has(item.ticket)) continue;
-      const key = JSON.stringify([project, item.blocker.phrase]);
-      const group = groups.get(key) ?? { project, blocker: item.blocker, tickets: [] };
-      group.tickets.push(item.ticket);
-      groups.set(key, group);
-    }
+  const blocked = [...stats.projects].flatMap(([project, data]) => data.blocked.map((item) => ({ project, item })));
+  for (const { project, item } of blocked) {
+    if (item.blocker.needsKevin !== wantKevin || skip.has(item.ticket)) continue;
+    const key = JSON.stringify([project, item.blocker.phrase]);
+    const group = groups.get(key) ?? { project, blocker: item.blocker, tickets: [] };
+    group.tickets.push(item.ticket);
+    groups.set(key, group);
   }
   return [...groups.values()];
 }
@@ -732,15 +731,20 @@ async function readTickets(deps: BriefRunnerDeps, since: Date, now: Date): Promi
   let logged = false;
   for (const result of results) {
     if (result.status === 'fulfilled') {
-      const { id, ticket } = result.value;
-      if (ticket.title.trim() !== '') reads.titles.set(id, ticket.title);
-      if (kevinBlocks.includes(id) && ticket.status !== 'blocked') reads.resolved.add(id);
-    } else if (!logged) {
-      logged = true;
-      logSendFailure(deps, 'brief_titles', result.reason);
+      recordTicketRead(reads, kevinBlocks, result.value);
+      continue;
     }
+    if (logged) continue;
+    logged = true;
+    logSendFailure(deps, 'brief_titles', result.reason);
   }
   return reads;
+}
+
+function recordTicketRead(reads: TicketReads, kevinBlocks: readonly string[], read: { id: string; ticket: { title: string; status: string } }): void {
+  const { id, ticket } = read;
+  if (ticket.title.trim() !== '') reads.titles.set(id, ticket.title);
+  if (kevinBlocks.includes(id) && ticket.status !== 'blocked') reads.resolved.add(id);
 }
 
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */

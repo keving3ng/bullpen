@@ -70,3 +70,12 @@ export class SerialQueue {
     return result;
   }
 }
+
+/** Reports an error through `onError`, which must not throw (a DB may be closed at shutdown); if it does, that is ignored. */
+export function reportSafely(onError: (error: unknown) => void, error: unknown): void {
+  try {
+    onError(error);
+  } catch {
+    // Nothing more can be done with an error report that itself fails.
+  }
+}

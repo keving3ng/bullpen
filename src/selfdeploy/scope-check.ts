@@ -40,6 +40,17 @@ function prefixOf(ticketId: string): string | undefined {
   return TICKET_ID_PARTS.exec(ticketId)?.[1];
 }
 
+/** Per ticket id other than the released ones, the commits that name it. */
+function commitsNamingOtherTickets(commits: ScopeInput['commits'], prefix: string, released: ReadonlySet<string>): Map<string, string[]> {
+  const extra = new Map<string, string[]>();
+  const named = commits.flatMap((commit) => ticketsNamedBy(commit.subject, prefix).map((id) => ({ id, commit })));
+  for (const { id, commit } of named) {
+    if (released.has(id)) continue;
+    extra.set(id, [...(extra.get(id) ?? []), `${commit.sha.slice(0, SHORT_SHA_LENGTH)} ${commit.subject}`]);
+  }
+  return extra;
+}
+
 /**
  * Why the range is not this ticket's release, or undefined. The range is refused when a commit names a ticket that is
  * neither the released one nor named on purpose, because the reviewer would judge (and Kevin approve) unrelated work.
@@ -48,13 +59,7 @@ export function scopeProblem(input: ScopeInput): string | undefined {
   const prefix = prefixOf(input.ticketId);
   if (prefix === undefined) return undefined;
   const released = new Set([input.ticketId.toUpperCase(), ...input.alsoTickets]);
-  const extra = new Map<string, string[]>();
-  for (const commit of input.commits) {
-    for (const id of ticketsNamedBy(commit.subject, prefix)) {
-      if (released.has(id)) continue;
-      extra.set(id, [...(extra.get(id) ?? []), `${commit.sha.slice(0, SHORT_SHA_LENGTH)} ${commit.subject}`]);
-    }
-  }
+  const extra = commitsNamingOtherTickets(input.commits, prefix, released);
   if (extra.size === 0) return undefined;
   const bundled = [input.ticketId, ...extra.keys()].join(' and ');
   const lines = [...extra].flatMap(([id, commits]) => commits.map((commit) => `  ${id}: ${commit}`));

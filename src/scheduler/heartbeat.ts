@@ -657,6 +657,23 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: str
   return undefined;
 }
 
+/** Dispatches one auto-start; a refusal or a throw is logged and starts nothing. */
+async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Supervisor, 'dispatch'>, project: ProjectConfig, top: ReadyCandidate): Promise<AutoStart | undefined> {
+  const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint } : {};
+  try {
+    const result = await dispatcher.dispatch({
+      project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
+    });
+    if (!result.ok) return undefined;
+    if (result.runId === undefined) logError(deps, 'auto_start_run_id', new Error(`dispatch of ${top.ticket} returned no run id`));
+    const runId = result.runId ?? 'unknown (find it with list_runs)';
+    return { project: project.name, ticket: top.ticket, title: top.title, priority: top.priority, runId };
+  } catch (error) {
+    logError(deps, 'auto_start', error);
+    return undefined;
+  }
+}
+
 /**
  * Starts, for each idle repo, its top runnable Ready ticket under directive #0 (in a protected repo, one whose start
  * Kevin approved in keg-stamper; never Workbench's, see isAutoStartExcluded). `projects` are exactly
@@ -682,19 +699,8 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
     if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const top = pickAutoStart(deps, state, project.name, deps.now());
     if (top === undefined) continue;
-    const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint } : {};
-    try {
-      const result = await dispatcher.dispatch({
-        project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,
-      });
-      if (result.ok) {
-        if (result.runId === undefined) logError(deps, 'auto_start_run_id', new Error(`dispatch of ${top.ticket} returned no run id`));
-        const runId = result.runId ?? 'unknown (find it with list_runs)';
-        started.push({ project: project.name, ticket: top.ticket, title: top.title, priority: top.priority, runId });
-      }
-    } catch (error) {
-      logError(deps, 'auto_start', error);
-    }
+    const startedRun = await dispatchAutoStart(deps, dispatcher, project, top);
+    if (startedRun !== undefined) started.push(startedRun);
   }
   return started;
 }

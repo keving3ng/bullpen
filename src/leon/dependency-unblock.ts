@@ -86,6 +86,32 @@ function mayWaitOnDependency(task: WorkbenchTaskDetail): boolean {
   return task.listedBlocker !== null && task.listedBlocker.cause === DEPENDENCY_CAUSE && task.listedBlocker.resolutionTaskId !== undefined;
 }
 
+/** The blocked tickets of one Workbench project moved to Ready; a failed listing or ticket is logged and skipped. */
+async function unblockProject(deps: DependencyUnblockDeps, workbenchProject: string, statusOf: (id: string) => Promise<string>): Promise<string[]> {
+  let tasks: WorkbenchTaskDetail[];
+  try {
+    tasks = await deps.workbench.listTasks(workbenchProject, 'active');
+  } catch (error) {
+    logError(deps, workbenchProject, error);
+    return [];
+  }
+  const unblocked: string[] = [];
+  for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate) && mayWaitOnDependency(candidate))) {
+    const done = await unblockSafely(deps, task, statusOf);
+    if (done !== undefined) unblocked.push(done);
+  }
+  return unblocked;
+}
+
+async function unblockSafely(deps: DependencyUnblockDeps, task: WorkbenchTaskDetail, statusOf: (id: string) => Promise<string>): Promise<string | undefined> {
+  try {
+    return await unblockOne(deps, task, statusOf);
+  } catch (error) {
+    logError(deps, task.id, error);
+    return undefined;
+  }
+}
+
 /** One sweep over every managed project's blocked tickets. A failure on one ticket is logged and the sweep goes on. */
 export async function unblockDoneDependencies(deps: DependencyUnblockDeps, only?: readonly string[]): Promise<string[]> {
   const statuses = new Map<string, Promise<string>>();
@@ -101,21 +127,7 @@ export async function unblockDoneDependencies(deps: DependencyUnblockDeps, only?
   };
   const unblocked: string[] = [];
   for (const project of deps.projects.filter((candidate) => only === undefined || only.includes(candidate.name))) {
-    let tasks: WorkbenchTaskDetail[];
-    try {
-      tasks = await deps.workbench.listTasks(project.workbenchProject, 'active');
-    } catch (error) {
-      logError(deps, project.workbenchProject, error);
-      continue;
-    }
-    for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate) && mayWaitOnDependency(candidate))) {
-      try {
-        const done = await unblockOne(deps, task, statusOf);
-        if (done !== undefined) unblocked.push(done);
-      } catch (error) {
-        logError(deps, task.id, error);
-      }
-    }
+    unblocked.push(...(await unblockProject(deps, project.workbenchProject, statusOf)));
   }
   return unblocked;
 }

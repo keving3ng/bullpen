@@ -5,7 +5,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
-import { SerialQueue } from '../async.js';
+import { reportSafely, SerialQueue } from '../async.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
@@ -304,6 +304,16 @@ function dropPending(deps: NotifierDeps, id: number, notice: Notice, message: st
   appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'notice_resend', kind: notice.kind, ref: notice.ref ?? null, message } });
 }
 
+type SendAttempt = { ok: true; messageIds: readonly number[] | void } | { ok: false; cause: unknown };
+
+async function trySend(deps: NotifierDeps, text: string, options: ReturnType<typeof sendOptionsFor>): Promise<SendAttempt> {
+  try {
+    return { ok: true, messageIds: await deps.send(text, options) };
+  } catch (cause) {
+    return { ok: false, cause };
+  }
+}
+
 /**
  * Oldest first, one try each without backoff (so a new notice waiting behind them is held up by one try at most);
  * stops at the first retryable failure so order is kept. A permanent failure drops that notice.
@@ -325,18 +335,17 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
       continue;
     }
     const silent = bandAt(deps.now(), deps.tz) === 'overnight';
-    let messageIds: readonly number[] | void;
-    try {
-      messageIds = await deps.send(notice.text, sendOptionsFor(pending, silent, true));
-    } catch (cause) {
-      if (isSendFailure(cause) && cause.retryable) {
-        const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, cause.deliveredChunks) };
-        deps.db.prepare('UPDATE notices SET pending_send = ? WHERE id = ?').run(JSON.stringify(progress), id);
-        break;
-      }
-      dropPending(deps, id, notice, cause instanceof Error ? cause.message : String(cause));
+    const sent = await trySend(deps, notice.text, sendOptionsFor(pending, silent, true));
+    if (!sent.ok && isSendFailure(sent.cause) && sent.cause.retryable) {
+      const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, sent.cause.deliveredChunks) };
+      deps.db.prepare('UPDATE notices SET pending_send = ? WHERE id = ?').run(JSON.stringify(progress), id);
+      break;
+    }
+    if (!sent.ok) {
+      dropPending(deps, id, notice, sent.cause instanceof Error ? sent.cause.message : String(sent.cause));
       continue;
     }
+    const messageIds = sent.messageIds;
     // Delivered: from now on it counts like any sent notice (daily cap, status preface), at its delivery time.
     const messageId = pending.deliveredChunks === 0 ? singleMessageId(messageIds) : null;
     deps.db.prepare('UPDATE notices SET sent = 1, pending_send = NULL, ts = ?, message_id = ? WHERE id = ?').run(deps.now().toISOString(), messageId, id);
@@ -448,11 +457,7 @@ export async function runPendingResend(notifier: Pick<Notifier, 'resendPending'>
     try {
       await notifier.resendPending();
     } catch (error) {
-      try {
-        onError(error);
-      } catch {
-        // Recording must not throw (the DB may be closed at shutdown).
-      }
+      reportSafely(onError, error);
     }
   }
 }

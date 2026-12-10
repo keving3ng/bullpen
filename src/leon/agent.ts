@@ -147,12 +147,17 @@ function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
   return { ok: false, error: `${message.subtype}: ${detail}`, timedOut: false };
 }
 
+function reportRateLimit(deps: LeonDeps, message: SDKMessage): void {
+  if (message.type !== 'rate_limit_event') return;
+  deps.onRateLimit?.(message.rate_limit_info);
+}
+
 /** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
 async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number, liveCalls: ToolCall[]): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
   try {
     for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation, liveCalls) })) {
-      if (message.type === 'rate_limit_event') deps.onRateLimit?.(message.rate_limit_info);
+      reportRateLimit(deps, message);
       outcome = outcomeFromResult(message) ?? outcome;
     }
   } catch (error) {

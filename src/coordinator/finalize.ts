@@ -130,15 +130,22 @@ async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unk
   const { wb, ticketId, claimToken } = target;
   const safePatch = redactDeep(patch, target.redact) as Record<string, unknown>;
   for (let attempt = 1; ; attempt += 1) {
-    try {
-      // Re-read the version every time: heartbeats or humans may have bumped it.
-      const version = (await wb.getTicket(ticketId)).version;
-      await wb.updateTicket(ticketId, version, safePatch, claimToken);
-      return;
-    } catch (error) {
-      if (attempt >= FINALIZE_ATTEMPTS || !isRetryable(error)) throw error;
-      await sleep(target.retryDelayMs * attempt);
-    }
+    // Re-read the version every time: heartbeats or humans may have bumped it.
+    const failure = await updateOnce(wb, ticketId, safePatch, claimToken);
+    if (failure === undefined) return;
+    if (attempt >= FINALIZE_ATTEMPTS || !isRetryable(failure.error)) throw failure.error;
+    await sleep(target.retryDelayMs * attempt);
+  }
+}
+
+/** One re-read and PATCH; the thrown error, or undefined when it went through. */
+async function updateOnce(wb: FinalizeTarget['wb'], ticketId: string, patch: Record<string, unknown>, claimToken: string | undefined): Promise<{ error: unknown } | undefined> {
+  try {
+    const version = (await wb.getTicket(ticketId)).version;
+    await wb.updateTicket(ticketId, version, patch, claimToken);
+    return undefined;
+  } catch (error) {
+    return { error };
   }
 }
 

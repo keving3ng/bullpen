@@ -89,6 +89,15 @@ function advisorCallsIn(message: SDKMessage): number {
   return message.message.content.filter((block) => 'name' in block && block.name === ADVISOR_BLOCK_NAME).length;
 }
 
+/** What a result message says: the reply when it succeeded, else why it did not (advisorCalls is counted by the caller). */
+function resultOf(message: SDKMessage): { outcome?: ShadowOutcome; failure?: string } | undefined {
+  if (message.type !== 'result') return undefined;
+  if (message.subtype === 'success' && !message.is_error) {
+    return { outcome: { reply: message.result, tokens: message.usage.input_tokens + message.usage.output_tokens, advisorCalls: 0 } };
+  }
+  return { failure: message.subtype === 'success' ? message.result : message.errors.join('; ') };
+}
+
 /** Runs the candidate to its result; throws the failure text when it did not succeed. */
 async function runCandidate(deps: ShadowDeps, prompt: string, tools: SdkMcpToolDefinition[], abort: AbortController): Promise<ShadowOutcome> {
   let outcome: ShadowOutcome | undefined;
@@ -97,10 +106,9 @@ async function runCandidate(deps: ShadowDeps, prompt: string, tools: SdkMcpToolD
   try {
     for await (const message of deps.query({ prompt, options: shadowOptions(deps, tools, abort) })) {
       advisorCalls += advisorCallsIn(message);
-      if (message.type !== 'result') continue;
-      const tokens = message.usage.input_tokens + message.usage.output_tokens;
-      if (message.subtype === 'success' && !message.is_error) outcome = { reply: message.result, tokens, advisorCalls };
-      else failure = message.subtype === 'success' ? message.result : message.errors.join('; ');
+      const result = resultOf(message);
+      outcome = result?.outcome ?? outcome;
+      failure = result?.failure ?? failure;
     }
   } catch (error) {
     throw new Error(abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error));

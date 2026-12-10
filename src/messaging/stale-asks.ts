@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TicketState } from '../clients/workbench.js';
+import { reportSafely } from '../async.js';
 import { askNoticeRef, isAnswered, isSuperseded, sameBlocker, storedTicketAsk } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
 import { appendEvent } from '../store/events.js';
@@ -86,11 +87,7 @@ export async function runStaleAskSweep(deps: StaleAskDeps, signal: AbortSignal, 
     try {
       await refreshStaleAsks(deps);
     } catch (error) {
-      try {
-        onError(error);
-      } catch {
-        // Recording must not throw (the DB may be closed at shutdown).
-      }
+      reportSafely(onError, error);
     }
   }
 }
