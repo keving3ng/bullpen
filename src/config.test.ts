@@ -117,7 +117,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'trustedStarts', 'tz',
+  'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'shadow', 'sttUrl', 'telegramOwnerId', 'trustedProxies', 'trustedStarts', 'tz',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -591,4 +591,9 @@ test('BULLPEN-147: BULLPEN_LIVE_CHECK_PROJECTS is off unless exactly on; live_ch
   assert.deepEqual(loadConfig({ ...COORD_ENV }, withProofs(['health', 'health', 'screenshots'])).projects[0]?.liveCheckProofs, ['health', 'screenshots']);
   assert.equal(loadConfig({ ...COORD_ENV }, PROJECTS_JSON).projects[0]?.liveCheckProofs, undefined);
   assert.throws(() => loadConfig({ ...COORD_ENV }, withProofs(['ui:smoke'])), /live_check_proofs/);
+});
+
+test('BULLPEN-148: BULLPEN_SCREENSHOT_DIFF_ROUTES is off unless exactly on', () => {
+  const cases: Array<[Record<string, string>, boolean]> = [[{}, false], [{ BULLPEN_SCREENSHOT_DIFF_ROUTES: '1' }, false], [{ BULLPEN_SCREENSHOT_DIFF_ROUTES: 'on' }, true]];
+  for (const [env, expected] of cases) assert.equal(loadConfig({ ...COORD_ENV, ...env }, PROJECTS_JSON).screenshotDiffRoutes, expected, JSON.stringify(env));
 });

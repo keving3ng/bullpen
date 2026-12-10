@@ -9,6 +9,7 @@ import type { QueryFn } from '../leon/agent.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { fenceUntrusted, neutraliseTag } from '../untrusted.js';
 import { isDocPath } from './docs-guard.js';
+import { routesFromDiff } from './diff-routes.js';
 import { proofCounts } from './live-check-proofs.js';
 import { abortAfter } from '../async.js';
 
@@ -461,6 +462,8 @@ export interface LiveCheckDeps extends CheckerDeps {
   deployWaitMs?: number;
   /** BULLPEN_LIVE_CHECK_PROJECTS: count only the proof sources each project names. Absent or false: every proof counts. */
   perProject?: boolean;
+  /** BULLPEN_SCREENSHOT_DIFF_ROUTES: also photograph the pages the change's files map to. Absent or false: only pages the ticket names. */
+  diffRoutes?: boolean;
 }
 
 export interface LiveCheckInput {
@@ -693,8 +696,18 @@ export class LiveCheckGate {
     if (this.deps.sendScreenshots === undefined) return;
     const line = this.deps.redact(input.plainLine);
     await this.sendPagePair(input.runId, BEFORE_FILE, `${origin}/`, captionOf(line));
-    const pages = pagesNamedBy(input.ticket.title, input.ticket.description, input.ticket.acceptance);
+    const pages = this.pagesToPhotograph(input);
     for (const route of pages) await this.sendPagePair(input.runId, beforeFileOf(route), `${origin}${route}`, captionOf(`${line} (${route})`));
+  }
+
+  /**
+   * BULLPEN-148: the pages the ticket names, then (when enabled) the pages its diff touched, at most MAX_EXTRA_PAGES in all.
+   * A page that was not photographed before the run has no before image and is skipped with a log line, as any such page is.
+   */
+  private pagesToPhotograph(input: LiveCheckInput): string[] {
+    const named = pagesNamedBy(input.ticket.title, input.ticket.description, input.ticket.acceptance);
+    if (this.deps.diffRoutes !== true) return named;
+    return [...new Set([...named, ...routesFromDiff(input.project, input.changedPaths)])].slice(0, MAX_EXTRA_PAGES);
   }
 
   /** One before and after pair for one page; says in the log why none was sent. Never throws. */

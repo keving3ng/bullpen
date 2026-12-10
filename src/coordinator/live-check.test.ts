@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { ProjectConfig } from '../config.js';
 import type { QueryFn } from '../leon/agent.js';
+import { routesFromDiff } from './diff-routes.js';
 import { enrolledProofs, isEnrolled } from './live-check-proofs.js';
 import { LIVE_CHECK_MODEL, LiveCheckGate, liveUrlFor, needsChecker, pagesNamedBy, releaseProblem, screenshotRefusal } from './live-check.js';
 import type { LiveCheckDeps, LiveCheckInput, ScreenshotPair } from './live-check.js';
@@ -446,5 +447,34 @@ test('BULLPEN-147: screenshots are taken only for a project whose enrolled proof
     await gate.captureBefore('run-1', project);
     assert.equal((await gate.verify(input({ project }))).kind, 'pass');
     assert.equal(f.sent.length, sent, JSON.stringify([perProject, proofs]));
+  }
+});
+
+test('BULLPEN-148: changed page files map to routes for kgeng.dev and vivisualizer only; detail, CMS, test and other files map to none', () => {
+  const kgeng = { repo: 'https://github.com/keving3ng/kgeng.dev.git' };
+  const vivi = { repo: 'https://github.com/keving3ng/vivisualizer.git' };
+  const cases: Array<[Pick<ProjectConfig, 'repo'>, string[] | undefined, string[]]> = [
+    [kgeng, ['src/pages/About.tsx', 'src/pages/Trips.tsx', 'src/pages/About.tsx'], ['/about', '/trips']],
+    [kgeng, ['src/pages/TripDetail.tsx', 'src/pages/CmsPosts.tsx', 'src/pages/Index.tsx', 'src/pages/CV.test.tsx', 'src/config/paths.ts'], []],
+    [vivi, ['web/src/pages/settings.tsx', 'web/src/pages/post-detail.tsx', 'src/routes/settings.ts', 'web/src/pages/prompt-builder.tsx'], ['/settings', '/prompts/new']],
+    [vivi, ['src/pages/About.tsx'], []],
+    [{ repo: 'https://github.com/keving3ng/overpour.git' }, ['src/pages/About.tsx'], []],
+    [kgeng, undefined, []],
+  ];
+  for (const [project, paths, expected] of cases) assert.deepEqual(routesFromDiff(project, paths), expected, JSON.stringify(paths));
+});
+
+test('BULLPEN-148: with diff routes on, a page the diff touched is photographed after the ticket-named pages, at most two extra, and a page that fails the guards is skipped; off, only ticket pages', async () => {
+  const project: ProjectConfig = { ...KEG_PROJECT, repo: 'https://github.com/keving3ng/vivisualizer.git' };
+  const changedPaths = ['web/src/pages/settings.tsx', 'web/src/pages/exports.tsx', 'web/src/pages/tags.tsx'];
+  const cases: Array<[boolean, string[]]> = [[true, ['Live now: The pour page shows a countdown timer', 'Live now: The pour page shows a countdown timer (/settings)']], [false, ['Live now: The pour page shows a countdown timer']]];
+  for (const [diffRoutes, captions] of cases) {
+    // /exports and /tags answer 404 on the fake site: the sign-in/error-page guard refuses them, and the cap keeps /tags out anyway.
+    const f = fixture({ calls: [FETCH_HOME, MET] }, { shots: [PNG_BEFORE, new Uint8Array([7]), PNG_AFTER, new Uint8Array([8])] });
+    const gate = new LiveCheckGate({ ...f.deps, diffRoutes });
+    await gate.captureBefore('run-1', project, ['/settings', '/exports']);
+    assert.equal((await gate.verify(input({ project, changedPaths }))).kind, 'pass');
+    assert.deepEqual(f.sent.map((pair) => pair.caption), captions, `diffRoutes ${String(diffRoutes)}`);
+    assert.ok(!f.fetched.some((url) => url.endsWith('/tags')), 'the cap keeps a third page out');
   }
 });

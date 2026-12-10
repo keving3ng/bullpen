@@ -13,6 +13,7 @@ import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const SCREENSHOTS_ON_VALUE = 'on';
+const SCREENSHOT_DIFF_ROUTES_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
 const ACT_THEN_TELL_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
@@ -218,6 +219,11 @@ export interface AppConfig {
    */
   screenshots: boolean;
   /**
+   * BULLPEN_SCREENSHOT_DIFF_ROUTES=on (BULLPEN-148): with screenshots on, the live check also photographs the pages a change's
+   * files map to (kgeng.dev, vivisualizer), after the pages the ticket names, at most two in all. Off by default.
+   */
+  screenshotDiffRoutes: boolean;
+  /**
    * BULLPEN_LIVE_CHECK=on: BULLPEN-90's independent check of a finished change. Off by default: it would block
    * finished tickets until the gaps listed in docs/OPERATIONS.md ("Independent live check") are closed.
    */
@@ -415,6 +421,7 @@ const envSchema = z.object({
   BULLPEN_ROTATION_WRITES: z.string().optional(),
   BULLPEN_ACT_THEN_TELL: z.string().optional(),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
+  BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
   BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
   BULLPEN_CANARY_MAX_AGE_DAYS: z.preprocess(
     emptyToUndefined,
@@ -746,6 +753,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     prototypeCoordUser,
     screenshotUser,
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
+    screenshotDiffRoutes: values.BULLPEN_SCREENSHOT_DIFF_ROUTES === SCREENSHOT_DIFF_ROUTES_ON_VALUE,
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: values.BULLPEN_ACT_THEN_TELL === ACT_THEN_TELL_ON_VALUE,
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
