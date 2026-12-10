@@ -39,7 +39,7 @@ export interface LeonToolDeps {
   /** The notifier: the only way a message reaches Kevin. Throws when the send fails. */
   notify: (notice: Notice) => Promise<NotifyResult>;
   /** The running turn's origin (who started it); never taken from tool input. */
-  turn: Pick<TurnContext, 'current'>;
+  turn: Pick<TurnContext, 'current' | 'startedAt'>;
   /** Subscription usage pacer, read by usage_status. */
   pacer: Pick<Pacer, 'status'> & Partial<Pick<Pacer, 'setFiveHourTarget'>>;
   /** BULLPEN_TZ: shown to Kevin in the text of a proposed job, so he sees when it will run. */

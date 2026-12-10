@@ -32,13 +32,15 @@ function typedByKevin(origin: TurnOrigin): origin is Extract<TurnOrigin, { kind:
 /**
  * BULLPEN-149 (BULLPEN_USAGE_OVERRIDE=on): mayOverrideUsage, plus two more of Kevin's own actions that name the ticket
  * without his typing its code: his tap on an offer's button for it (a grant recorded by code), or a typed "start those
- * ... despite the limit" while the ticket is on the newest offer. Voice, negation and Leon's own turns never count.
+ * ... despite the limit" while the ticket is on the newest offer sent before his message. Voice, negation and Leon's own turns never count.
  */
-export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket: string, now: Date): boolean {
+export function mayOverrideUsageFor(db: DatabaseSync, origin: TurnOrigin, ticket: string, now: Date, turnStartedAt: Date | undefined): boolean {
   if (mayOverrideUsage(origin, ticket)) return true;
   if (origin.kind === 'kevin_telegram' && origin.tapped === true && origin.voice !== true) return hasTapGrant(db, ticket, now);
   if (!typedByKevin(origin)) return false;
   if (!REFERS_BACK.test(origin.text) || !OVERRIDE_PHRASE.test(origin.text) || NEGATION.test(origin.text)) return false;
-  const offer = offerFor(db, now);
+  // The offer must have been sent before this message arrived: one Leon makes during the turn is not what Kevin saw.
+  if (turnStartedAt === undefined) return false;
+  const offer = offerFor(db, now, turnStartedAt);
   return offer !== undefined && offer.tickets.some((offered) => offered.toUpperCase() === ticket.toUpperCase());
 }

@@ -11,7 +11,7 @@ import type { TurnOrigin } from './turn-context.js';
 
 async function call(origin: TurnOrigin, tool: string, input: Record<string, unknown>) {
   const sent: string[] = [];
-  const deps = { db: openDatabase(':memory:'), redactor: new Redactor(), turn: { current: () => origin } } as unknown as LeonToolDeps;
+  const deps = { db: openDatabase(':memory:'), redactor: new Redactor(), turn: { current: () => origin, startedAt: () => undefined } } as unknown as LeonToolDeps;
   const tools = buildPrototypeTools(deps, {
     drop: async (name) => void sent.push(`drop ${name}`),
     request: async (name) => {

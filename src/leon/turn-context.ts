@@ -24,12 +24,14 @@ export class TurnContext {
   private origin: TurnOrigin | undefined;
   /** Increases at every begin(); identifies the open turn so stale tool calls can be refused. */
   private generation = 0;
+  private beganAt: Date | undefined;
 
   /** Opens a turn and returns its generation. */
   begin(origin: TurnOrigin): number {
     if (this.origin !== undefined) throw new Error('a Leon turn is already in progress');
     this.generation += 1;
     this.origin = origin;
+    this.beganAt = new Date();
     return this.generation;
   }
 
@@ -45,6 +47,11 @@ export class TurnContext {
   /** True only while the turn that begin() numbered `generation` is still open. */
   isCurrent(generation: number): boolean {
     return this.origin !== undefined && this.generation === generation;
+  }
+
+  /** When the open turn began (Kevin's message was received); undefined outside a turn. */
+  startedAt(): Date | undefined {
+    return this.origin === undefined ? undefined : this.beganAt;
   }
 
   current(): TurnOrigin {

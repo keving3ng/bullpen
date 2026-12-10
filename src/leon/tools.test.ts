@@ -493,6 +493,8 @@ test('BULLPEN-149: "sprint until HH:MM" sets the top target only from Kevin\'s t
     ['button tap', { kind: 'kevin_telegram', messageId: 3, text: 'sprint until 17:00', tapped: true }, true],
     ['negated', { kind: 'kevin_telegram', messageId: 4, text: "don't sprint until 17:00" }, true],
     ['no end time', { kind: 'kevin_telegram', messageId: 5, text: '/sprint' }, true],
+    ['sprint inside a sentence', { kind: 'kevin_telegram', messageId: 7, text: 'we could sprint until 17:00 on the queue' }, true],
+    ['usage target needs BULLPEN_USAGE_TARGET', { kind: 'kevin_telegram', messageId: 8, text: 'set a usage target of 90% until 17:00' }, true],
     ['heartbeat turn', { kind: 'heartbeat' }, true],
   ];
   for (const [label, origin, flag] of refused) {

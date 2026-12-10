@@ -100,7 +100,7 @@ function refuseDispatch(deps: LeonToolDeps, project: string, ticket: string, rea
 function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
   const origin = deps.turn.current();
   if (deps.usageOverride !== true) return mayOverrideUsage(origin, ticket);
-  return mayOverrideUsageFor(deps.db, origin, ticket, (deps.now ?? (() => new Date()))());
+  return mayOverrideUsageFor(deps.db, origin, ticket, (deps.now ?? (() => new Date()))(), deps.turn.startedAt());
 }
 
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {

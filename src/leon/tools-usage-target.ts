@@ -23,8 +23,8 @@ const MS_PER_SECOND = 1000;
 const TARGET_PHRASE = /\b(usage|five[- ]?hour|5[- ]?hour)\s+target\b/i;
 const PERCENT_PATTERN = /\b(\d{2,3})\s*%/;
 const UNTIL_PATTERN = /\buntil\s+([01]?\d|2[0-3]):([0-5]\d)\b/i;
-/** BULLPEN-149: "sprint until 17:00" (with or without a slash) is a target at the hard ceiling until then. */
-const SPRINT_PHRASE = /(?:^|\s)\/?sprint\b/i;
+/** BULLPEN-149: the whole message "sprint until 17:00" (with or without a slash) is a target at the hard ceiling until then. */
+const SPRINT_COMMAND = /^\s*\/?sprint\s+until\s+([01]?\d|2[0-3]):([0-5]\d)\s*$/i;
 const NEGATION = /\b(don['’]?t|do not|never|not|no)\b/i;
 
 export const USAGE_TARGET_REFUSAL =
@@ -35,13 +35,15 @@ interface ParsedTarget {
   untilText: string;
 }
 
-function parseTarget(origin: TurnOrigin, sprintAllowed: boolean): ParsedTarget | undefined {
+function parseTarget(origin: TurnOrigin, sprintAllowed: boolean, targetAllowed: boolean): ParsedTarget | undefined {
   if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) return undefined;
   const text = origin.text;
   if (NEGATION.test(text)) return undefined;
+  const sprint = sprintAllowed ? SPRINT_COMMAND.exec(text) : null;
+  if (sprint !== null) return { percent: MAX_PERCENT, untilText: `${sprint[1]}:${sprint[2]}` };
+  if (!targetAllowed) return undefined;
   const until = UNTIL_PATTERN.exec(text);
   if (until === null) return undefined;
-  if (sprintAllowed && SPRINT_PHRASE.test(text)) return { percent: MAX_PERCENT, untilText: `${until[1]}:${until[2]}` };
   if (!TARGET_PHRASE.test(text)) return undefined;
   const percent = PERCENT_PATTERN.exec(text)?.[1];
   if (percent === undefined) return undefined;
@@ -57,7 +59,7 @@ export function buildUsageTargetTools(deps: LeonToolDeps): SdkMcpToolDefinition[
     "Set Kevin's five-hour usage target (or, when he types \"sprint until 17:00\", a sprint at the top of the allowed range). Takes no input: the percent and the end time are read from Kevin's own typed message this turn (\"usage target 90% until 17:00\"); refused otherwise. While active, dispatch is not refused for daytime_reserve below the target; it ends by itself. usage_status shows it.",
     {},
     async () => {
-      const parsed = parseTarget(deps.turn.current(), deps.usageOverride === true);
+      const parsed = parseTarget(deps.turn.current(), deps.usageOverride === true, deps.usageTarget === true);
       if (parsed === undefined) {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'set_usage_target', reason: 'not_kevin_text' } });
         return `refused: ${USAGE_TARGET_REFUSAL}`;
