@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { isTrustedCreatorStart } from './trusted-start.js';
+import { LEON_SYSTEM_PROMPT, leonSystemPrompt, TRUSTED_STARTS_SECTION } from './leon/persona.js';
+
+test('BULLPEN-126: with trusted starts off Leon gets the base prompt exactly; on, the base plus the section', () => {
+  assert.equal(leonSystemPrompt({ actThenTell: false, trustedStarts: false }), LEON_SYSTEM_PROMPT);
+  assert.equal(leonSystemPrompt({ actThenTell: false, trustedStarts: true }), LEON_SYSTEM_PROMPT + TRUSTED_STARTS_SECTION);
+});
+
+test('BULLPEN-126: only an authenticated Kevin or claude-mac ticket with no human-held label is a trusted start (Keg\'s rule)', () => {
+  const base = { createdBy: 'human', createdByAuthenticated: true, labels: ['keg'] };
+  const cases: Array<[string, Partial<typeof base>, boolean]> = [
+    ['human', {}, true],
+    ['claude-mac', { createdBy: 'claude-mac' }, true],
+    ['leon', { createdBy: 'bullpen-leon' }, false],
+    ['triage', { createdBy: 'bullpen-triage' }, false],
+    ['unauthenticated', { createdByAuthenticated: false }, false],
+    ['security label', { labels: ['security'] }, false],
+    ['hold label', { labels: ['on-hold'] }, false],
+  ];
+  for (const [name, overrides, expected] of cases) assert.equal(isTrustedCreatorStart({ ...base, ...overrides }), expected, name);
+});

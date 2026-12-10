@@ -5,11 +5,11 @@ import { openDatabase } from '../store/db.js';
 import { ACT_THEN_TELL_SECTION, ASK_FIRST_CASES, LEON_SYSTEM_PROMPT, leonSystemPrompt } from './persona.js';
 
 test('BULLPEN-127: with act-then-tell off Leon gets the base prompt exactly', () => {
-  assert.equal(leonSystemPrompt(false), LEON_SYSTEM_PROMPT);
+  assert.equal(leonSystemPrompt({ actThenTell: false, trustedStarts: false }), LEON_SYSTEM_PROMPT);
 });
 
 test('BULLPEN-127: with act-then-tell on every ask-first case and the Kevin-only choices are still stated', () => {
-  const prompt = leonSystemPrompt(true);
+  const prompt = leonSystemPrompt({ actThenTell: true, trustedStarts: false });
   assert.ok(prompt.startsWith(LEON_SYSTEM_PROMPT));
   assert.ok(prompt.endsWith(ACT_THEN_TELL_SECTION));
   for (const name of ASK_FIRST_CASES) assert.ok(prompt.includes(name), name);

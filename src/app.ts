@@ -576,14 +576,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell });
   const leon = createLeon({
-    systemPrompt: leonSystemPrompt(config.actThenTell),
+    systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
     query,
     turn,
     db,
     redactor,
     tools: leonTools,
     shadow: createShadow({
-      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: leonSystemPrompt(config.actThenTell),
+      query, db, redactor, settings: config.shadow, tools: leonTools, systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
       env: () => startupEnv, cwd: config.dataDir, now: () => new Date(),
       admit: async () => (await pacer.admit({ priority: SHADOW_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
     }),
@@ -618,6 +618,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now,
     secretsDue,
     ticketStarts,
+    trustedStarts: config.trustedStarts,
     // BULLPEN-52: each beat and run end starts the top runnable #0 ticket of every idle repo.
     dispatcher: supervisor,
     // BULLPEN-58: docs repos changed since Bullpen's last docs check (a late push from a leftover coordinator).

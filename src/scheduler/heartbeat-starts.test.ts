@@ -44,7 +44,7 @@ interface World {
   deps: HeartbeatDeps;
   tickets: Map<string, WorkbenchTicket>;
   starts: KegStart[];
-  keg: { mode: KegMode; posts: number };
+  keg: { mode: KegMode; posts: number; auto?: boolean };
   blocks: Array<{ id: string; patch: Record<string, unknown> }>;
   active: RunSummary[];
   dispatched: DispatchRequest[];
@@ -83,6 +83,13 @@ function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string
     if (ticket === undefined || ticket.status !== 'ready' || ticketFingerprint(ticket) !== body.fingerprint) return json(409, { error: 'refused', code: 'start_refused' });
     const same = starts.find((start) => start.task_id === body.task_id && start.fingerprint === body.fingerprint && ['pending', 'approved'].includes(start.state));
     if (same !== undefined) return json(200, same);
+    // Keg's INFRA-123 rule, when the fake Keg has it on: an authenticated trusted creator is approved with no tap and no queue.
+    const auto = keg.auto === true && ['human', 'claude-mac'].includes(ticket.createdBy) && ticket.createdByAuthenticated === true;
+    if (auto) {
+      const approved = { id: `start-${starts.length + 1}`, task_id: ticket.id, project_id: ticket.projectId, fingerprint: body.fingerprint, state: 'approved' };
+      starts.push(approved);
+      return json(201, approved);
+    }
     const pending = starts.find((start) => start.project_id === ticket.projectId && start.state === 'pending');
     if (pending !== undefined) return json(409, { error: 'another start is pending', code: 'start_pending', pending });
     const created = { id: `start-${starts.length + 1}`, task_id: ticket.id, project_id: ticket.projectId, fingerprint: body.fingerprint, state: 'pending' };
@@ -463,4 +470,40 @@ test('BULLPEN-65: a renamed Workbench entry (Workbench id bench) is never auto-s
   w.tap('BENCH-1', 'approved');
   for (let i = 0; i < 2; i += 1) await w.beat();
   assert.deepEqual(w.dispatched, []);
+});
+
+test('BULLPEN-126: with the flag on, a trusted-creator ticket is asked for and starts with no tap while another start waits; an untrusted one still queues', async () => {
+  const cases: Array<[string, boolean, string[], string[]]> = [
+    ['flag off: one start asked at a time', false, ['BULLPEN-1'], []],
+    ['flag on: the trusted ticket is asked for beside the waiting one and starts', true, ['BULLPEN-1', 'BULLPEN-2'], ['BULLPEN-2']],
+  ];
+  for (const [name, flag, asked, started] of cases) {
+    const w = world();
+    w.keg.auto = true;
+    w.deps.trustedStarts = flag;
+    w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false });
+    w.add('BULLPEN-2', 'bullpen', { priority: 3, createdBy: 'claude-mac', createdByAuthenticated: true });
+    w.add('BULLPEN-3', 'bullpen', { priority: 3, createdBy: 'human', createdByAuthenticated: false });
+    for (let i = 0; i < 3; i += 1) await w.beat();
+    assert.deepEqual(w.asked(), asked, name);
+    assert.deepEqual(tickets(w), started, name);
+  }
+});
+
+test('BULLPEN-126: with the flag on, a human-held label, an unauthenticated creator or an old Keg (409) still waits for Kevin', async () => {
+  const cases: Array<[string, Partial<WorkbenchTicket>, boolean]> = [
+    ['security label', { createdBy: 'human', createdByAuthenticated: true, labels: ['security'] }, true],
+    ['unauthenticated', { createdBy: 'human', createdByAuthenticated: false }, true],
+    ['Keg without auto-approval', { createdBy: 'human', createdByAuthenticated: true }, false],
+  ];
+  for (const [name, overrides, kegAuto] of cases) {
+    const w = world();
+    w.keg.auto = kegAuto;
+    w.deps.trustedStarts = true;
+    w.add('BULLPEN-1', 'bullpen', { createdBy: 'human', createdByAuthenticated: false });
+    w.add('BULLPEN-2', 'bullpen', { priority: 3, ...overrides });
+    for (let i = 0; i < 3; i += 1) await w.beat();
+    assert.deepEqual(tickets(w), [], name);
+    assert.equal(w.starts.every((start) => start.state === 'pending'), true, name);
+  }
 });
