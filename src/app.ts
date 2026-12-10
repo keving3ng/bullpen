@@ -59,6 +59,7 @@ import { overflowCapHandler } from './messaging/notice-text.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
 import { buildOfficeSnapshot } from './office/snapshot-build.js';
 import { createSnapshotPusher, pushAfterJob } from './office/snapshot-push.js';
+import { createWorldFeedPusher } from './office/world-feed-push.js';
 import type { SnapshotPusher } from './office/snapshot-push.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { createOwnerMessageRouter } from './owner-router.js';
@@ -622,7 +623,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.
   const triageActivity = new ActivityFlag();
-  const officePush = config.blogPublishUrl === undefined ? undefined : createSnapshotPusher({
+  const snapshotPush = config.blogPublishUrl === undefined ? undefined : createSnapshotPusher({
     db,
     redactor,
     baseUrl: config.blogPublishUrl,
@@ -639,6 +640,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       triageBusy: () => triageActivity.isActive(),
     }),
   });
+  // BULLPEN-121: the shipped-change feed for kgeng.dev/world goes out on the same triggers, right after the snapshot.
+  const worldPush = config.blogPublishUrl === undefined ? undefined : createWorldFeedPusher({
+    db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, publicProjects: config.publicProjects, tz: config.tz,
+  });
+  const officePush: SnapshotPusher | undefined = snapshotPush === undefined ? undefined : async () => {
+    await snapshotPush();
+    await worldPush?.();
+  };
   late.officePush = officePush;
   const withOfficePush = (runner: JobRunner): JobRunner => (officePush === undefined ? runner : pushAfterJob(runner, officePush));
   const briefDeps = {
