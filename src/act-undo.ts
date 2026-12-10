@@ -3,7 +3,6 @@ import { liftHold } from './holds.js';
 import type { NoticeButton } from './messaging/notifier.js';
 import { appendEvent } from './store/events.js';
 import { activeHold } from './store/holds.js';
-import { unmutePushes } from './store/push-mutes.js';
 import type { Redactor } from './store/redact.js';
 
 /**
@@ -21,7 +20,7 @@ const UNDO_PATTERN = /^undo:(\d+)$/;
 const ACT_ACTOR = 'leon';
 const KEVIN_ACTOR = 'kevin';
 
-export type ActAction = 'hold' | 'mute_pushes';
+export type ActAction = 'hold';
 
 export function undoButton(actEventId: number): NoticeButton {
   return { label: 'Undo', data: `${UNDO_PREFIX}:${actEventId}` };
@@ -43,7 +42,7 @@ function readAct(db: DatabaseSync, eventId: number): ActRecord | undefined {
   const payload: unknown = JSON.parse(String(row['payload']));
   if (typeof payload !== 'object' || payload === null) return undefined;
   const { stage, action, target } = payload as Record<string, unknown>;
-  if (stage !== ACT_STAGE || (action !== 'hold' && action !== 'mute_pushes') || typeof target !== 'string') return undefined;
+  if (stage !== ACT_STAGE || action !== 'hold' || typeof target !== 'string') return undefined;
   return { action, target, at: new Date(String(row['ts'])) };
 }
 
@@ -52,9 +51,6 @@ function wasUndone(db: DatabaseSync, eventId: number): boolean {
 }
 
 function reverse(db: DatabaseSync, redactor: Redactor, act: ActRecord, now: Date): string {
-  if (act.action === 'mute_pushes') {
-    return unmutePushes(db, act.target) ? `Outside-push alerts for ${act.target} are on again.` : `${act.target} was not muted any more. Nothing changed.`;
-  }
   const hold = activeHold(db, act.target, now);
   if (hold === undefined) return `${act.target} has no active hold any more. Nothing changed.`;
   if (hold.setBy !== 'leon') return `${act.target} is held by you now, so Undo left it alone. Reply /release ${act.target} to lift it.`;

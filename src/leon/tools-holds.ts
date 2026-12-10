@@ -48,14 +48,14 @@ function refuseKevinsHold(deps: LeonToolDeps, tool: HoldTool, ticket: string): s
 }
 
 /** The refusal text when this turn was not started by Kevin, or undefined when it was. */
-function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
+export function refuseOutsideKevinTurn(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   if (deps.turn.current().kind === 'kevin_telegram') return undefined;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason: HOLDS_NEED_KEVIN } });
   return `refused: ${HOLDS_NEED_KEVIN}`;
 }
 
 /** BULLPEN-88: releasing or changing a hold can let work start, so a transcript cannot do it. */
-function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
+export function refuseVoice(deps: LeonToolDeps, tool: HoldTool, ticket: string): string | undefined {
   const origin = deps.turn.current();
   if (origin.kind !== 'kevin_telegram' || origin.voice !== true) return undefined;
   appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket, payload: { tool, reason: 'voice' } });

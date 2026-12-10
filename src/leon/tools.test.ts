@@ -1430,6 +1430,7 @@ test('BULLPEN-127: act_and_tell exists only with the flag on, and the flag-off t
 
 test('BULLPEN-127: a reversible hold is done and announced with Undo, not asked; Undo lifts it once', async () => {
   const h = harness(PROJECTS, [], true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'hold it' });
   const done = await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'the deploy is flaky' });
   assert.match(done.text, /^done and Kevin told/);
   assert.deepEqual(listActiveHolds(h.db, new Date()).map((held) => [held.ticket, held.setBy]), [['POUR-1', 'leon']]);
@@ -1443,20 +1444,38 @@ test('BULLPEN-127: a reversible hold is done and announced with Undo, not asked;
   assert.match(handleUndoTap(h.db, new Redactor(), undo?.data ?? '', new Date()) ?? '', /Already undone/);
 });
 
-test('BULLPEN-127: a mute is done and announced with Undo, and Undo works for 24 hours only', async () => {
+test('BULLPEN-127: act_and_tell cannot mute push alerts (security detection stays Kevin\'s /mute-pushes)', async () => {
   const h = harness(PROJECTS, [], true);
-  await call(h, 'act_and_tell', { action: 'mute_pushes', project: 'overpour', reason: 'its pushes are noise' });
-  assert.equal(isPushMuted(h.db, 'overpour'), true);
+  const result = await call(h, 'act_and_tell', { action: 'mute_pushes', project: 'overpour', reason: 'noise' });
+  assert.equal(result.isError, true);
+  assert.equal(isPushMuted(h.db, 'overpour'), false);
+  assert.equal(h.notices.length, 0);
+});
+
+test('BULLPEN-127: Undo works for 24 hours only', async () => {
+  const h = harness(PROJECTS, [], true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 1, text: 'hold it' });
+  await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'flaky' });
   const undo = h.notices[0]?.buttons?.[0]?.data ?? '';
   const tooLate = new Date(Date.now() + UNDO_WINDOW_MS + 60_000);
   assert.match(handleUndoTap(h.db, new Redactor(), undo, tooLate) ?? '', /expired/);
-  assert.equal(isPushMuted(h.db, 'overpour'), true);
-  assert.match(handleUndoTap(h.db, new Redactor(), undo, new Date()) ?? '', /are on again/);
-  assert.equal(isPushMuted(h.db, 'overpour'), false);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 1);
+});
+
+test('BULLPEN-127: act_and_tell hold has the gates of hold_ticket: refused outside a Kevin turn and for a voice message', async () => {
+  const h = harness(PROJECTS, [], true);
+  const outside = await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' });
+  assert.match(outside.text, /^refused: holds can only be set/);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 2, text: 'hold it', voice: true });
+  const voiced = await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' });
+  assert.match(voiced.text, /^refused: a voice message/);
+  assert.equal(listActiveHolds(h.db, new Date()).length, 0);
+  assert.equal(h.notices.length, 0);
 });
 
 test('BULLPEN-127: Undo never lifts a hold Kevin set later with /hold', async () => {
   const h = harness(PROJECTS, [], true);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 4, text: 'hold it' });
   await call(h, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'flaky' });
   placeHold(h.db, new Redactor(), { ticket: 'POUR-1', reason: 'set with /hold', actor: 'kevin', until: undefined, now: new Date() });
   assert.match(handleUndoTap(h.db, new Redactor(), h.notices[0]?.buttons?.[0]?.data ?? '', new Date()) ?? '', /held by you/);
@@ -1465,6 +1484,7 @@ test('BULLPEN-127: Undo never lifts a hold Kevin set later with /hold', async ()
 
 test('BULLPEN-127: security-labelled or already-held tickets are refused, so Leon asks as before', async () => {
   const labelled = harness(PROJECTS, [], true);
+  labelled.turn.begin({ kind: 'kevin_telegram', messageId: 5, text: 'hold it' });
   for (const label of ['security', 'security-core', 'design-choice', 'decision', 'human-only']) {
     labelled.setTicketLabels([label]);
     const refused = await call(labelled, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' });
@@ -1473,6 +1493,7 @@ test('BULLPEN-127: security-labelled or already-held tickets are refused, so Leo
   assert.equal(listActiveHolds(labelled.db, new Date()).length, 0);
   assert.equal(labelled.notices.length, 0);
   const held = harness(PROJECTS, [], true);
+  held.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'hold it' });
   placeHold(held.db, new Redactor(), { ticket: 'POUR-1', reason: 'set with /hold', actor: 'kevin', until: undefined, now: new Date() });
   assert.match((await call(held, 'act_and_tell', { action: 'hold', ticket: 'POUR-1', reason: 'x' })).text, /^refused: .*already on hold/);
   assert.equal(held.notices.length, 0);

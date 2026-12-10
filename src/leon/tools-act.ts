@@ -5,13 +5,13 @@ import type { ActAction } from '../act-undo.js';
 import { HOLD_TICKET_PATTERN, holdUntilText, placeHold, resolveHoldUntil } from '../holds.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
-import { isPushMuted, mutePushes } from '../store/push-mutes.js';
-import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
+import { refuseOutsideKevinTurn, refuseVoice } from './tools-holds.js';
+import { defineTool, LEON_ACTOR, requireManagedTicket } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 /**
  * act_and_tell (BULLPEN-127, only with BULLPEN_ACT_THEN_TELL=on): Leon does a reversible step he recommends and tells
- * Kevin in one line with an Undo button (src/act-undo.ts). Only steps with an inverse in code are here. Anything that
+ * Kevin in one line with an Undo button (src/act-undo.ts). Only a hold is here: muting push alerts suppresses security detection, so it stays Kevin's own /mute-pushes command. act_and_tell never does more than hold_ticket: it applies the same Kevin-turn and voice gates, read from the turn origin. Anything that
  * touches the security core, or that Kevin set himself, is refused so Leon asks as before.
  */
 
@@ -20,9 +20,8 @@ const MAX_REASON_LENGTH = 300;
 export const ASK_FIRST_LABELS: readonly string[] = ['security', 'security-core', 'design-choice', 'decision', 'human', 'human-only', 'human-step'];
 
 export const ACT_AND_TELL_SHAPE = {
-  action: z.enum(['hold', 'mute_pushes']).describe('hold: stop a ticket being dispatched; mute_pushes: mute a project\'s outside-push alert'),
-  ticket: z.string().regex(HOLD_TICKET_PATTERN).optional().describe('For hold: the Workbench ticket id'),
-  project: z.string().min(1).optional().describe('For mute_pushes: the Bullpen project name'),
+  action: z.enum(['hold']).describe('hold: stop a ticket being dispatched'),
+  ticket: z.string().regex(HOLD_TICKET_PATTERN).optional().describe('The Workbench ticket id'),
   reason: z.string().min(1).max(MAX_REASON_LENGTH).describe('Why, in a few plain words; it is the line Kevin reads'),
   until: z.string().optional().describe('For hold: local time HH:MM when it ends; omit to hold until released'),
 };
@@ -36,6 +35,9 @@ function refuse(deps: LeonToolDeps, action: ActAction, target: string, reason: s
 
 async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: string; line: string } | string> {
   if (input.ticket === undefined) return 'hold needs a ticket';
+  // The same gates as hold_ticket, decided from the turn origin and never from tool input.
+  const gate = refuseOutsideKevinTurn(deps, 'hold_ticket', input.ticket) ?? refuseVoice(deps, 'hold_ticket', input.ticket);
+  if (gate !== undefined) return gate;
   const ticket = await requireManagedTicket(deps, input.ticket);
   const held = ticket.labels.map((label) => label.toLowerCase()).find((label) => ASK_FIRST_LABELS.includes(label));
   if (held !== undefined) return refuse(deps, 'hold', ticket.id, `${ticket.id} carries the label ${held}, which stays with Kevin`);
@@ -47,23 +49,14 @@ async function holdStep(deps: LeonToolDeps, input: ActInput): Promise<{ target: 
   return { target: ticket.id, line: `I put ${ticket.title} on hold ${holdUntilText(placed, deps.tz)}: ${input.reason}.` };
 }
 
-function muteStep(deps: LeonToolDeps, input: ActInput): { target: string; line: string } | string {
-  if (input.project === undefined) return 'mute_pushes needs a project';
-  const project = resolveProject(deps.projects, input.project);
-  const now = (deps.now ?? (() => new Date()))();
-  if (isPushMuted(deps.db, project.name)) return refuse(deps, 'mute_pushes', project.name, `${project.name} is already muted`);
-  mutePushes(deps.db, project.name, LEON_ACTOR, now);
-  return { target: project.name, line: `I muted the outside-push alert for ${project.name}: ${input.reason}. Pushes are still recorded, and a push to an instruction file still alerts.` };
-}
-
 export function buildActTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const act = defineTool(
     deps,
     'act_and_tell',
-    'Do a reversible step you recommend, then tell Kevin in one line with an Undo button (works for 24 hours). Steps: hold a ticket, mute a project\'s outside-push alert. Refused for anything that stays with Kevin (security or decision labels, a ticket already on hold); then ask with ask_kevin. Never for anything irreversible, security-core, money or public.',
+    'Do a reversible step you recommend, then tell Kevin in one line with an Undo button (works for 24 hours). Step: hold a ticket (only while handling a message from Kevin, like hold_ticket). Refused for anything that stays with Kevin (security or decision labels, a ticket already on hold); then ask with ask_kevin. Never for anything irreversible, security-core, money or public.',
     ACT_AND_TELL_SHAPE,
     async (input) => {
-      const done = input.action === 'hold' ? await holdStep(deps, input) : muteStep(deps, input);
+      const done = await holdStep(deps, input);
       if (typeof done === 'string') return done;
       const eventId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'warn', payload: { stage: ACT_STAGE, action: input.action, target: done.target, reason: input.reason } });
       await deps.notify({ kind: 'job_report', text: done.line, buttons: [undoButton(eventId)] });
