@@ -57,6 +57,8 @@ import type { Decision, Termination } from './finalize.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
+import { touchesInstructionPath } from './instruction-paths.js';
+import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
 import { chooseModel, isOpusModel, OPUS_MODEL } from './model.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -352,6 +354,13 @@ const NO_SUCH_PROCESS = 'No such process';
 /** cwd for coord commands: always traversable by coord. */
 const ROOT_DIR = '/';
 const DIRECTIVE_ZERO_ID = 0;
+
+/** BULLPEN-123: what changed on a docs project's remote since the last check: the note, the paths named, and whether the check itself failed. */
+interface DocsGap {
+  note: string;
+  paths: string[];
+  failed: boolean;
+}
 
 interface ActiveRun {
   runId: string;
@@ -2168,16 +2177,27 @@ export class Supervisor {
         found.push(`${project.name}: ${docsGapNote([], [], errorMessage(error))}`);
         continue;
       }
-      const note = await this.describeDocsGap(project, last, now);
+      const gap = await this.describeDocsGap(project, last, now);
       // A run that started (or started and finished) meanwhile measures from its own start and stores its own,
       // newer listing at the end: never overwrite it with this older one.
       if (this.isProjectActive(project.name) || (this.docsBaseWrites.get(project.name) ?? 0) !== writesBefore) continue;
       writeDocsCheckBase(this.deps.db, project.name, now, this.deps.now());
-      if (note === undefined) continue;
-      this.event('warn', { project: project.name, payload: { stage: 'docs_gap', source: 'heartbeat', note } });
-      found.push(`${project.name}: ${note}`);
+      if (gap === undefined) continue;
+      if (this.isMutedPush(project.name, gap)) {
+        // BULLPEN-123: recorded (and counted in the weekly digest), not alerted.
+        this.event('warn', { project: project.name, payload: { stage: MUTED_PUSH_STAGE, source: 'heartbeat', note: gap.note } });
+        continue;
+      }
+      this.event('warn', { project: project.name, payload: { stage: 'docs_gap', source: 'heartbeat', note: gap.note } });
+      found.push(`${project.name}: ${gap.note}`);
     }
     return found;
+  }
+
+  /** BULLPEN-123: a muted project's push is not alerted, unless it changed an instruction file or Bullpen could not check. */
+  private isMutedPush(project: string, gap: DocsGap): boolean {
+    if (gap.failed || !isPushMuted(this.deps.db, project)) return false;
+    return !touchesInstructionPath(gap.paths);
   }
 
   private isProjectActive(name: string): boolean {
@@ -2188,15 +2208,15 @@ export class Supervisor {
    * What changed between the last check's listing and this run's start, as a note, or undefined when nothing
    * needs naming: non-documentation paths and other refs, or, for a protected project, any path at all.
    */
-  private async describeDocsGap(project: ProjectConfig, last: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Promise<string | undefined> {
+  private async describeDocsGap(project: ProjectConfig, last: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): Promise<DocsGap | undefined> {
     try {
       const otherRefs = changedOtherRefs(last, now, DOCS_MAIN_REF);
       const changes = await this.changesOnMain(project, last.get(DOCS_MAIN_REF), now.get(DOCS_MAIN_REF));
       const paths = isProtectedProject(project) ? [...new Set(changes.map((change) => change.path))] : nonDocChanges(changes);
       if (paths.length === 0 && otherRefs.length === 0) return undefined;
-      return docsGapNote(paths, otherRefs);
+      return { note: docsGapNote(paths, otherRefs), paths, failed: false };
     } catch (error) {
-      return docsGapNote([], [], errorMessage(error));
+      return { note: docsGapNote([], [], errorMessage(error)), paths: [], failed: true };
     }
   }
 
@@ -2258,7 +2278,7 @@ export class Supervisor {
     if (run.project.kind !== 'docs') return;
     run.docsRefsBefore = await this.listRemoteRefs(run.project);
     const last = readDocsCheckBase(this.deps.db, run.project.name);
-    if (last !== undefined) run.docsGap = await this.describeDocsGap(run.project, last, run.docsRefsBefore);
+    if (last !== undefined) run.docsGap = (await this.describeDocsGap(run.project, last, run.docsRefsBefore))?.note;
   }
 
   private async prototypeRepoToken(name: string, mintedToken: string): Promise<string> {

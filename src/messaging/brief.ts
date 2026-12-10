@@ -16,6 +16,7 @@ import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
 import { overflowSpentSince } from '../usage/overflow.js';
+import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
@@ -549,6 +550,11 @@ function highPeakLine(readings: WindowReading[]): string | undefined {
   return peaks.length === 0 ? undefined : bullet(`Usage peaked at ${peaks.join(' and ')}.`);
 }
 
+/** BULLPEN-123: one line per project whose outside pushes were muted this week. */
+function mutedPushLines(db: DatabaseSync, since: Date, now: Date): string[] {
+  return [...mutedPushCounts(db, since, now)].map(([project, count]) => bullet(`${count} outside ${count === 1 ? 'push' : 'pushes'} to ${project}, muted.`));
+}
+
 function overflowLine(usd: number): string | undefined {
   return usd > 0 ? bullet(`Overflow runs on the API key cost $${usd.toFixed(2)}.`) : undefined;
 }
@@ -571,7 +577,7 @@ export function buildDigest(input: DigestInput): string {
     quiet,
     ...done,
     ...stuck,
-    ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), auditLine]),
+    ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine]),
   ]).join('\n');
 }
 

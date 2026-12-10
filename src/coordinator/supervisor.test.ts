@@ -3,6 +3,7 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
+import { MUTED_PUSH_STAGE, mutePushes } from '../store/push-mutes.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -3263,6 +3264,23 @@ test('checkDocsGaps (heartbeat): a protected docs project reports documentation 
   const h = gapHarness(() => ['workspace-router.md'], { workbenchProject: 'agentconfig' });
   writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
   assert.match((await h.sup.checkDocsGaps())[0] ?? '', /main changed workspace-router\.md/);
+});
+
+test('BULLPEN-123: a muted project\'s outside push is recorded, not alerted, unless it changes an instruction file', async () => {
+  const h = gapHarness((range) => (range === `checked0..${DOCS_HEAD}` ? ['scripts/late.sh'] : ['AGENTS.md']));
+  mutePushes(h.db, 'overpour', 'kevin', new Date());
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  assert.deepEqual(await h.sup.checkDocsGaps(), [], 'muted: no alert');
+  const muted = h.events().find((event) => event.kind === 'warn' && event.payload['stage'] === MUTED_PUSH_STAGE);
+  assert.match(String(muted?.payload['note']), /main changed scripts\/late\.sh/);
+  assert.equal(h.events().some((event) => event.payload['stage'] === 'docs_gap'), false);
+});
+
+test('BULLPEN-123: a muted project still alerts when the push touches an instruction file', async () => {
+  const h = gapHarness(() => ['AGENTS.md'], { workbenchProject: 'agentconfig' });
+  mutePushes(h.db, 'overpour', 'kevin', new Date());
+  writeDocsCheckBase(h.db, 'overpour', new Map([['refs/heads/main', 'checked0']]), new Date());
+  assert.match((await h.sup.checkDocsGaps())[0] ?? '', /main changed AGENTS\.md/);
 });
 
 test('protected docs project (kegclaude): any change on main is blocked for Kevin\'s review, naming the paths', async () => {
