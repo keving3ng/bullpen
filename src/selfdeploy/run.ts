@@ -1,4 +1,4 @@
-import { runReviewer, toKegReview } from './reviewer.js';
+import { isOverrulable, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
@@ -227,11 +227,20 @@ function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
   for (const finding of review.findings) deps.print(`reviewer ${finding.severity}: ${finding.text}`);
 }
 
+/** BULLPEN_SELF_DEPLOY_OBJECTED=on (BULLPEN-142): a block with no critical finding goes to Keg as "objected" for Kevin to overrule. Off by default. */
+export const OBJECTED_FLAG_ENV = 'BULLPEN_SELF_DEPLOY_OBJECTED';
+const OBJECTED_FLAG_ON = 'on';
+
+function objectionsOverrulable(deps: SelfDeployDeps): boolean {
+  return deps.env[OBJECTED_FLAG_ENV]?.trim().toLowerCase() === OBJECTED_FLAG_ON;
+}
+
 async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewTicket): Promise<ReviewVerdict> {
   const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude)]);
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed');
-  if (review.verdict === 'block') throw new Refusal('the reviewer blocked the change');
+  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) throw new Refusal('the reviewer blocked the change');
+  if (review.verdict === 'block') deps.print('self-deploy: the reviewer objected; submitting for Kevin to approve or reject in keg-stamper');
   return review;
 }
 
@@ -305,9 +314,9 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   await requireScopedRelease(deps, settings, live, base);
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
-  const review = toKegReview(await testAndReview(deps, diff, settings.ticket));
+  const review = toKegReview(await testAndReview(deps, diff, settings.ticket), objectionsOverrulable(deps));
   const diffStat = await diffStatOrUndefined(deps.git, base);
-  // Unreachable: testAndReview refuses a blocked review.
+  // Unreachable: testAndReview refuses a review that cannot be submitted.
   if (review === undefined) throw new Refusal('the reviewer blocked the change');
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);

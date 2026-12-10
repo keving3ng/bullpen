@@ -27,7 +27,7 @@ export interface ReviewTicket {
 
 /** What Keg's self-deploy endpoint records about the review (keg-self-deploy-contract.md §3). */
 export interface KegReview {
-  reviewer_verdict: 'pass' | 'minor_only';
+  reviewer_verdict: 'pass' | 'minor_only' | 'objected';
   reviewer_summary: string;
 }
 
@@ -137,9 +137,21 @@ function summaryOf(findings: ReviewFinding[]): string {
   return `${text.slice(0, MAX_REVIEWER_SUMMARY_CHARS - SUMMARY_ELLIPSIS.length)}${SUMMARY_ELLIPSIS}`;
 }
 
-/** Keg's fields for a passing review; undefined for a block, which is never submitted. */
-export function toKegReview(review: ReviewVerdict): KegReview | undefined {
-  if (review.verdict === 'block') return undefined;
+/** True when the review blocks only on important findings: Kevin may overrule that in keg-stamper. */
+export function isOverrulable(review: ReviewVerdict): boolean {
+  if (review.verdict !== 'block') return false;
+  return !review.findings.some((finding) => finding.severity === 'critical');
+}
+
+/**
+ * Keg's fields for a review. A pass is `pass` or `minor_only`. A block is never submitted, except with
+ * `objectionsOverrulable` (BULLPEN-142) and no critical finding: then `objected`, and Kevin's Approve in keg-stamper decides.
+ */
+export function toKegReview(review: ReviewVerdict, objectionsOverrulable = false): KegReview | undefined {
+  if (review.verdict === 'block') {
+    if (!objectionsOverrulable || !isOverrulable(review)) return undefined;
+    return { reviewer_verdict: 'objected', reviewer_summary: summaryOf(review.findings) };
+  }
   const verdict = review.findings.length === 0 ? 'pass' : 'minor_only';
   return { reviewer_verdict: verdict, reviewer_summary: summaryOf(review.findings) };
 }
