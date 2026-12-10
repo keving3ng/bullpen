@@ -24,9 +24,11 @@ const RESULT_SCHEMA = `{
     "health": "<health check result, e.g. HTTP 200>"
   },
   "blocker_reason": "<only when status is blocked: first line, a plain summary of what stopped you and what a human must do; then, only if needed, a line \"Details:\" followed by file paths, commit hashes and log lines>",
-  "plain": {"what": "<what this work changes for its users, one plain sentence>", "why": "<why it was done, a short clause>"}
+  "plain": {"what": "<what this work changes for its users, one plain sentence>", "why": "<why it was done, a short clause>"},
+  "writeup": {"text": "<only when status is done: 2 to 4 plain sentences for Kevin: what changed and why it matters>", "link": "<the live page or thing, when there is one>"}
 }
-"plain" is what Kevin reads in Bullpen's notices about this ticket (waiting for approval, live, failed). Write it for someone who has forgotten the ticket: everyday words, no ticket codes, ids, hashes, file names or paths. Example: {"what": "Simple tickets now run on Sonnet instead of Opus", "why": "to stretch the weekly usage budget"}.`;
+"plain" is what Kevin reads in Bullpen's notices about this ticket (waiting for approval, live, failed). Write it for someone who has forgotten the ticket: everyday words, no ticket codes, ids, hashes, file names or paths. Example: {"what": "Simple tickets now run on Sonnet instead of Opus", "why": "to stretch the weekly usage budget"}.
+"writeup" is shown on Kevin's Bullpen web page under "Done today". Write it as if telling him over coffee: everyday words, no ticket codes, ids, hashes, file names, paths or secrets. A note with a key or token in it is thrown away.`;
 
 /**
  * BULLPEN-70: Bullpen's resource guard (src/coordinator/resource-guard.ts) stops a command that runs too long or pushes

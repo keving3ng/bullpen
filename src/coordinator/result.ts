@@ -24,6 +24,11 @@ export const CoordinatorResult = z.object({
    * A missing or malformed one never invalidates the result: the notices fall back to the ticket title.
    */
   plain: z.object({ what: z.string().min(1).max(1000), why: z.string().max(1000).optional() }).optional().catch(undefined),
+  /**
+   * BULLPEN-125: the short note Kevin reads on the web page about a finished ticket (src/store/writeups.ts). Like
+   * `plain`, a missing or malformed one never invalidates the result: Bullpen then writes one from `plain` or `summary`.
+   */
+  writeup: z.object({ text: z.string().min(1).max(2000), link: z.string().max(300).optional() }).optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

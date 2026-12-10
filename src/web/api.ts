@@ -16,6 +16,7 @@ import { sendClientJson } from './client-json.js';
 import { queueView, servicesView } from './heartbeat-view.js';
 import { logWebError } from './log-error.js';
 import { PROTOTYPE_PROJECT_PREFIX, publicEvent } from './chat-privacy.js';
+import { overviewView } from './overview.js';
 import { capBySize } from './size-cap.js';
 
 export const API_PREFIX = '/api/';
@@ -46,6 +47,8 @@ export interface ApiDeps {
   usage(): UsageStatus;
   /** Health keys of the configured services (`healthServiceKey` per project), in config order. */
   serviceKeys: string[];
+  /** The time zone times are shown in on the front page (Toronto). */
+  tz: string;
 }
 
 interface ApiResult {
@@ -207,6 +210,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],
+  ['/api/overview', (_query, deps, viewer) => ok(overviewView(deps, viewer))],
 ]);
 
 function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {

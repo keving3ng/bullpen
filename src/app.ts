@@ -821,6 +821,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     usage: () => pacer.status(),
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
+    tz: config.tz,
   });
   const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
   if (webSite.index === undefined) {

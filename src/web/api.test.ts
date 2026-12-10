@@ -9,6 +9,7 @@ import { appendEvent } from '../store/events.js';
 import { insertJob } from '../store/jobs.js';
 import { upsertHold } from '../store/holds.js';
 import { Redactor } from '../store/redact.js';
+import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
@@ -17,7 +18,7 @@ import type { ApiDeps } from './api.js';
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
-const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds'];
+const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
 
 interface Harness {
@@ -29,24 +30,25 @@ interface Harness {
   setNow(at: Date): void;
 }
 
-function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date): ApiDeps {
+function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: UsageStatus): ApiDeps {
   return {
     db,
     redactor,
     now,
-    activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: NOW.toISOString() }],
-    usage: () => USAGE,
+    activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: new Date(NOW_MS - 12 * 60_000).toISOString() }],
+    usage: () => usage,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
+    tz: 'America/Toronto',
   };
 }
 
-async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSync, redactor: Redactor) => void = () => undefined): Promise<void> {
+async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSync, redactor: Redactor) => void = () => undefined, usage: UsageStatus = USAGE): Promise<void> {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   seed(db, redactor);
   let clock = NOW;
   const now = (): Date => clock;
-  const web = { publicOrigin: '', allowClient: () => true, auth: { db, now }, api: new ApiRouter(apiDeps(db, redactor, now)) };
+  const web = { publicOrigin: '', allowClient: () => true, auth: { db, now }, api: new ApiRouter(apiDeps(db, redactor, now, usage)) };
   const server = createHealthServer({
     startedAt: NOW_MS,
     isDbOk: () => true,
@@ -399,4 +401,40 @@ test('release fix: without a session only listed event kinds and fields are serv
     appendEvent(db, redactor, { actor: 'coord-1', kind: 'commit', project: 'proto-gut', payload: { command: 'git commit -m chat-command' } });
     upsertHold(db, { ticket: 'ALPHA-1', reason: 'chat-hold', setBy: 'leon', setAt: NOW.toISOString(), untilIso: undefined });
   });
+});
+
+const AGENT_ONLY_WORDS = /run-|ALPHA-|BETA-|GAMMA-|\bdispatch\b|run_start|model_choice|claim|payload|[{}]/;
+
+/** Every string value in a JSON body except links, joined: the words a person would read. */
+function shownWords(body: unknown): string {
+  const words: string[] = [];
+  const walk = (value: unknown, key: string): void => {
+    if (typeof value === 'string' && key !== 'link') words.push(value);
+    else if (typeof value === 'object' && value !== null) for (const [name, inner] of Object.entries(value)) walk(inner, name);
+  };
+  walk(body, '');
+  return words.join('\n');
+}
+
+test('BULLPEN-125: the overview tells Kevin what is running, done today, waiting and stuck in plain words, in Toronto time', async () => {
+  await withApi(async (h) => {
+    const view = (await getJson(h, '/api/overview')).body as Record<string, unknown>;
+    assert.deepEqual(view['now'], [{ project: 'alpha', line: 'making the camera go straight to what you click', since: 'started 12 min ago' }]);
+    assert.deepEqual(view['done'], [{ project: 'alpha', text: 'The camera now goes straight to what you click.', link: 'https://alpha.example.com/', when: '1:30 PM' }]);
+    assert.deepEqual(view['waiting'], [{ project: 'beta', line: 'Adding a dark mode', note: 'Kevin must approve the change in keg-stamper' }]);
+    assert.deepEqual(view['stuck'], [{ project: 'gamma', line: 'Fixing the footer', note: 'the tests fail on the footer' }]);
+    assert.equal(view['pacer'], 'Paused until 6:10 PM (Toronto time): 5-hour limit.');
+    assert.doesNotMatch(shownWords(view), AGENT_ONLY_WORDS);
+  }, (db, redactor) => {
+    const at = (minutesAgo: number): string => new Date(NOW_MS - minutesAgo * 60_000).toISOString();
+    const insert = db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, plain_title) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)');
+    insert.run('run-active', 'alpha', 'ALPHA-1', 'running', at(12), null, null, 'making the camera go straight to what you click');
+    insert.run('run-done', 'alpha', 'ALPHA-0', 'done', at(60), at(30), 'done', 'Camera');
+    insert.run('run-wait', 'beta', 'BETA-1', 'blocked', at(50), at(40), 'blocked', 'Adding a dark mode');
+    insert.run('run-stuck', 'gamma', 'GAMMA-1', 'blocked', at(50), at(45), 'blocked', 'Fixing the footer');
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-wait', reason: 'Kevin must approve the change in keg-stamper\nDetails: job 123', cause: 'user_input' } });
+    appendEvent(db, redactor, { actor: 'bullpen', kind: 'blocked', payload: { runId: 'run-stuck', reason: 'the tests fail on the footer' } });
+    recordWriteup(db, { runId: 'run-done', project: 'alpha', ticket: 'ALPHA-0', text: 'The camera now goes straight to what you click.', link: 'https://alpha.example.com/', codePrefixes: [], now: new Date(NOW_MS - 30 * 60_000) });
+    recordWriteup(db, { runId: 'run-old', project: 'alpha', ticket: 'ALPHA-9', text: 'Yesterday news.', link: undefined, codePrefixes: [], now: new Date(NOW_MS - 30 * 3_600_000) });
+  }, { ...USAGE, pausedUntil: Date.parse('2026-12-03T23:10:00Z') / 1000, pauseReason: '5-hour limit' });
 });

@@ -10,6 +10,7 @@ import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { ticketSummary } from '../store/ticket-summaries.js';
+import { listRecentWriteups } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -935,6 +936,18 @@ test('blocked result → ticket blocked with the coordinator reason', async () =
   // BULLPEN-54: the dispatch logs the version it read; Bullpen never wrote this ticket before, so it is no reset.
   assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['version'], 5);
   assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['reset'], false);
+});
+
+test('BULLPEN-125: a finished run stores its write-up for Kevin; without one the plain summary stands in; a blocked run stores none', async () => {
+  const written = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, writeup: { text: 'Pours now show a timer. Baristas can time them (src/pour.ts).', link: 'https://pour.example.com/' } } });
+  await dispatchAndWait(written);
+  assert.deepEqual(listRecentWriteups(written.db, 10).map(({ text, link }) => ({ text, link })), [{ text: 'Pours now show a timer. Baristas can time them (a file).', link: 'https://pour.example.com/' }]);
+  const fallback = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, plain: { what: 'Pours show a timer', why: 'so baristas can time them' } } });
+  await dispatchAndWait(fallback);
+  assert.equal(listRecentWriteups(fallback.db, 10)[0]?.text, 'Pours show a timer, so baristas can time them.');
+  const blocked = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', writeup: { text: 'Nothing shipped.' } } });
+  await dispatchAndWait(blocked);
+  assert.deepEqual(listRecentWriteups(blocked.db, 10), []);
 });
 
 test('blocker_cause counts only for the self-deploy project; elsewhere the cause is verification', async () => {
