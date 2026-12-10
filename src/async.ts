@@ -14,6 +14,21 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Resolves after `ms`, or as soon as `signal` aborts. The timer never keeps the process alive and is always cleared. */
+export function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    timer.unref();
+    function done(): void {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    if (signal.aborted) return done();
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 /**
  * Settles with `promise`, or rejects with a TimeoutError after `ms`. The timer is cleared either way, so a
  * finished job leaves nothing pending. The work itself is not cancelled: pass an abort
