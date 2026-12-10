@@ -2,10 +2,10 @@ import type { IncomingMessage } from 'node:http';
 import { BlockList, isIP } from 'node:net';
 
 /**
- * BULLPEN-89: who may read the open page. Kevin's phone and Mac reach it from the home network or Tailscale;
- * containers (coordinators in Bullpen's own container, prototypes, other Keg services) come from Docker
- * networks (172.16.0.0/12) and are refused, because the page shows Kevin's chats with Leon.
- * BULLPEN_WEB_CLIENT_NETS overrides the default (narrow, so it never overlaps Docker's 192.168.x pools).
+ * BULLPEN-89: who may read the open page. The owner's devices reach it from the home network or a VPN
+ * (the default nets below); containers (coordinators, prototypes, other services) come from Docker
+ * networks (172.16.0.0/12) and are refused, because the page shows the owner's chats with Leon.
+ * BULLPEN_WEB_CLIENT_NETS overrides the default.
  */
 export const DEFAULT_WEB_CLIENT_NETS = ['192.168.0.0/24', '100.64.0.0/10', 'fd7a:115c:a1e0::/48'] as const;
 const MAPPED_V4 = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i;
@@ -17,7 +17,7 @@ export function plainAddress(address: string): string {
   return MAPPED_V4.exec(address)?.[1] ?? address;
 }
 
-/** The last X-Forwarded-For entry: when the peer is Keg's proxy (Caddy), the one it sets; a client can only add entries before it. */
+/** The last X-Forwarded-For entry: when the peer is the reverse proxy, the one it sets; a client can only add entries before it. */
 function lastForwardedFor(req: IncomingMessage): string | undefined {
   const header = req.headers['x-forwarded-for'];
   const value = Array.isArray(header) ? header.at(-1) : header;
@@ -56,7 +56,7 @@ function inList(list: BlockList, address: string): boolean {
 export type ClientGate = (req: IncomingMessage) => boolean;
 
 /**
- * True when a web request may be answered. Only Keg's proxy is listened to: the socket peer must be one of
+ * True when a web request may be answered. Only the reverse proxy is listened to: the socket peer must be one of
  * `trustedProxies` (BULLPEN_TRUSTED_PROXY), because any other container can write any X-Forwarded-For it likes.
  * The browser's address the proxy reports must then be inside `nets`, so a container going through the proxy is
  * still refused. With no trusted proxy configured, everything is refused.

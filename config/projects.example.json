@@ -1,0 +1,5 @@
+[
+  {"name":"sample-app","workbench_project":"sample","repo":"https://git.example.test/owner/sample-app.git","test_command":["npm","test"],"deploy":{"kind":"keg","keg_service":"sample-app","command":["npm","run","deploy"]},"health_url":"https://sample-app.example.test/healthz"},
+  {"name":"sample-site","workbench_project":"site","repo":"https://git.example.test/owner/sample-site.git","test_command":["npm","run","build"],"deploy":{"kind":"push"},"health_url":"https://sample-site.example.test"},
+  {"name":"sample-notes","kind":"docs","workbench_project":"notes","repo":"https://git.example.test/owner/sample-notes.git","deploy":{"kind":"none"}}
+]

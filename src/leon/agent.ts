@@ -16,7 +16,7 @@ export const LEON_MCP_SERVER = 'bullpen';
 export const MAIN_CONVERSATION = 'main';
 export const LEON_APOLOGY = 'Sorry, something went wrong on my side handling that. The details are in the event log.';
 export const LEON_AUTH_REPLY =
-  'My Claude login was rejected. Store a fresh token from `claude setup-token` (it starts with sk-ant-oat) at kv/projects/bullpen/claude-oauth-token, then message me again.';
+  'My Claude login was rejected. Store a fresh token from `claude setup-token` (it starts with sk-ant-oat) in my secret store, then message me again.';
 export const LEON_TIMEOUT_REPLY = 'Sorry, that took too long and I stopped. Try again or ask for less at once.';
 export type LeonTurnFailure = 'timeout' | 'auth' | 'failed';
 

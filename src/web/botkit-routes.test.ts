@@ -69,7 +69,7 @@ test('botkit endpoints refuse a wrong secret, and every secret while none is sto
 
 test('botkit endpoints refuse a request from a browser page, even with the secret', async () => {
   const app = await setup();
-  assert.equal((await app.call('outbox', undefined, TOKEN, { origin: 'https://gut-check.protos.keglab.dev' })).status, 403);
+  assert.equal((await app.call('outbox', undefined, TOKEN, { origin: 'https://gut-check.protos.example.test' })).status, 403);
   app.close();
 });
 

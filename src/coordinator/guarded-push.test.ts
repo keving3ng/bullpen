@@ -10,7 +10,7 @@ import type { GuardedPushInput } from './guarded-push.js';
 
 const git = createGitRunner();
 const IDENTITY = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' };
-const DENIED = ['services/openbao/**', 'scripts/openbao-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
+const DENIED = ['services/vaultctl/**', 'scripts/vaultctl-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
 
 async function run(args: string[], cwd: string): Promise<string> {
   const result = await git(args, cwd, IDENTITY);
@@ -45,7 +45,7 @@ async function fixture(): Promise<Fixture> {
   await run(['init', '--quiet', '--bare', '--initial-branch=main', remote], root);
   await run(['init', '--quiet', '--initial-branch=main', seed], root);
   write(seed, 'README.md', 'readme\n');
-  write(seed, 'services/openbao/policy.hcl', 'policy\n');
+  write(seed, 'services/vaultctl/policy.hcl', 'policy\n');
   write(seed, 'services/app/config.yaml', 'a: 1\n');
   write(seed, 'notes/old.txt', 'old\n');
   await run(['add', '-A'], seed);
@@ -83,12 +83,12 @@ async function fixture(): Promise<Fixture> {
 
 const deniedCases: Array<{ name: string; change: (f: Fixture) => Promise<void>; matches: string[] }> = [
   { name: 'added', change: async (f) => write(f.work, '.github/workflows/ci.yml', 'on: push\n'), matches: ['.github/workflows/ci.yml'] },
-  { name: 'modified', change: async (f) => write(f.work, 'services/openbao/policy.hcl', 'changed\n'), matches: ['services/openbao/policy.hcl'] },
-  { name: 'deleted', change: async (f) => rmSync(join(f.work, 'services/openbao/policy.hcl')), matches: ['services/openbao/policy.hcl'] },
+  { name: 'modified', change: async (f) => write(f.work, 'services/vaultctl/policy.hcl', 'changed\n'), matches: ['services/vaultctl/policy.hcl'] },
+  { name: 'deleted', change: async (f) => rmSync(join(f.work, 'services/vaultctl/policy.hcl')), matches: ['services/vaultctl/policy.hcl'] },
   {
     name: 'renamed out of a denied path',
-    change: async (f) => { await run(['mv', 'services/openbao/policy.hcl', 'services/app/policy.hcl'], f.work); },
-    matches: ['services/openbao/policy.hcl'],
+    change: async (f) => { await run(['mv', 'services/vaultctl/policy.hcl', 'services/app/policy.hcl'], f.work); },
+    matches: ['services/vaultctl/policy.hcl'],
   },
   {
     name: 'renamed into a denied path',
@@ -214,7 +214,7 @@ test('parseChangedPaths reads --raw -z output across commits, keeping paths verb
   assert.deepEqual(parseChangedPaths(''), []);
 });
 
-for (const name of ['services/openbao/evil\n.hcl', 'services/openbao/\nx', '.github/workflows/x\u2028.yml', '.github/a\rb', 'scripts/\nsetup.sh']) {
+for (const name of ['services/vaultctl/evil\n.hcl', 'services/vaultctl/\nx', '.github/workflows/x\u2028.yml', '.github/a\rb', 'scripts/\nsetup.sh']) {
   test(`a denied path whose name holds a line break is still denied: ${JSON.stringify(name)}`, async () => {
     const f = await fixture();
     const before = await f.remoteHead();

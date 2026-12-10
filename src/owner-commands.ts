@@ -43,7 +43,7 @@ const HOLD_COMMAND_WORDS: readonly string[] = ['hold', 'release'];
 /** Used when the caller passes no hold deps (tests); the app always passes BULLPEN_TZ and a Workbench lookup. */
 const DEFAULT_HOLD_DEPS: HoldCommandDeps = { tz: DEFAULT_TZ, now: () => new Date(), lookupTicket: async () => 'unknown' };
 /** Used when the caller passes no web deps (tests); the app always passes BULLPEN_PUBLIC_URL. */
-const DEFAULT_WEB_DEPS: WebCommandDeps = { publicUrl: 'https://bullpen.keglab.dev', now: () => new Date() };
+const DEFAULT_WEB_DEPS: WebCommandDeps = { publicUrl: 'https://bullpen.example.test', now: () => new Date() };
 const KEVIN_ACTOR = 'kevin';
 /** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
 const DIRECTIVE_ZERO_ID = 0;

@@ -35,7 +35,7 @@ Bullpen (`bullpen`, TypeScript, Node 24) gains:
 - Two rollbacks in a row freeze self-deploy until Kevin unfreezes it.
 - Health watch: 5 minutes after each self-deploy. Every probe needs `/healthz` 200, `/readyz` 200, `/readyz?deep=1` 200 and restart count 0.
 - An approval binds to the exact 40-hex commit SHA. A new commit needs a new approval.
-- keg-approver accepts messages and taps only from Kevin's chat id. Its token lives at `kv/infra/keg-approver/*`, which Bullpen's AppRole and coordinators cannot read.
+- keg-approver accepts messages and taps only from Kevin's chat id. Its token lives at the secret store, which Bullpen's secret-store role and coordinators cannot read.
 - Routine self-deploys send no live message. They appear in the morning brief, and keg-approver's daily summary carries a revert button for each.
 - Agents never write catalog or vault data and never upgrade Keg's control plane. Kevin does all of those in one reviewed script (Task K9).
 - Never print or store secret values. Authority lives in code, not prompts.
@@ -318,7 +318,7 @@ scripts/self-deploy.ts
 **Interfaces:**
 - Produces: `ticket_creator(workbench_url, token, ticket_id, opener) -> str | None` and `is_trusted(creator, trusted_creators) -> bool`.
 - The ticket ID must match `^[A-Z]+-\d+$`.
-- Keg reads `created_by` with its own Workbench read token, `kv/infra/keg-config/workbench-read-token`. It never trusts a value the request supplies.
+- Keg reads `created_by` with its own Workbench read token, the secret store. It never trusts a value the request supplies.
 - A creator that is unknown, unreachable, or not in `trusted_creators` returns untrusted, and K4 then treats the deploy as protected.
 - [ ] Step 1: write the tests:
   - `test_trusted_creator`;
@@ -337,13 +337,13 @@ scripts/self-deploy.ts
 - Modify: `docs/KEG-WORKBENCH-CONTRACT.md` (add self-deploy endpoints and states) and `services/keg-config/README.md`.
 
 The script does the following, in order. Each step prints what it changes, and it stops on the first error:
-1. Prints the GitHub step for Kevin: widen the fine-grained token `kv/projects/bullpen/github-token` to the new repos (`keving3ng/kgeng.dev`, `keving3ng/matchamap`, `vivisualdiary/jem`, `keving3ng/keg-discord`, `keving3ng/partiful-api`, `keving3ng/keg-watch`, `keving3ng/tv-but-better`), and waits for Enter.
+1. Prints the GitHub step for Kevin: widen the fine-grained token the secret store to the new repos (`keving3ng/kgeng.dev`, `keving3ng/matchamap`, `vivisualdiary/jem`, `keving3ng/keg-discord`, `keving3ng/partiful-api`, `keving3ng/keg-watch`, `keving3ng/tv-but-better`), and waits for Enter.
 2. Vault, using `bao` on Jonas as Kevin. Read each value with `read -rs` and never echo it:
-   - `kv/infra/keg-approver/telegram-token`;
-   - `kv/infra/keg-approver/owner-chat-id`;
-   - `kv/infra/keg-config/github-read-token` (read-only contents on `keving3ng/bullpen`);
-   - `kv/infra/keg-config/workbench-read-token`;
-   - writes policy `keg-config-self-deploy` (read on those four paths) and attaches it to Keg's AppRole.
+   - the secret store;
+   - the secret store;
+   - the secret store (read-only contents on `keving3ng/bullpen`);
+   - the secret store;
+   - writes policy `keg-config-self-deploy` (read on those four paths) and attaches it to Keg's secret-store role.
 3. Upgrades the Keg control plane with `scripts/keg install`, using the existing rebuild-and-rollback-tag path.
 4. Writes the catalog through the `keg api` (GET, merge, POST, like the earlier `infra57-set-deployers.sh`): for `bullpen`, `deployers: ["bullpen"]` and `self_deploy: {mode: "gated", repo: "keving3ng/bullpen", trusted_creators: [<Kevin's Workbench identity>, "claude-mac", "bullpen-audit"]}`. It then prints the diff of keys.
 5. Saves the `keg export` to `services/keg-config/catalog.json` (Kevin commits it).
@@ -407,7 +407,7 @@ export interface ProjectConfig { name: string; workbenchProject: string; repo: s
 
 | name | workbench | repo | test_command | deploy | health_url |
 |---|---|---|---|---|---|
-| bullpen | bullpen | https://github.com/keving3ng/bullpen.git | ["npm","test"] | keg, service `bullpen`, command `["npm","run","self-deploy"]` | https://bullpen.keglab.dev/healthz |
+| bullpen | bullpen | https://github.com/keving3ng/bullpen.git | ["npm","test"] | keg, service `bullpen`, command `["npm","run","self-deploy"]` | https://bullpen.example.test/healthz |
 | kgeng.dev | site | https://github.com/keving3ng/kgeng.dev.git | ["npm","test"] | push | https://kgeng.dev |
 | matchamap | map | https://github.com/keving3ng/matchamap.git | ["npm","test"] | push | (none) |
 | keg-discord | discord | https://github.com/keving3ng/keg-discord.git | ["npm","test"] | push | (none) |

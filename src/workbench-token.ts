@@ -2,7 +2,7 @@ import { SecretError } from './secrets.js';
 import type { SecretName } from './secrets.js';
 
 const WORKBENCH_TOKEN_SECRET: SecretName = 'workbench-token';
-/** Where Kevin's script writes Bullpen's Workbench token (field `value`). */
+/** Where Bullpen's Workbench token is stored in the secret store (field `value`). */
 export const WORKBENCH_TOKEN_VAULT_PATH = `kv/projects/bullpen/${WORKBENCH_TOKEN_SECRET}`;
 
 /** What the startup warn event says; never carries the value. */

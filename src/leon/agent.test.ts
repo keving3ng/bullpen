@@ -379,7 +379,7 @@ test('persistent auth failure gives the specific reply, logs claude_auth, and le
   const reply = await leon.handle('hi', kevin('hi'));
   assert.equal(reply, LEON_AUTH_REPLY);
   assert.ok(reply.includes('claude setup-token'));
-  assert.ok(reply.includes('kv/projects/bullpen/claude-oauth-token'));
+  assert.ok(!reply.includes('kv/'), 'the reply names no secret-store path');
   assert.equal(fake.calls.length, 2);
   const errors = listEvents(db, 0, 20).filter((event) => event.kind === 'error');
   assert.deepEqual(errors.map((event) => event.payload['stage']), ['claude_auth']);

@@ -3,9 +3,11 @@ import { screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { ProjectsFileError, projectsFilePath, readProjectsFile } from './projects-file.js';
 import { isAutoStartExcluded, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
-const PROJECTS_JSON = readFileSync(new URL('../config/projects.json', import.meta.url), 'utf8');
+// Made-up list in the real file's shape, with the protected projects the gate names (BULLPEN-118: the real list is outside the repo).
+const PROJECTS_JSON = readFileSync(new URL('../test/fixtures/projects.json', import.meta.url), 'utf8');
 
 const FULL_ENV: NodeJS.ProcessEnv = {
   WORKBENCH_URL: 'http://workbench.test',
@@ -16,50 +18,41 @@ const FULL_ENV: NodeJS.ProcessEnv = {
   TELEGRAM_OWNER_ID: '123',
   BULLPEN_GIT_NAME: 'Test Committer',
   BULLPEN_GIT_EMAIL: 'committer@example.invalid',
+  BULLPEN_PUBLIC_URL: 'https://bullpen.example.test',
 };
 
 test('loads a full env', () => {
   const config = loadConfig(FULL_ENV, PROJECTS_JSON);
   assert.equal(config.dataDir, '/data');
   assert.equal(config.telegramOwnerId, 123);
-  assert.deepEqual(config.projects[0]?.deploy, { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] });
-  assert.equal(config.projects[0]?.workbenchProject, 'pour');
+  assert.deepEqual(config.projects[0]?.deploy, { kind: 'keg', kegService: 'sample-app', deployCommand: ['npm', 'run', 'deploy'] });
+  assert.equal(config.projects[0]?.workbenchProject, 'sample');
   assert.deepEqual(config.projects[0]?.testCommand, ['npm', 'run', 'build']);
   assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
 });
 
-test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
-  // Loads the real config/projects.json, so it also fails if that file stops parsing (workbench_project is required, min 1).
+test('the projects fixture has valid deploy kinds and matches the protected-project gate', () => {
+  // Loads test/fixtures/projects.json (the real list is outside the repo, BULLPEN-118), so it also fails if the shape stops parsing.
   const expected: Record<string, 'keg' | 'push' | 'none'> = {
-    overpour: 'keg',
-    vivisualizer: 'keg',
-    'vball-tracker': 'keg',
+    'sample-app': 'keg',
+    'sample-svc': 'keg',
     bullpen: 'keg',
-    'kgeng.dev': 'push',
-    matchamap: 'push',
-    'keg-discord': 'push',
-    'partiful-api': 'none',
-    'keg-watch': 'none',
-    kwant: 'keg',
-    vivoot: 'none',
-    claudespace: 'none',
+    'sample-site': 'push',
+    'sample-lib': 'none',
     workbench: 'none',
     kegclaude: 'none',
-    kegrun: 'none',
-    'icloud-mover': 'none',
-    'tv-but-better': 'none',
+    'sample-notes': 'none',
   };
-  const docsProjects = ['kegclaude', 'tv-but-better'];
+  const docsProjects = ['kegclaude', 'sample-notes'];
   const projects = loadConfig(FULL_ENV, PROJECTS_JSON).projects;
   assert.deepEqual(projects.map((project) => project.name), Object.keys(expected));
   for (const project of projects) {
     assert.equal(project.deploy.kind, expected[project.name], project.name);
     assert.equal(project.kind, docsProjects.includes(project.name) ? 'docs' : 'code', project.name);
     if (project.kind === 'code') assert.ok(project.testCommand.length > 0, `${project.name} has a test command`);
-    assert.match(project.repo, /^https:\/\/github\.com\/keving3ng\/[^/]+\.git$/);
   }
-  // BULLPEN-72: the reading-list trial is limited to vivisualizer by configuration.
-  assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['vivisualizer']);
+  // BULLPEN-72: the reading-list trial is limited by configuration.
+  assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['sample-app']);
   // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
   const workbench = projects.find((project) => project.name === 'workbench');
   assert.equal(workbench?.workbenchProject, 'bench');
@@ -71,16 +64,16 @@ test('projects.json lists the spec\'s projects with valid deploy kinds', () => {
   const kegclaude = projects.find((project) => project.name === 'kegclaude');
   assert.equal(kegclaude?.workbenchProject, 'agentconfig');
   assert.deepEqual(kegclaude?.testCommand, []);
-  // The protected projects in the real file match the gate's lists (src/dispatch-authority.ts).
+  // The protected projects in the list match the gate's lists (src/dispatch-authority.ts).
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
-  assert.deepEqual(projects.find((project) => project.name === 'kwant')?.deploy, { kind: 'keg', kegService: 'kwant', deployCommand: ['../jonas-config/scripts/keg', 'deploy'] });
-  assert.deepEqual(projects.find((project) => project.name === 'tv-but-better')?.testCommand, [], 'the repo configures no gate');
-  assert.equal(projects.find((project) => project.name === 'kgeng.dev')?.healthUrl, 'https://kgeng.dev');
+  assert.deepEqual(projects.find((project) => project.name === 'sample-svc')?.deploy, { kind: 'keg', kegService: 'sample-svc', deployCommand: ['../tools/keg', 'deploy'] });
+  assert.deepEqual(projects.find((project) => project.name === 'sample-notes')?.testCommand, [], 'the repo configures no gate');
+  assert.equal(projects.find((project) => project.name === 'sample-site')?.healthUrl, 'https://sample-site.example.test');
   const bullpen = projects.find((project) => project.name === 'bullpen');
   assert.equal(bullpen?.workbenchProject, 'bullpen');
   assert.deepEqual(bullpen?.deploy, { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] });
-  assert.equal(bullpen?.healthUrl, 'https://bullpen.keglab.dev/healthz');
+  assert.equal(bullpen?.healthUrl, 'https://bullpen.example.test/healthz');
 });
 
 test('BULLPEN_GIT_NAME and BULLPEN_GIT_EMAIL are required and non-empty', () => {
@@ -130,7 +123,7 @@ const CONFIG_KEYS = [
 
 test('unknown and retired env vars are ignored silently, whatever their value', () => {
   // Retired variables may linger in the deploy env: invalid values beside http URLs must still load.
-  const extra = { BULLPEN_RETIRED_IP: 'not-an-ip', SOME_OTHER_IP: '192.168.0.126', UNRELATED: '' };
+  const extra = { BULLPEN_RETIRED_IP: 'not-an-ip', SOME_OTHER_IP: '192.0.2.10', UNRELATED: '' };
   const config = loadConfig({ ...FULL_ENV, ...extra }, PROJECTS_JSON);
   assert.deepEqual(Object.keys(config).sort(), CONFIG_KEYS);
   assert.equal(config.kegUrl, 'http://keg.test');
@@ -235,9 +228,12 @@ test('blog settings are off by default', () => {
   assert.deepEqual(empty.blogPrivateTerms, []);
 });
 
-test('BULLPEN_PUBLIC_URL defaults to the Keg route and must be an https origin', () => {
-  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).publicUrl, 'https://bullpen.keglab.dev');
-  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: '' }, PROJECTS_JSON).publicUrl, 'https://bullpen.keglab.dev');
+test('BULLPEN-118: BULLPEN_PUBLIC_URL is required (no default host in the repo) and must be an https origin', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).publicUrl, 'https://bullpen.example.test');
+  const { BULLPEN_PUBLIC_URL: _url, ...withoutUrl } = FULL_ENV;
+  for (const env of [withoutUrl, { ...FULL_ENV, BULLPEN_PUBLIC_URL: '' }]) {
+    assert.throws(() => loadConfig(env, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && /BULLPEN_PUBLIC_URL/.test(error.message));
+  }
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: 'https://bullpen.example.test/' }, PROJECTS_JSON).publicUrl, 'https://bullpen.example.test');
   for (const bad of ['http://bullpen.example.test', 'https://bullpen.example.test/ui', 'https://user:pw@bullpen.example.test', 'bullpen.example.test']) {
     assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_URL: bad }, PROJECTS_JSON), ConfigError, bad);
@@ -273,7 +269,7 @@ test('comma-separated lists are trimmed, empty entries ignored, and empty when u
   const lists = { BULLPEN_BLOG_PRIVATE_TERMS: 'blogPrivateTerms', BULLPEN_SELF_TRUSTED_CREATORS: 'selfTrustedCreators', BULLPEN_PUBLIC_PROJECTS: 'publicProjects' } as const;
   for (const [key, field] of Object.entries(lists)) {
     assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON)[field], [], key);
-    assert.deepEqual(loadConfig({ ...FULL_ENV, [key]: ' Acme Corp , ,overpour,, ' }, PROJECTS_JSON)[field], ['Acme Corp', 'overpour'], key);
+    assert.deepEqual(loadConfig({ ...FULL_ENV, [key]: ' Acme Corp , ,sample-app,, ' }, PROJECTS_JSON)[field], ['Acme Corp', 'sample-app'], key);
   }
 });
 
@@ -339,8 +335,8 @@ test('BULLPEN_PUBLIC_PROJECTS=all means every project in projects.json, in any c
     const config = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: value }, PROJECTS_JSON);
     assert.deepEqual(config.publicProjects, config.projects.map((project) => project.name));
   }
-  const listed = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: 'overpour,all' }, PROJECTS_JSON);
-  assert.deepEqual(listed.publicProjects, ['overpour', 'all']);
+  const listed = loadConfig({ ...FULL_ENV, BULLPEN_PUBLIC_PROJECTS: 'sample-app,all' }, PROJECTS_JSON);
+  assert.deepEqual(listed.publicProjects, ['sample-app', 'all']);
 });
 
 test('kind defaults to code; a docs project must not deploy and may leave out test_command', () => {
@@ -422,7 +418,7 @@ test('denied_paths is optional; set, it is kept and turns on Bullpen\'s checked 
   assert.equal(hasGuardedPush(plain), false);
   const empty = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'push' }, denied_paths: [] }])).projects[0];
   assert.equal(empty === undefined ? true : hasGuardedPush(empty), false, 'an empty list changes nothing');
-  const list = ['services/openbao/**', 'scripts/openbao-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
+  const list = ['services/vaultctl/**', 'scripts/vaultctl-*', '**/*setup*.sh', '.github/**', 'CLAUDE.md', '**/CLAUDE.md'];
   for (const delivery of [{}, { delivery: { mode: 'pr' }, github_token_secret: 'github-token-infra' }]) {
     const guarded = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, denied_paths: list, ...delivery }])).projects[0];
     assert.ok(guarded !== undefined);
@@ -526,4 +522,40 @@ test('BULLPEN-73: healing is on by default; BULLPEN_HEALING=off, BULLPEN_HEALING
   assert.deepEqual(tuned, { enabled: true, disabled: ['stalled_run', 'disk'], exitOnLoopStall: true });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_HEALING_DISABLE: 'memory,stall' }, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && /BULLPEN_HEALING_DISABLE/.test(error.message));
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_HEALING: 'maybe' }, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && /BULLPEN_HEALING/.test(error.message));
+});
+
+const EXAMPLE_JSON = readFileSync(new URL('../config/projects.example.json', import.meta.url), 'utf8');
+
+test('BULLPEN-118: the projects file is BULLPEN_PROJECTS_FILE, else projects.json in the data directory', () => {
+  const cases: Array<[NodeJS.ProcessEnv, string]> = [
+    [{}, '/data/projects.json'],
+    [{ BULLPEN_DATA_DIR: '/var/bullpen' }, '/var/bullpen/projects.json'],
+    [{ BULLPEN_DATA_DIR: '' }, '/data/projects.json'],
+    [{ BULLPEN_PROJECTS_FILE: '/etc/bullpen/p.json', BULLPEN_DATA_DIR: '/var/bullpen' }, '/etc/bullpen/p.json'],
+  ];
+  for (const [env, expected] of cases) assert.equal(projectsFilePath(env), expected, JSON.stringify(env));
+});
+
+test('BULLPEN-118: a missing, empty or example projects file stops startup with a message naming the path', () => {
+  const missing = (): string => {
+    throw new Error('ENOENT: no such file');
+  };
+  assert.throws(
+    () => readProjectsFile({}, missing),
+    (error: unknown) => error instanceof ProjectsFileError && /\/data\/projects\.json/.test(error.message) && /BULLPEN_PROJECTS_FILE/.test(error.message),
+  );
+  assert.throws(
+    () => readProjectsFile({}, () => '  \n'),
+    (error: unknown) => error instanceof ProjectsFileError && /empty/.test(error.message),
+  );
+  assert.throws(
+    () => readProjectsFile({ BULLPEN_PROJECTS_FILE: '/app/config/projects.example.json' }, () => EXAMPLE_JSON),
+    (error: unknown) => error instanceof ProjectsFileError && /example/.test(error.message),
+  );
+});
+
+test('BULLPEN-118: the file read is what loadConfig gets, and config/projects.example.json is a valid list with made-up entries', () => {
+  const text = readProjectsFile({ BULLPEN_PROJECTS_FILE: '/x/real.json' }, (path) => (path === '/x/real.json' ? EXAMPLE_JSON : ''));
+  assert.deepEqual(loadConfig(FULL_ENV, text).projects.map((project) => project.name), ['sample-app', 'sample-site', 'sample-notes']);
+  assert.doesNotMatch(EXAMPLE_JSON, /keglab|keving3ng/);
 });

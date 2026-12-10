@@ -7,7 +7,6 @@
  * log) and never prints a secret: every secret read is registered with the redactor, and every
  * printed line is redacted. Exit 0 = enable, 2 = keep-disabled, 1 = error.
  */
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,6 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { loadConfig } from '../config.js';
 import { hardenProcess } from '../isolation.js';
+import { readProjectsFile } from '../projects-file.js';
 import { prepareLeonEnv } from '../leon/env.js';
 import { createSecretReader } from '../secrets.js';
 import { DB_FILE_NAME, openDatabase } from '../store/db.js';
@@ -24,7 +24,6 @@ import { EXIT_ERROR, runProbeCheck } from './probe-verdict.js';
 import { latestReadings } from './readings.js';
 import { errorMessage } from '../errors.js';
 
-const PROJECTS_FILE = new URL('../../config/projects.json', import.meta.url);
 const SCRATCH_DB = ':memory:';
 
 const redactor = new Redactor();
@@ -41,7 +40,7 @@ function printProbeErrors(scratch: DatabaseSync): void {
 
 async function main(): Promise<number> {
   hardenProcess(process);
-  const config = loadConfig(process.env, readFileSync(PROJECTS_FILE, 'utf8'));
+  const config = loadConfig(process.env, readProjectsFile(process.env));
   const secrets = createSecretReader({
     baoAddr: config.baoAddr,
     roleId: config.baoRoleId,

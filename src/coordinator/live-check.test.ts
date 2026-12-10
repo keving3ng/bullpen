@@ -16,7 +16,7 @@ import { createChromiumScreenshot, NO_SCREENSHOT_USER } from './live-screenshot.
 import type { CoordExec } from './coord-exec.js';
 
 const COMMIT = 'a'.repeat(40);
-const ORIGIN = 'https://overpour.keglab.dev';
+const ORIGIN = 'https://overpour.example.test';
 const SECRET = 'held-secret-value-123';
 const PNG_BEFORE = new Uint8Array([1, 2, 3]);
 const PNG_AFTER = new Uint8Array([4, 5, 6]);

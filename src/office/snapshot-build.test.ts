@@ -12,7 +12,7 @@ import type { SnapshotBuildDeps } from './snapshot-build.js';
 import { validateOfficeSnapshot } from './snapshot-schema.js';
 
 const NOW = new Date('2026-12-03T12:00:00.000Z');
-const SECRET_TICKET_TEXT = 'ZZ-TOP-SECRET ticket title at 192.168.0.126';
+const SECRET_TICKET_TEXT = 'ZZ-TOP-SECRET ticket title at 192.0.2.10';
 
 function project(name: string): ProjectConfig {
   return { name, kind: 'code', workbenchProject: name, repo: `https://example.test/${name}.git`, testCommand: ['npm', 'test'], deploy: { kind: 'none' } };

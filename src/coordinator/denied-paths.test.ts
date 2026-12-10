@@ -4,8 +4,8 @@ import { deniedMatches, deniedPatternProblem, deniedPatternRegExp, isDeniedPath 
 
 /** jonas-config's list from the approved INFRA-82 proposal. */
 const JONAS_CONFIG = [
-  'services/openbao/**',
-  'scripts/openbao-*',
+  'services/vaultctl/**',
+  'scripts/vaultctl-*',
   'services/keg-config/compose.yaml',
   '**/*setup*.sh',
   'services/keg-config/upgrade-control-plane.sh',
@@ -16,13 +16,13 @@ const JONAS_CONFIG = [
 ];
 
 test('** as a whole segment matches zero or more segments', () => {
-  assert.ok(isDeniedPath('services/openbao/config.hcl', ['services/openbao/**']));
-  assert.ok(isDeniedPath('services/openbao/a/b/c.yaml', ['services/openbao/**']));
-  assert.ok(isDeniedPath('services/openbao', ['services/openbao/**']), 'a file or symlink at the bare directory path is denied too');
+  assert.ok(isDeniedPath('services/vaultctl/config.hcl', ['services/vaultctl/**']));
+  assert.ok(isDeniedPath('services/vaultctl/a/b/c.yaml', ['services/vaultctl/**']));
+  assert.ok(isDeniedPath('services/vaultctl', ['services/vaultctl/**']), 'a file or symlink at the bare directory path is denied too');
   assert.ok(isDeniedPath('.github', ['.github/**']));
-  assert.equal(isDeniedPath('services/openbaox', ['services/openbao/**']), false);
+  assert.equal(isDeniedPath('services/vaultctlx', ['services/vaultctl/**']), false);
   assert.ok(isDeniedPath('x/y/z', ['**']), '`**` alone matches any path');
-  assert.equal(isDeniedPath('services/openbao-ui/x', ['services/openbao/**']), false);
+  assert.equal(isDeniedPath('services/vaultctl-ui/x', ['services/vaultctl/**']), false);
   assert.ok(isDeniedPath('setup.sh', ['**/*setup*.sh']), 'leading ** matches zero segments');
   assert.ok(isDeniedPath('a/b/pre-setup-node.sh', ['**/*setup*.sh']));
   assert.ok(isDeniedPath('a/x/y/b', ['a/**/b']));
@@ -33,10 +33,10 @@ test('** as a whole segment matches zero or more segments', () => {
 });
 
 test('single-segment * and ? never cross "/"', () => {
-  assert.ok(isDeniedPath('scripts/openbao-unseal', ['scripts/openbao-*']));
-  assert.ok(isDeniedPath('scripts/openbao-', ['scripts/openbao-*']));
-  assert.equal(isDeniedPath('scripts/openbao-x/y', ['scripts/openbao-*']), false);
-  assert.equal(isDeniedPath('scripts/sub/openbao-x', ['scripts/openbao-*']), false);
+  assert.ok(isDeniedPath('scripts/vaultctl-unseal', ['scripts/vaultctl-*']));
+  assert.ok(isDeniedPath('scripts/vaultctl-', ['scripts/vaultctl-*']));
+  assert.equal(isDeniedPath('scripts/vaultctl-x/y', ['scripts/vaultctl-*']), false);
+  assert.equal(isDeniedPath('scripts/sub/vaultctl-x', ['scripts/vaultctl-*']), false);
   assert.equal(isDeniedPath('a/setup.sh', ['*setup*.sh']), false, 'a pattern without / is anchored at the root');
   assert.ok(isDeniedPath('.setup.sh', ['*setup*.sh']), '* matches dot files');
   assert.ok(isDeniedPath('ab', ['a?']));
@@ -46,10 +46,10 @@ test('single-segment * and ? never cross "/"', () => {
 });
 
 test('a trailing ** matches names with newlines and line separators (no bypass through odd file names)', () => {
-  for (const path of ['services/openbao/evil\n.hcl', 'services/openbao/\n', '.github/workflows/x\u2028.yml', '.github/x\u2029', '.github/a\rb']) {
-    assert.ok(isDeniedPath(path, ['services/openbao/**', '.github/**']), JSON.stringify(path));
+  for (const path of ['services/vaultctl/evil\n.hcl', 'services/vaultctl/\n', '.github/workflows/x\u2028.yml', '.github/x\u2029', '.github/a\rb']) {
+    assert.ok(isDeniedPath(path, ['services/vaultctl/**', '.github/**']), JSON.stringify(path));
   }
-  assert.ok(isDeniedPath('scripts/openbao-\n', ['scripts/openbao-*']));
+  assert.ok(isDeniedPath('scripts/vaultctl-\n', ['scripts/vaultctl-*']));
   assert.ok(isDeniedPath('a/\n/setup.sh', ['**/*setup*.sh']));
   assert.ok(isDeniedPath('\nsetup.sh', ['**/*setup*.sh']));
 });
@@ -62,7 +62,7 @@ test('regular expression characters in a pattern match literally', () => {
 
 test('jonas-config: denied and allowed paths', () => {
   const denied = [
-    'services/openbao/policy.hcl', 'scripts/openbao-init', 'services/keg-config/compose.yaml', 'scripts/node-setup.sh',
+    'services/vaultctl/policy.hcl', 'scripts/vaultctl-init', 'services/keg-config/compose.yaml', 'scripts/node-setup.sh',
     'setup.sh', 'services/keg-config/upgrade-control-plane.sh', '.github/CODEOWNERS', 'CLAUDE.md', 'AGENTS.md', 'services/x/CLAUDE.md',
   ];
   const allowed = ['services/keg-config/other.yaml', 'scripts/keg', 'README.md', 'services/vault/AGENTS.md', 'scripts/setup.py', 'github/x'];

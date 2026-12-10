@@ -39,14 +39,13 @@ These are three separate projects, built in this order:
 
 1. **Vault: OpenBao on Jonas** (separate project, owned by `jonas-config` and Keg). It is a prerequisite. Bullpen needs it for the Telegram bot token, the Claude credentials on Jonas, GitHub tokens and Workbench credentials. It has its own design doc. Decided so far:
    - OpenBao, not Infisical. Infisical's rotation, audit log and dynamic secrets are paid enterprise features; OpenBao is MPL-2.0 and includes them.
-   - Static-seal auto-unseal from a key file on Jonas.
-   - Bullpen gets narrow policies only: never the root token or the unseal keys.
+   - Bullpen gets narrow policies only.
    - Bullpen's cron owns provider-specific rotation scripts.
 2. **Bullpen** (this doc).
 3. **Review swarm** (separate service, later). It is a bot code-review service triggered automatically when a PR opens, and it runs feedback rounds until merge. **Until it exists, coordinators push directly to main. There are no PRs.** When it ships, coordinators switch to a PR workflow.
 
 Existing systems Bullpen builds on:
-- **Workbench** (`~/code/workbench`, https://workbench.keglab.dev): the task queue, project memory, claims and leases. Bullpen does not duplicate task state.
+- **Workbench** (`~/code/workbench`, https://workbench.example.test): the task queue, project memory, claims and leases. Bullpen does not duplicate task state.
 - **Keg** (`jonas-config/scripts/keg`): all builds, deploys and health checks. Bullpen deploys through Keg; it never touches Docker directly.
 - **Jonas**: the runtime host. Bullpen runs there so it is up when Kevin's Mac is closed.
 
@@ -63,7 +62,7 @@ Chat channel: **Telegram** (free, Bot API long-polling, so no public URL is need
 ## 5. Architecture
 
 ```
- Kevin ──Telegram──┐            ┌── Web UI (office + panels), private via Caddy/keglab.dev
+ Kevin ──Telegram──┐            ┌── Web UI (office + panels), private via Caddy/example.test
                    ▼            ▼
               ┌─────────── Bullpen (one Node/TS process on Jonas) ───────────┐
               │  Telegram adapter   HTTP/WebSocket server (UI + event stream) │
@@ -163,7 +162,7 @@ Example morning brief:
 - It is the single source for the web UI panels and the office animation. Pushed to the browser over WebSocket; the browser replays recent history on load.
 
 ### 5.8 Web UI
-Served by Bullpen and private behind the existing Caddy and `keglab.dev` route via Keg. Layout (Builder's call; Kevin hasn't reviewed it yet):
+Served by Bullpen and private behind the existing Caddy and `example.test` route via Keg. Layout (Builder's call; Kevin hasn't reviewed it yet):
 
 ```
 ┌────────────────────────────────────────────┬──────────────────────┐
@@ -230,7 +229,7 @@ The approved look is `docs/superpowers/specs/assets/office-v2-mockup.html` (an S
 - The Docker socket is never mounted into Bullpen or the coordinators. Deploys go through Keg's narrow API with a service-scoped credential.
 - Secrets come from OpenBao at runtime under narrow per-component policies. Agents never see or log raw secret values, and the event log redacts them.
 - The Telegram bot only accepts messages from Kevin's user ID.
-- The web UI is private (LAN or Tailscale route via Caddy), behind auth consistent with the other keglab services.
+- The web UI is private (private network route behind a reverse proxy), behind auth consistent with the other homelab services.
 
 ## 7. Open questions for the builder to verify
 1. ~~Auth and billing~~: decided, see §5.10.
@@ -240,7 +239,7 @@ The approved look is `docs/superpowers/specs/assets/office-v2-mockup.html` (an S
 ## 7a. Settled after the builder check
 
 The first group of answers comes from the existing systems:
-- **Keg and Workbench are HTTP APIs.** Keg has a bearer-token HTTP API on Jonas (`https://keg-config.keglab.dev`) with service-scoped credentials. Restricted workers can deploy, read logs, jobs and releases, and request changes for their own service, but cannot read secrets or change infra config. Workbench has a JSON REST API. Bullpen is a thin HTTP client to both and never shells out to Docker.
+- **Keg and Workbench are HTTP APIs.** Keg has a bearer-token HTTP API on Jonas (`https://keg-config.example.test`) with service-scoped credentials. Restricted workers can deploy, read logs, jobs and releases, and request changes for their own service, but cannot read secrets or change infra config. Workbench has a JSON REST API. Bullpen is a thin HTTP client to both and never shells out to Docker.
 - **Rollback is Keg's.** Keg restores the old app when a replacement fails its health check, and it has an explicit `rollback RELEASE_ID`. "A rollback that didn't self-heal" means Keg's automatic restore failed or the restored version is also unhealthy. The coordinator then escalates; it does not invent its own rollback.
 
 The rest are Claude's calls. Kevin can override any of them:
@@ -258,7 +257,7 @@ The rest are Claude's calls. Kevin can override any of them:
   - Bullpen keeps a `directives` table and a `ticket_directive` mapping, and tags Workbench tickets with a `directive:<id>` label for visibility. This needs no Workbench schema change.
   - Standing rules are matched by the CoS's judgement and recorded as an event, so every match is auditable.
   - **Tickets already Ready at launch count as authorised.** Kevin moving a ticket to Ready is itself a directive; it's seeded as directive #0, "work the Ready queue".
-- **Web UI auth.** Same pattern as `keg-config`: authenticated private Caddy HTTPS on `keglab.dev`, LAN or Tailscale only. The chat tab carries the same authority as Telegram, so it sits behind the same auth.
+- **Web UI auth.** Same pattern as `keg-config`: authenticated private Caddy HTTPS on `example.test`, LAN or Tailscale only. The chat tab carries the same authority as Telegram, so it sits behind the same auth.
 
 ## 8. Left to the builder
 - Internal module layout, SQLite schema details, the WebSocket protocol, three.js scene structure and asset approach (procedural low-poly meshes preferred over imported models).

@@ -249,7 +249,6 @@
   - `no Leon tool name contains urgent`.
 - [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: urgent-only overflow key`.
 
-Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the API key during an overflow run, just as it can read the OAuth token today. Exposure is capped by auto-reload being off.
 
 ### Task B6: Notifier and messaging policy
 
@@ -375,7 +374,7 @@ Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the 
 
 **Interfaces:**
 - `createSecretReader` additionally returns:
-  - `getSecretMetadata(name: SecretName): Promise<{ updatedTime: string; version: number }>` via `GET /v1/kv/metadata/projects/bullpen/<name>`;
+  - `getSecretMetadata(name: SecretName): Promise<{ updatedTime: string; version: number }>` via `GET /v1/the secret store`;
   - `putSecret(name: SecretName, value: string, cas: number): Promise<number>`, which registers the value with the redactor before the request.
 - `SecretName` gains `'rotation-canary'`.
 - `interface SecretPolicy { name: SecretName; provider: 'keg' | 'random' | 'manual'; maxAgeDays: number; actAtDays: number }`. `SECRET_POLICIES`:
@@ -400,7 +399,7 @@ Residual risk (documented in OPERATIONS): the uid-1001 coordinator can read the 
 - No redeploy is needed: Bullpen reads Keg tokens per run, and the manual secrets are only reminded.
 
 - [ ] **Step 0 (infra, Kevin + Keg request):**
-  - Policy `rotate-bullpen` on AppRole `agent-bullpen`: `read` on `kv/metadata/projects/bullpen/*`; `create,update` on `kv/data/projects/bullpen/rotation-canary` and `kv/data/projects/bullpen/keg-token-*`.
+  - Policy `rotate-bullpen` on its secret-store role: `read` on the secret store; `create,update` on the secret store and the secret store.
   - Keg permission for Bullpen to mint and revoke `overpour` credentials.
   - The task stays Blocked until both exist.
 - [ ] **Step 1: Failing tests:** `canary rotated end to end with fake vault`; `verify failure restores previous version + exception`; `manual secret 80 days old → secretsDue, no write`; `CAS conflict → failed, nothing revoked`; `no rotation event contains the value`.
@@ -494,7 +493,7 @@ Kevin's posts are authored in Notion and synced to D1 through `POST /api/cms/pos
 - `checkDraft(text: string, redactor: Redactor): { ok: true } | { ok: false; reasons: string[] }` rejects:
   - registered secrets;
   - IPv4 and IPv6 addresses;
-  - `keglab.dev`, `.local`, `.lan`, `jonas`;
+  - `example.test`, `.local`, `.lan`, `jonas`;
   - `sk-ant-`, `ghp_`, `github_pat_`, `hvs.`;
   - email addresses;
   - any term in `BULLPEN_BLOG_PRIVATE_TERMS` (comma-separated env).
@@ -510,7 +509,7 @@ Kevin's posts are authored in Notion and synced to D1 through `POST /api/cms/pos
 - Prerequisite (kgeng.dev ticket): a CMS write endpoint for non-Notion posts. The D1 `posts` row gets a `source` column (`notion` | `bullpen`), Notion sync never overwrites or deletes `bullpen` rows, and the post page renders a markdown body when there are no Notion blocks. Leon's posts are listed under their own tag or section, separate from Kevin's.
 - Job `blog-draft`: its schedule comes from `BULLPEN_BLOG_SCHEDULE`. If that is unset there is no job (opt-in).
 
-- [ ] **Step 1: Failing tests:** `publish refuses without /publish or after an edit`; `checkDraft rejects 192.168.0.126, keglab.dev, a registered secret`; `rejected draft not stored`; `/publish near-miss gets syntax reply`; `no agent tool sets approved`.
+- [ ] **Step 1: Failing tests:** `publish refuses without /publish or after an edit`; `checkDraft rejects 192.0.2.10, example.test, a registered secret`; `rejected draft not stored`; `/publish near-miss gets syntax reply`; `no agent tool sets approved`.
 - [ ] **Step 2:** Run → FAIL; implement; run → PASS. Commit `feat: blog drafts with code-enforced approval`.
 
 ### Task B16: B2 wiring and release
