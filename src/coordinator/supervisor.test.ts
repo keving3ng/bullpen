@@ -22,7 +22,7 @@ import { MISSING_CHECK_NOTE } from './check-loop.js';
 import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
+import type { DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
 import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
@@ -157,6 +157,8 @@ interface FakeOptions {
   echo?: string;
   heartbeatError?: number;
   claimFails?: boolean;
+  /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
+  auditFails?: boolean;
   /** The claim gets Workbench's 409 project_paused. */
   claimPaused?: boolean;
   heartbeatMs?: number;
@@ -262,7 +264,16 @@ interface FsCall {
   gid?: number;
 }
 
+/** BULLPEN-140: one write the fake Workbench audit received. */
+interface AuditCall {
+  kind: 'dispatch' | 'delivery';
+  ticket: string;
+  claimToken?: string;
+  record: DispatchRecord | DeliveryRecord;
+}
+
 interface Harness {
+  auditCalls: AuditCall[];
   /** BULLPEN-85: every request to file a doc on main as a proposal, with the Workbench identity it was given. */
   proposalCalls: (RepoProposalInput & { order: number })[];
   /** BULLPEN-90: every input the fake live check was asked to verify. */
@@ -692,6 +703,17 @@ function makeHarness(options: FakeOptions): Harness {
     return answer;
   };
   const liveChecks: LiveCheckInput[] = [];
+  const auditCalls: AuditCall[] = [];
+  const audit: WorkbenchAudit = {
+    async recordDispatch(ticket, record) {
+      if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
+      auditCalls.push({ kind: 'dispatch', ticket, record });
+    },
+    async recordDelivery(ticket, claimToken, record) {
+      if (options.auditFails === true) throw new WorkbenchError('audit down', 503);
+      auditCalls.push({ kind: 'delivery', ticket, claimToken, record });
+    },
+  };
   const liveCheck: NonNullable<SupervisorDeps['liveCheck']> = {
     captureBefore: async () => undefined,
     verify: async (input) => {
@@ -715,6 +737,7 @@ function makeHarness(options: FakeOptions): Harness {
     redactor: new Redactor(),
     config,
     workbench: fakeWorkbench(wbCalls, options, ticketStates),
+    audit: () => audit,
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
       secretReads.set(name, reads);
@@ -750,6 +773,7 @@ function makeHarness(options: FakeOptions): Harness {
   return {
     proposalCalls,
     liveChecks,
+    auditCalls,
     guardedInputs,
     guardedGitCalls,
     guardedExecCalls,
@@ -1235,6 +1259,45 @@ test('claim failure ends the run with claim_failed and never spawns', async () =
   assert.equal(h.spawns.length, 0);
   assert.ok(h.events().some((e) => e.kind === 'error'));
   assert.deepEqual(writes(h.wbCalls), []);
+});
+
+test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  const runId = await dispatchAndWait(h);
+  const dispatches = h.auditCalls.filter((call) => call.kind === 'dispatch');
+  assert.equal(dispatches.length, 1);
+  const dispatch = dispatches[0]?.record as DispatchRecord;
+  assert.equal(dispatches[0]?.ticket, TICKET_ID);
+  assert.deepEqual({ runId: dispatch.runId, outcome: dispatch.outcome, trigger: dispatch.trigger, directiveId: dispatch.directiveId }, { runId, outcome: 'started', trigger: 'auto', directiveId: 0 });
+  assert.equal(dispatch.model, h.runRow(runId)?.['model']);
+  const deliveries = h.auditCalls.filter((call) => call.kind === 'delivery');
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0]?.claimToken, CLAIM_TOKEN);
+  assert.deepEqual(deliveries[0]?.record, {
+    commitSha: 'abc123', branch: 'main', healthStatus: 'healthy', releaseId: 'rel-42', liveUrl: 'https://overpour.example.test/',
+    summary: 'Added the pour timer\n\nIndependent live check: passed.', evidence: 'release rel-42; health: 200 OK',
+  });
+  assert.ok(h.auditCalls.indexOf(deliveries[0] as AuditCall) > h.auditCalls.indexOf(dispatches[0] as AuditCall));
+});
+
+test('BULLPEN-140: a failed claim records a failed dispatch with the reason; a blocked run records no delivery', async () => {
+  const failed = makeHarness({ claimFails: true });
+  await dispatchAndWait(failed);
+  assert.equal(failed.auditCalls.length, 1);
+  const record = failed.auditCalls[0]?.record as DispatchRecord;
+  assert.equal(record.outcome, 'failed');
+  assert.match(record.reason ?? '', /claim failed: already claimed/);
+  const blocked = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail' } });
+  await dispatchAndWait(blocked);
+  assert.deepEqual(blocked.auditCalls.map((call) => call.kind), ['dispatch']);
+});
+
+test('BULLPEN-140: audit writes that fail are warn events and never change the run', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, auditFails: true });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+  const warns = h.events().filter((e) => e.kind === 'warn' && e.payload['stage'] === 'workbench_audit');
+  assert.deepEqual(warns.map((e) => String(e.payload['message']).split(' failed')[0]), ['record_dispatch', 'record_delivery']);
 });
 
 test('BULLPEN-131: a claim refused with 409 project_paused is a skip: no error event, nothing spawned or written', async () => {

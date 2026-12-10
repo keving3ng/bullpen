@@ -391,6 +391,65 @@ export function createWorkbenchAuthInfoReader(opts: WorkbenchClientOptions): () 
   return () => workbenchRequest(opts, 'GET', AUTH_INFO_PATH);
 }
 
+/** BULLPEN-140: one dispatch Bullpen performed, as Workbench's audit shows it (POST /api/tasks/{id}/dispatches). */
+export interface DispatchRecord {
+  runId: string;
+  directiveId: number;
+  model: string;
+  trigger: 'auto' | 'tap';
+  /** `failed` (with `reason`) is a start that did not happen, for example a failed claim. */
+  outcome: 'started' | 'failed';
+  reason?: string;
+}
+
+/** BULLPEN-140: the release receipt of a verified done (POST /api/tasks/{id}/delivery). */
+export interface DeliveryRecord {
+  commitSha: string;
+  branch: string;
+  healthStatus: 'healthy' | 'unhealthy' | 'unknown';
+  releaseId?: string;
+  liveUrl?: string;
+  summary: string;
+  evidence: string;
+}
+
+/**
+ * The audit writes Workbench shows beside a run (BENCH-114). Kept off WorkbenchClient so the many client fakes need
+ * no new method; the supervisor takes it as an optional dependency.
+ */
+export interface WorkbenchAudit {
+  recordDispatch(ticketId: string, record: DispatchRecord): Promise<void>;
+  /** Needs the run's active claim token. */
+  recordDelivery(ticketId: string, claimToken: string, record: DeliveryRecord): Promise<void>;
+}
+
+const AUDIT_MACHINE = 'jonas';
+const AUDIT_COORDINATOR = 'bullpen';
+const AUDIT_EFFORT = 'medium';
+const AUDIT_PHASE = 'implementation';
+
+export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): WorkbenchAudit {
+  const path = (id: string, suffix: string): string => `/api/tasks/${encodeURIComponent(id)}/${suffix}`;
+  return {
+    async recordDispatch(ticketId, record) {
+      const body: JsonRecord = {
+        machine: AUDIT_MACHINE, coordinator: AUDIT_COORDINATOR, model: record.model, effort: AUDIT_EFFORT, phase: AUDIT_PHASE,
+        run_id: record.runId, directive: String(record.directiveId), trigger: record.trigger, outcome: record.outcome,
+        ...(record.reason === undefined ? {} : { reason: record.reason }),
+      };
+      await workbenchRequest(opts, 'POST', path(ticketId, 'dispatches'), body);
+    },
+    async recordDelivery(ticketId, claimToken, record) {
+      const body: JsonRecord = {
+        commit_sha: record.commitSha, branch: record.branch, health_status: record.healthStatus, summary: record.summary, evidence: record.evidence,
+        ...(record.releaseId === undefined ? {} : { release_id: record.releaseId }),
+        ...(record.liveUrl === undefined ? {} : { live_url: record.liveUrl }),
+      };
+      await workbenchRequest(opts, 'POST', path(ticketId, 'delivery'), body, claimToken);
+    },
+  };
+}
+
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);

@@ -23,7 +23,7 @@ import type { PrStep, PrWatchRow } from './pr-watch.js';
 import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
-import type { CreateTicketInput, TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { CreateTicketInput, TicketState, WorkbenchAudit, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
@@ -56,6 +56,7 @@ import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEven
 import type { Decision, Termination } from './finalize.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
+import { deliveryReceiptOf } from './delivery-receipt.js';
 import { chooseModel, isOpusModel, OPUS_MODEL } from './model.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -128,6 +129,8 @@ export interface SupervisorDeps {
   redactor: Redactor;
   config: AppConfig;
   workbench: (agent: string) => WorkbenchClient;
+  /** BULLPEN-140: writes the dispatch and delivery entries Workbench's audit shows. Absent: none are written. */
+  audit?: (agent: string) => WorkbenchAudit;
   getSecret: (name: SecretName) => Promise<string>;
   git: GitRunner;
   /**
@@ -255,6 +258,9 @@ export function heldBranchFor(ticketId: string): string {
   return `bullpen-held/${ticketId}`;
 }
 
+/** BULLPEN-140: the model written to the audit for a dispatch that never reached a model choice. */
+const CLAIM_FAILED_MODEL = 'none';
+const AUDIT_REASON_MAX_CHARS = 500;
 const GUARDED_BUNDLE_NAME = 'guarded-push.bundle';
 const GUARDED_CHECK_DIR_NAME = 'guarded-push';
 const GUARDED_CHECK_DIR_MODE = 0o700;
@@ -357,6 +363,9 @@ interface ActiveRun {
   wb: WorkbenchClient;
   paths: RunPaths;
   claimToken: string;
+  /** BULLPEN-140: how the run started, and whether its `started` dispatch entry is in Workbench's audit yet. */
+  trigger: 'auto' | 'tap';
+  dispatchRecorded: boolean;
   ticket: WorkbenchTicket | undefined;
   child: ChildProcessLike | undefined;
   /** SIGKILL escalation pending after a SIGTERM; cleared once the child closes. */
@@ -1154,6 +1163,8 @@ export class Supervisor {
       paths,
       wb: this.deps.workbench(agent),
       claimToken: '',
+      trigger: request.autonomous ? 'auto' : 'tap',
+      dispatchRecorded: false,
       ticket: undefined,
       child: undefined,
       killTimer: undefined,
@@ -1291,6 +1302,7 @@ export class Supervisor {
     } catch (error) {
       if (isProjectPausedError(error)) return this.skipPausedProject(run);
       this.runEvent(run, 'error', { runId: run.runId, message: `claim failed: ${errorMessage(error)}` });
+      await this.auditDispatch(run, { model: CLAIM_FAILED_MODEL, outcome: 'failed', reason: `claim failed: ${errorMessage(error)}`.slice(0, AUDIT_REASON_MAX_CHARS) });
       this.endRow(run.runId, 'ended', 'claim_failed');
       this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: 'claim_failed' });
       return false;
@@ -2515,6 +2527,7 @@ export class Supervisor {
     run.attemptResultSeen = false;
     run.attemptCostUsd = undefined;
     const model = this.modelFor(run, ticket);
+    if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const prompt = this.promptFor(run, ticket);
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd });
     const child = this.deps.spawnClaude(args, {
@@ -2539,6 +2552,34 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
     }
     return tracker.outcome(exit.code);
+  }
+
+  /**
+   * BULLPEN-140: one dispatch entry in Workbench's audit, for a started run (once, at its first attempt, when the model is
+   * known) or a failed claim. A failed write is a warn event: the audit never changes how the run goes.
+   */
+  private async auditDispatch(run: ActiveRun, entry: { model: string; outcome: 'started' | 'failed'; reason?: string }): Promise<void> {
+    const audit = this.deps.audit?.(run.agent);
+    if (audit === undefined) return;
+    run.dispatchRecorded = true;
+    try {
+      await audit.recordDispatch(run.ticketId, { runId: run.runId, directiveId: run.directive.id, trigger: run.trigger, ...entry });
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'workbench_audit', message: `record_dispatch failed: ${errorMessage(error)}` });
+    }
+  }
+
+  /** BULLPEN-140: the release receipt of a done run, written before the ticket closes. Only a done with a commit has one. */
+  private async auditDelivery(run: ActiveRun, decision: Decision): Promise<void> {
+    const audit = this.deps.audit?.(run.agent);
+    if (audit === undefined || decision.kind !== 'done') return;
+    const receipt = deliveryReceiptOf(decision.result);
+    if (receipt === undefined) return;
+    try {
+      await audit.recordDelivery(run.ticketId, run.claimToken, receipt);
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'workbench_audit', message: `record_delivery failed: ${errorMessage(error)}` });
+    }
   }
 
   /** BULLPEN-71: chosen once, at the run's first attempt (model.ts); the run row and a `model_choice` event record it. */
@@ -2705,6 +2746,7 @@ export class Supervisor {
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
     };
+    await this.auditDelivery(run, decision);
     try {
       await applyDecisionToWorkbench(target, decision);
       return undefined;
