@@ -345,6 +345,35 @@ test('release fix: a prototype with no health URL passes on Keg\'s own release h
   }
 });
 
+test('BULLPEN-134: a vivisualizer-style release row (no commit, no state) is matched through its deploy job', async () => {
+  const row = { id: 'rel-9', job: 'a'.repeat(32), commit: null };
+  const job = (overrides: Record<string, unknown>): unknown => ({
+    id: 'a'.repeat(32),
+    state: 'succeeded',
+    result: { health: 'passed', source_commit: { checked: true, commit: COMMIT.toUpperCase() } },
+    ...overrides,
+  });
+  const cases: Array<[string, unknown, boolean | 'unreadable']> = [
+    ['job of this commit, healthy', job({}), true],
+    ['job of another commit', job({ result: { health: 'passed', source_commit: { checked: true, commit: 'b'.repeat(40) } } }), false],
+    ['commit not checked by Keg', job({ result: { health: 'passed', source_commit: { checked: false, commit: COMMIT } } }), false],
+    ['health failed', job({ result: { health: 'failed', source_commit: { checked: true, commit: COMMIT } } }), false],
+    ['job failed', job({ state: 'failed' }), false],
+    ['job unreadable', undefined, 'unreadable'],
+  ];
+  for (const [name, payload, expected] of cases) {
+    const f = fixture({ calls: [FETCH_HOME, MET] }, { release: { items: [row] } });
+    const deployJob = async (): Promise<unknown> => {
+      if (expected === 'unreadable') throw new Error('keg 500');
+      return payload;
+    };
+    const outcome = await new LiveCheckGate({ ...f.deps, deployJob }).verify(input());
+    assert.equal(outcome.kind === 'pass', expected === true, `${name}: ${JSON.stringify(outcome)}`);
+  }
+  const withoutReader = fixture({ calls: [] }, { release: { items: [row] } });
+  assert.equal((await new LiveCheckGate(withoutReader.deps).verify(input())).kind, 'blocked', 'no job reader: as before');
+});
+
 test('release fix: Bullpen\'s own ticket passes on the self-deploy record and health, with no checker reading its closed page', async () => {
   const f = fixture({ calls: [] });
   const gate = new LiveCheckGate(f.deps);

@@ -108,6 +108,8 @@ export interface KegReleaseView {
   state: string | undefined;
   /** When Keg recorded it, in epoch seconds. */
   created?: number | undefined;
+  /** The deploy job that made the release: the source of a commit or state the row itself lacks. */
+  job?: string | undefined;
 }
 
 /** The newest entry of `GET /api/services/<svc>/releases` (`{items}` or a bare array); undefined with none. */
@@ -116,7 +118,23 @@ export function parseNewestRelease(payload: unknown): KegReleaseView | undefined
   const newest: unknown = items?.[0];
   if (!isRecord(newest)) return undefined;
   const text = (key: string): string | undefined => (typeof newest[key] === 'string' ? newest[key] : undefined);
-  return { id: text('id') ?? text('release_id'), commit: text('commit') ?? text('commit_sha'), state: text('state') ?? text('status'), created: typeof newest['created'] === 'number' ? newest['created'] : undefined };
+  return { id: text('id') ?? text('release_id'), commit: text('commit') ?? text('commit_sha'), state: text('state') ?? text('status'), created: typeof newest['created'] === 'number' ? newest['created'] : undefined, job: text('job') };
+}
+
+/**
+ * BULLPEN-134: a release row from a plain `keg deploy` (vivisualizer's) carries no `commit` and no `state`; Keg keeps
+ * both on the deploy job that made it (`result.source_commit.commit`, and `state` plus `result.health`). This fills
+ * a row's missing commit and state from that job's payload. A row's own values always win.
+ */
+export function withDeployJob(release: KegReleaseView, jobPayload: unknown): KegReleaseView {
+  if (!isRecord(jobPayload) || (jobPayload['id'] !== release.job && release.job !== undefined)) return release;
+  const result = isRecord(jobPayload['result']) ? jobPayload['result'] : {};
+  const source = isRecord(result['source_commit']) ? result['source_commit'] : {};
+  const sourceCommit = source['checked'] === true && typeof source['commit'] === 'string' ? source['commit'].toLowerCase() : undefined;
+  const jobState = typeof jobPayload['state'] === 'string' ? jobPayload['state'] : undefined;
+  const healthy = jobState === 'succeeded' && result['health'] === 'passed';
+  const derivedState = jobState === undefined ? undefined : healthy ? 'healthy' : `${jobState} (health ${String(result['health'] ?? 'unknown')})`;
+  return { ...release, commit: release.commit ?? sourceCommit, state: release.state ?? derivedState };
 }
 
 /** Why Keg's release record does not show `commit` live and healthy, or undefined when it does. */
@@ -394,6 +412,8 @@ export interface LiveCheckDeps extends CheckerDeps {
   sleep: (ms: number) => Promise<void>;
   /** Keg's `GET /api/services/<service>/releases` with `token`; rejects when Keg refuses or is unreachable. */
   releases: (service: string, token: string) => Promise<unknown>;
+  /** Keg's `GET /api/jobs/<id>` with `token` (BULLPEN-134): the deploy job behind a release row with no commit or state. */
+  deployJob?: (jobId: string, token: string) => Promise<unknown>;
   /** Keg's health of a prototype (by prototype name); undefined before Keg has any. Absent: prototype dones block. */
   prototypeHealth?: (name: string) => Promise<PrototypeHealth | undefined>;
   /**
@@ -593,9 +613,21 @@ export class LiveCheckGate {
   private async kegReleaseProblem(service: string, commit: string, tokens: string[]): Promise<string | undefined> {
     let problem: string | undefined;
     const unread = await this.withKegToken(tokens, async (token) => {
-      problem = releaseProblem(parseNewestRelease(await this.deps.releases(service, token)), commit);
+      const release = parseNewestRelease(await this.deps.releases(service, token));
+      problem = releaseProblem(release === undefined ? undefined : await this.completedRelease(release, token), commit);
     });
     return unread ?? problem;
+  }
+
+  /** A row missing its commit or state is completed from its deploy job; an unreadable job leaves the row as it is. */
+  private async completedRelease(release: KegReleaseView, token: string): Promise<KegReleaseView> {
+    const read = this.deps.deployJob;
+    if (read === undefined || release.job === undefined || (release.commit !== undefined && release.state !== undefined)) return release;
+    try {
+      return withDeployJob(release, await read(release.job, token));
+    } catch {
+      return release;
+    }
   }
 
   /** Runs `read` with each token until one succeeds; returns why none did, else undefined. */
