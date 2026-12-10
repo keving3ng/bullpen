@@ -12,8 +12,14 @@
   <div id="banner" class="banner" role="alert" hidden></div>
   <header class="topbar">
     <h1>Bullpen</h1>
-    <span id="stream-status" class="status status--connecting">connecting…</span>
+    <span class="topbar-right">
+      <button id="details-switch" class="link-button" type="button" aria-pressed="false">Details: off</button>
+      <span id="stream-status" class="status status--connecting">connecting…</span>
+    </span>
   </header>
+  <section id="overview" class="overview-area" aria-label="Today at a glance">
+    <p class="empty">Loading…</p>
+  </section>
   <main class="layout">
     <section id="office" class="office" aria-label="Office">
       <p class="office-placeholder">Loading the office…</p>
@@ -23,17 +29,17 @@
         <h2 id="chat-title">Chat with Leon <span class="muted">(read-only, mirrors Telegram)</span></h2>
         <div id="chat" class="panel-body"></div>
       </section>
-      <section class="panel" aria-labelledby="recent-title">
+      <section id="recent-panel" class="panel agent-only" aria-labelledby="recent-title">
         <h2 id="recent-title">Now / recent events</h2>
         <div id="recent" class="panel-body"></div>
       </section>
     </aside>
-    <section class="tabs-area" aria-label="Details">
+    <section id="tabs-area" class="tabs-area agent-only" aria-label="Details">
       <nav id="tabs" class="tabs" role="tablist"></nav>
       <div id="tab-panel" class="tab-panel" role="tabpanel"></div>
     </section>
   </main>
-  <aside id="detail" class="detail" aria-label="Coordinator detail" hidden>
+  <aside id="detail" class="detail agent-only" aria-label="Coordinator detail" hidden>
     <div class="detail-head">
       <h2>Coordinator</h2>
       <button id="detail-close" class="link-button" type="button">Close</button>

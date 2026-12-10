@@ -20,7 +20,8 @@ import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from
 import { createGitRunner } from './git.js';
 import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
-import { recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
+import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
+import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
@@ -72,6 +73,7 @@ import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
+import type { CoordinatorResult } from './result.js';
 import { needsLiveCheck } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
@@ -1866,12 +1868,27 @@ export class Supervisor {
           const codePrefixes = this.deps.config.projects.map(ticketPrefixOf);
           recordTicketSummary(this.deps.db, { ticket: run.ticketId, runId: run.runId, what: this.deps.redactor.redact(plain.what), why, codePrefixes, now: this.deps.now() });
         }
+        if (result?.status === 'done') this.recordRunWriteup(run, result);
         return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
       }
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
     }
     return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
+  }
+
+  /**
+   * BULLPEN-125: the plain note for Kevin's web page. The coordinator's own `writeup` when it wrote one, else its
+   * `plain` what-and-why, else its summary. It is redacted like events and cleaned by recordWriteup.
+   */
+  private recordRunWriteup(run: ActiveRun, result: CoordinatorResult): void {
+    const { redactor } = this.deps;
+    const plain = result.plain;
+    const fromPlain = plain === undefined ? undefined : `${plain.what}${plain.why === undefined || plain.why === '' ? '' : `, ${plain.why}`}.`;
+    const text = result.writeup?.text ?? fromPlain ?? result.summary;
+    const link = result.writeup?.link ?? result.evidence.url;
+    const codePrefixes = this.deps.config.projects.map(ticketPrefixOf);
+    recordWriteup(this.deps.db, { runId: run.runId, project: run.project.name, ticket: run.ticketId, text: redactor.redact(text), link: link === undefined ? undefined : redactor.redact(link), codePrefixes, now: this.deps.now() });
   }
 
   /**
@@ -2354,7 +2371,7 @@ export class Supervisor {
     const protectedProject = isProtectedProject(run.project) || isProtectedTicket(ticket, this.deps.config.projects);
     const choice = chooseModel(ticket, protectedProject);
     run.model = choice.model;
-    this.deps.db.prepare('UPDATE runs SET model = ? WHERE id = ?').run(choice.model, run.runId);
+    this.deps.db.prepare('UPDATE runs SET model = ?, plain_title = ? WHERE id = ?').run(choice.model, plainTitle(ticket.title, run.ticketId, this.deps.config.projects.map(ticketPrefixOf)), run.runId);
     this.runEvent(run, 'model_choice', { runId: run.runId, model: choice.model, reason: choice.reason, ...(ticket.complexity === undefined ? {} : { complexity: ticket.complexity }) });
     return choice.model;
   }

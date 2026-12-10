@@ -12,6 +12,7 @@ import type { CoordinatorRun } from './panels/coordinators.js';
 import { renderDirectives } from './panels/directives.js';
 import { renderHolds } from './panels/holds.js';
 import { renderJobs } from './panels/jobs.js';
+import { renderOverview } from './panels/overview.js';
 import { renderQueue } from './panels/queue.js';
 import { RECENT_EVENTS_SHOWN, renderRecentEvents } from './panels/recent-events.js';
 import { renderServices } from './panels/services.js';
@@ -24,6 +25,10 @@ import type { StreamStatus } from './stream-client.js';
 /** Replay on load: the newest events, as many as the API allows. */
 const INITIAL_EVENTS_PATH = '/api/events?limit=500';
 const CHAT_PATH = '/api/chat';
+const OVERVIEW_PATH = '/api/overview';
+/** The front page is re-read this often. */
+const OVERVIEW_REFRESH_MS = 10_000;
+const DETAILS_CLASS = 'details-on';
 /** /api/chat refused for want of a session: the rest of the page is open, the chat is not (BULLPEN-89). */
 const SIGNED_OUT = Symbol('signed out');
 
@@ -55,6 +60,8 @@ interface PageElements {
   detailContent: HTMLElement;
   detailClose: HTMLElement;
   office: HTMLElement;
+  overview: HTMLElement;
+  detailsSwitch: HTMLElement;
 }
 
 function byId(id: string): HTMLElement {
@@ -75,6 +82,8 @@ function findElements(): PageElements {
     detailContent: byId('detail-content'),
     detailClose: byId('detail-close'),
     office: byId('office'),
+    overview: byId('overview'),
+    detailsSwitch: byId('details-switch'),
   };
 }
 
@@ -111,10 +120,29 @@ class BullpenApp {
       onStatus: (status) => this.showStatus(status),
     });
     page.detailClose.addEventListener('click', () => this.closeDetail());
+    page.detailsSwitch.addEventListener('click', () => this.toggleDetails());
+  }
+
+  /** The details switch: agent-facing panels (events, run ids, jobs, directives) show only while it is on. */
+  private toggleDetails(): void {
+    const on = !document.body.classList.contains(DETAILS_CLASS);
+    document.body.classList.toggle(DETAILS_CLASS, on);
+    this.page.detailsSwitch.setAttribute('aria-pressed', String(on));
+    this.page.detailsSwitch.textContent = on ? 'Details: on' : 'Details: off';
+  }
+
+  private async refreshOverview(): Promise<void> {
+    try {
+      replaceContent(this.page.overview, [renderOverview(await getJson(OVERVIEW_PATH))]);
+    } catch (error) {
+      replaceContent(this.page.overview, [el('p', { className: 'error-text', text: `Could not load today's summary: ${String(error)}` })]);
+    }
   }
 
   async start(): Promise<void> {
     this.tabs.start();
+    void this.refreshOverview();
+    window.setInterval(() => void this.refreshOverview(), OVERVIEW_REFRESH_MS);
     await this.loadHistory();
     this.stream.start();
   }

@@ -40,7 +40,7 @@ async function withServer(run: (base: string, db: Db, setNow: (at: Date) => void
   const db = openDatabase(':memory:');
   let now = NOW;
   const clock = (): Date => now;
-  const api = new ApiRouter({ db, redactor: new Redactor(), now: clock, activeRuns: () => [], usage: () => ({ band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined }), serviceKeys: [] });
+  const api = new ApiRouter({ db, redactor: new Redactor(), now: clock, activeRuns: () => [], usage: () => ({ band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined }), serviceKeys: [], tz: 'America/Toronto' });
   const web = { publicOrigin: '', allowClient: (req: IncomingMessage) => clientAddress(req) !== REFUSED_CLIENT, auth: { db, now: clock }, api };
   const deps: HealthDeps = { startedAt: NOW.getTime(), isDbOk: () => true, lastPollOkAt: () => undefined, lastSchedulerTickAt: () => undefined, now: () => now.getTime(), web };
   const server = createHealthServer(deps);

@@ -160,6 +160,15 @@ CREATE TABLE IF NOT EXISTS ticket_summaries (
   why TEXT,
   at TEXT NOT NULL
 );
+-- BULLPEN-125: the plain note a run writes for Kevin when it finishes a ticket (src/store/writeups.ts).
+CREATE TABLE IF NOT EXISTS run_writeups (
+  run_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  text TEXT NOT NULL,
+  link TEXT,
+  at TEXT NOT NULL
+);
 -- Prototypes Keg created after Kevin's tap (src/store/prototypes.ts). Keg's catalog is the source of truth; this is
 -- Bullpen's own state about each one (its bot, its messages, the changes Kevin asked for).
 CREATE TABLE IF NOT EXISTS prototypes (
@@ -241,6 +250,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // and why Bullpen stopped tracking it: 'answered' (Kevin tapped it), 'edited', or 'edit_failed'. NULL while tracked.
   { table: 'notices', column: 'message_id', definition: 'INTEGER' },
   { table: 'notices', column: 'settled', definition: 'TEXT' },
+  // BULLPEN-125: the ticket's plain title as the web page shows it for a running ticket.
+  { table: 'runs', column: 'plain_title', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

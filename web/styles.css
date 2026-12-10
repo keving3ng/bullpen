@@ -149,3 +149,14 @@ h4 { font-size: 13px; margin: 12px 0 6px; color: var(--muted); }
   .panel-body { max-height: 50vh; }
   .chat-msg { max-width: 95%; }
 }
+
+/* BULLPEN-125: agent-facing panels are hidden until the details switch is on. */
+body:not(.details-on) .agent-only { display: none !important; }
+.topbar-right { display: flex; align-items: center; gap: 12px; }
+.overview-area { margin: var(--gap); background: var(--panel); border: 1px solid var(--panel-edge); border-radius: var(--radius); padding: 4px 12px 12px; }
+.overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px var(--gap); }
+.overview .pacer { grid-column: 1 / -1; margin: 8px 0 0; color: var(--accent); font-weight: 600; }
+.plain-list { margin: 0; padding-left: 18px; }
+.plain-list li { margin-bottom: 6px; }
+.writeup { margin-bottom: 4px; }
+.writeup p { margin: 2px 0; }
