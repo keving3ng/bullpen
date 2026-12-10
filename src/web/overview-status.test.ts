@@ -1,0 +1,48 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDatabase } from '../store/db.js';
+import type { TicketState } from '../clients/workbench.js';
+import { overviewView } from './overview.js';
+import { createTicketStatusCache } from './ticket-status-cache.js';
+
+const NOW = new Date('2026-12-10T15:00:00Z');
+const USAGE = { band: 'daytime' as const, windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
+
+function stateWith(status: string): TicketState {
+  return { ticket: { id: 'X-1', status } as TicketState['ticket'], blocker: undefined };
+}
+
+test('BULLPEN-141: the stuck list leaves out tickets Workbench shows as done, cancelled, in review or ready again', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, plain_title) VALUES (?, 'alpha', ?, 0, 'blocked', ?, ?, 'blocked', ?)");
+  const at = '2026-12-10T14:00:00Z';
+  for (const ticket of ['A-1', 'A-2', 'A-3', 'A-4', 'A-5', 'A-6']) insert.run(`run-${ticket}`, ticket, at, at, `Work on ${ticket}`);
+  const statuses: Record<string, string> = { 'A-1': 'done', 'A-2': 'cancelled', 'A-3': 'review', 'A-4': 'ready', 'A-5': 'blocked' };
+  const view = overviewView({ db, now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => USAGE, ticketStatus: (ticket) => statuses[ticket] }, { chat: false });
+  assert.deepEqual(view.stuck.map((item) => item.line).sort(), ['Work on A-5', 'Work on A-6'], 'A-6 has no known status and stays listed');
+});
+
+test('BULLPEN-141: the status cache reports unknown at first, fills from one background read, and reads again after its TTL', async () => {
+  let clock = NOW;
+  let reads = 0;
+  const cache = createTicketStatusCache(async () => { reads += 1; return stateWith('done'); }, () => clock, () => undefined);
+  assert.equal(cache.statusOf('X-1'), undefined);
+  assert.equal(cache.statusOf('X-1'), undefined, 'a second look while the read is out starts no second read');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.equal(cache.statusOf('X-1'), 'done');
+  assert.equal(reads, 1, 'fresh: no read');
+  clock = new Date(NOW.getTime() + 61_000);
+  assert.equal(cache.statusOf('X-1'), 'done', 'stale value still served while it refreshes');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 2);
+});
+
+test('BULLPEN-141: an unreadable ticket stays unknown and the error is reported once', async () => {
+  const errors: unknown[] = [];
+  const cache = createTicketStatusCache(async () => { throw new Error('workbench down'); }, () => NOW, (error) => errors.push(error));
+  assert.equal(cache.statusOf('X-1'), undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cache.statusOf('X-1'), undefined);
+  assert.equal(errors.length, 1);
+});

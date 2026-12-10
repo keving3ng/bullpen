@@ -100,6 +100,7 @@ import { Pacer } from './usage/pacer.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
+import { createTicketStatusCache } from './web/ticket-status-cache.js';
 import { createClientGate } from './web/client-gate.js';
 import { createProxyWatch } from './web/proxy-watch.js';
 import { defaultSiteDir, loadStaticSite } from './web/static.js';
@@ -836,6 +837,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 
   // The web read API and live event stream (BULLPEN-6): data Bullpen already holds, redacted again before sending.
   const eventStream = new EventStream({ db, redactor });
+  const ticketStatuses = createTicketStatusCache((id) => leonWorkbench.getTicketState(id), now, (error) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_ticket_status', message: error instanceof Error ? error.message : String(error) } }));
   const webApi = new ApiRouter({
     db,
     redactor,
@@ -845,6 +847,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,
+    ticketStatus: (ticket) => ticketStatuses.statusOf(ticket),
   });
   const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
   if (webSite.index === undefined) {
