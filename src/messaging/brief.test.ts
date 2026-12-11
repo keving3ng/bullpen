@@ -87,7 +87,7 @@ test('golden digest from fixture, in the brief\'s style', () => {
       'Stuck:',
       '- overpour: 2 tickets, tests failing.',
       'Also:',
-      '- Overflow runs on the API key cost $3.50.',
+      '- Runs off the subscription (API credit and OpenRouter) cost $3.50.',
       '- Audit: 2 stale memories pruned',
     ].join('\n'),
   );
@@ -191,7 +191,7 @@ test('first brief looks back 24 h and the digest runner sends a digest with over
   assert.equal(await createBriefRunner(h.deps)(briefJob(undefined), BRIEF_NOW), 'ok');
   assert.ok((h.sent[0] ?? '').startsWith('Morning brief: nothing needs you.\nDone since Mon 08:00:'), h.sent[0]);
   assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  assert.ok((h.sent[1] ?? '').includes('Overflow runs on the API key cost $4.25.'), h.sent[1]);
+  assert.ok((h.sent[1] ?? '').includes('Runs off the subscription (API credit and OpenRouter) cost $4.25.'), h.sent[1]);
 });
 
 const MISSING_LINE = '- vivisualizer and overpour: their deploys are skipped because Bullpen has no Keg token. Add the secret keg-minter-token to Bullpen\'s vault and list ["bullpen"] as a deployer in Keg.';

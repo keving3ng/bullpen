@@ -38,7 +38,7 @@ import type { Redactor } from '../store/redact.js';
 import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { isSubscriptionUsageRefusal, tierVerdict } from '../usage/failover.js';
-import { markCreditExhausted } from '../usage/failover-switches.js';
+import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
 import { decideOffSubscription } from '../usage/pacer.js';
@@ -972,9 +972,14 @@ export class Supervisor {
    * the ticket is released, never retried on the same key, so the next start falls over to the next tier or waits.
    */
   private creditExhausted(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
-    markCreditExhausted(this.deps.db, provider, this.deps.now(), this.deps.config.tz);
-    this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
-    return { kind: 'limit_hit', resetsAt: undefined };
+    const now = this.deps.now();
+    // One event per provider per month, even when two runs on the same key hit it.
+    if (!isCreditExhausted(this.deps.db, provider, now, this.deps.config.tz)) {
+      markCreditExhausted(this.deps.db, provider, now, this.deps.config.tz);
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
+    }
+    // Requeued, not limit_hit: the subscription's usage is not involved, so no usage_pause event (it would tighten the stale-usage rule).
+    return { kind: 'requeued', reason: `the ${provider === 'anthropic' ? 'API credit' : 'OpenRouter credit'} is used up for this month` };
   }
 
   /** One `overflow_cap` error per provider per local month; the app turns it into a notice for Kevin. */

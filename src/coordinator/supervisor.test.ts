@@ -2246,6 +2246,7 @@ test('BULLPEN-159: a billing error closes that tier for the month: no retry, the
   assert.deepEqual(exhausted(), ['anthropic']);
   assert.ok(h.wbCalls.some((c) => c.method === 'release'), 'the ticket goes back to Ready');
   assert.deepEqual(paused.limitHits, [], 'the subscription is not paused for it');
+  assert.equal(h.events().filter((e) => e.kind === 'usage_pause').length, 0, 'no usage_pause: it would tighten the stale-usage rule');
   // Closed for the month: autonomous work waits; Kevin's named ticket falls over to OpenRouter.
   assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
   const named = await h.sup.dispatch(KEVIN_NAMED);

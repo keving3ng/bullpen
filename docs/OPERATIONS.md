@@ -820,7 +820,7 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   charged its whole granted budget. The first refusal by a provider's cap in a local month logs one `error` event
   (`stage: 'overflow_cap'`, with `provider`) and sends Kevin one `question` notice naming the variable to raise.
 - **Credit used up.** When a run on either key reports a billing error (`error: billing_error`, or "credit balance
-  is too low"), the attempt is not retried; the ticket is released back to Ready; one `error` event
+  is too low"), the attempt is not retried; the ticket is released back to Ready (no `usage_pause`); one `error` event
   (`stage: 'credit_exhausted'`, with `provider`) is logged; and that tier stays closed for the rest of the local
   month, until Kevin's next `/apicredit` or `/openrouter` command. The subscription is not paused for it. The next
   start then falls over to the next tier, or waits. There is no switch of tiers in the middle of a run.

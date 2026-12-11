@@ -561,7 +561,7 @@ function mutedPushLines(db: DatabaseSync, since: Date, now: Date): string[] {
 }
 
 function overflowLine(usd: number): string | undefined {
-  return usd > 0 ? bullet(`Overflow runs on the API key cost $${usd.toFixed(2)}.`) : undefined;
+  return usd > 0 ? bullet(`Runs off the subscription (API credit and OpenRouter) cost $${usd.toFixed(2)}.`) : undefined;
 }
 
 /** The weekly digest, built from the event log in code (no model call), in the brief's style. */
