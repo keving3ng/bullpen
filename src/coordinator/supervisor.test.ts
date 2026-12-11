@@ -2262,6 +2262,16 @@ test('BULLPEN-159: a billing error closes that tier for the month: no retry, the
   assert.equal(credentialsOfLastSpawn(), OVERFLOW_KEY);
 });
 
+test('BULLPEN-159: a rate limit on the API credit requeues the ticket and never pauses the subscription', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-limit-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const guard = await h.sup.dispatch(AUTONOMOUS);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.deepEqual(paused.limitHits, []);
+  assert.equal(h.events().filter((e) => e.kind === 'usage_pause').length, 0);
+  assert.ok(h.wbCalls.some((c) => c.method === 'release'), 'the ticket goes back to Ready');
+});
+
 test('an overflow retry gets only what is left of the $10 run budget', async () => {
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-overflow-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });

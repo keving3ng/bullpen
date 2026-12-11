@@ -210,8 +210,9 @@ export class OutcomeTracker {
     return stops;
   }
 
-  outcome(exitCode: number): RunOutcome {
-    if (this.billingError) return { kind: 'billing_exhausted', message: this.resultError ?? 'billing error' };
+  /** `offSubscription` (BULLPEN-159): only a run on the API credit or OpenRouter reads a billing error as billing_exhausted. */
+  outcome(exitCode: number, offSubscription = false): RunOutcome {
+    if (offSubscription && this.billingError) return { kind: 'billing_exhausted', message: this.resultError ?? 'billing error' };
     if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastResetsAt };
     if (this.resultError !== undefined) return { kind: 'error', message: this.resultError };
     if (exitCode !== 0) return { kind: 'error', message: `claude exited with code ${exitCode}` };

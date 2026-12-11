@@ -57,19 +57,20 @@ test('a rate limit reported alone, without a rate_limit_event, is limit_hit', ()
   }
 });
 
-test('BULLPEN-159: a billing error (error billing_error or the credit-balance text) is billing_exhausted, ahead of a rate limit', () => {
-  const lines: Record<string, object[]> = {
-    'assistant billing_error': [{ type: 'assistant', message: { content: [] }, error: 'billing_error' }, { type: 'result', is_error: true, result: 'API Error: 400' }],
-    'result credit text': [{ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low' }],
-    'with a rate limit too': [{ type: 'assistant', message: { content: [] }, error: 'rate_limit' }, { type: 'result', is_error: true, error: 'billing_error', result: 'Credit balance is too low' }],
-  };
-  for (const [name, messages] of Object.entries(lines)) {
+test('BULLPEN-159: a billing error is billing_exhausted only off the subscription; a subscription run reads it as before', () => {
+  const cases: [string, object[], string, string][] = [
+    ['assistant billing_error', [{ type: 'assistant', message: { content: [] }, error: 'billing_error' }, { type: 'result', is_error: true, result: 'API Error: 400' }], 'billing_exhausted', 'error'],
+    ['result credit text', [{ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low' }], 'billing_exhausted', 'error'],
+    ['with a rate limit too', [{ type: 'assistant', message: { content: [] }, error: 'rate_limit' }, { type: 'result', is_error: true, error: 'billing_error', result: 'Credit balance is too low' }], 'billing_exhausted', 'limit_hit'],
+  ];
+  for (const [name, messages, offSubscription, subscription] of cases) {
     const tracker = new OutcomeTracker();
     for (const message of messages) {
       const line = JSON.stringify(message);
       tracker.observe(parseStreamLine(line), line);
     }
-    assert.equal(tracker.outcome(1).kind, 'billing_exhausted', name);
+    assert.equal(tracker.outcome(1, true).kind, offSubscription, `${name}, off the subscription`);
+    assert.equal(tracker.outcome(1).kind, subscription, `${name}, subscription`);
   }
 });
 

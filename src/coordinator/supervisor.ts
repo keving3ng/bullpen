@@ -982,6 +982,18 @@ export class Supervisor {
     return { kind: 'requeued', reason: `the ${provider === 'anthropic' ? 'API credit' : 'OpenRouter credit'} is used up for this month` };
   }
 
+  /**
+   * A rate limit pauses the subscription only for a subscription run. BULLPEN-159: one on the API credit or OpenRouter
+   * says nothing about the subscription, so that run is just requeued (no pacer pause, no usage_pause event).
+   */
+  private limitHit(run: ActiveRun, resetsAt: number | undefined): Decision {
+    if (run.overflow === undefined) {
+      this.deps.pacer?.onLimitHit(resetsAt);
+      return { kind: 'limit_hit', resetsAt };
+    }
+    return { kind: 'requeued', reason: `rate limited on the ${run.overflow.provider === 'anthropic' ? 'API credit' : 'OpenRouter'} key` };
+  }
+
   /** One `overflow_cap` error per provider per local month; the app turns it into a notice for Kevin. */
   private logOverflowCapOnce(input: DispatchRequest, info: OverflowCapInfo): void {
     const now = this.deps.now();
@@ -2140,10 +2152,7 @@ export class Supervisor {
         attempt -= 1;
         continue;
       }
-      if (outcome.kind === 'limit_hit') {
-        this.deps.pacer?.onLimitHit(outcome.resetsAt);
-        return fixed({ kind: 'limit_hit', resetsAt: outcome.resetsAt });
-      }
+      if (outcome.kind === 'limit_hit') return fixed(this.limitHit(run, outcome.resetsAt));
       if (outcome.kind === 'billing_exhausted' && run.overflow !== undefined) return fixed(this.creditExhausted(run, run.overflow.provider, outcome.message));
       if (outcome.kind === 'ok') return this.passFromResult(run);
       lastError = outcome.message;
@@ -2671,7 +2680,7 @@ export class Supervisor {
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
     }
-    return tracker.outcome(exit.code);
+    return tracker.outcome(exit.code, run.overflow !== undefined);
   }
 
   /**

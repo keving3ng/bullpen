@@ -824,6 +824,9 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   (`stage: 'credit_exhausted'`, with `provider`) is logged; and that tier stays closed for the rest of the local
   month, until Kevin's next `/apicredit` or `/openrouter` command. The subscription is not paused for it. The next
   start then falls over to the next tier, or waits. There is no switch of tiers in the middle of a run.
+  A subscription run reads a billing error exactly as before (an error, or a usage limit when one was reported).
+- **Rate limits off the subscription.** A rate limit on an API-credit or OpenRouter run requeues the ticket; it
+  never pauses the subscription (`pacer.onLimitHit` and the `usage_pause` event are for subscription runs only).
 - **Records.** The `dispatch` event's `payload.overflow` is `true` for a run off the subscription and
   `payload.tier` is `subscription`, `anthropic` or `openrouter`. Leon's `usage_status` tool (`backupBilling`) and
   the morning brief show both switches and each tier's spend this month against its cap.
