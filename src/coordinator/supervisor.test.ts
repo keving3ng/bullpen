@@ -21,6 +21,7 @@ import { listRecentRuns } from '../store/runs.js';
 import { githubAuthPaused, recordGithubAuthFailure } from './credential-pause.js';
 import { MISSING_CHECK_NOTE } from './check-loop.js';
 import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
+import type { FailoverCaps } from '../usage/failover.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
@@ -34,7 +35,7 @@ import type { FsOps } from '../fs-ops.js';
 import { SecretError } from '../secrets.js';
 import type { SecretName } from '../secrets.js';
 import { Pacer } from '../usage/pacer.js';
-import type { PacerDecision } from '../usage/pacer.js';
+import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { recordReadings } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { overflowCapHandler } from '../messaging/notice-text.js';
@@ -63,6 +64,7 @@ const SECRETS: Record<string, string> = {
   'keg-token-overpour': 'keg-secret-value-overpour',
   'keg-minter-token': 'keg-minter-secret-value-never-to-coordinators',
   'anthropic-overflow-key': 'overflow-api-key-value-123',
+  'openrouter-overflow-key': 'openrouter-key-value-456',
   'github-token-infra': 'github-infra-machine-token-value-only-for-overpour',
 };
 const MINTER_VALUE = SECRETS['keg-minter-token'] ?? '';
@@ -74,6 +76,8 @@ const MINTED_EXPIRES = 1_800_000_000;
 const ALLOWED_ENV = new Set([
   'CLAUDE_CODE_OAUTH_TOKEN',
   'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
   'GITHUB_TOKEN',
   'GIT_CONFIG_COUNT',
   'GIT_CONFIG_KEY_0',
@@ -192,6 +196,8 @@ interface FakeOptions {
   /** What the recorded kill-all returns (default: code 0, no output). */
   killResult?: Awaited<ReturnType<CoordExec>>;
   onOverflowCap?: SupervisorDeps['onOverflowCap'];
+  /** BULLPEN-159: the failover caps (default: both 0, so no run leaves the subscription). */
+  failoverCaps?: FailoverCaps;
   /** BULLPEN-56: the notifier send for self-deploy park/resolution notices. */
   notify?: SupervisorDeps['notify'];
   /** BULLPEN-90: what the fake live check answers (default: a pass); `null` wires no live check at all. */
@@ -554,6 +560,7 @@ function makeHarness(options: FakeOptions): Harness {
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
     screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, capture: false, credentialProbe: false, setupTiming: options.setupTiming === true, ticketPriority: false, usageTarget: false, usageOverride: false, runtimeSettings: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
+    failoverCaps: options.failoverCaps ?? { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 0 },
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
     rotationWrites: false,
@@ -1374,7 +1381,7 @@ test('run env contains no keys beyond the allowlist and keg token file is delete
 
 test('event log has no registered secret after a run', async () => {
   // A subscription run never reads the overflow key (the overflow test covers its redaction); a per-service run never reads the minter token.
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'openrouter-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
   const echo = `echo ${runSecrets.join(' ')}`;
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo });
   await dispatchAndWait(h);
@@ -1384,7 +1391,7 @@ test('event log has no registered secret after a run', async () => {
 });
 
 test('coordinator stream is teed to a redacted 0600 transcript', async () => {
-  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
+  const runSecrets = Object.entries(SECRETS).filter(([name]) => name !== 'anthropic-overflow-key' && name !== 'openrouter-overflow-key' && name !== 'keg-minter-token' && name !== 'github-token-infra').map(([, value]) => value);
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, echo: `echo ${runSecrets.join(' ')}`, transcripts: true });
   const runId = await dispatchAndWait(h);
   const path = join(h.dataDir, 'transcripts', `${runId}.jsonl`);
@@ -2013,26 +2020,26 @@ test('usage_delta is NULL when the five-hour window reset during the run', async
   assert.equal(h.runRow(runId)?.['usage_delta'], null);
 });
 
-// ---- overflow key (Task B5) --------------------------------------------------------------------
+// ---- usage failover (BULLPEN-159; was the overflow key, Task B5) ---------------------------------
 
 const OVERFLOW_KEY = SECRETS['anthropic-overflow-key'] ?? '';
+const OPENROUTER_KEY = SECRETS['openrouter-overflow-key'] ?? '';
 const PAUSED: PacerDecision = { allow: false, band: 'daytime', reason: 'usage_paused', retryAt: 1796200120 };
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-async function urgentDirective(h: Harness): Promise<number> {
-  const redactor = new Redactor();
-  const directive = createDirective(h.db, redactor, 'direct', 'Fix the outage');
-  await handleOwnerCommand(h.db, redactor, `/urgent ${directive.id}`);
-  return directive.id;
-}
+const API_CREDIT_ONLY: FailoverCaps = { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 0 };
+const BOTH_TIERS: FailoverCaps = { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 };
+const OPENROUTER_ONLY: FailoverCaps = { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 25 };
+/** Kevin's own typed turn naming the ticket (src/usage/override.ts). */
+const KEVIN_NAMED = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
+const AUTONOMOUS = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true };
 
 let earlierRuns = 0;
 
 /** A finished run's overflow_run event at an explicit time (appendEvent always stamps the real clock). */
-function insertOverflowCost(db: DatabaseSync, at: Date, costUsd: number): void {
+function insertOverflowCost(db: DatabaseSync, at: Date, costUsd: number, provider?: 'openrouter'): void {
   earlierRuns += 1;
   db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'overflow_run', ?)")
-    .run(at.toISOString(), JSON.stringify({ runId: `earlier-run-${earlierRuns}`, costUsd }));
+    .run(at.toISOString(), JSON.stringify({ runId: `earlier-run-${earlierRuns}`, costUsd, ...(provider === undefined ? {} : { provider }) }));
 }
 
 const overflowPayloads = (h: Harness): Record<string, unknown>[] => h.events().filter((e) => e.kind === 'overflow_run').map((e) => e.payload);
@@ -2045,103 +2052,77 @@ function budgetArg(spawn: SpawnRecord | undefined): string | undefined {
 
 const capEvents = (h: Harness): StoredEvent[] => h.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'overflow_cap');
 
-test('overflow requires /urgent and pause', async () => {
-  const paused = recordingPacer(PAUSED);
-  // The fake coordinator echoes the key: it must reach the event log redacted.
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, echo: `echo ${OVERFLOW_KEY}` });
-  const redactor = new Redactor();
-  const directive = createDirective(h.db, redactor, 'direct', 'Fix the outage');
-  const request = { project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, priority: 0, autonomous: false };
-  // Not urgent: a pause refuses even Kevin's P0.
-  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 0);
+/** The Claude credentials a spawn's env holds, by name (absent keys left out). */
+function claudeCredentials(spawn: SpawnRecord | undefined): Record<string, string> {
+  const keys = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL'];
+  const env = spawn?.env ?? {};
+  return Object.fromEntries(keys.filter((key) => env[key] !== undefined).map((key) => [key, env[key] ?? '']));
+}
 
-  await handleOwnerCommand(h.db, redactor, `/urgent ${directive.id}`);
-  const guard = await h.sup.dispatch(request);
-  assert.equal(guard.ok, true);
-  const runId = guard.runId ?? '';
-  await h.sup.whenIdle(runId);
-  assert.equal(h.spawns.length, 1);
-  assert.equal(h.spawns[0]?.env['ANTHROPIC_API_KEY'], OVERFLOW_KEY);
-  assert.equal(h.spawns[0]?.env['CLAUDE_CODE_OAUTH_TOKEN'], undefined);
-  assert.equal(budgetArg(h.spawns[0]), '10');
-  assert.equal(h.runRow(runId)?.['status'], 'done');
-  assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['overflow'], true);
-  assert.deepEqual(overflowPayloads(h), [{ runId, costUsd: 10, reserved: true }, { runId, costUsd: 2.5 }]);
-  const raw = JSON.stringify(h.events());
-  assert.ok(raw.includes('[redacted]'), 'echo line was not logged');
-  assert.ok(!raw.includes(OVERFLOW_KEY), 'overflow key leaked');
-
-  // Revoked: urgent alone is not enough, the directive must be active.
-  await handleOwnerCommand(h.db, redactor, `/revoke ${directive.id}`);
-  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 1);
-
-  // Urgent, but the pacer refuses for the daytime reserve (not a pause): no overflow.
-  const reserve = recordingPacer({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
-  const r = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => reserve.pacer });
-  const reserveRequest = { ...request, directiveId: await urgentDirective(r) };
-  assert.deepEqual(await r.sup.dispatch(reserveRequest), { ok: false, reason: 'daytime_reserve' });
-  assert.equal(r.spawns.length, 0);
-  assert.equal(r.events().filter((e) => e.kind === 'overflow_run').length, 0);
-
-  // Urgent and the pacer allows: the run stays on the subscription.
+test('BULLPEN-159: the subscription has room → OAuth only, whatever tier is configured', async () => {
   const open = recordingPacer({ allow: true, band: 'daytime' });
-  const o = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => open.pacer });
-  const openGuard = await o.sup.dispatch({ ...request, directiveId: await urgentDirective(o) });
-  await o.sup.whenIdle(openGuard.runId ?? '');
-  assert.equal(o.spawns[0]?.env['CLAUDE_CODE_OAUTH_TOKEN'], SECRETS['claude-oauth-token']);
-  assert.equal(o.spawns[0]?.env['ANTHROPIC_API_KEY'], undefined);
-  assert.equal(budgetArg(o.spawns[0]), undefined);
-  assert.equal(o.events().filter((e) => e.kind === 'overflow_run').length, 0);
-  assert.equal(o.events().find((e) => e.kind === 'dispatch')?.payload['overflow'], false);
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => open.pacer, failoverCaps: BOTH_TIERS });
+  const guard = await h.sup.dispatch(KEVIN_NAMED);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.deepEqual(claudeCredentials(h.spawns[0]), { CLAUDE_CODE_OAUTH_TOKEN: SECRETS['claude-oauth-token'] });
+  assert.equal(budgetArg(h.spawns[0]), undefined);
+  assert.equal(overflowPayloads(h).length, 0);
+  assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['tier'], 'subscription');
 });
 
-test('a self-deploy overflow run writes its API key, not the OAuth token, to the reviewer-auth file', async () => {
-  const paused = recordingPacer(PAUSED);
-  const h = selfHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const redactor = new Redactor();
-  const directive = createDirective(h.db, redactor, 'direct', 'Fix the outage');
-  await handleOwnerCommand(h.db, redactor, `/urgent ${directive.id}`);
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: directive.id, priority: 0, autonomous: false });
-  assert.equal(guard.ok, true);
-  const runId = guard.runId ?? '';
-  await h.sup.whenIdle(runId);
-  const files = h.spawns[0]?.runDirFiles ?? {};
-  assert.equal(files[join(h.dataDir, 'run', runId, 'reviewer-auth')], `ANTHROPIC_API_KEY=${OVERFLOW_KEY}\n`);
+test('BULLPEN-159: a usage refusal runs on the API credit for autonomous and Kevin-named starts; other refusals stand', async () => {
+  const cases: [PacerDenial, boolean, boolean][] = [
+    ['usage_paused', true, true], ['usage_paused', false, true], ['usage_warning', true, true],
+    ['daytime_reserve', true, true], ['weekly_reserve', true, true], ['weekly_reserve', false, true],
+    ['concurrency', true, false], ['stale_usage', true, false],
+  ];
+  for (const [reason, autonomous, runs] of cases) {
+    const label = `${reason} autonomous=${autonomous}`;
+    const refusing = recordingPacer({ allow: false, band: 'daytime', reason, retryAt: undefined });
+    // The fake coordinator echoes the key: it must reach the event log redacted.
+    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => refusing.pacer, failoverCaps: BOTH_TIERS, echo: `echo ${OVERFLOW_KEY}` });
+    const guard = await h.sup.dispatch(autonomous ? AUTONOMOUS : KEVIN_NAMED);
+    if (!runs) {
+      assert.deepEqual(guard, { ok: false, reason }, label);
+      assert.equal(h.spawns.length, 0, label);
+      continue;
+    }
+    assert.equal(guard.ok, true, label);
+    const runId = guard.runId ?? '';
+    await h.sup.whenIdle(runId);
+    assert.deepEqual(claudeCredentials(h.spawns[0]), { ANTHROPIC_API_KEY: OVERFLOW_KEY }, label);
+    assert.equal(budgetArg(h.spawns[0]), '10', label);
+    assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['tier'], 'anthropic', label);
+    assert.deepEqual(overflowPayloads(h), [{ runId, provider: 'anthropic', costUsd: 10, reserved: true }, { runId, provider: 'anthropic', costUsd: 2.5 }], label);
+    const raw = JSON.stringify(h.events());
+    assert.ok(raw.includes('[redacted]'), `${label}: echo line was not logged`);
+    assert.ok(!raw.includes(OVERFLOW_KEY), `${label}: overflow key leaked`);
+  }
 });
 
-test('a missing overflow key refuses with usage_paused and starts nothing', async () => {
-  const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failSecret: 'anthropic-overflow-key' });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: false });
-  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 0);
-  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
-  assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], 'usage_paused');
-  assert.equal(capEvents(h).length, 0);
+test('BULLPEN-159: the API credit is skipped when its cap is 0, /apicredit is off, its key is missing or the month is spent', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const cases: [string, FakeOptions, (h: Harness) => Promise<void>][] = [
+    ['cap 0', { failoverCaps: OPENROUTER_ONLY }, async () => undefined],
+    ['/apicredit off', { failoverCaps: API_CREDIT_ONLY }, async (h) => void (await handleOwnerCommand(h.db, new Redactor(), '/apicredit off'))],
+    ['key missing', { failoverCaps: API_CREDIT_ONLY, missingSecrets: ['anthropic-overflow-key'] }, async () => undefined],
+    ['cap reached', { failoverCaps: API_CREDIT_ONLY }, async (h) => insertOverflowCost(h.db, now, 100)],
+  ];
+  for (const [label, options, arrange] of cases) {
+    const paused = recordingPacer(PAUSED);
+    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, ...options });
+    await arrange(h);
+    assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' }, label);
+    assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' }, label);
+    assert.equal(h.spawns.length, 0, label);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0, label);
+    // Only a reached cap is news for Kevin: once per month and provider, never for a tier that is simply off.
+    assert.equal(capEvents(h).length, label === 'cap reached' ? 1 : 0, label);
+  }
 });
 
-test('monthly cap reached → refused + one overflow_cap event', async () => {
-  const now = new Date();
-  const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now });
-  const request = { project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: false };
-  insertOverflowCost(h.db, now, 60);
-  insertOverflowCost(h.db, now, 30);
-  // Last month's spend does not count toward this month's cap.
-  insertOverflowCost(h.db, new Date(now.getTime() - 40 * DAY_MS), 500);
-  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
-  assert.deepEqual(await h.sup.dispatch(request), { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 0);
-  const caps = capEvents(h);
-  assert.equal(caps.length, 1);
-  assert.equal(caps[0]?.payload['spentUsd'], 90);
-  assert.equal(caps[0]?.payload['capUsd'], 90);
-});
-
-test('overflow cap event → one question notice', async () => {
-  const now = new Date();
+test('the monthly cap counts only this local month and this provider; one question notice per month', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
   const paused = recordingPacer(PAUSED);
   const pending: Promise<unknown>[] = [];
   const sent: string[] = [];
@@ -2151,6 +2132,7 @@ test('overflow cap event → one question notice', async () => {
     result: DONE_RESULT,
     pacer: () => paused.pacer,
     now,
+    failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 },
     onOverflowCap: overflowCapHandler(
       (notice) => {
         const sending = notifier?.notify(notice) ?? Promise.reject(new Error('no notifier'));
@@ -2161,110 +2143,167 @@ test('overflow cap event → one question notice', async () => {
     ),
   });
   notifier = createNotifier({ db: h.db, redactor: new Redactor(), tz: 'America/Toronto', now: () => now, send: async (text) => void sent.push(text) });
-  const request = { project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: false };
-  insertOverflowCost(h.db, now, 90);
-  await h.sup.dispatch(request);
-  await h.sup.dispatch(request);
+  insertOverflowCost(h.db, now, 60);
+  insertOverflowCost(h.db, now, 30);
+  // Last month's spend and OpenRouter's spend do not count toward this month's API-credit cap.
+  insertOverflowCost(h.db, new Date(now.getTime() - 40 * DAY_MS), 500);
+  insertOverflowCost(h.db, now, 20, 'openrouter');
+  assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
+  assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
   await Promise.all(pending);
-  assert.equal(capEvents(h).length, 1);
-  assert.equal(sent.length, 1);
+  assert.equal(h.spawns.length, 0);
+  const caps = capEvents(h);
+  assert.equal(caps.length, 1);
+  assert.deepEqual([caps[0]?.payload['provider'], caps[0]?.payload['spentUsd'], caps[0]?.payload['capUsd']], ['anthropic', 90, 90]);
   // BULLPEN-80: plain what, what it means, what Kevin can do; no ticket code.
-  assert.equal(sent[0], "This month's backup API budget is used up ($90 of $90), so urgent work now waits for the subscription limit to reset instead of using the API key. Nothing to do unless you want more: the cap is set in code.");
+  assert.deepEqual(sent, ["This month's API credit budget is used up ($90 of $90), so work now waits for the subscription limit to reset (or, for a ticket you name, uses OpenRouter). Nothing to do unless you want more: raise BULLPEN_API_CREDIT_MONTHLY_USD."]);
   assert.deepEqual(h.db.prepare('SELECT kind, sent FROM notices').all().map((r) => [r['kind'], r['sent']]), [['question', 1]]);
 });
 
-test('in-flight overflow runs count as $10 each toward the monthly cap', async () => {
-  const now = new Date();
+test('in-flight API-credit runs count their reservation toward the cap; the daytime one-coordinator limit still holds', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
   const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300 });
-  const directiveId = await urgentDirective(h);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
   insertOverflowCost(h.db, now, 80);
-  const first = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId, priority: 0, autonomous: false });
+  const first = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, priority: 0, autonomous: false });
   assert.equal(first.ok, true);
-  // 80 spent + 10 reserved for the run in flight = 90: the cap.
-  const second = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId, priority: 0, autonomous: false });
-  assert.deepEqual(second, { ok: false, reason: 'usage_paused' });
-  assert.equal(capEvents(h).length, 1);
+  // A P2 start waits for the running coordinator, as on the subscription (concurrency is not a usage reason).
+  assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 2, autonomous: true }), { ok: false, reason: 'concurrency' });
+  // P0 skips concurrency, but 80 spent + 10 reserved for the run in flight = 90: the cap.
+  assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false }), { ok: false, reason: 'usage_paused' });
   await h.sup.whenIdle(first.runId ?? '');
-  // The finished run cost 2.5: 82.5 spent, nothing in flight.
-  const third = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId, priority: 0, autonomous: false });
+  // The finished run cost 2.5: 82.5 spent, nothing in flight, so the next run gets the $7.50 left.
+  const third = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false });
   assert.equal(third.ok, true);
   await h.sup.whenIdle(third.runId ?? '');
-  assert.equal(capEvents(h).length, 1);
+  assert.equal(budgetArg(h.spawns.at(-1)), '7.5');
+});
+
+test('BULLPEN-159: OpenRouter only for a Kevin-named start with its switch on and the API credit unavailable', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const openrouterEnv = { ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_AUTH_TOKEN: OPENROUTER_KEY, ANTHROPIC_API_KEY: '' };
+  const cases: [string, FailoverCaps, Record<string, unknown>, string | undefined, Record<string, string> | undefined][] = [
+    ['Kevin-named, API credit off (cap 0)', OPENROUTER_ONLY, KEVIN_NAMED, undefined, openrouterEnv],
+    ['Kevin-named, /apicredit off', BOTH_TIERS, KEVIN_NAMED, '/apicredit off', openrouterEnv],
+    ['/openrouter off', OPENROUTER_ONLY, KEVIN_NAMED, '/openrouter off', undefined],
+    ['autonomous P0', OPENROUTER_ONLY, { ...AUTONOMOUS, priority: 0, usageOverride: true }, undefined, undefined],
+    ["Kevin's turn not naming the ticket", OPENROUTER_ONLY, { ...KEVIN_NAMED, usageOverride: false }, undefined, undefined],
+    ['API credit available', BOTH_TIERS, KEVIN_NAMED, undefined, { ANTHROPIC_API_KEY: OVERFLOW_KEY }],
+  ];
+  for (const [label, failoverCaps, request, command, expected] of cases) {
+    const paused = recordingPacer(PAUSED);
+    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, failoverCaps, echo: `echo ${OPENROUTER_KEY}` });
+    if (command !== undefined) await handleOwnerCommand(h.db, new Redactor(), command);
+    const guard = await h.sup.dispatch(request as unknown as Parameters<Supervisor['dispatch']>[0]);
+    if (expected === undefined) {
+      assert.deepEqual(guard, { ok: false, reason: 'usage_paused' }, label);
+      assert.equal(h.spawns.length, 0, label);
+      continue;
+    }
+    await h.sup.whenIdle(guard.runId ?? '');
+    assert.deepEqual(claudeCredentials(h.spawns[0]), expected, label);
+    if (expected['ANTHROPIC_AUTH_TOKEN'] !== undefined) assert.ok(!JSON.stringify(h.events()).includes(OPENROUTER_KEY), `${label}: OpenRouter key leaked`);
+  }
+});
+
+test('BULLPEN-159: an OpenRouter run gets min($10, what is left of its month); its spend is its own', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, failoverCaps: OPENROUTER_ONLY });
+  insertOverflowCost(h.db, now, 20, 'openrouter');
+  insertOverflowCost(h.db, now, 50);
+  const guard = await h.sup.dispatch(KEVIN_NAMED);
+  const runId = guard.runId ?? '';
+  await h.sup.whenIdle(runId);
+  assert.equal(budgetArg(h.spawns[0]), '5');
+  assert.deepEqual(overflowPayloads(h).slice(-2), [{ runId, provider: 'openrouter', costUsd: 5, reserved: true }, { runId, provider: 'openrouter', costUsd: 2.5 }]);
+  assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['tier'], 'openrouter');
+});
+
+test('a self-deploy off-subscription run writes its own credential, never the OAuth token, to the reviewer-auth file', async () => {
+  const cases: [FailoverCaps, string][] = [[API_CREDIT_ONLY, `ANTHROPIC_API_KEY=${OVERFLOW_KEY}\n`], [OPENROUTER_ONLY, `ANTHROPIC_AUTH_TOKEN=${OPENROUTER_KEY}\n`]];
+  for (const [failoverCaps, expected] of cases) {
+    const paused = recordingPacer(PAUSED);
+    const h = selfHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failoverCaps });
+    const guard = await h.sup.dispatch(KEVIN_NAMED);
+    assert.equal(guard.ok, true, expected);
+    const runId = guard.runId ?? '';
+    await h.sup.whenIdle(runId);
+    const files = h.spawns[0]?.runDirFiles ?? {};
+    assert.equal(files[join(h.dataDir, 'run', runId, 'reviewer-auth')], expected);
+  }
+});
+
+test('BULLPEN-159: a billing error closes that tier for the month: no retry, the ticket is released, its switch command reopens it', async () => {
+  const now = new Date('2026-12-15T17:00:00Z');
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-billing-error.jsonl', exit: 1, pacer: () => paused.pacer, now, failoverCaps: BOTH_TIERS });
+  const credentialsOfLastSpawn = (): string | undefined => h.spawns.at(-1)?.env['ANTHROPIC_AUTH_TOKEN'] ?? h.spawns.at(-1)?.env['ANTHROPIC_API_KEY'];
+  const exhausted = (): unknown[] => h.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'credit_exhausted').map((e) => e.payload['provider']);
+  const guard = await h.sup.dispatch(AUTONOMOUS);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.equal(h.spawns.length, 1, 'never retried on the same key');
+  assert.deepEqual(exhausted(), ['anthropic']);
+  assert.ok(h.wbCalls.some((c) => c.method === 'release'), 'the ticket goes back to Ready');
+  assert.deepEqual(paused.limitHits, [], 'the subscription is not paused for it');
+  assert.equal(h.events().filter((e) => e.kind === 'usage_pause').length, 0, 'no usage_pause: it would tighten the stale-usage rule');
+  // Closed for the month: autonomous work waits; Kevin's named ticket falls over to OpenRouter.
+  assert.deepEqual(await h.sup.dispatch(AUTONOMOUS), { ok: false, reason: 'usage_paused' });
+  const named = await h.sup.dispatch(KEVIN_NAMED);
+  await h.sup.whenIdle(named.runId ?? '');
+  assert.equal(h.spawns.length, 2);
+  assert.equal(credentialsOfLastSpawn(), OPENROUTER_KEY);
+  assert.deepEqual(exhausted(), ['anthropic', 'openrouter']);
+  assert.deepEqual(await h.sup.dispatch(KEVIN_NAMED), { ok: false, reason: 'usage_paused' });
+  await handleOwnerCommand(h.db, new Redactor(), '/apicredit on');
+  const reopened = await h.sup.dispatch(AUTONOMOUS);
+  await h.sup.whenIdle(reopened.runId ?? '');
+  assert.equal(h.spawns.length, 3);
+  assert.equal(credentialsOfLastSpawn(), OVERFLOW_KEY);
+});
+
+test('BULLPEN-159: a rate limit on the API credit requeues the ticket and never pauses the subscription', async () => {
+  const paused = recordingPacer(PAUSED);
+  const h = makeHarness({ fixture: 'stream-limit-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const guard = await h.sup.dispatch(AUTONOMOUS);
+  await h.sup.whenIdle(guard.runId ?? '');
+  assert.deepEqual(paused.limitHits, []);
+  assert.equal(h.events().filter((e) => e.kind === 'usage_pause').length, 0);
+  assert.ok(h.wbCalls.some((c) => c.method === 'release'), 'the ticket goes back to Ready');
 });
 
 test('an overflow retry gets only what is left of the $10 run budget', async () => {
   const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-error.jsonl', exit: 1, pacer: () => paused.pacer });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: false });
+  const h = makeHarness({ fixture: 'stream-overflow-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const guard = await h.sup.dispatch(AUTONOMOUS);
   const runId = guard.runId ?? '';
   await h.sup.whenIdle(runId);
   assert.deepEqual(h.spawns.map(budgetArg), ['10', '6']);
-  assert.deepEqual(overflowPayloads(h), [{ runId, costUsd: 10, reserved: true }, { runId, costUsd: 8 }]);
-});
-
-// ---- overflow fix round 1 ------------------------------------------------------------------------
-
-test('autonomous dispatch of a newly linked ticket under an urgent directive is refused', async () => {
-  const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: true });
-  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 0);
-  assert.equal(overflowPayloads(h).length, 0);
-});
-
-test('autonomous dispatch never overflows, even for a ticket already linked to the urgent directive', async () => {
-  const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const directiveId = await urgentDirective(h);
-  linkTicket(h.db, TICKET_ID, directiveId);
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId, priority: 2, autonomous: true });
-  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 0);
-  assert.equal(overflowPayloads(h).length, 0);
-});
-
-test('directive #0 never overflows, even if its row were marked urgent', async () => {
-  const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  h.db.prepare('UPDATE directives SET urgent = 1 WHERE id = 0').run();
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: false });
-  assert.deepEqual(guard, { ok: false, reason: 'usage_paused' });
-  assert.equal(h.spawns.length, 0);
-});
-
-test("Kevin's own turn overflows a newly linked ticket under an urgent directive", async () => {
-  const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 2, autonomous: false });
-  assert.equal(guard.ok, true);
-  await h.sup.whenIdle(guard.runId ?? '');
-  assert.equal(h.spawns[0]?.env['ANTHROPIC_API_KEY'], OVERFLOW_KEY);
+  assert.deepEqual(overflowPayloads(h), [{ runId, provider: 'anthropic', costUsd: 10, reserved: true }, { runId, provider: 'anthropic', costUsd: 8 }]);
 });
 
 test('an overflow attempt with no reported cost is charged its whole granted budget (no retry)', async () => {
   const paused = recordingPacer(PAUSED);
-  const ok = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const okGuard = await ok.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(ok), priority: 0, autonomous: false });
+  const ok = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const okGuard = await ok.sup.dispatch(AUTONOMOUS);
   await ok.sup.whenIdle(okGuard.runId ?? '');
-  assert.deepEqual(overflowPayloads(ok).at(-1), { runId: okGuard.runId, costUsd: 10 });
+  assert.deepEqual(overflowPayloads(ok).at(-1), { runId: okGuard.runId, provider: 'anthropic', costUsd: 10 });
 
-  const failing = makeHarness({ fixture: 'stream-error.jsonl', exit: 1, pacer: () => paused.pacer });
-  const guard = await failing.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(failing), priority: 0, autonomous: false });
+  const failing = makeHarness({ fixture: 'stream-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const guard = await failing.sup.dispatch(AUTONOMOUS);
   const runId = guard.runId ?? '';
   await failing.sup.whenIdle(runId);
   assert.equal(failing.spawns.length, 1, 'nothing left of the budget: no second attempt');
-  assert.deepEqual(overflowPayloads(failing).at(-1), { runId, costUsd: 10 });
+  assert.deepEqual(overflowPayloads(failing).at(-1), { runId, provider: 'anthropic', costUsd: 10 });
   assert.equal(failing.runRow(runId)?.['status'], 'blocked');
 });
 
 test('only the first result line of an attempt is charged', async () => {
   const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-two-results.jsonl', result: DONE_RESULT, pacer: () => paused.pacer });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: await urgentDirective(h), priority: 0, autonomous: false });
+  const h = makeHarness({ fixture: 'stream-overflow-two-results.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const guard = await h.sup.dispatch(AUTONOMOUS);
   await h.sup.whenIdle(guard.runId ?? '');
-  assert.deepEqual(overflowPayloads(h).at(-1), { runId: guard.runId, costUsd: 1 });
+  assert.deepEqual(overflowPayloads(h).at(-1), { runId: guard.runId, provider: 'anthropic', costUsd: 1 });
 });
 
 test('a throwing memory area check is logged and the run row still ends', async () => {

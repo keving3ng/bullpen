@@ -1,15 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { localParts } from '../scheduler/schedule.js';
 
-/** Per-run spend limit for an overflow (API-key) run, passed to `claude -p --max-budget-usd`. */
+/** Per-run spend limit for an overflow (off-subscription) run, passed to `claude -p --max-budget-usd`. */
 export const OVERFLOW_RUN_BUDGET_USD = 10;
-/** Soft cap on overflow spend per local month (BULLPEN_TZ). */
-export const OVERFLOW_MONTHLY_CAP_USD = 90;
 /** `stage` of the `error` event logged the first time the cap refuses in a local month. */
 export const OVERFLOW_CAP_STAGE = 'overflow_cap';
 /** Only events this recent can fall in the current local month (a month is at most 31 days, plus TZ slack). */
 const MONTH_LOOKBACK_MS = 32 * 24 * 60 * 60 * 1000;
 const CENTS_PER_DOLLAR = 100;
+
+/** BULLPEN-159: who an off-subscription run is billed to. `overflow_run` events without one are the plan's API credit. */
+export type OverflowProvider = 'anthropic' | 'openrouter';
 
 interface EventRow {
   id: number;
@@ -52,10 +53,15 @@ function costOf(payload: Record<string, unknown>): number {
 }
 
 /** The charge that counts for each run: its final cost when logged, else its start reservation (a crash leaves only that). */
-function chargePerRun(rows: EventRow[]): OverflowCharge[] {
+function providerOf(payload: Record<string, unknown>): OverflowProvider {
+  return payload['provider'] === 'openrouter' ? 'openrouter' : 'anthropic';
+}
+
+function chargePerRun(rows: EventRow[], provider?: OverflowProvider): OverflowCharge[] {
   const byRun = new Map<string, OverflowCharge>();
   for (const row of rows) {
     const payload = asRecord(JSON.parse(row.payload) as unknown);
+    if (provider !== undefined && providerOf(payload) !== provider) continue;
     const runId = typeof payload['runId'] === 'string' ? payload['runId'] : `event:${row.id}`;
     const charge = { ts: new Date(row.ts), costUsd: costOf(payload), reserved: payload['reserved'] === true };
     const existing = byRun.get(runId);
@@ -66,11 +72,11 @@ function chargePerRun(rows: EventRow[]): OverflowCharge[] {
 }
 
 /**
- * Overflow spend in `now`'s local month (BULLPEN_TZ): per run, the final `overflow_run` cost, or
+ * One provider's overflow spend in `now`'s local month (BULLPEN_TZ): per run, the final `overflow_run` cost, or
  * the reservation logged at run start when the run has not (or never) logged its final cost.
  */
-export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string): number {
-  return chargePerRun(recentRows(db, 'overflow_run', now))
+export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider): number {
+  return chargePerRun(recentRows(db, 'overflow_run', now), provider)
     .filter((charge) => sameLocalMonth(charge.ts, now, tz))
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
@@ -82,17 +88,24 @@ export function overflowSpentSince(db: DatabaseSync, since: Date, now: Date): nu
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
 
-/** True once an `overflow_cap` error event has been logged in `now`'s local month. */
-export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string): boolean {
-  return payloadsThisMonth(db, 'error', now, tz).some((payload) => asRecord(payload)['stage'] === OVERFLOW_CAP_STAGE);
+/** True once an `overflow_cap` error event for `provider` has been logged in `now`'s local month. */
+export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider): boolean {
+  return payloadsThisMonth(db, 'error', now, tz).some((payload) => {
+    const record = asRecord(payload);
+    return record['stage'] === OVERFLOW_CAP_STAGE && providerOf(record) === provider;
+  });
 }
 
-export function isUnderOverflowCap(committedUsd: number): boolean {
-  return committedUsd < OVERFLOW_MONTHLY_CAP_USD;
+function floorCents(usd: number): number {
+  return Math.floor(usd * CENTS_PER_DOLLAR) / CENTS_PER_DOLLAR;
 }
 
-/** What a run may still spend of its budget, rounded down to whole cents. */
-export function remainingRunBudgetUsd(spentUsd: number): number {
-  const remaining = OVERFLOW_RUN_BUDGET_USD - spentUsd;
-  return Math.floor(remaining * CENTS_PER_DOLLAR) / CENTS_PER_DOLLAR;
+/** What a run may still spend of the budget it was granted, rounded down to whole cents. */
+export function remainingRunBudgetUsd(grantedUsd: number, spentUsd: number): number {
+  return floorCents(grantedUsd - spentUsd);
+}
+
+/** BULLPEN-159: a new run's budget: $10, or what is left of the month's cap when that is less (whole cents). */
+export function runBudgetUsd(monthlyCapUsd: number, spentThisMonthUsd: number): number {
+  return floorCents(Math.min(OVERFLOW_RUN_BUDGET_USD, monthlyCapUsd - spentThisMonthUsd));
 }

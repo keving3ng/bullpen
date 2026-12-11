@@ -113,7 +113,7 @@ function harness(options: { db?: DatabaseSync; world?: World } = {}): Harness {
     tz: TZ,
     projects: PROJECTS,
     workbench: fakeWorkbench(world),
-    supervisor: { activeRuns: () => world.active },
+    supervisor: { activeRuns: () => world.active, apiCreditReady: async () => false },
     pacer: { admit: async () => ALLOW },
     selfTrustedCreators: [],
     authCutover: async () => ({}),

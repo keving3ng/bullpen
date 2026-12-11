@@ -108,7 +108,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'credentialProbe', 'dataDir', 'factoryPhase', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
+  'credentialProbe', 'dataDir', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -189,6 +189,13 @@ test('BULLPEN_ROTATION_WRITES is on by default; only 0 turns it off', () => {
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '' }, PROJECTS_JSON).rotationWrites, true);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '1' }, PROJECTS_JSON).rotationWrites, true);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_ROTATION_WRITES: '0' }, PROJECTS_JSON).rotationWrites, false);
+});
+
+test('BULLPEN-159: the failover caps default to $100 (API credit) and $25 (OpenRouter); 0 turns a tier off; negative fails', () => {
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).failoverCaps, { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 });
+  const set = loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_MONTHLY_USD: '0', BULLPEN_OPENROUTER_MONTHLY_USD: '12.5' }, PROJECTS_JSON);
+  assert.deepEqual(set.failoverCaps, { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 12.5 });
+  assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_OPENROUTER_MONTHLY_USD: '-1' }, PROJECTS_JSON), /BULLPEN_OPENROUTER_MONTHLY_USD/);
 });
 
 test('BULLPEN_CANARY_MAX_AGE_DAYS defaults to 7 and accepts a positive number', () => {

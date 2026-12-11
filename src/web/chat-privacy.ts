@@ -33,7 +33,7 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['job_run', ['job', 'status']],
   ['job_skipped', ['job', 'fireAt', 'reason']],
   ['notice', ['kind', 'ref', 'result', 'silent']],
-  ['overflow_run', ['runId', 'costUsd', 'reserved']],
+  ['overflow_run', ['runId', 'provider', 'costUsd', 'reserved']],
   ['rotation', ['secret', 'stage', 'writes', 'outcomes', 'day', 'code']],
   ['memory_pruned', ['runId', 'area', 'removed']],
   ['audit', ['status', 'week', 'at', 'reason']],

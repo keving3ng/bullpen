@@ -2,6 +2,7 @@ import { DEFAULT_SHADOW_DAILY_TOKENS, isShadowFunction, SHADOW_FUNCTIONS } from 
 import type { ShadowFunction, ShadowSettings } from './shadow/settings.js';
 import { DEFAULT_FACTORY_PHASE, FACTORY_PHASES } from './audit/phase.js';
 import type { FactoryPhase } from './audit/phase.js';
+import type { FailoverCaps } from './usage/failover.js';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { parsePrivateTerms } from './blog/check.js';
@@ -22,6 +23,10 @@ const SETUP_TIMING_ON_VALUE = 'on';
 const TICKET_PRIORITY_ON_VALUE = 'on';
 const USAGE_TARGET_ON_VALUE = 'on';
 const USAGE_OVERRIDE_ON_VALUE = 'on';
+/** BULLPEN-159: the plan's monthly API credit; 0 turns the API-credit tier off. */
+const DEFAULT_API_CREDIT_MONTHLY_USD = 100;
+const DEFAULT_OPENROUTER_MONTHLY_USD = 25;
+export const DEFAULT_FAILOVER_CAPS: FailoverCaps = { apiCreditMonthlyUsd: DEFAULT_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: DEFAULT_OPENROUTER_MONTHLY_USD };
 const RUNTIME_SETTINGS_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
 const LIVE_CHECK_PROJECTS_ON_VALUE = 'on';
@@ -253,6 +258,11 @@ export interface AppConfig {
   usageTarget: boolean;
   /** BULLPEN_USAGE_OVERRIDE=on (BULLPEN-149): usage overrides by button tap or "those", offer_usage_override, and "sprint until HH:MM". Anything else: none of them. */
   usageOverride: boolean;
+  /**
+   * BULLPEN-159: monthly caps of the off-subscription tiers: BULLPEN_API_CREDIT_MONTHLY_USD (default 100) and
+   * BULLPEN_OPENROUTER_MONTHLY_USD (default 25). 0 turns a tier off.
+   */
+  failoverCaps: FailoverCaps;
   /** BULLPEN_RUNTIME_SETTINGS=on (BULLPEN-145): fast mode pinned off at every Claude spawn, Leon's runtime_settings tool and a weekly digest line. Anything else: none of them. */
   runtimeSettings: boolean;
   /**
@@ -448,6 +458,8 @@ const envSchema = z.object({
   BULLPEN_USAGE_TARGET: z.string().optional(),
   BULLPEN_USAGE_OVERRIDE: z.string().optional(),
   BULLPEN_RUNTIME_SETTINGS: z.string().optional(),
+  BULLPEN_API_CREDIT_MONTHLY_USD: z.preprocess(emptyToUndefined, z.coerce.number().finite().min(0).default(DEFAULT_API_CREDIT_MONTHLY_USD)),
+  BULLPEN_OPENROUTER_MONTHLY_USD: z.preprocess(emptyToUndefined, z.coerce.number().finite().min(0).default(DEFAULT_OPENROUTER_MONTHLY_USD)),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
   BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
@@ -791,6 +803,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     usageTarget: values.BULLPEN_USAGE_TARGET === USAGE_TARGET_ON_VALUE,
     usageOverride: values.BULLPEN_USAGE_OVERRIDE === USAGE_OVERRIDE_ON_VALUE,
     runtimeSettings: values.BULLPEN_RUNTIME_SETTINGS === RUNTIME_SETTINGS_ON_VALUE,
+    failoverCaps: { apiCreditMonthlyUsd: values.BULLPEN_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: values.BULLPEN_OPENROUTER_MONTHLY_USD },
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
     liveCheckProjects: values.BULLPEN_LIVE_CHECK_PROJECTS === LIVE_CHECK_PROJECTS_ON_VALUE,
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,

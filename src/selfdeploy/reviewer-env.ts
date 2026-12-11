@@ -1,9 +1,14 @@
 import { join } from 'node:path';
 import { realFsOps } from '../fs-ops.js';
+import { OPENROUTER_BASE_URL } from '../usage/failover.js';
 
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
-/** The only Claude credentials the reviewer may use; whichever the coordinator has. */
-const CLAUDE_CREDENTIAL_KEYS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'] as const;
+/**
+ * The only Claude credentials the reviewer may use; whichever the coordinator has. ANTHROPIC_AUTH_TOKEN is the
+ * OpenRouter key (BULLPEN-159): it always runs against OpenRouter's endpoint, with ANTHROPIC_API_KEY empty.
+ */
+const CLAUDE_CREDENTIAL_KEYS = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] as const;
+const OPENROUTER_TOKEN_KEY = 'ANTHROPIC_AUTH_TOKEN';
 
 type CredentialKey = (typeof CLAUDE_CREDENTIAL_KEYS)[number];
 
@@ -73,7 +78,7 @@ function resolveCredential(processEnv: NodeJS.ProcessEnv, readFile: ReviewerAuth
   if (fromEnv !== undefined) return fromEnv;
   const authFile = processEnv[REVIEWER_AUTH_FILE_ENV];
   if (authFile === undefined || authFile === '') {
-    throw new Error(`no Claude credential: neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is in the environment, and ${REVIEWER_AUTH_FILE_ENV} is not set`);
+    throw new Error(`no Claude credential: none of ${CLAUDE_CREDENTIAL_KEYS.join(', ')} is in the environment, and ${REVIEWER_AUTH_FILE_ENV} is not set`);
   }
   return parseAuthFile(readAuthFileText(authFile, readFile));
 }
@@ -93,6 +98,10 @@ export function buildReviewerEnv(
   const env: Record<string, string> = { HOME: dir, CLAUDE_CONFIG_DIR: join(dir, CLAUDE_CONFIG_DIR_NAME) };
   const path = processEnv['PATH'];
   if (path !== undefined) env['PATH'] = path;
+  if (credential.key === OPENROUTER_TOKEN_KEY) {
+    env['ANTHROPIC_BASE_URL'] = OPENROUTER_BASE_URL;
+    env['ANTHROPIC_API_KEY'] = '';
+  }
   env[credential.key] = credential.value;
   return env;
 }

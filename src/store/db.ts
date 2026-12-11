@@ -157,6 +157,15 @@ CREATE TABLE IF NOT EXISTS factory_switch (
   is_on INTEGER NOT NULL CHECK(is_on IN (0, 1)),
   set_at TEXT NOT NULL
 );
+-- BULLPEN-159: Kevin's /apicredit and /openrouter switches. No row: both on. until_ms: a timed
+-- /openrouter on. exhausted_month (YYYY-MM, BULLPEN_TZ): the provider reported its credit used up; closed for that month.
+CREATE TABLE IF NOT EXISTS failover_switches (
+  provider TEXT PRIMARY KEY CHECK(provider IN ('anthropic', 'openrouter')),
+  is_on INTEGER NOT NULL CHECK(is_on IN (0, 1)),
+  until_ms INTEGER,
+  exhausted_month TEXT,
+  set_at TEXT NOT NULL
+);
 -- BULLPEN-89: the web page is open on the home network; a session is needed only to see the chat.
 CREATE TABLE IF NOT EXISTS web_sessions (
   id_hash TEXT PRIMARY KEY,

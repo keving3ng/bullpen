@@ -39,6 +39,11 @@ test('with no credential in the env, the reviewer reads the one in BULLPEN_REVIE
   const apiKey = buildReviewerEnv(FILE_ENV, '/tmp/rev', readerOf('ANTHROPIC_API_KEY=file-key-value'));
   assert.equal(apiKey['ANTHROPIC_API_KEY'], 'file-key-value');
   assert.equal('CLAUDE_CODE_OAUTH_TOKEN' in apiKey, false);
+  // BULLPEN-159: an OpenRouter run's reviewer gets OpenRouter's endpoint and an empty ANTHROPIC_API_KEY, never an OAuth token.
+  const openrouter = buildReviewerEnv(FILE_ENV, '/tmp/rev', readerOf('ANTHROPIC_AUTH_TOKEN=file-or-value\n'));
+  assert.deepEqual(openrouter, {
+    HOME: '/tmp/rev', CLAUDE_CONFIG_DIR: '/tmp/rev/.claude', PATH: '/usr/bin', ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: 'file-or-value',
+  });
 });
 
 test('a credential in the process env wins and the file is not read', () => {
@@ -82,7 +87,7 @@ test('a missing or unreadable reviewer-auth file says so', () => {
 test('with neither source the error names both: the env credentials and the unset file variable', () => {
   assert.throws(
     () => buildReviewerEnv({ PATH: '/usr/bin' }, '/tmp/rev', readerOf('')),
-    /neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is in the environment, and BULLPEN_REVIEWER_AUTH_FILE is not set/,
+    /none of CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN is in the environment, and BULLPEN_REVIEWER_AUTH_FILE is not set/,
   );
 });
 

@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { getBlogPost, insertDraft, setDraftDocId } from './blog/posts.js';
 import { publishApproved } from './blog/publish.js';
 import type { PublishDeps } from './blog/publish.js';
@@ -13,6 +16,7 @@ import { listJobs, seedBuiltinJobs } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { createTelegram } from './telegram.js';
 import type { OwnerMessage } from './telegram.js';
+import { readProviderSwitch } from './usage/failover-switches.js';
 
 const OWNER = 42;
 
@@ -130,12 +134,12 @@ test('/urgent marks an active directive urgent and /urgent <id> off clears it, e
   const directive = createDirective(db, redactor, 'direct', 'Fix prod');
   assert.equal(
     await handleOwnerCommand(db, redactor, `/urgent ${directive.id}`),
-    `Directive #${directive.id} is urgent: it may use the overflow API key when the subscription window is exhausted.`,
+    `Directive #${directive.id} is marked urgent. This changes nothing any more: any work runs on the API credit when the subscription has no room (/apicredit).`,
   );
   assert.equal(getDirective(db, directive.id)?.urgent, true);
   assert.equal(
     await handleOwnerCommand(db, redactor, `/urgent ${directive.id} off`),
-    `Directive #${directive.id} is no longer urgent: it will not use the overflow API key.`,
+    `Directive #${directive.id} is no longer marked urgent. This changes nothing: the API credit is switched with /apicredit.`,
   );
   assert.equal(getDirective(db, directive.id)?.urgent, false);
   const answers = listEvents(db, 0, 10).filter((event) => event.kind === 'answer');
@@ -184,6 +188,68 @@ test('/urgent 0 and /urgent 0 off are refused: #0 can never be urgent', async ()
   assert.equal(await handleOwnerCommand(db, redactor, '/urgent 0 off'), reply);
   assert.equal(getDirective(db, 0)?.urgent, false);
   assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 0);
+});
+
+// ---- /apicredit and /openrouter (BULLPEN-159) ------------------------------------------------------
+
+const FAILOVER_NOW = new Date('2026-12-15T17:00:00Z');
+const FAILOVER_DEPS = { caps: { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 }, tz: 'America/Toronto', now: () => FAILOVER_NOW };
+const STATUS_ON = 'Backup billing: API credit on, $0.00 of $100.00 this month; OpenRouter on, $0.00 of $25.00 this month.';
+
+async function failoverCommand(db: ReturnType<typeof openDatabase>, redactor: Redactor, text: string, deps = FAILOVER_DEPS): Promise<string | undefined> {
+  return handleOwnerCommand(db, redactor, text, undefined, undefined, undefined, deps);
+}
+
+test('BULLPEN-159: /apicredit and /openrouter set their switches, say the new state plainly and log an answer', async () => {
+  const { db, redactor } = setup();
+  const cases: [string, string][] = [
+    ['/apicredit off', "API credit is off: when the subscription has no room for a start, the work waits for it. Reply /apicredit on to use the credit again. Backup billing: API credit off, $0.00 of $100.00 this month; OpenRouter on, $0.00 of $25.00 this month."],
+    ['/apicredit on', `API credit is on: when the subscription has no room for a start, it runs on the plan's API credit instead. ${STATUS_ON}`],
+    ['/openrouter off', 'OpenRouter is off: no run uses it. Reply /openrouter on to allow it again. Backup billing: API credit on, $0.00 of $100.00 this month; OpenRouter off, $0.00 of $25.00 this month.'],
+    ['/openrouter on', `OpenRouter is on: a ticket you name yourself may run on it when the subscription and the API credit both have no room. ${STATUS_ON}`],
+    ['/openrouter on 6h', 'OpenRouter is on for 6 h, until 18:00, then off: a ticket you name yourself may run on it when the subscription and the API credit both have no room. Backup billing: API credit on, $0.00 of $100.00 this month; OpenRouter on until 18:00, $0.00 of $25.00 this month.'],
+  ];
+  for (const [text, reply] of cases) assert.equal(await failoverCommand(db, redactor, text), reply, text);
+  const answers = listEvents(db, 0, 10).filter((event) => event.kind === 'answer').map((event) => [event.actor, event.payload]);
+  assert.deepEqual(answers, [
+    ['kevin', { command: 'apicredit_off' }], ['kevin', { command: 'apicredit_on' }], ['kevin', { command: 'openrouter_off' }],
+    ['kevin', { command: 'openrouter_on' }], ['kevin', { command: 'openrouter_on', hours: 6 }],
+  ]);
+  const zeroCap = { ...FAILOVER_DEPS, caps: { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 25 } };
+  assert.match(await failoverCommand(db, redactor, '/apicredit on', zeroCap) ?? '', /^API credit is on, but BULLPEN_API_CREDIT_MONTHLY_USD is 0, so it is still not used\./);
+});
+
+test('BULLPEN-159: /openrouter on 6h reads as off after 6 h; the switches survive a restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-failover-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const before = openDatabase(path);
+    await failoverCommand(before, new Redactor(), '/apicredit off');
+    await failoverCommand(before, new Redactor(), '/openrouter on 6h');
+    before.close();
+    const after = openDatabase(path);
+    const sixHours = 6 * 60 * 60 * 1000;
+    assert.equal(readProviderSwitch(after, 'anthropic', FAILOVER_NOW).on, false);
+    assert.equal(readProviderSwitch(after, 'openrouter', new Date(FAILOVER_NOW.getTime() + sixHours - 1)).on, true);
+    assert.equal(readProviderSwitch(after, 'openrouter', new Date(FAILOVER_NOW.getTime() + sixHours)).on, false);
+    after.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('BULLPEN-159: near-miss /apicredit and /openrouter get the exact usage and change nothing', async () => {
+  const { db, redactor } = setup();
+  const apiCredit = 'Use exactly /apicredit on or /apicredit off.';
+  const openrouter = 'Use exactly /openrouter on, /openrouter on <N>h (N from 1 to 72) or /openrouter off, for example /openrouter on 6h.';
+  const cases: [string, string][] = [
+    ['/apicredit', apiCredit], ['/apicredit off please', apiCredit], ['/APICREDIT off', apiCredit], [' /apicredit off', apiCredit],
+    ['/openrouter', openrouter], ['/openrouter on 0h', openrouter], ['/openrouter on 73h', openrouter], ['/openrouter on 6', openrouter],
+    ['/openrouter on 6 h', openrouter], ['/openrouter off 2h', openrouter], ['/OpenRouter on', openrouter],
+  ];
+  for (const [text, reply] of cases) assert.equal(await failoverCommand(db, redactor, text), reply, text);
+  assert.equal(listEvents(db, 0, 10).filter((event) => event.kind === 'answer').length, 0);
+  assert.equal(readProviderSwitch(db, 'openrouter', FAILOVER_NOW).on, true, 'default on, untouched');
 });
 
 // ---- /publish (Task B15) -----------------------------------------------------------------------

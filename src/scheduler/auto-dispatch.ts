@@ -15,6 +15,7 @@ import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
+import { isSubscriptionUsageRefusal } from '../usage/failover.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
@@ -42,7 +43,8 @@ export interface ReadyCandidateDeps {
   db: DatabaseSync;
   projects: ProjectConfig[];
   workbench: WorkbenchClient;
-  supervisor: Pick<Supervisor, 'activeRuns'>;
+  /** `apiCreditReady` (BULLPEN-159): a usage refusal is admissible when the start can run on the plan's API credit. */
+  supervisor: Pick<Supervisor, 'activeRuns' | 'apiCreditReady'>;
   pacer: Pick<Pacer, 'admit'>;
   /**
    * Whether a dispatch for the project could get a Keg credential (per-service token, or minter token
@@ -84,6 +86,16 @@ async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient, 'listP
 
 function pacerReason(decision: PacerDecision): string {
   return decision.allow ? '' : decision.reason;
+}
+
+/**
+ * The pacer's verdict, except that a usage refusal reads as admissible when the start could run on the plan's API
+ * credit (BULLPEN-159): the heartbeat then starts it, and the supervisor checks everything again.
+ */
+async function admitWithFailover(deps: ReadyCandidateDeps, priority: number): Promise<PacerDecision> {
+  const decision = await deps.pacer.admit({ priority, activeRuns: deps.supervisor.activeRuns().length });
+  if (decision.allow || !isSubscriptionUsageRefusal(decision.reason)) return decision;
+  return (await deps.supervisor.apiCreditReady(priority)) ? { allow: true, band: decision.band } : decision;
 }
 
 type CandidateBase = Pick<ReadyCandidate, 'project' | 'ticket' | 'title' | 'priority' | 'version'>;
@@ -149,7 +161,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
   const admitOnce = async (priority: number): Promise<PacerDecision> => {
     const cached = verdicts.get(priority);
     if (cached !== undefined) return cached;
-    const decision = await deps.pacer.admit({ priority, activeRuns: deps.supervisor.activeRuns().length });
+    const decision = await admitWithFailover(deps, priority);
     verdicts.set(priority, decision);
     return decision;
   };

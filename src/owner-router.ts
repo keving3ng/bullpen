@@ -7,6 +7,7 @@ import type { TypingIndicator } from './messaging/typing-indicator.js';
 import { handleOwnerCommand } from './owner-commands.js';
 import type { BlogPublisher } from './owner-commands.js';
 import type { HoldCommandDeps } from './hold-command.js';
+import type { FailoverCommandDeps } from './failover-command.js';
 import type { KevinReply } from './leon/ticket-decisions.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
@@ -24,6 +25,8 @@ export interface OwnerMessageRouterDeps {
   holds: HoldCommandDeps;
   /** BULLPEN_PUBLIC_URL and the clock, for `/web`. */
   web?: WebCommandDeps;
+  /** BULLPEN-159: the failover caps, BULLPEN_TZ and the clock, for `/apicredit` and `/openrouter`. */
+  failover?: FailoverCommandDeps;
   /** BULLPEN-39: shows Telegram's "typing…" while Leon works on the message, until the reply is sent. Absent = none. */
   typing?: TypingIndicator;
   /**
@@ -50,7 +53,7 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
   return async (message) => {
     // BULLPEN-88: a transcript is never a command (so never an approval) and never answers a ticket question.
     const voice = message.voice === true;
-    const commandReply = voice ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web);
+    const commandReply = voice ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web, deps.failover);
     if (commandReply !== undefined) {
       await deps.notifier.notify(commandNotice(commandReply));
       return;

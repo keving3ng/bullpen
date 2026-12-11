@@ -14,11 +14,14 @@ export function ruleFiredNotice(directiveId: number, project: string, ticket: st
 }
 
 /**
- * Sent once per local month, when the monthly overflow cap first refuses an urgent dispatch. BULLPEN-80: what
- * happened, what it means, then what Kevin can do; it names no ticket.
+ * Sent once per provider per local month, when its monthly cap first refuses a start. BULLPEN-80: what happened,
+ * what it means, then what Kevin can do; it names no ticket.
  */
-export function overflowCapNotice(spentUsd: number, capUsd: number): string {
-  return `This month's backup API budget is used up ($${spentUsd} of $${capUsd}), so urgent work now waits for the subscription limit to reset instead of using the API key. Nothing to do unless you want more: the cap is set in code.`;
+export function overflowCapNotice(info: OverflowCapInfo): string {
+  if (info.provider === 'openrouter') {
+    return `This month's OpenRouter budget is used up ($${info.spentUsd} of $${info.capUsd}), so tickets you name now wait for the subscription limit to reset. Nothing to do unless you want more: raise BULLPEN_OPENROUTER_MONTHLY_USD.`;
+  }
+  return `This month's API credit budget is used up ($${info.spentUsd} of $${info.capUsd}), so work now waits for the subscription limit to reset (or, for a ticket you name, uses OpenRouter). Nothing to do unless you want more: raise BULLPEN_API_CREDIT_MONTHLY_USD.`;
 }
 
 /**
@@ -27,7 +30,7 @@ export function overflowCapNotice(spentUsd: number, capUsd: number): string {
  */
 export function overflowCapHandler(notify: (notice: Notice) => Promise<unknown>, onError: (error: unknown) => void): (info: OverflowCapInfo) => void {
   return (info) => {
-    const notice: Notice = { kind: 'question', text: overflowCapNotice(info.spentUsd, info.capUsd) };
+    const notice: Notice = { kind: 'question', text: overflowCapNotice(info) };
     Promise.resolve().then(() => notify(notice)).catch(onError);
   };
 }
