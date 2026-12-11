@@ -232,7 +232,7 @@ function decisionJson(decision: PacerDecision | undefined): Record<string, unkno
 }
 
 /** Explicit nulls, so Leon sees "no pause" rather than a missing field. Times are Unix seconds. */
-function usageStatusJson(status: UsageStatus): string {
+function usageStatusJson(status: UsageStatus, backupBilling: string | undefined): string {
   return JSON.stringify({
     band: status.band,
     windows: status.windows.map(readingJson),
@@ -241,6 +241,7 @@ function usageStatusJson(status: UsageStatus): string {
     lastDecision: decisionJson(status.lastDecision),
     weekly: status.weekly ?? null,
     fiveHourTarget: status.fiveHourTarget === undefined ? null : { percent: Math.round(status.fiveHourTarget.target * 100), until: status.fiveHourTarget.until },
+    backupBilling: backupBilling ?? null,
   });
 }
 
@@ -248,9 +249,9 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'usage_status',
-    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none).',
+    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none), and the backup billing used when the subscription has no room (backupBilling: the API credit and OpenRouter switches and this month\'s spend; only Kevin\'s /apicredit and /openrouter change them).',
     USAGE_STATUS_SHAPE,
-    async () => usageStatusJson(deps.pacer.status()),
+    async () => usageStatusJson(deps.pacer.status(), deps.failoverLine?.()),
   );
 }
 

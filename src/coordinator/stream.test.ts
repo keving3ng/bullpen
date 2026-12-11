@@ -57,6 +57,22 @@ test('a rate limit reported alone, without a rate_limit_event, is limit_hit', ()
   }
 });
 
+test('BULLPEN-159: a billing error (error billing_error or the credit-balance text) is billing_exhausted, ahead of a rate limit', () => {
+  const lines: Record<string, object[]> = {
+    'assistant billing_error': [{ type: 'assistant', message: { content: [] }, error: 'billing_error' }, { type: 'result', is_error: true, result: 'API Error: 400' }],
+    'result credit text': [{ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low' }],
+    'with a rate limit too': [{ type: 'assistant', message: { content: [] }, error: 'rate_limit' }, { type: 'result', is_error: true, error: 'billing_error', result: 'Credit balance is too low' }],
+  };
+  for (const [name, messages] of Object.entries(lines)) {
+    const tracker = new OutcomeTracker();
+    for (const message of messages) {
+      const line = JSON.stringify(message);
+      tracker.observe(parseStreamLine(line), line);
+    }
+    assert.equal(tracker.outcome(1).kind, 'billing_exhausted', name);
+  }
+});
+
 test('error fixture yields error outcome from the result message', () => {
   const { outcome } = replay('stream-error.jsonl', 0);
   assert.deepEqual(outcome, { kind: 'error', message: 'Reached max turns' });

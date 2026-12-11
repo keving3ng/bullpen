@@ -32,6 +32,8 @@ const FIXED_POLICIES: readonly SecretPolicy[] = [
   { name: 'telegram-bot-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
   // BULLPEN-57: overflow is simply off while this is not stored.
   { name: 'anthropic-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351, mayBeAbsent: true },
+  // BULLPEN-159: the OpenRouter tier is simply off while this is not stored.
+  { name: 'openrouter-overflow-key', provider: 'manual', maxAgeDays: 365, actAtDays: 351, mayBeAbsent: true },
   { name: 'keg-minter-token', provider: 'manual', maxAgeDays: 365, actAtDays: 351 },
 ];
 

@@ -79,6 +79,8 @@ export interface BriefInput {
   selfDeploys?: KegSelfDeployRow[];
   /** BULLPEN-130: the daily "Learned / changed" line (last audit and ticket retros); omitted when there is none. */
   learnedLine?: string;
+  /** BULLPEN-159: the backup-billing line (API credit and OpenRouter switches and this month's spend). */
+  failoverLine?: string;
   /** Ticket decisions sent right after the brief (BULLPEN-66). */
   decisions?: number;
   /** Open ticket decisions beyond the ones sent (over the cap); counted in the same line. */
@@ -526,6 +528,7 @@ export function buildBrief(input: BriefInput): string {
       highUsageLine(input.readings, input.tz),
       weeklyPaceNews(input.readings, input.now),
       input.learnedLine === undefined ? undefined : bullet(flatten(input.learnedLine, MAX_AUDIT_LINE_LENGTH)),
+      input.failoverLine === undefined ? undefined : bullet(input.failoverLine),
       triageStuckLine(input.db, input.now),
       holdLine(input.db, input.now),
       ...heldLines(input.held, titleOf),
@@ -613,6 +616,8 @@ export interface BriefRunnerDeps {
   runtimeLine?: () => string | undefined;
   /** BULLPEN-130: the daily "Learned / changed" line for the morning brief. */
   learnedLine?: () => string | undefined;
+  /** BULLPEN-159: the morning brief's backup-billing line. */
+  failoverLine?: () => string;
   /** Keg's bullpen self-deploys since an ISO time. A failure only omits the Self-deploys lines; none: never listed. */
   selfDeploys?: (sinceIso: string) => Promise<KegSelfDeployRow[]>;
   /**
@@ -796,6 +801,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
+      ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
     });
     try {
       await deps.notifier.notify({ kind: 'brief', text });

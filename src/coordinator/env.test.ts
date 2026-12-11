@@ -110,7 +110,13 @@ test('env holds exactly one claude credential', () => {
     'GIT_CONFIG_KEY_3', 'GIT_CONFIG_KEY_4', 'GIT_CONFIG_VALUE_0', 'GIT_CONFIG_VALUE_1', 'GIT_CONFIG_VALUE_2', 'GIT_CONFIG_VALUE_3',
     'GIT_CONFIG_VALUE_4', 'HOME', 'KEG_AGENT', 'KEG_TOKEN_FILE', 'KEG_URL', 'PATH', 'WORKBENCH_TASK_ID',
   ]);
-  for (const env of [oauth, apiKey]) {
+  // BULLPEN-159: OpenRouter's token with its endpoint and ANTHROPIC_API_KEY present but empty; never an OAuth token.
+  const openrouter = buildRunEnv({ ...BASE, claudeAuth: { kind: 'openrouter', token: 'openrouter-key-value' } });
+  const claudeKeys = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_OAUTH_TOKEN'];
+  assert.deepEqual(Object.fromEntries(Object.entries(openrouter).filter(([key]) => claudeKeys.includes(key))), {
+    ANTHROPIC_BASE_URL: 'https://openrouter.ai/api', ANTHROPIC_AUTH_TOKEN: 'openrouter-key-value', ANTHROPIC_API_KEY: '',
+  });
+  for (const env of [oauth, apiKey, openrouter]) {
     assert.ok(!Object.values(env).includes('parent-api-key'));
     assert.ok(!Object.values(env).includes('parent-oauth-token'));
   }

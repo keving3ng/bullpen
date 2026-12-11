@@ -41,6 +41,8 @@
 | `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged |
 | `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. Anything else, or unset (the default): only pages the ticket names |
 | `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all three). Anything else, or unset (the default): every Keg or push project is checked with every proof, as before. No effect while `BULLPEN_LIVE_CHECK` is off |
+| `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
+| `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -49,7 +51,7 @@ logs one line to stderr (no secret values) and exits 1.
 ## Secrets
 
 Credentials come from the secret store. Bullpen uses a Telegram bot token, a Claude OAuth token, GitHub tokens
-(a default and optional per-project ones), Keg tokens, an optional overflow API key, an optional blog publish
+(a default and optional per-project ones), Keg tokens, optional failover keys (the plan's API credit and OpenRouter), an optional blog publish
 secret, a Workbench token and a rotation canary. Names and locations are deployment configuration and are not
 listed here. No secret value ever reaches a coordinator beyond what its run needs.
 
@@ -320,8 +322,9 @@ Flow for a bullpen ticket:
      build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
 
 Reviewer credential: for the self-deploy project only, the supervisor writes `${data}/run/<runId>/reviewer-auth`
-(0600, one line `CLAUDE_CODE_OAUTH_TOKEN=<token>` or `ANTHROPIC_API_KEY=<key>`, matching the auth the run started
-with: the subscription token, or the overflow key for an overflow run) and sets `BULLPEN_REVIEWER_AUTH_FILE` to it in the
+(0600, one line `CLAUDE_CODE_OAUTH_TOKEN=<token>`, `ANTHROPIC_API_KEY=<key>` or `ANTHROPIC_AUTH_TOKEN=<key>`, matching the
+auth the run started with: the subscription token, the API-credit key, or the OpenRouter key; with `ANTHROPIC_AUTH_TOKEN`
+the reviewer also gets `ANTHROPIC_BASE_URL=https://openrouter.ai/api` and an empty `ANTHROPIC_API_KEY`) and sets `BULLPEN_REVIEWER_AUTH_FILE` to it in the
 coordinator env. It is created exclusively and chowned to coord before the run dir is handed over (a planted path or symlink
 fails setup), and goes with the run dir at run end, orphan cleanup and restart reconcile. `npm run self-deploy` uses a credential
 from its own env first, else reads that file (O_NOFOLLOW, at most 4 KB, exactly one line, an allowed key, a non-empty value),
@@ -631,7 +634,8 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - Both append an `answer` event.
   - A message that starts with `/approve` or `/revoke` but is not an exact match gets a reply
     with the exact syntax, and Leon never sees it.
-  - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Overflow API key").
+  - `/urgent <id>` and `/urgent <id> off` are handled the same way (see "Usage failover chain").
+  - `/apicredit on|off` and `/openrouter on|off|on <N>h` are handled the same way (see "Usage failover chain").
   - `/publish <id>` is handled the same way (see "Leon's blog"): it approves blog draft #id and,
     when publishing is configured, publishes it. A near miss gets `Use exactly /publish <id>, for example /publish 3.`
   - `/triage on` and `/triage off` are handled the same way (see "Triage (Tess)"). A near
@@ -768,45 +772,66 @@ Tables: `usage_windows` (the latest reading per window) and `pacer_state` (the s
 row). Both are created at startup. `runs.usage_delta` is added to existing volumes by a guarded
 `ALTER TABLE`.
 
-## Overflow API key (urgent directives)
+## Usage failover chain (BULLPEN-159)
 
-When the subscription is paused, only work Kevin explicitly marked urgent may run on a
-pay-as-you-go API key (secret `anthropic-overflow-key`).
+When the subscription has no room for a start, Bullpen falls over in this order:
 
-- **Marking:** Kevin's exact `/urgent <id>` marks an active directive urgent and replies
-  `Directive #<id> is urgent: it may use the overflow API key when the subscription window is exhausted.`
-  `/urgent 0` and `/urgent 0 off` are refused: #0 covers the whole Ready queue and can never be
-  urgent. `/urgent <id> off` clears the flag, and also works on an inactive directive. `/revoke` leaves the
-  flag set, so a later `/approve` restores urgent unless Kevin sends `/urgent <id> off` first. Both append an `answer` event (`command`
-  `urgent` / `urgent_off`). A message that starts with `/urgent` but is not an exact match (for
-  example `/urgent3`) gets `Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.`
-  and never reaches Leon. Leon has no tool that sets urgent. The flag is the
-  `directives.urgent` column, added to existing volumes by a guarded `ALTER TABLE` (default 0).
-- **When a run uses the key:** all of these hold, otherwise the dispatch is refused with
-  `usage_paused`:
-  - the pacer's verdict is `usage_paused` (any other refusal, such as `daytime_reserve`, stands);
-  - the ticket's directive is urgent and active (checked again just before the run starts);
-  - the dispatch comes from Kevin's own Telegram turn (`autonomous: false`). Autonomous
-    dispatches (heartbeat, jobs, any system turn) never overflow, whatever tickets Leon linked to
-    the directive. Directive #0 is never treated as urgent;
-  - the key exists in the vault (a vault error other than "not found" is logged as an `error`
-    event with `stage: 'overflow_key'`);
-  - the monthly cap is not reached.
-- **Concurrency:** overflow runs bypass the daytime one-coordinator limit; they are bounded by the $10 per-run cap, the $90 monthly cap, and the Kevin-turn-only rule above.
-- **Credentials:** an overflow run's env holds `ANTHROPIC_API_KEY` and no
-  `CLAUDE_CODE_OAUTH_TOKEN`; every other run holds only `CLAUDE_CODE_OAUTH_TOKEN`. Never both.
-- **Per-run cap:** `claude -p --max-budget-usd 10`. A retry gets only what the first attempt left
-  of the $10 (no retry when nothing is left).
-- **Monthly soft cap: $90** per local month (`BULLPEN_TZ`). Each overflow run logs an
-  `overflow_run` reservation `{ runId, costUsd: 10, reserved: true }` when it starts and its final
-  `{ runId, costUsd }` when it ends. Spend counts, per run, the final cost if logged, else the
-  reservation, so a run in flight or one lost to a crash or restart counts the full $10. An
-  attempt is charged its first result line's `total_cost_usd`. When that is missing, negative
-  or not finite, it is charged its whole granted `--max-budget-usd` (fail closed). A dispatch is
-  allowed only while spend is below $90. The first refusal by the cap in a local
-  month logs one `error` event with `stage: 'overflow_cap'`. The cap is soft: a run can overshoot
-  its `--max-budget-usd` slightly.
-- The `dispatch` event's `payload.overflow` is `true` for an overflow run.
+1. **Claude subscription (OAuth).** Every run uses it while the pacer admits the start.
+2. **The plan's Anthropic API credit** (secret `anthropic-overflow-key`). Automatic, for autonomous starts
+   (heartbeat, jobs, Leon's own turns) and Kevin's alike, in normal priority order.
+3. **OpenRouter** (secret `openrouter-overflow-key`). Last resort, only for a ticket Kevin names in his own turn.
+
+- **Usage refusals.** Only these fall over: `usage_paused`, `usage_warning` (five-hour warning), `daytime_reserve`
+  (the five-hour ceiling, or the hard ceiling on the five-hour window) and `weekly_reserve` (weekly pace, or the
+  hard ceiling on the weekly window). `concurrency` and `stale_usage` still refuse: with usage unknown the
+  subscription may well have room. A run off the subscription is not bound by the five-hour or weekly limits, but the
+  daytime one-coordinator limit still holds (P0 exempt, as on the subscription), and so does every other dispatch rule.
+- **Tier 2, the API credit**, is used when all of these hold: a usage refusal; `BULLPEN_API_CREDIT_MONTHLY_USD`
+  above 0 (default 100, the plan's monthly credit); Kevin has not sent `/apicredit off`; this month's API-credit
+  spend is under that cap; the key is in the vault; and the API has not reported the credit used up this month.
+  The heartbeat's Ready list counts such a ticket as admissible, so autonomous work keeps going on the credit.
+- **Tier 3, OpenRouter**, is used when all of these hold: a usage refusal; tier 2 unavailable (cap 0, switched
+  off, cap reached, key missing, or credit reported used up); the dispatch comes from Kevin's own typed Telegram
+  turn naming the ticket and saying to go past the limit (the usage override, `src/usage/override.ts`;
+  `autonomous: false`); the OpenRouter switch is on; `BULLPEN_OPENROUTER_MONTHLY_USD` (default 25) is above 0 and
+  this month's OpenRouter spend is under it; and the key is in the vault. Autonomous dispatches never use OpenRouter,
+  P0 included.
+- **Switches** (exact text, handled by Bullpen, never by Leon; each appends an `answer` event and replies with the
+  new state and a `Backup billing: ...` line). Leon has no tool that changes either switch. Both are stored in
+  SQLite (`failover_switches`) and survive restarts; a switch that cannot be read counts as off.
+  - `/apicredit off` and `/apicredit on`. Default on. `/apicredit on` also clears a "credit used up" mark.
+  - `/openrouter off`, `/openrouter on` and `/openrouter on <N>h` (N from 1 to 72). Default on; a timed on reads
+    as off once its N hours are up. `/openrouter on` clears a "credit used up" mark.
+  - A message that starts with `/apicredit` or `/openrouter` but is not exact gets
+    `Use exactly /apicredit on or /apicredit off.` or
+    `Use exactly /openrouter on, /openrouter on <N>h (N from 1 to 72) or /openrouter off, for example /openrouter on 6h.`
+    and never reaches Leon.
+- **Credentials.** A run's env holds exactly one Claude credential: `CLAUDE_CODE_OAUTH_TOKEN` (subscription);
+  `ANTHROPIC_API_KEY=<key>` (API credit); or, for OpenRouter, exactly `ANTHROPIC_BASE_URL=https://openrouter.ai/api`,
+  `ANTHROPIC_AUTH_TOKEN=<key>` and `ANTHROPIC_API_KEY=` (present, empty), never `CLAUDE_CODE_OAUTH_TOKEN`. The
+  self-deploy reviewer-auth file carries the same credential. Both keys are registered with the redactor when read
+  and never logged.
+- **Budgets.** Each run off the subscription gets `claude -p --max-budget-usd` of $10, or what is left of its
+  provider's monthly cap when that is less. A retry gets only what the earlier attempts left. Spend is counted per
+  provider per local month (`BULLPEN_TZ`): each run logs an `overflow_run` reservation
+  `{ runId, provider, costUsd: <budget>, reserved: true }` at its start and its final `{ runId, provider, costUsd }`
+  at its end; spend counts the final cost if logged, else the reservation. `overflow_run` events without a
+  `provider` (before BULLPEN-159) count as `anthropic`. An attempt that reports no valid `total_cost_usd` is
+  charged its whole granted budget. The first refusal by a provider's cap in a local month logs one `error` event
+  (`stage: 'overflow_cap'`, with `provider`) and sends Kevin one `question` notice naming the variable to raise.
+- **Credit used up.** When a run on either key reports a billing error (`error: billing_error`, or "credit balance
+  is too low"), the attempt is not retried; the ticket is released back to Ready; one `error` event
+  (`stage: 'credit_exhausted'`, with `provider`) is logged; and that tier stays closed for the rest of the local
+  month, until Kevin's next `/apicredit` or `/openrouter` command. The subscription is not paused for it. The next
+  start then falls over to the next tier, or waits. There is no switch of tiers in the middle of a run.
+- **Records.** The `dispatch` event's `payload.overflow` is `true` for a run off the subscription and
+  `payload.tier` is `subscription`, `anthropic` or `openrouter`. Leon's `usage_status` tool (`backupBilling`) and
+  the morning brief show both switches and each tier's spend this month against its cap.
+- **Hard backstop:** set a credit limit on the OpenRouter key in OpenRouter's dashboard (at or below
+  `BULLPEN_OPENROUTER_MONTHLY_USD`); Bullpen's caps are soft (a run can overshoot its budget slightly).
+- **`/urgent <id>`** (Task B5) still sets and clears its flag, but the flag no longer gates anything: the API
+  credit is automatic. Its replies say so.
+- Jobs that call the pacer directly (Tess's triage, the weekly audit) still run on the subscription only.
 
 ## Messaging policy (notices)
 
@@ -818,7 +843,7 @@ the Telegram client.
 |---|---|---|
 | `conversation_reply` | Bullpen, for Leon's reply to Kevin's own Telegram message | always sent |
 | `command_reply` | Bullpen, for `/approve`, `/revoke`, `/urgent`, `/publish` and other owner commands | always sent |
-| `question` | `ask_kevin`; Bullpen when the monthly overflow cap first refuses | always sent |
+| `question` | `ask_kevin`; Bullpen when a provider's monthly failover cap first refuses | always sent |
 | `approval_request` | Bullpen, for a proposed standing rule, a blog draft, or a self-deploy parked for keg-stamper | always sent |
 | `brief`, `digest`, `job_report` | scheduled jobs; Bullpen's line when a parked self-deploy resolves | always sent |
 | `exception` | Leon's `notify_kevin` (category `exception`) | deduped and capped |
@@ -889,9 +914,9 @@ the Telegram client.
 - **Standing-rule notice:** the first successful dispatch of a ticket under a standing directive other
   than #0 sends `Standing rule #<id> started work on <project>: “<title, without ticket codes>”. Nothing for you
   to do.`, deduped on `<directive id>:<ticket>`. Bullpen sends it from the `dispatch` tool, not Leon.
-- **Overflow cap:** the first refusal by the monthly overflow cap in a local month (the `overflow_cap`
+- **Overflow cap:** the first refusal by a provider's monthly cap in a local month (the `overflow_cap`
   event) also sends one `question` notice to Kevin, in the same plain style: what ran out, what it means, and
-  that he need do nothing unless he wants a higher cap.
+  the variable to raise if he wants more (`BULLPEN_API_CREDIT_MONTHLY_USD` or `BULLPEN_OPENROUTER_MONTHLY_USD`).
 - **Plain words (BULLPEN-79):** after redaction, every notice has file names, paths and commit hashes
   replaced by plain words ("a file", "3 files", "a folder"; hashes, and Keg ids of the same shape, are
   dropped), whoever wrote the text. Links and bot commands are kept; code blocks are rewritten too. A "Details:" section (up to the next blank line) is not sent: coordinators write a
@@ -1097,6 +1122,7 @@ with a fixed table (`src/rotation/policy.ts`):
 | `claude-oauth-token` | manual | 365 | 351 |
 | `telegram-bot-token` | manual | 365 | 351 |
 | `anthropic-overflow-key` | manual | 365 | 351 |
+| `openrouter-overflow-key` | manual | 365 | 351 |
 | `keg-minter-token` | manual | 365 | 351 |
 
 Keg service tokens are not rotated: coordinator runs use minted, expiring Keg credentials

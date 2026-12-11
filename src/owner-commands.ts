@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { approveBlogPost } from './blog/publish.js';
 import type { PublishOutcome } from './blog/publish.js';
-import { DEFAULT_TZ } from './config.js';
+import { DEFAULT_FAILOVER_CAPS, DEFAULT_TZ } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
+import { APICREDIT_SYNTAX_REPLY, handleFailoverCommand, OPENROUTER_SYNTAX_REPLY } from './failover-command.js';
+import type { FailoverCommandDeps } from './failover-command.js';
 import { getDirective, setDirectiveActive, setDirectiveUrgent } from './directives.js';
 import { FACTORY_SYNTAX_REPLY, handleFactoryCommand } from './factory/switch.js';
 import { handleHoldCommand, HOLD_SYNTAX_REPLY } from './hold-command.js';
@@ -19,20 +21,21 @@ import type { WebCommandDeps } from './web-command.js';
  * `/approve <id>`, `/revoke <id>`, `/urgent <id>` and `/urgent <id> off` act; anything else that
  * starts like one gets the syntax and never reaches Leon. The Telegram owner gate already limits
  * callers to Kevin. `/revoke 0` is Kevin's kill switch for the Ready-queue authority; `/approve 0`
- * restores it. `/urgent` lets a directive's runs use the overflow API key while usage is paused.
+ * restores it. `/urgent` only sets a flag that no longer gates anything (BULLPEN-159: the API credit is automatic).
  * `/publish <id>` approves blog draft #id (bound to its body hash) and, when publishing is configured,
  * publishes it through code; on an already approved post it only (re)publishes (Task B15).
  * `/triage on` and `/triage off` resume or pause Tess's triage (triage-command.ts).
  * `/hold <TICKET> [until HH:MM]` and `/release <TICKET>` hold a ticket from every dispatch path (hold-command.ts).
  * `/web` replies with the web UI's address and a one-time chat login link (web-command.ts).
  * `/factory off` and `/factory` switch tap-free starts off or show the switch (factory/switch.ts); `/factory on` waits for the build.
+ * `/apicredit on|off` and `/openrouter on|off|on <N>h` set the usage failover switches (failover-command.ts).
  */
 const APPROVE_PATTERN = /^\/approve (\d+)$/;
 const REVOKE_PATTERN = /^\/revoke (\d+)$/;
 const URGENT_PATTERN = /^\/urgent (\d+)$/;
 const URGENT_OFF_PATTERN = /^\/urgent (\d+) off$/;
 const PUBLISH_PATTERN = /^\/publish (\d+)$/;
-const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory|mute-pushes|unmute-pushes)/i;
+const NEAR_MISS_PATTERN = /^\s*\/(approve|revoke|urgent|publish|triage|hold|release|factory|mute-pushes|unmute-pushes|apicredit|openrouter)/i;
 const SYNTAX_REPLY = 'Use exactly /approve <id> or /revoke <id>, for example /approve 3.';
 const URGENT_SYNTAX_REPLY = 'Use exactly /urgent <id> or /urgent <id> off, for example /urgent 3.';
 const PUBLISH_SYNTAX_REPLY = 'Use exactly /publish <id>, for example /publish 3.';
@@ -40,11 +43,15 @@ const URGENT_COMMAND_WORD = 'urgent';
 const PUBLISH_COMMAND_WORD = 'publish';
 const TRIAGE_COMMAND_WORD = 'triage';
 const FACTORY_COMMAND_WORD = 'factory';
+const APICREDIT_COMMAND_WORD = 'apicredit';
+const OPENROUTER_COMMAND_WORD = 'openrouter';
 const HOLD_COMMAND_WORDS: readonly string[] = ['hold', 'release'];
 /** Used when the caller passes no hold deps (tests); the app always passes BULLPEN_TZ and a Workbench lookup. */
 const DEFAULT_HOLD_DEPS: HoldCommandDeps = { tz: DEFAULT_TZ, now: () => new Date(), lookupTicket: async () => 'unknown' };
 /** Used when the caller passes no web deps (tests); the app always passes BULLPEN_PUBLIC_URL. */
 const DEFAULT_WEB_DEPS: WebCommandDeps = { publicUrl: 'https://bullpen.example.test', now: () => new Date() };
+/** Used when the caller passes no failover deps (tests); the app always passes its caps and BULLPEN_TZ. */
+const DEFAULT_FAILOVER_DEPS: FailoverCommandDeps = { caps: DEFAULT_FAILOVER_CAPS, tz: DEFAULT_TZ, now: () => new Date() };
 const KEVIN_ACTOR = 'kevin';
 /** #0 is the standing Ready-queue authority: Leon dispatches under it, so it can never be urgent. */
 const DIRECTIVE_ZERO_ID = 0;
@@ -81,6 +88,8 @@ function nearMissReply(text: string): string | undefined {
   if (lower === PUBLISH_COMMAND_WORD) return PUBLISH_SYNTAX_REPLY;
   if (lower === TRIAGE_COMMAND_WORD) return TRIAGE_SYNTAX_REPLY;
   if (lower === FACTORY_COMMAND_WORD) return FACTORY_SYNTAX_REPLY;
+  if (lower === APICREDIT_COMMAND_WORD) return APICREDIT_SYNTAX_REPLY;
+  if (lower === OPENROUTER_COMMAND_WORD) return OPENROUTER_SYNTAX_REPLY;
   if (HOLD_COMMAND_WORDS.includes(lower)) return HOLD_SYNTAX_REPLY;
   if (PUSH_MUTE_COMMAND_WORDS.includes(lower)) return PUSH_MUTE_SYNTAX_REPLY;
   return SYNTAX_REPLY;
@@ -117,7 +126,7 @@ function markUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   if (!directive.active) return `Directive #${id} is not active, so it cannot be urgent. Reply /approve ${id} first.`;
   setDirectiveUrgent(db, id, true);
   logAnswer(db, redactor, 'urgent', id);
-  return `Directive #${id} is urgent: it may use the overflow API key when the subscription window is exhausted.`;
+  return `Directive #${id} is marked urgent. This changes nothing any more: any work runs on the API credit when the subscription has no room (/apicredit).`;
 }
 
 /** Clearing works on an inactive directive too (/revoke leaves the flag; a later /approve would restore it). */
@@ -127,7 +136,7 @@ function clearUrgent(db: DatabaseSync, redactor: Redactor, id: number): string {
   if (directive === undefined) return `No directive #${id}.`;
   setDirectiveUrgent(db, id, false);
   logAnswer(db, redactor, 'urgent_off', id);
-  return `Directive #${id} is no longer urgent: it will not use the overflow API key.`;
+  return `Directive #${id} is no longer marked urgent. This changes nothing: the API credit is switched with /apicredit.`;
 }
 
 /** Reply while BULLPEN_BLOG_PUBLISH_URL is unset: the approval stands and a later /publish publishes it. */
@@ -181,7 +190,10 @@ export async function handleOwnerCommand(
   publisher?: BlogPublisher,
   holdDeps: HoldCommandDeps = DEFAULT_HOLD_DEPS,
   webDeps: WebCommandDeps = DEFAULT_WEB_DEPS,
+  failoverDeps: FailoverCommandDeps = DEFAULT_FAILOVER_DEPS,
 ): Promise<string | undefined> {
+  const failoverReply = handleFailoverCommand(db, redactor, text, failoverDeps);
+  if (failoverReply !== undefined) return failoverReply;
   const triageReply = handleTriageCommand(db, redactor, text);
   if (triageReply !== undefined) return triageReply;
   const factoryReply = handleFactoryCommand(db, redactor, text);

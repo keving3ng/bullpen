@@ -37,10 +37,11 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
-import {
-  isUnderOverflowCap, OVERFLOW_CAP_STAGE, OVERFLOW_MONTHLY_CAP_USD, OVERFLOW_RUN_BUDGET_USD, overflowCapLoggedThisMonth,
-  overflowSpentThisMonth, remainingRunBudgetUsd,
-} from '../usage/overflow.js';
+import { isSubscriptionUsageRefusal, tierVerdict } from '../usage/failover.js';
+import { markCreditExhausted } from '../usage/failover-switches.js';
+import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
+import type { OverflowProvider } from '../usage/overflow.js';
+import { decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
@@ -279,9 +280,27 @@ export interface PushDeployDone {
 }
 
 export interface OverflowCapInfo {
+  provider: OverflowProvider;
   spentUsd: number;
   capUsd: number;
 }
+
+/** BULLPEN-159: an off-subscription run's billing: the provider, its key, and the budget granted at the start. */
+interface OverflowBilling {
+  provider: OverflowProvider;
+  key: string;
+  budgetUsd: number;
+}
+
+/** The reviewer-auth file's one credential line for a run's auth; ANTHROPIC_AUTH_TOKEN means OpenRouter (reviewer-env.ts). */
+function reviewerCredentialOf(auth: ClaudeAuth): { key: string; value: string } {
+  if (auth.kind === 'oauth') return { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token };
+  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key };
+  return { key: 'ANTHROPIC_AUTH_TOKEN', value: auth.token };
+}
+
+/** The secret holding each provider's key. */
+const OVERFLOW_KEY_SECRET: Record<OverflowProvider, SecretName> = { anthropic: 'anthropic-overflow-key', openrouter: 'openrouter-overflow-key' };
 
 /** Who a cleanup step belongs to, for its error events. */
 interface RunContext {
@@ -356,7 +375,6 @@ const FINALIZE_FAILED_STATUS = 'finalize_failed';
 const NO_SUCH_PROCESS = 'No such process';
 /** cwd for coord commands: always traversable by coord. */
 const ROOT_DIR = '/';
-const DIRECTIVE_ZERO_ID = 0;
 
 /** BULLPEN-123: what changed on a docs project's remote since the last check: the note, the paths named, and whether the check itself failed. */
 interface DocsGap {
@@ -392,10 +410,10 @@ interface ActiveRun {
   /** First and latest five-hour utilization the coordinator reported; their difference is the run's usage_delta. */
   firstFiveHour: number | undefined;
   lastFiveHour: number | undefined;
-  /** Set only for an overflow run (urgent directive, usage paused): the API key it runs on instead of the OAuth token. */
-  overflowKey: string | undefined;
+  /** Set only for an off-subscription run (BULLPEN-159): the provider and key it runs on instead of the OAuth token. */
+  overflow: OverflowBilling | undefined;
   /**
-   * Overflow runs only: spend charged so far over the run's attempts. An attempt is charged its
+   * Off-subscription runs only: spend charged so far over the run's attempts. An attempt is charged its
    * result line's `total_cost_usd`, or its whole granted budget when it reported none.
    */
   costUsd: number;
@@ -588,10 +606,10 @@ export class Supervisor {
   }
 
   /**
-   * Pacer first (it may await a probe), then the overflow key when usage is paused, then the guard
-   * and the run start with no await between them. A `usage_paused` refusal becomes an overflow run
-   * only for an active directive Kevin marked `/urgent`, with the key in the vault and the monthly
-   * cap not reached; every other refusal stands.
+   * Pacer first (it may await a probe), then the failover key when the subscription has no room, then the guard
+   * and the run start with no await between them. BULLPEN-159: a usage refusal becomes a run on the plan's API
+   * credit, or (Kevin's own turn naming the ticket, switch on) on OpenRouter, when that tier is open and its key is
+   * in the vault; concurrency still applies and every other refusal stands.
    */
   private async dispatchNow(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     const request = { priority: input.priority, auto: input.autonomous };
@@ -616,12 +634,8 @@ export class Supervisor {
       return { ok: false, reason: 'prototype_limit' };
     }
     const refusal = await this.pacerRefusal(input);
-    let overflowKey: string | undefined;
-    if (refusal !== undefined) {
-      overflowKey = refusal.reason === 'usage_paused' ? await this.fetchOverflowKey(input) : undefined;
-      // After the last await: /urgent off, /revoke and the cap are checked as of the run start.
-      if (overflowKey === undefined || !this.mayOverflow(input)) return this.refusePacer(input, refusal, request);
-    }
+    const failover = refusal === undefined ? undefined : await this.failover(input, refusal);
+    if (failover !== undefined && 'reason' in failover) return this.refusePacer(input, failover, request);
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     // Synchronous pre-check without side effects: a dispatch the guard refuses now never mints.
     const preview = previewDispatch(this.deps.db, { ...input, knownProjects });
@@ -693,7 +707,13 @@ export class Supervisor {
       await this.revokeUnused(input, runId, credential);
       return this.refuseGuardedConflict(input, request);
     }
-    const run = this.startRun(runId, target, input, overflowKey, credential, ticketVersion);
+    // After the last await: Kevin's switches and the monthly caps are checked again as of the run start.
+    const overflow = failover === undefined ? undefined : this.recheckBilling(failover);
+    if (refusal !== undefined && overflow === undefined) {
+      await this.revokeUnused(input, runId, credential);
+      return this.refusePacer(input, refusal, request);
+    }
+    const run = this.startRun(runId, target, input, overflow, credential, ticketVersion);
     return { ...guard, runId: run.runId };
   }
 
@@ -846,12 +866,16 @@ export class Supervisor {
     }
   }
 
+  /** Docs tickets are paced as P3 whatever their own priority (dispatchPriorityOf). */
+  private pacedPriority(input: DispatchRequest): number {
+    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
+    return project === undefined ? input.priority : dispatchPriorityOf(project, input.priority);
+  }
+
   /** The pacer's refusal, or undefined when it admits the dispatch (or there is no pacer). */
   private async pacerRefusal(input: DispatchRequest): Promise<PacerRefusal | undefined> {
     if (this.deps.pacer === undefined) return undefined;
-    // Docs tickets are paced as P3 whatever their own priority (dispatchPriorityOf).
-    const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
-    const priority = project === undefined ? input.priority : dispatchPriorityOf(project, input.priority);
+    const priority = this.pacedPriority(input);
     const override = input.usageOverride === true && !input.autonomous ? { override: true } : {};
     const decision = await this.deps.pacer.admit({ priority, activeRuns: this.active.size, ...override });
     return decision.allow ? undefined : decision;
@@ -863,60 +887,104 @@ export class Supervisor {
     return { ok: false, reason: refusal.reason };
   }
 
-  // ---- overflow (Task B5) ----------------------------------------------------------------------
+  // ---- usage failover (BULLPEN-159) ------------------------------------------------------------
 
-  /** #0 (the Ready-queue authority) is never urgent, whatever its row says. */
-  private isUrgentAndActive(directiveId: number | undefined): boolean {
-    if (directiveId === undefined || directiveId === DIRECTIVE_ZERO_ID) return false;
-    const directive = getDirective(this.deps.db, directiveId);
-    return directive !== undefined && directive.active && directive.urgent;
+  /**
+   * The billing a usage refusal falls over to, or the refusal that stands. Only a usage refusal falls over; the
+   * daytime one-coordinator limit still applies (P0 exempt, as in the pacer). Tier 2 (the plan's API credit) first,
+   * for any dispatch; tier 3 (OpenRouter) only when tier 2 is unavailable and Kevin's own turn named the ticket.
+   */
+  private async failover(input: DispatchRequest, refusal: PacerRefusal): Promise<OverflowBilling | PacerRefusal> {
+    if (!isSubscriptionUsageRefusal(refusal.reason)) return refusal;
+    const offSubscription = decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority: this.pacedPriority(input) });
+    if (!offSubscription.allow) return offSubscription;
+    const apiCredit = await this.openTier(input, 'anthropic');
+    if (apiCredit !== undefined) return apiCredit;
+    if (!this.isKevinNamedTicket(input)) return refusal;
+    return (await this.openTier(input, 'openrouter')) ?? refusal;
+  }
+
+  /** OpenRouter is only for a ticket Kevin named in his own typed turn (src/usage/override.ts); never autonomous, P0 included. */
+  private isKevinNamedTicket(input: DispatchRequest): boolean {
+    return !input.autonomous && input.usageOverride === true;
+  }
+
+  /** The provider's billing when its tier is open and its key is in the vault; undefined otherwise. */
+  private async openTier(input: DispatchRequest, provider: OverflowProvider): Promise<OverflowBilling | undefined> {
+    const verdict = this.tierVerdictOf(provider);
+    if (!verdict.open) {
+      if (verdict.closed === 'cap_reached') this.logOverflowCapOnce(input, { provider, spentUsd: verdict.spentUsd, capUsd: verdict.capUsd });
+      return undefined;
+    }
+    const key = await this.fetchOverflowKey(input, provider);
+    return key === undefined ? undefined : { provider, key, budgetUsd: verdict.budgetUsd };
+  }
+
+  private tierVerdictOf(provider: OverflowProvider): ReturnType<typeof tierVerdict> {
+    return tierVerdict({ db: this.deps.db, caps: this.deps.config.failoverCaps, provider, now: this.deps.now(), tz: this.deps.config.tz });
+  }
+
+  /** Synchronous, just before the run starts: the tier is still open (switch, cap); the budget never grows. */
+  private recheckBilling(billing: OverflowBilling): OverflowBilling | undefined {
+    const verdict = this.tierVerdictOf(billing.provider);
+    if (!verdict.open) return undefined;
+    return { ...billing, budgetUsd: Math.min(billing.budgetUsd, verdict.budgetUsd) };
   }
 
   /**
-   * Kevin, not Leon, decides which work spends the key: only a dispatch from Kevin's own Telegram
-   * turn (not autonomous) under an urgent, active directive. Autonomous dispatches never overflow,
-   * whatever links Leon created earlier.
+   * For the heartbeat's Ready list: whether a ticket of `priority` the subscription refuses for usage could start on
+   * the plan's API credit now (concurrency, switch, cap and key). The dispatch checks it all again.
    */
-  private isOverflowEligible(input: DispatchRequest): boolean {
-    return !input.autonomous && this.isUrgentAndActive(input.directiveId);
+  async apiCreditReady(priority: number): Promise<boolean> {
+    if (!decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority }).allow) return false;
+    if (!this.tierVerdictOf('anthropic').open) return false;
+    return (await this.readOverflowKey('anthropic')) !== undefined;
   }
 
   /**
-   * The overflow API key, read only for an urgent active directive. A missing key means overflow is
-   * off; any other vault failure is logged. Either way the dispatch is refused, never crashed.
+   * The provider's key. A missing key means the tier is off; any other vault failure is logged. Either way the
+   * dispatch falls through, never crashes.
    */
-  private async fetchOverflowKey(input: DispatchRequest): Promise<string | undefined> {
-    if (!this.isOverflowEligible(input)) return undefined;
+  private async fetchOverflowKey(input: DispatchRequest, provider: OverflowProvider): Promise<string | undefined> {
     try {
-      return await this.secret('anthropic-overflow-key');
+      return await this.secret(OVERFLOW_KEY_SECRET[provider]);
     } catch (error) {
       if (!(error instanceof SecretError && error.code === 'vault_secret_missing')) {
-        this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'overflow_key', message: errorMessage(error) } });
+        this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'overflow_key', provider, message: errorMessage(error) } });
       }
       return undefined;
     }
   }
 
-  /**
-   * Synchronous: the dispatch is still eligible, and this month's overflow spend is under the cap.
-   * Runs in flight count through the reservation each one logged at its start.
-   */
-  private mayOverflow(input: DispatchRequest): boolean {
-    if (!this.isOverflowEligible(input)) return false;
-    const now = this.deps.now();
-    const spentUsd = overflowSpentThisMonth(this.deps.db, now, this.deps.config.tz);
-    if (isUnderOverflowCap(spentUsd)) return true;
-    this.logOverflowCapOnce(input, now, { spentUsd, capUsd: OVERFLOW_MONTHLY_CAP_USD });
-    return false;
+  /** The key for a readiness check: any vault failure reads as "not ready" (the dispatch itself logs failures). */
+  private async readOverflowKey(provider: OverflowProvider): Promise<string | undefined> {
+    try {
+      return await this.secret(OVERFLOW_KEY_SECRET[provider]);
+    } catch (error) {
+      if (error instanceof SecretError) return undefined;
+      throw error;
+    }
   }
 
-  /** One `overflow_cap` error per local month; B6 turns it into a notice for Kevin. */
-  private logOverflowCapOnce(input: DispatchRequest, now: Date, details: Record<string, unknown>): void {
-    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz)) return;
-    const payload = { stage: OVERFLOW_CAP_STAGE, message: 'monthly overflow cap reached', ...details };
+  /**
+   * BULLPEN-159: the provider said its credit is used up (the plan's API credit is promotional and may end). That tier
+   * stays closed for the rest of the local month (until Kevin's next /apicredit or /openrouter), with one error event;
+   * the ticket is released, never retried on the same key, so the next start falls over to the next tier or waits.
+   */
+  private creditExhausted(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
+    markCreditExhausted(this.deps.db, provider, this.deps.now(), this.deps.config.tz);
+    this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
+    return { kind: 'limit_hit', resetsAt: undefined };
+  }
+
+  /** One `overflow_cap` error per provider per local month; the app turns it into a notice for Kevin. */
+  private logOverflowCapOnce(input: DispatchRequest, info: OverflowCapInfo): void {
+    const now = this.deps.now();
+    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz, info.provider)) return;
+    const payload = { stage: OVERFLOW_CAP_STAGE, message: `monthly ${info.provider} cap reached`, ...info };
     const fields = { project: input.project, ticket: input.ticket, payload };
     this.event('error', input.directiveId === undefined ? fields : { ...fields, directive: input.directiveId });
-    this.notifyOverflowCap({ spentUsd: Number(details['spentUsd']), capUsd: Number(details['capUsd']) });
+    this.notifyOverflowCap(info);
   }
 
   /** A throwing callback is logged and never fails the dispatch that hit the cap. */
@@ -1155,7 +1223,7 @@ export class Supervisor {
     runId: string,
     target: RunTarget,
     request: RunRequest,
-    overflowKey: string | undefined,
+    overflow: OverflowBilling | undefined,
     credential: RunKegCredential,
     ticketVersion?: number,
   ): ActiveRun {
@@ -1189,7 +1257,7 @@ export class Supervisor {
       finished: Promise.resolve(),
       firstFiveHour: undefined,
       lastFiveHour: undefined,
-      overflowKey,
+      overflow,
       costUsd: 0,
       attemptResultSeen: false,
       attemptCostUsd: undefined,
@@ -1212,16 +1280,17 @@ export class Supervisor {
       proposal: undefined,
     };
     this.active.set(runId, run);
-    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run on the API key;
+    // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run off the subscription,
+    // `tier` which billing it uses (BULLPEN-159: subscription, anthropic or openrouter);
     // BULLPEN-54: `version` is the ticket's Workbench version just before; `reset` that someone other than Bullpen
     // changed the ticket since Bullpen's own last write, so the autonomous cap counts from this dispatch.
     const ownLast = ownVersion(this.deps.db, ticketId);
     const reset = ticketVersion !== undefined && ownLast !== undefined && ticketVersion > ownLast;
     const version = ticketVersion === undefined ? {} : { version: ticketVersion, reset };
-    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, ...(request.usageOverride === true && !request.autonomous ? { usageOverride: true } : {}), overflow: overflowKey !== undefined, ...version });
+    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, ...(request.usageOverride === true && !request.autonomous ? { usageOverride: true } : {}), overflow: overflow !== undefined, tier: overflow?.provider ?? 'subscription', ...version });
     this.runEvent(run, 'run_start', { runId });
     // Durable before any spend: if Bullpen dies mid-run, the monthly sum still counts the full run budget.
-    if (overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId, costUsd: OVERFLOW_RUN_BUDGET_USD, reserved: true });
+    if (overflow !== undefined) this.runEvent(run, 'overflow_run', { runId, provider: overflow.provider, costUsd: overflow.budgetUsd, reserved: true });
     run.finished = this.execute(run);
     return run;
   }
@@ -1248,7 +1317,7 @@ export class Supervisor {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
     } finally {
       // The final cost replaces the start reservation in the monthly sum; logged whatever the exit (shutdown included).
-      if (run.overflowKey !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, costUsd: run.costUsd });
+      if (run.overflow !== undefined) this.runEvent(run, 'overflow_run', { runId: run.runId, provider: run.overflow.provider, costUsd: run.costUsd });
       // Every exit (shutdown included): the coordinator is gone by now, so its minted credential goes too.
       await this.revokeRunCredential(run);
       this.closeTranscript(run);
@@ -2054,7 +2123,7 @@ export class Supervisor {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       if (run.termination !== undefined) return fixed(run.termination);
       if (this.isOverflowBudgetSpent(run)) {
-        return fixed({ kind: 'blocked', reason: `overflow run budget of $${OVERFLOW_RUN_BUDGET_USD} spent: ${lastError}` });
+        return fixed({ kind: 'blocked', reason: `overflow run budget of $${run.overflow?.budgetUsd ?? 0} spent: ${lastError}` });
       }
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
@@ -2070,6 +2139,7 @@ export class Supervisor {
         this.deps.pacer?.onLimitHit(outcome.resetsAt);
         return fixed({ kind: 'limit_hit', resetsAt: outcome.resetsAt });
       }
+      if (outcome.kind === 'billing_exhausted' && run.overflow !== undefined) return fixed(this.creditExhausted(run, run.overflow.provider, outcome.message));
       if (outcome.kind === 'ok') return this.passFromResult(run);
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
@@ -2492,15 +2562,16 @@ export class Supervisor {
     return this.repoLocks.run(repoDir, operation);
   }
 
-  /** An overflow run uses the API key it was admitted with and never reads the OAuth token. */
+  /** An off-subscription run uses the key it was admitted with and never reads the OAuth token. */
   private async claudeAuthFor(run: ActiveRun): Promise<ClaudeAuth> {
-    if (run.overflowKey !== undefined) return { kind: 'api_key', key: run.overflowKey };
+    if (run.overflow?.provider === 'anthropic') return { kind: 'api_key', key: run.overflow.key };
+    if (run.overflow?.provider === 'openrouter') return { kind: 'openrouter', token: run.overflow.key };
     return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
   }
 
-  /** An overflow run's attempts share one budget: a retry is granted only what the earlier attempts left. */
+  /** An off-subscription run's attempts share one budget: a retry is granted only what the earlier attempts left. */
   private attemptBudgetUsd(run: ActiveRun): number | undefined {
-    return run.overflowKey === undefined ? undefined : remainingRunBudgetUsd(run.costUsd);
+    return run.overflow === undefined ? undefined : remainingRunBudgetUsd(run.overflow.budgetUsd, run.costUsd);
   }
 
   /** Fail closed: an attempt that reported no valid cost is charged everything it was allowed to spend. */
@@ -2510,7 +2581,7 @@ export class Supervisor {
   }
 
   private isOverflowBudgetSpent(run: ActiveRun): boolean {
-    return run.overflowKey !== undefined && remainingRunBudgetUsd(run.costUsd) <= 0;
+    return run.overflow !== undefined && remainingRunBudgetUsd(run.overflow.budgetUsd, run.costUsd) <= 0;
   }
 
   /**
@@ -2541,8 +2612,7 @@ export class Supervisor {
 
   /** Exclusive create (a planted path or symlink fails setup), before the run dir is chowned to coord. */
   private writeReviewerAuthFile(path: string, auth: ClaudeAuth): void {
-    const credential = auth.kind === 'oauth' ? { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token } : { key: 'ANTHROPIC_API_KEY', value: auth.key };
-    this.fs.writeNewFile(path, reviewerAuthFileContent(credential), REVIEWER_AUTH_FILE_MODE);
+    this.fs.writeNewFile(path, reviewerAuthFileContent(reviewerCredentialOf(auth)), REVIEWER_AUTH_FILE_MODE);
     this.fs.chmod(path, REVIEWER_AUTH_FILE_MODE);
   }
 

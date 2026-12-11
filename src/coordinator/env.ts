@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { GitIdentity } from '../config.js';
 import { REVIEWER_AUTH_FILE_ENV } from '../selfdeploy/reviewer-env.js';
+import { OPENROUTER_BASE_URL } from '../usage/failover.js';
 
 /** Git credential helper that reads the token from the env at call time, so the token never appears on a command line. */
 export const GITHUB_CREDENTIAL_HELPER = '!f(){ echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f';
@@ -9,8 +10,11 @@ const GITHUB_HELPER_KEY = 'credential.https://github.com.helper';
 const INHERITED_KEYS = ['PATH', 'BULLPEN_SELF_DEPLOY_OBJECTED', 'BULLPEN_RUNTIME_SETTINGS'];
 const CLAUDE_CONFIG_DIR_NAME = '.claude';
 
-/** How the coordinator authenticates to Claude: the subscription OAuth token, or the overflow API key. Never both. */
-export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; key: string };
+/**
+ * How the coordinator authenticates to Claude: the subscription OAuth token, the plan's API credit key, or (BULLPEN-159
+ * tier 3) an OpenRouter key. Exactly one credential, never two.
+ */
+export type ClaudeAuth = { kind: 'oauth'; token: string } | { kind: 'api_key'; key: string } | { kind: 'openrouter'; token: string };
 
 export interface RunEnvInput {
   claudeAuth: ClaudeAuth;
@@ -88,10 +92,14 @@ export function hardenedGitConfigEnv(helper: string, safeDirectory: string): Rec
   return env;
 }
 
-/** Exactly one Claude credential: CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. */
+/**
+ * Exactly one Claude credential: CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, or OpenRouter's ANTHROPIC_AUTH_TOKEN with
+ * its base URL and ANTHROPIC_API_KEY present but empty (so Claude Code never falls back to another Anthropic key).
+ */
 export function buildClaudeAuthEnv(auth: ClaudeAuth): Record<string, string> {
   if (auth.kind === 'oauth') return { CLAUDE_CODE_OAUTH_TOKEN: auth.token };
-  return { ANTHROPIC_API_KEY: auth.key };
+  if (auth.kind === 'api_key') return { ANTHROPIC_API_KEY: auth.key };
+  return { ANTHROPIC_BASE_URL: OPENROUTER_BASE_URL, ANTHROPIC_AUTH_TOKEN: auth.token, ANTHROPIC_API_KEY: '' };
 }
 
 function inheritedEnv(processEnv: NodeJS.ProcessEnv): Record<string, string> {

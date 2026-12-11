@@ -10,7 +10,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
-import type { PacerDecision } from '../usage/pacer.js';
+import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import { readyCandidates } from './auto-dispatch.js';
@@ -31,7 +31,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; apiCreditReady?: boolean }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -70,7 +70,7 @@ function setup(): Setup {
         db,
         projects: options.projects ?? PROJECTS,
         workbench,
-        supervisor: { activeRuns: () => options.active ?? [] },
+        supervisor: { activeRuns: () => options.active ?? [], apiCreditReady: async () => options.apiCreditReady ?? false },
         pacer: { admit: async (input) => { admitted.push(input.priority); return decision(input.priority); } },
         hasKegToken: async (service) => !(options.missing ?? []).includes(service),
         now: () => NOW,
@@ -163,11 +163,22 @@ test('revoked #0 → refused verdict', async () => {
   assert.equal(s.admitted.length, 0);
 });
 
-test('pacer refusal is listed as refused with its reason', async () => {
-  const s = setup();
-  const [candidate] = await s.run({ decision: () => ({ allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined }) });
-  assert.equal(candidate?.verdict, 'refused');
-  assert.equal(candidate?.reason, 'daytime_reserve');
+test('pacer refusal is listed as refused with its reason; BULLPEN-159: a usage refusal is admissible when the API credit is ready', async () => {
+  const cases: [PacerDenial, boolean, string | undefined][] = [
+    ['daytime_reserve', false, 'daytime_reserve'],
+    ['daytime_reserve', true, undefined],
+    ['weekly_reserve', true, undefined],
+    ['usage_paused', true, undefined],
+    ['concurrency', true, 'concurrency'],
+    ['stale_usage', true, 'stale_usage'],
+  ];
+  for (const [reason, apiCreditReady, expected] of cases) {
+    const s = setup();
+    const [candidate] = await s.run({ apiCreditReady, decision: () => ({ allow: false, band: 'daytime', reason, retryAt: undefined }) });
+    const label = `${reason} apiCreditReady=${apiCreditReady}`;
+    assert.equal(candidate?.verdict, expected === undefined ? 'admissible' : 'refused', label);
+    assert.equal(candidate?.reason, expected, label);
+  }
 });
 
 test('4th autonomous attempt in 24h → capped', async () => {

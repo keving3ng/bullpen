@@ -3,6 +3,8 @@ import type { NewEvent } from '../store/events.js';
 export type RunOutcome =
   | { kind: 'ok' }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
+  /** BULLPEN-159: the API said the account's credit is used up (error `billing_error` or "credit balance is too low"). */
+  | { kind: 'billing_exhausted'; message: string }
   | { kind: 'error'; message: string };
 
 export type ParsedEvent = Pick<NewEvent, 'kind' | 'payload'>;
@@ -23,6 +25,8 @@ export interface ParsedLine {
   result?: { isError: boolean; message: string; costUsd: number | undefined };
   /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
   rateLimitError?: boolean;
+  /** True when an assistant or result line reports a billing error (error "billing_error", or the credit-balance text). */
+  billingError?: boolean;
   /** tool_use ids of subagent (Task/Agent) starts on this line. */
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
@@ -40,6 +44,8 @@ const MAX_MESSAGE_CHARS = 500;
 const SUBAGENT_TOOL_NAMES = ['Task', 'Agent'];
 const RATE_LIMIT_STATUSES: string[] = ['allowed', 'allowed_warning', 'rejected'];
 const RATE_LIMIT_ERROR = 'rate_limit';
+const BILLING_ERROR = 'billing_error';
+const CREDIT_TOO_LOW = /credit balance is too low/i;
 const HTTP_TOO_MANY_REQUESTS = 429;
 
 type JsonObject = Record<string, unknown>;
@@ -107,6 +113,7 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
 
 function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
+  if (line['error'] === BILLING_ERROR) parsed.billingError = true;
   for (const block of contentBlocks(line)) {
     if (block['type'] === 'tool_use') toolUseEvents(block, commands, parsed);
   }
@@ -152,6 +159,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
   const text = asString(line['result']) ?? asString(line['subtype']) ?? 'unknown error';
   parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS), costUsd: asCost(line['total_cost_usd']) };
   if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
+  if (line['error'] === BILLING_ERROR || (isError && CREDIT_TOO_LOW.test(text))) parsed.billingError = true;
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
@@ -177,6 +185,7 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
 
 export class OutcomeTracker {
   private limitHit = false;
+  private billingError = false;
   /** resetsAt from the most recent rate_limit_event that carried one, whatever its status. */
   private lastResetsAt: number | undefined;
   private resultError: string | undefined;
@@ -191,6 +200,7 @@ export class OutcomeTracker {
     if (p.rateLimit?.resetsAt !== undefined) this.lastResetsAt = p.rateLimit.resetsAt;
     if (p.rateLimit?.status === 'rejected') this.limitHit = true;
     if (p.rateLimitError === true) this.limitHit = true;
+    if (p.billingError === true) this.billingError = true;
     if (p.result?.isError === true) this.resultError = p.result.message;
     for (const id of p.subagentIds) this.openSubagents.add(id);
     const stops: ParsedEvent[] = [];
@@ -201,6 +211,7 @@ export class OutcomeTracker {
   }
 
   outcome(exitCode: number): RunOutcome {
+    if (this.billingError) return { kind: 'billing_exhausted', message: this.resultError ?? 'billing error' };
     if (this.limitHit) return { kind: 'limit_hit', resetsAt: this.lastResetsAt };
     if (this.resultError !== undefined) return { kind: 'error', message: this.resultError };
     if (exitCode !== 0) return { kind: 'error', message: `claude exited with code ${exitCode}` };

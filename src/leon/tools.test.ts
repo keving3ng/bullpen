@@ -361,6 +361,7 @@ test('usage_status returns band, windows, pause and the last decision', async ()
     lastDecision: { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: null },
     weekly: null,
     fiveHourTarget: null,
+    backupBilling: null,
   });
   assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__usage_status'));
 });

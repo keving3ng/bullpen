@@ -56,7 +56,7 @@ const ROUTE_PATTERN = /(?<![\w/.:@-])\/[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-
 /** Words after a route that mark it as a file path or code, not a page (checked on the text right after the match). */
 const ROUTE_FILE_FOLLOWER = /^\.[a-z0-9]/i;
 /** First segments that name repository folders or APIs, not pages a visitor sees. */
-const NON_PAGE_ROOTS: readonly string[] = ['src', 'test', 'tests', 'docs', 'scripts', 'config', 'node_modules', 'api', 'dist', 'lib', 'tmp', 'usr', 'var', 'etc', 'bin', 'home', 'users', 'healthz', 'readyz', 'health', 'metrics', 'approve', 'revoke', 'hold', 'release', 'urgent', 'publish', 'triage', 'factory', 'web', 'mute-pushes', 'unmute-pushes'];
+const NON_PAGE_ROOTS: readonly string[] = ['src', 'test', 'tests', 'docs', 'scripts', 'config', 'node_modules', 'api', 'dist', 'lib', 'tmp', 'usr', 'var', 'etc', 'bin', 'home', 'users', 'healthz', 'readyz', 'health', 'metrics', 'approve', 'revoke', 'hold', 'release', 'urgent', 'publish', 'triage', 'factory', 'web', 'mute-pushes', 'unmute-pushes', 'apicredit', 'openrouter'];
 const TICKET_TAG = 'ticket';
 /** The only Keg release states that count as live and healthy (any case); anything else, or none, does not. */
 const LIVE_RELEASE_STATES: readonly string[] = ['live', 'succeeded', 'success', 'active', 'healthy', 'deployed', 'current'];

@@ -115,7 +115,7 @@ function staleDecision(input: PacerInput, band: Band, fiveHour: WindowReading | 
   return deny(band, 'stale_usage', undefined);
 }
 
-function concurrencyDecision(input: PacerInput, band: Band): PacerDecision | undefined {
+function concurrencyDecision(input: Pick<PacerInput, 'activeRuns'>, band: Band): PacerDecision | undefined {
   if (band === 'overnight' || input.activeRuns < DAYTIME_MAX_ACTIVE_RUNS) return undefined;
   return deny(band, 'concurrency', undefined);
 }
@@ -148,6 +148,16 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
   const ceiling = Math.max(FIVE_HOUR_CEILING[band], input.fiveHourTarget ?? 0);
   if (utilization + input.predictedCost <= ceiling) return undefined;
   return deny(band, 'daytime_reserve', fiveHour?.resetsAt);
+}
+
+/**
+ * BULLPEN-159: the verdict for a run that does not use the subscription (API credit or OpenRouter): no usage limit
+ * applies, but the daytime one-coordinator limit does, with the same P0 exemption as `decide`.
+ */
+export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number }): PacerDecision {
+  const band = bandAt(input.now, input.tz);
+  if (input.priority === P0_PRIORITY) return { allow: true, band };
+  return concurrencyDecision({ activeRuns: input.activeRuns }, band) ?? { allow: true, band };
 }
 
 /**

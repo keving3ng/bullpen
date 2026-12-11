@@ -4,8 +4,10 @@ export type SecretName =
   | 'telegram-bot-token'
   | 'claude-oauth-token'
   | 'github-token'
-  /** Pay-as-you-go API key for urgent directives while the subscription is paused (Task B5); may be absent. */
+  /** The plan's Anthropic API credit (BULLPEN-159 tier 2): runs the subscription has no room for; may be absent. */
   | 'anthropic-overflow-key'
+  /** OpenRouter key (BULLPEN-159 tier 3): last resort behind Kevin's /openrouter switch; may be absent. */
+  | 'openrouter-overflow-key'
   /** Throwaway value Bullpen rotates weekly to prove its rotation path works (Task B11). */
   | 'rotation-canary'
   /** kgeng.dev CMS admin bearer secret: Leon's blog publishing only (Task B15); may be absent until SITE-31. */

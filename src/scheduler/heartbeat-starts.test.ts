@@ -138,7 +138,7 @@ function world(): World {
   const client = createKegTicketStartsClient({ baseUrl: 'http://keg.test', agent: 'bullpen', fetch: fakeKegFetch(starts, keg, tickets), getToken: async () => 'token' });
   const deps: HeartbeatDeps = {
     db, redactor, tz: 'UTC', projects: PROJECTS, workbench,
-    supervisor: { activeRuns: () => active },
+    supervisor: { activeRuns: () => active, apiCreditReady: async () => false },
     pacer: { admit: async () => ALLOW },
     selfTrustedCreators: [],
     authCutover: async () => ({}),

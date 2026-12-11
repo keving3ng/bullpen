@@ -62,6 +62,8 @@ export interface LeonToolDeps {
   usageOverride?: boolean;
   /** BULLPEN_RUNTIME_SETTINGS=on (BULLPEN-145): Leon has runtime_settings. Absent or false: no such tool. */
   runtimeSettings?: boolean;
+  /** BULLPEN-159: the backup-billing line (API credit and OpenRouter: switch and this month's spend). Absent (tests): null. */
+  failoverLine?: () => string;
   /** Keg's prototype API; absent (tests): no prototype tools. */
   prototypes?: Pick<KegPrototypesClient, 'request' | 'drop'>;
 }
