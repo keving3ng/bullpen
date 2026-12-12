@@ -956,8 +956,8 @@ export class Supervisor {
    * it, else the plan's API credit when a usage refusal falls over to it (concurrency, switch, cap, key). Never
    * OpenRouter, which is only for a ticket Kevin named. Undefined: nothing autonomous may start now.
    */
-  async autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; onDenied?: (decision: PacerDecision) => void } = {}): Promise<ClaudeAuth | undefined> {
-    const decision = this.deps.pacer === undefined ? undefined : await this.deps.pacer.admit({ priority, activeRuns: this.active.size, skipWeeklyPace: options.skipWeeklyPace === true });
+  async autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void } = {}): Promise<ClaudeAuth | undefined> {
+    const decision = this.deps.pacer === undefined ? undefined : await this.deps.pacer.admit({ priority, activeRuns: this.active.size, skipWeeklyPace: options.skipWeeklyPace === true, skipConcurrency: options.skipConcurrency === true });
     if (decision !== undefined && !decision.allow) options.onDenied?.(decision);
     if (decision === undefined || decision.allow) return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
     if (!isSubscriptionUsageRefusal(decision.reason)) return undefined;

@@ -37,6 +37,8 @@ export interface PacerInput {
   fiveHourTarget?: number;
   /** BULLPEN-166: skips the weekly pace only (the release job); pause, stale usage, the hard ceilings and the five-hour limits still apply. */
   skipWeeklyPace?: boolean;
+  /** BULLPEN-168: skips the daytime one-coordinator limit only (the release job); the rest of the checks still apply. */
+  skipConcurrency?: boolean;
 }
 
 export interface UsageStatus {
@@ -182,7 +184,7 @@ export function decide(input: PacerInput): PacerDecision {
   const blocked = staleDecision(input, band, fiveHour) ?? hardCeilingDecision(input, band, readings);
   if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  const concurrency = concurrencyDecision(input, band);
+  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision(input, band);
   if (concurrency !== undefined) return concurrency;
   if (input.override === true) return { allow: true, band };
   const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, readings);
@@ -218,7 +220,7 @@ export class Pacer {
   constructor(private readonly deps: PacerDeps) {}
 
   /** Verdict for one dispatch. Clears an expired pause (logging `usage_resume`) and probes stale usage first. */
-  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean }): Promise<PacerDecision> {
+  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean; skipConcurrency?: boolean }): Promise<PacerDecision> {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
@@ -233,6 +235,7 @@ export class Pacer {
       recentPause: this.hadRecentPause(now),
       override: input.override === true,
       skipWeeklyPace: input.skipWeeklyPace === true,
+      skipConcurrency: input.skipConcurrency === true,
       ...this.targetInput(now),
     });
     this.lastDecision = this.withRefreshFailure(decision);

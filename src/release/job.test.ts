@@ -99,7 +99,7 @@ function setup(options: Setup = {}) {
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const failures = { ...options.updateFailures };
-  const pacerAsks: Array<{ skipWeeklyPace?: boolean }> = [];
+  const pacerAsks: Array<{ skipWeeklyPace?: boolean; skipConcurrency?: boolean }> = [];
   const minted: string[] = [];
   const revoked: string[] = [];
   const autonomy = [...(options.autonomy ?? [true])];
@@ -210,6 +210,7 @@ test('BULLPEN-166: a release asks the pacer without the weekly pace, and each pa
   const allowed = setup();
   await allowed.beats(1);
   assert.deepEqual(allowed.pacerAsks.map((asked) => asked.skipWeeklyPace), [true], 'the release is exempt from the weekly reserve');
+  assert.deepEqual(allowed.pacerAsks.map((asked) => asked.skipConcurrency), [true], 'BULLPEN-168: and from the one-run concurrency limit');
   const denied = setup({ pacerDenial: 'usage_paused' });
   await denied.beats(1);
   assert.equal(denied.runs.length, 0);
