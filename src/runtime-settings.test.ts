@@ -39,12 +39,14 @@ const SPAWN_SITES: [string, () => { args?: string[]; settings?: unknown }][] = [
   ['SDK parts (Tess, audit, blog, shadow)', () => ({ settings: isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: 'm', maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }).settings })],
 ];
 
-test('BULLPEN-145: with the flag exactly "on", every spawn site pins fast mode off; otherwise none does', () => {
+test('BULLPEN-145, BULLPEN-163: every spawn site pins fast mode off unless the flag is exactly "off"', () => {
   for (const [site, build] of SPAWN_SITES) {
-    const pinned = withFlag('on', build);
-    const hasPin = pinned.args === undefined ? JSON.stringify(pinned.settings) === PIN_JSON : pinned.args.join(' ').includes(`--settings ${PIN_JSON}`);
-    assert.equal(hasPin, true, `${site} on`);
-    for (const value of [undefined, '', 'off', '1', 'ON']) {
+    for (const value of ['on', undefined, '', 'OFF']) {
+      const pinned = withFlag(value, build);
+      const hasPin = pinned.args === undefined ? JSON.stringify(pinned.settings) === PIN_JSON : pinned.args.join(' ').includes(`--settings ${PIN_JSON}`);
+      assert.equal(hasPin, true, `${site} ${String(value)}`);
+    }
+    for (const value of ['off']) {
       const plain = withFlag(value, build);
       assert.equal(plain.settings, undefined, `${site} ${String(value)}`);
       assert.equal(plain.args?.includes('--settings') ?? false, false, `${site} ${String(value)}`);
@@ -114,9 +116,9 @@ const QUERY_SITES: [string, () => Promise<Options | undefined>][] = [
   }],
 ];
 
-test('BULLPEN-145: the usage probe, shadow judge and live check pin fast mode off with the flag on, and only then', async () => {
+test('BULLPEN-145, BULLPEN-163: the usage probe, shadow judge and live check pin fast mode off unless the flag is "off"', async () => {
   for (const [site, run] of QUERY_SITES) {
-    assert.deepEqual((await withFlagAsync('on', run))?.settings, { fastMode: false }, `${site} on`);
-    assert.equal((await withFlagAsync(undefined, run))?.settings, undefined, `${site} off`);
+    assert.deepEqual((await withFlagAsync(undefined, run))?.settings, { fastMode: false }, `${site} default`);
+    assert.equal((await withFlagAsync('off', run))?.settings, undefined, `${site} off`);
   }
 });

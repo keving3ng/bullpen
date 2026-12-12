@@ -362,6 +362,8 @@ function errorFromResponse(status: number, payload: unknown): WorkbenchError {
 
 /** Where Workbench's auth (bench-auth, BENCH-85) reports its mode and cutover. */
 export const AUTH_INFO_PATH = '/api/auth/info';
+/** BULLPEN-163 (BENCH-145): why a submission goes to Kevin's review; Bullpen submits only documents. */
+const DOCUMENT_REVIEW_REASON = 'proposal_review';
 
 /** One Workbench JSON request with Bullpen's headers; resolves to the parsed body of a 2xx, else rejects with a WorkbenchError. */
 async function workbenchRequest(opts: WorkbenchClientOptions, method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
@@ -566,7 +568,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
     async submitDocument(id, version, revision) {
-      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision });
+      // BULLPEN-163 (BENCH-145): every document Bullpen submits is a document for Kevin's review.
+      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON });
     },
   };
 }

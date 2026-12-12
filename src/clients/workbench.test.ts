@@ -161,7 +161,8 @@ test('createDocument posts a proposal and returns id, version and revision; subm
   await client.submitDocument('DOC-9', 1, 2);
   assert.deepEqual(fake.calls.map((call) => [call.method, call.url, call.body]), [
     ['POST', 'http://wb.test/api/documents', { project_id: 'bullpen', kind: 'proposal', title: 'Audit', content: '# Audit' }],
-    ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2 }],
+    // BULLPEN-163: a document submission names its review reason (BENCH-145).
+    ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' }],
   ]);
   assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
 });

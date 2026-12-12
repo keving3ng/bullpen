@@ -128,6 +128,17 @@ test('the bullpen project deploys only through npm run self-deploy and reports t
   assert.match(prompt, /Never report "done" for a self-deploy that has not succeeded/);
   assert.match(prompt, /Never run `keg deploy`, `keg build`/);
   assert.doesNotMatch(prompt, /Verify the live service is healthy/);
+  // BULLPEN-163: merged work Keg did not ship yet stays blocked (dependency) for the release job, never review.
+  assert.match(prompt, /"blocker_cause": "dependency"[^\n]*ships with next self-deploy/);
+});
+
+test('BULLPEN-163: every coordinator prompt keeps awaiting-release work and manual steps out of review', () => {
+  for (const project of [PROJECT, DOCS_PROJECT]) {
+    const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);
+    assert.match(prompt, /Never ask for review because the work waits for a release or because a step needs Kevin's hands/, project.name);
+    assert.match(prompt, /exact numbered steps in "user_action"/, project.name);
+    assert.match(prompt, /review queue is only for a decision he must make, a security-labelled close, or a finished document/, project.name);
+  }
 });
 
 test('other keg projects keep the plain deploy and health steps', () => {

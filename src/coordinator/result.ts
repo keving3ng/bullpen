@@ -2,8 +2,13 @@ import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 import { ProposalRequest } from './repo-proposal.js';
 
-/** Workbench blocker causes a coordinator may report: Kevin must act (`user_input`), or the work did not verify. */
-export const BLOCKER_CAUSES = ['user_input', 'verification'] as const;
+/**
+ * Workbench blocker causes a coordinator may report: Kevin must act (`user_input`), the work did not verify, or
+ * (BULLPEN-163) the work is merged and waits only for the next self-deploy (`dependency`, no task id).
+ */
+export const BLOCKER_CAUSES = ['user_input', 'verification', 'dependency'] as const;
+/** BULLPEN-163: the exact numbered steps Kevin must do himself; at most this many characters. */
+export const MAX_USER_ACTION_CHARS = 2000;
 export type BlockerCause = typeof BLOCKER_CAUSES[number];
 
 /** BULLPEN-130: the micro-retro a coordinator appends to its final report; every field is optional and short. */
@@ -27,8 +32,13 @@ export const CoordinatorResult = z.object({
     health: z.string(),
   }).partial(),
   blocker_reason: z.string().optional(),
-  /** Self-deploy project only (see decisionFromResult): user_input or verification. Anything else reads as unset. */
+  /** Self-deploy project only (see decisionFromResult): user_input, verification or dependency. Anything else reads as unset. */
   blocker_cause: z.enum(BLOCKER_CAUSES).optional().catch(undefined),
+  /**
+   * BULLPEN-163: the exact numbered steps Kevin must do himself. Self-deploy project: the blocker's resolution (owner
+   * user, `user_action`); elsewhere appended to the blocker reason for Leon. A malformed one is ignored.
+   */
+  user_action: z.string().min(1).max(MAX_USER_ACTION_CHARS).optional().catch(undefined),
   /**
    * BULLPEN-80: the plain "what and why" Kevin reads in Bullpen's notices about the ticket (src/store/ticket-summaries.ts).
    * A missing or malformed one never invalidates the result: the notices fall back to the ticket title.

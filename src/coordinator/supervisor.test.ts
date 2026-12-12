@@ -863,6 +863,9 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     '--model',
     'opus',
     '--strict-mcp-config',
+    // BULLPEN-163: BULLPEN_RUNTIME_SETTINGS is on by default, so fast mode is pinned off.
+    '--settings',
+    '{"fastMode":false}',
   ]);
   assert.deepEqual(h.sup.activeRuns(), []);
 });
@@ -1030,6 +1033,22 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
     // lists such a ticket under "needs you" from a coordinator's word.
     assert.equal('cause' in (other.events().find((e) => e.kind === 'blocked')?.payload ?? { cause: 'missing event' }), false, cause);
   }
+  // BULLPEN-163: merged work waiting for a release stays blocked for the release job; Kevin's steps go to him as user_action.
+  const selfCases: Array<[Record<string, unknown>, Record<string, unknown>]> = [
+    [{ blocker_cause: 'dependency' }, { cause: 'dependency', resolution: { owner: 'agent', action: 'ships with next self-deploy' } }],
+    [{ blocker_cause: 'verification', user_action: '1. Tap Approve\n2. Reply done' }, { cause: 'user_input', resolution: { owner: 'user', action: 'Do the numbered steps in user_action, then move the ticket back to Ready', user_action: '1. Tap Approve\n2. Reply done' } }],
+  ];
+  for (const [extra, expected] of selfCases) {
+    const self = makeHarness({ overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'], fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'merged', ...extra } });
+    await dispatchAndWait(self);
+    const blocker = (self.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>)['blocker'] as Record<string, unknown>;
+    assert.deepEqual({ cause: blocker['cause'], resolution: blocker['resolution'] }, expected, JSON.stringify(extra));
+  }
+  const elsewhere = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'needs a DNS record', user_action: '1. Add the record' } });
+  await dispatchAndWait(elsewhere);
+  const elsewhereBlocker = (elsewhere.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>)['blocker'] as Record<string, unknown>;
+  assert.equal(elsewhereBlocker['cause'], 'verification');
+  assert.equal(elsewhereBlocker['reason'], 'needs a DNS record\n\nSteps for Kevin:\n1. Add the record');
   // BULLPEN-80: a malformed plain summary never invalidates the result; nothing is stored.
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', plain: 'not an object' } });
   await dispatchAndWait(plain);

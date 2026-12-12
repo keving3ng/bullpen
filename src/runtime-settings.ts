@@ -9,7 +9,8 @@
  */
 
 export const RUNTIME_SETTINGS_FLAG = 'BULLPEN_RUNTIME_SETTINGS';
-const ON_VALUE = 'on';
+/** BULLPEN-163: on by default; exactly this value turns it off. */
+const OFF_VALUE = 'off';
 
 /** The settings object every pinned spawn carries. */
 export const FAST_MODE_OFF_SETTINGS = { fastMode: false } as const;
@@ -17,9 +18,9 @@ const SETTINGS_ARG = '--settings';
 
 type EnvLike = Readonly<Record<string, string | undefined>>;
 
-/** True only for exactly `on`. */
+/** True unless the flag is exactly `off` (default on, BULLPEN-163). */
 export function runtimeSettingsOn(env: EnvLike = process.env): boolean {
-  return env[RUNTIME_SETTINGS_FLAG] === ON_VALUE;
+  return env[RUNTIME_SETTINGS_FLAG] !== OFF_VALUE;
 }
 
 /** CLI arguments that pin fast mode off; none with the flag off. */
