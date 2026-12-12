@@ -40,6 +40,11 @@ export interface FinalizeTarget {
    * self-deploy's ticket: blocked tickets cannot be claimed). Workbench records it as a retroactive completion.
    */
   retroactiveReason?: string;
+  /**
+   * BULLPEN-163: sent as Workbench's `reason` with a patch that is not a done, for a ticket that may still sit in
+   * review (a legacy PR-mode ticket): Workbench refuses to withdraw a task from review without one.
+   */
+  withdrawReason?: string;
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
@@ -190,7 +195,8 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   if (patch !== undefined) {
     // Every close, retroactive or not, is this patch (a done one carries blocker: null).
     const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
-    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : patch);
+    const withdraw = decision.kind !== 'done' && target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
+    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : { ...patch, ...withdraw });
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);

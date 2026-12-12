@@ -108,6 +108,8 @@ export function parseChangedPaths(stdout: string): string[] {
 
 const SEED_DIR_PREFIX = 'bullpen-guarded-seed-';
 const SEED_BUNDLE_NAME = 'main.bundle';
+/** The fresh bare repository inside a seed dir (BULLPEN-163: the release job reads main's history from it). */
+export const SEED_REPO_NAME = 'repo.git';
 
 export interface SeedInput {
   /** Git as Bullpen itself (never a coordinator user). */
@@ -135,7 +137,7 @@ export interface SeedBundle {
 export async function seedMainBundle(input: SeedInput): Promise<SeedBundle> {
   const dir = mkdtempSync(join(input.checkParentDir, SEED_DIR_PREFIX));
   try {
-    const repo = join(dir, 'repo.git');
+    const repo = join(dir, SEED_REPO_NAME);
     const bundlePath = join(dir, SEED_BUNDLE_NAME);
     const git = (args: string[], what: string, env: Record<string, string> = {}): Promise<string> =>
       step(input.trustedGit, ['-C', repo, '--no-replace-objects', ...args], input.checkParentDir, { ...NO_REPLACE_ENV, ...env }, what);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
+import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 
@@ -203,10 +203,13 @@ test('BULLPEN-142: with the flag on, a critical block or failing tests still ref
   assert.equal(failing.posts.length, 0);
 });
 
-test('a Keg 409 exits non-zero with the code as the reason', async () => {
-  const fake = makeFake({ submit: { status: 409, payload: { error: 'frozen', code: 'self_deploy_frozen' } } });
-  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
-  assert.equal(fake.printed.at(-1), 'self-deploy failed: keg refused: self_deploy_frozen');
+test('a Keg refusal exits non-zero with the code as the reason; BULLPEN-163: "not now" codes exit 4', async () => {
+  const cases: Array<[string, number]> = [['self_deploy_frozen', EXIT_KEG_BUSY], ['self_deploy_rate_limited', EXIT_KEG_BUSY], ['self_deploy_in_flight', EXIT_KEG_BUSY], ['provenance_mismatch', EXIT_FAIL]];
+  for (const [code, exit] of cases) {
+    const fake = makeFake({ submit: { status: 409, payload: { error: 'refused', code } } });
+    assert.equal(await runSelfDeploy(fake.deps), exit, code);
+    assert.equal(fake.printed.at(-1), `self-deploy failed: keg refused: ${code}`);
+  }
 });
 
 test('the diff base falls back to HEAD~1 when Keg has no succeeded self-deploy', async () => {

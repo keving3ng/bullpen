@@ -37,12 +37,13 @@
 | `BULLPEN_HEALING_EXIT_ON_STALL` | no | BULLPEN-73: `1` lets the self-check shut Bullpen down cleanly and exit (code 75) when restarting a stalled Telegram or scheduler loop did not help, so the container restarts. Default off: set it only once the container's restart policy is confirmed to restart on exit |
 | `BULLPEN_SCREENSHOTS` | no | `on` lets the live check photograph live pages and send Kevin before and after screenshots. Anything else, or unset (the default): no browser is ever started. The browser runs as its own user and its requests reach only the page's own site; code that escapes it is not network-isolated: see "Independent live check" |
 | `BULLPEN_LIVE_CHECK` | no | `on` enables the independent check of a finished change (BULLPEN-90). Anything else, or unset (the default): finished tickets complete without it. See "Independent live check" for what to fix first |
-| `BULLPEN_ACT_THEN_TELL` | no | `on` turns on act-then-tell (BULLPEN-127): see "Act, then tell". Anything else, or unset (the default): Leon's prompt, tools and questions are unchanged |
-| `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged |
-| `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. Anything else, or unset (the default): only pages the ticket names |
-| `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). Anything else, or unset (the default): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
+| `BULLPEN_ACT_THEN_TELL` | no | On by default since BULLPEN-163: act-then-tell (BULLPEN-127), see "Act, then tell". `off` (exactly) turns it off: Leon's prompt, tools and questions are unchanged |
+| `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged. Stays off by default (BULLPEN-163): it removes Kevin's start tap |
+| `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. On by default since BULLPEN-163; `off` (exactly): only pages the ticket names |
+| `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). On by default since BULLPEN-163; `off` (exactly): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
 | `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
+| `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -80,11 +81,14 @@ Any other mode is refused at startup, as is PR mode on a `docs` project, on a `k
 pushes only `bullpen/<ticket id>`, opens a pull request to main with `gh pr create` and turns on auto-merge with
 `gh pr merge --auto --squash`; it never pushes main. GitHub decides the merge (the repo's rulesets: required checks,
 Code Owner review). At the run's end Bullpen reads the PR with the project's GitHub token: it must be this repo's
-`bullpen/<ticket id>` into main with auto-merge on. An open PR moves the ticket to `review` with the PR URL as a comment
-(run row status `review`, a `pr_watches` row); every heartbeat interval (10 min) Bullpen reads it again. Merged is done
-(a retroactive completion: the ticket in review holds no claim; evidence is the merge commit and the PR URL); closed
-unmerged or a failed check run or commit status is blocked, as a failed run is. A ticket someone moved out of review
-is not overwritten. GitHub not answering is logged once per outage and the PR stays watched; until one check
+`bullpen/<ticket id>` into main with auto-merge on. An open PR blocks the ticket on it (BULLPEN-163; before, it went to
+`review`, which Workbench now keeps for Kevin's decisions, BENCH-145): `blocked` with blocker cause `dependency`, reason
+`PR <url> is open; GitHub merges it`, owner `agent`, plus the PR URL as a comment (run row status `review`, a
+`pr_watches` row); every heartbeat interval (10 min) Bullpen reads it again. Merged is done (a retroactive completion:
+the ticket waiting on its PR holds no claim; evidence is the merge commit and the PR URL); closed unmerged or a failed
+check run or commit status is blocked, as a failed run is. A ticket that no longer waits on its PR (any other status,
+or blocked for another reason) is not overwritten. A ticket left in `review` by an older Bullpen is still finished
+from there; its block sends Workbench's withdrawal `reason`. GitHub not answering is logged once per outage and the PR stays watched; until one check
 succeeds, every check still requires the branch, base and auto-merge. A failed Workbench write keeps the watch and is
 retried at the next check. A watched PR whose project is no longer a PR-mode project is ended blocked. When a `push`
 project's PR merges, its `health_url` gets the same deploy watch as a push-mode done.
@@ -315,9 +319,10 @@ Flow for a bullpen ticket:
      `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
      (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
      there were minor findings) and `reviewer_summary` (at most 500 characters), and prints Keg's
-     202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal exits 1 with Keg's
-     code: `self_deploy_frozen`, `self_deploy_in_flight`, `self_deploy_rate_limited` (6 routine
-     deploys or 20 requests in 24 h), `provenance_mismatch` or `self_deploy_not_enabled`;
+     202 (`{"self_deploy_id": "...", "state": "queued"}`). A synchronous refusal prints Keg's code:
+     `self_deploy_frozen`, `self_deploy_in_flight` and `self_deploy_rate_limited` (6 routine deploys or
+     20 requests in 24 h) exit 4 (BULLPEN-163: Keg is busy, not the change's fault); `provenance_mismatch`
+     or `self_deploy_not_enabled` exit 1;
    - polls `GET /api/services/bullpen/self-deploys/<id>` every 20 s for up to 15 minutes (Keg's
      build, deploy and 5-minute health watch). A poll that errors is retried at the next interval.
 
@@ -337,7 +342,8 @@ Other projects get neither the file nor the variable.
    ticket of the project ("This release bundles BULLPEN-x and BULLPEN-y"). To release tickets together on
    purpose, set `BULLPEN_SELF_DEPLOY_ALSO=BULLPEN-y,BULLPEN-z` for the run.
 
-   With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off), a reviewer block with no `critical`
+   With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off; it stays off after BULLPEN-163 because it lets a
+   change the reviewer blocked reach Keg, loosening a gate, and only Kevin should turn it on), a reviewer block with no `critical`
    finding is still submitted to Keg, as `reviewer_verdict: "objected"` with the findings in
    `reviewer_summary`; Kevin's Approve in keg-stamper overrules it. A `critical` finding (including
    "reviewer could not run or parse") and failing tests still refuse and submit nothing.
@@ -365,8 +371,16 @@ Other projects get neither the file nor the variable.
      reason (a coordinator `blocked` keeps its own reason);
    - `pending_approval`, a state still in progress, or Keg unreachable: the run is handed to the
      awaiting-deploy lifecycle below instead of being finalized.
-   Only the bullpen project may set `blocker_cause` in its result (`user_input` or `verification`);
-   other projects' causes are ignored (verification), and an unknown value never invalidates a result.
+   Only the bullpen project may set `blocker_cause` in its result (`user_input`, `verification` or, since
+   BULLPEN-163, `dependency`); other projects' causes are ignored (verification), and an unknown value never
+   invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4, or the scope
+   check found another ticket in the range) reports `dependency`: the ticket is blocked with resolution owner
+   `agent`, action `ships with next self-deploy`, and the release job below closes it once it is live. A result's
+   `user_action` (numbered steps only Kevin can do) blocks a bullpen ticket with cause `user_input`, owner `user`
+   and those steps in the blocker's `user_action`; for other projects the steps are appended to the reason.
+   Every coordinator prompt says a release wait or a step for Kevin is never a reason for review: Kevin's review
+   queue is only for a decision he must make, a security-labelled close, or a submitted document (Bullpen submits
+   documents with `review_reason: proposal_review`).
 5. Awaiting deploy (`src/coordinator/awaiting-deploy.ts`). The row's status is `awaiting_deploy`;
    `runs.self_deploy_id`, `self_deploy_commit` and `self_deploy_since` hold the record and when the
    wait began. The run dir and token file are removed and the coordinator's minted credential is
@@ -440,6 +454,33 @@ The coordinator gets the ticket text it needs from `BULLPEN_TICKET_TITLE` (at mo
 and `BULLPEN_TICKET_ACCEPTANCE` (at most 4000), control characters other than newline removed,
 which every coordinator run now carries alongside `WORKBENCH_TASK_ID`.
 It never calls Workbench.
+
+### Release job (BULLPEN-163)
+
+Bullpen ships what is merged to main without waiting for the ticket that merged it (`src/release/`). After each
+heartbeat the release job compares main's HEAD (`git ls-remote` with the project token) with the commit of Keg's
+newest bullpen release (`GET /api/services/bullpen/releases`, minter token; else the newest succeeded self-deploy).
+When they differ (or Keg records none) it:
+1. skips while: a release of its own is open (one at a time, row in `self_releases`), a deferred release's
+   `retry_after` has not passed, a bullpen coordinator run is active, Keg's self-deploy list (last 24 h) shows one in
+   flight or the rate limit would refuse (20 requests, or 6 deploys Kevin did not approve), or the pacer and failover
+   (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never OpenRouter);
+2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when
+   there is none), with Bullpen's own git in a fresh bundle of main;
+3. picks the anchor, the oldest of those that is a bullpen ticket from a trusted creator (dispatch's own rule). With
+   none, nothing ships and Leon gets one `job_report` per main commit;
+4. mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones the bundle into
+   `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the anchor,
+   `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the reviewer
+   credential from step 1. The credential is revoked when the child exits;
+5. follows Keg on later beats (the deploy restarts Bullpen; the release's state is in SQLite): `pending_approval`
+   sends Kevin one `approval_request` (ref `selfdeploy:<id>`) listing the tickets; `succeeded` with a passed watch and
+   a `release_id` marks each shipped ticket that is `blocked`, `review` or `in_progress` (not held by a live run)
+   `done` with a `## Proof` result (Keg release, self-deploy id, commit, health watch) and `retroactive_reason`;
+   other tickets are left. A failure leaves the tickets and sends one `job_report`. Exit 4 (Keg frozen, rate limited
+   or busy) defers the next try by an hour. A release Keg never accepted before a restart is abandoned silently.
+
+The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 
@@ -1061,7 +1102,9 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
 Every `BULLPEN_HEARTBEAT_MINUTES` (job `heartbeat`) Bullpen checks its state in code: the Ready
 candidates of each idle project (Workbench, with the directive and pacer verdicts), stuck runs
 (active with no event for 30 min), runs that ended `blocked`, `finalize_failed`, `timed_out` or
-`setup_failed` since the last heartbeat, Keg service health, and secrets due for rotation.
+`setup_failed` since the last heartbeat, Keg service health, and secrets due for rotation. After each beat the
+release job (BULLPEN-163, see "Release job" under Self-deploy) looks for unreleased commits on main; the self-deploy
+it may start runs in the background.
 - **Silent unless something appeared.** Leon is woken (a `heartbeat` system turn) only when
   something is new since the last beat: a ticket turning admissible, a ticket reaching the
   autonomous cap, a newly stuck or badly ended run, an unhealthy service, a failing check or a
@@ -1386,7 +1429,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 
 ## Captures from Telegram (BULLPEN-95)
 
-Off by default: set `BULLPEN_CAPTURE=on` (exactly `on`) in bullpen's `env` in jonas-config's `catalog.json`. While off, every message goes to Leon as before and no capture is made.
+On by default since BULLPEN-163: set `BULLPEN_CAPTURE=off` (exactly `off`) in bullpen's `env` in jonas-config's `catalog.json` to turn it off. While off, every message goes to Leon as before and no capture is made.
 
 A picture, a forwarded message (a forwarded voice note is never downloaded), a message that is just a link, or one starting with
 "capture" or "file this" followed by a pause or "for <project>", or "task", "note" or "idea" followed by a pause or "for" (typed or spoken; never when it
@@ -1909,9 +1952,9 @@ An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus)
 
 ## Act, then tell (BULLPEN-127)
 
-**Off by default (`BULLPEN_ACT_THEN_TELL`, exactly `on` enables).** Kevin turns it on himself; it is his switch. While off, Leon's system prompt is the unchanged base prompt, `act_and_tell` is not one of his tools, `ask_kevin` is never refused for a reviewer deadlock, and the coordinator prompt has no deadlock note.
+**On by default since BULLPEN-163 (`BULLPEN_ACT_THEN_TELL`, exactly `off` disables).** It matches Kevin's standing "act, then tell" preference; the security core and the other ask-first labels are still asked. While off, Leon's system prompt is the unchanged base prompt, `act_and_tell` is not one of his tools, `ask_kevin` is never refused for a reviewer deadlock, and the coordinator prompt has no deadlock note.
 
-To turn it on, add `"BULLPEN_ACT_THEN_TELL": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config, next to `BULLPEN_SELF_TRUSTED_CREATORS`) and let Keg apply the config. To turn it off, remove the line.
+To turn it off, add `"BULLPEN_ACT_THEN_TELL": "off"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config, next to `BULLPEN_SELF_TRUSTED_CREATORS`) and let Keg apply the config.
 
 With it on:
 
@@ -1925,7 +1968,7 @@ With it on:
 
 Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
 
-**Off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
+**Off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** It stays off after BULLPEN-163 turned the other new flags on: it starts trusted-creator tickets without Kevin's tap, loosening an approval gate, so only Kevin turns it on. Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
 
 On:
 
@@ -1936,7 +1979,7 @@ On:
 
 ### Ticket priority for Leon (BULLPEN-150)
 
-`BULLPEN_TICKET_PRIORITY=on` (exactly `on`) lets Leon's `create_ticket` and `update_ticket` take an optional `priority` (0-3). Off by default: a given priority is refused and nothing else changes. P0 is accepted only when Kevin's own typed message (no tap, no voice, no negation) asks for P0, and, to change an existing ticket, names it; anything else is refused, so untrusted text cannot escalate a ticket. Turn it on in bullpen's `env` in `services/keg-config/catalog.json` (jonas-config).
+`BULLPEN_TICKET_PRIORITY` (on by default since BULLPEN-163; exactly `off` disables) lets Leon's `create_ticket` and `update_ticket` take an optional `priority` (0-3). Off: a given priority is refused and nothing else changes. P0 is accepted only when Kevin's own typed message (no tap, no voice, no negation) asks for P0, and, to change an existing ticket, names it; anything else is refused, so untrusted text cannot escalate a ticket. Turn it off in bullpen's `env` in `services/keg-config/catalog.json` (jonas-config).
 
 ### Five-hour usage target (BULLPEN-146)
 
@@ -1944,21 +1987,21 @@ Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window
 
 ### Setup timing (BULLPEN-94)
 
-`BULLPEN_SETUP_TIMING=on` (exactly `on`) makes each run log a `setup_timing` event: `prepareMs` (Bullpen's own workspace setup: secrets, fetch, worktree, run dir) and `sinceDispatchMs` (dispatch to coordinator start). Compare per project with `SELECT project, avg(json_extract(payload,'$.prepareMs')) FROM events WHERE kind='setup_timing' GROUP BY project`. Dependency installs run inside the coordinator and are not measured here. This is step one of Factory 7: no cache exists yet, so nothing can be poisoned. Off by default.
+`BULLPEN_SETUP_TIMING` (on by default since BULLPEN-163; exactly `off` disables) makes each run log a `setup_timing` event: `prepareMs` (Bullpen's own workspace setup: secrets, fetch, worktree, run dir) and `sinceDispatchMs` (dispatch to coordinator start). Compare per project with `SELECT project, avg(json_extract(payload,'$.prepareMs')) FROM events WHERE kind='setup_timing' GROUP BY project`. Dependency installs run inside the coordinator and are not measured here. This is step one of Factory 7: no cache exists yet, so nothing can be poisoned.
 
 ## GitHub credential probe (BULLPEN-153)
 
 `/readyz` and `/readyz?deep=1` carry `github_credential`: `ok` (the last probe was accepted), `rejected` (the credential pause is on) or `unknown`
 (not probed yet, probe off, or GitHub could not be reached). It never changes the readiness verdict.
 
-Off by default: set `BULLPEN_CREDENTIAL_PROBE=on` (exactly `on`) in bullpen's `env` in jonas-config's `catalog.json`. On, Bullpen sends one
+On by default since BULLPEN-163: set `BULLPEN_CREDENTIAL_PROBE=off` (exactly `off`) in bullpen's `env` in jonas-config's `catalog.json` to turn it off. On, Bullpen sends one
 `GET https://api.github.com/user` per distinct GitHub credential (`github-token`, each project's `github_token_secret`, and `github-keg-cli-token`
 when it exists) at boot and every 30 minutes. A 401 sets the same credential pause as a rejected run and tells Leon once per 6 hours
 (naming the vault secret, never its value); an accepted probe lifts the pause. Other statuses and network errors change nothing.
 
 ### Easier usage overrides (BULLPEN-149)
 
-`BULLPEN_USAGE_OVERRIDE=on` (exactly `on`, off by default; set it in bullpen's `env` in jonas-config's `catalog.json`) adds three ways for Kevin to override the daytime usage limit without typing ticket codes. Every one comes from Kevin's own action, decided in code from the turn or the Telegram callback, never from tool input:
+`BULLPEN_USAGE_OVERRIDE` (on by default since BULLPEN-163; exactly `off` disables, set in bullpen's `env` in jonas-config's `catalog.json`) adds three ways for Kevin to override the daytime usage limit without typing ticket codes. Every one comes from Kevin's own action, decided in code from the turn or the Telegram callback, never from tool input:
 
 - **Button.** Leon's `offer_usage_override` takes ticket ids, builds the message from their Workbench titles and sends it with "Start despite limit" and "Not now" buttons. The ids are stored with the `ask` event. Kevin's tap on the first button (handled in the Telegram callback) records a grant for exactly those ids; in the tapped turn `dispatch` with `override_usage` passes for them for 30 minutes. Sending the offer allows nothing; "Not now" and any other ask grant nothing.
 - **"Those".** A message Kevin types that says "those", "these" or "all of them" and plainly says to go past the limit ("start those despite the usage limit") counts as naming the ids of the newest offer sent in the last 30 minutes, and only those. Voice transcripts, button taps, negation ("don't ...") and Leon's own turns never count.
@@ -1966,7 +2009,7 @@ when it exists) at boot and every 30 minutes. A 401 sets the same credential pau
 
 ### Runtime settings (BULLPEN-145)
 
-`BULLPEN_RUNTIME_SETTINGS=on` (exactly `on`, off by default; set it in bullpen's `env` in jonas-config's `catalog.json`) does three things. Step 0 finding: the Claude Code setting is `fastMode` (boolean; absent or false means off), the Agent SDK carries it in `Options.settings`, and the CLI takes `--settings '<json>'`.
+`BULLPEN_RUNTIME_SETTINGS` (on by default since BULLPEN-163; exactly `off` disables, set in bullpen's `env` in jonas-config's `catalog.json`) does three things. Step 0 finding: the Claude Code setting is `fastMode` (boolean; absent or false means off), the Agent SDK carries it in `Options.settings`, and the CLI takes `--settings '<json>'`.
 
 - Fast mode is pinned off at every Claude spawn: Leon, the usage probe, the shadow judge, the live check and the isolated queries (Tess, audit, blog, shadow) through SDK `settings: { fastMode: false }`; coordinators and the self-deploy reviewer through `--settings '{"fastMode":false}'`. The flag reaches coordinators through the run env allowlist.
 - Leon gets the read-only `runtime_settings` tool: each part's model, fast mode (off, pinned) and effort (not set), from `src/runtime-parts.ts`, which imports the same model constants the code runs on.

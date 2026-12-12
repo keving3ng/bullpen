@@ -253,6 +253,20 @@ CREATE TABLE IF NOT EXISTS prototype_changes (
   name TEXT NOT NULL,
   at TEXT NOT NULL
 );
+-- BULLPEN-163: the release job's batched self-deploys of main (src/release/store.ts); at most one open at a time.
+CREATE TABLE IF NOT EXISTS self_releases (
+  id TEXT PRIMARY KEY,
+  started_at TEXT NOT NULL,
+  head TEXT NOT NULL,
+  tickets TEXT NOT NULL,
+  anchor TEXT NOT NULL,
+  state TEXT NOT NULL,
+  self_deploy_id TEXT,
+  credential_id TEXT,
+  retry_after TEXT,
+  reason TEXT,
+  ended_at TEXT
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

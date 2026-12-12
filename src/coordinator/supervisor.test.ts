@@ -3484,10 +3484,13 @@ function prHarness(options: Partial<FakeOptions> = {}): Harness {
 const patches = (h: Harness): Record<string, unknown>[] =>
   h.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => c.args[2] as Record<string, unknown>);
 
-test('PR mode: an open PR with auto-merge moves the ticket to review with the PR URL; merge later finishes it done', async () => {
+test('PR mode: an open PR with auto-merge blocks the ticket on the PR (BULLPEN-163: never review); merge later finishes it done', async () => {
   const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })] });
   const runId = await dispatchAndWait(h);
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
+  const open = patches(h)[0] ?? {};
+  assert.equal(open['reason'], `PR ${PR_URL} is open; GitHub merges it`);
+  assert.deepEqual(open['blocker'], { cause: 'dependency', reason: `PR ${PR_URL} is open; GitHub merges it`, resolution: { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' } });
   const comment = h.wbCalls.find((c) => c.method === 'comment');
   assert.ok(String(comment?.args[1]).includes(PR_URL));
   assert.equal(h.runRow(runId)?.['status'], 'review');
@@ -3541,20 +3544,35 @@ test('PR mode: a PR from another branch, auto-merge off, or a URL of another rep
 test('PR mode: GitHub not answering still moves the ticket to review and keeps watching', async () => {
   const h = prHarness({ pullViews: [new Error('GitHub HTTP 502'), new Error('GitHub HTTP 502'), pullView({ state: 'closed', merged: true, mergeCommitSha: 'b'.repeat(40) })] });
   await dispatchAndWait(h);
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
   await h.sup.recheckPullRequests();
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
   await h.sup.recheckPullRequests();
   assert.equal(patches(h).at(-1)?.['status'], 'done');
 });
 
-test('PR mode: a ticket moved out of review is not overwritten when the PR is decided', async () => {
-  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed' })] });
-  await dispatchAndWait(h);
-  h.ticketStates.set(TICKET_ID, { status: 'needs_spec', blocker: undefined });
-  await h.sup.recheckPullRequests();
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
-  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+test('PR mode: a ticket that no longer waits on its PR is not overwritten when the PR is decided', async () => {
+  for (const moved of [{ status: 'needs_spec', blocker: undefined }, { status: 'blocked', blocker: { cause: 'user_input', reason: 'Kevin blocked it' } }]) {
+    const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed' })] });
+    await dispatchAndWait(h);
+    h.ticketStates.set(TICKET_ID, moved);
+    await h.sup.recheckPullRequests();
+    assert.deepEqual(patches(h).map((p) => p['status']), ['blocked'], moved.status);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0, moved.status);
+  }
+});
+
+test('BULLPEN-163: a legacy PR ticket still in review is finished from there; a block names why it left review', async () => {
+  const cases: Array<[Partial<PullView>, string]> = [[{ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) }, 'done'], [{ state: 'closed' }, 'blocked']];
+  for (const [decided, status] of cases) {
+    const h = prHarness({ pullViews: [pullView(), pullView(decided)] });
+    await dispatchAndWait(h);
+    h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
+    await h.sup.recheckPullRequests();
+    const last = patches(h).at(-1) ?? {};
+    assert.equal(last['status'], status);
+    if (status === 'blocked') assert.equal(last['reason'], `pull request ${PR_URL} was not merged`);
+  }
 });
 
 test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR with auto-merge and never pushes main', async () => {
@@ -3617,7 +3635,7 @@ test('PR mode: main moved by a commit not merged from a pull request blocks the 
 test('PR mode: main moved only by merged pull requests (other PRs merging) does not block; unverifiable movement does', async () => {
   const merged = prHarness({ gitResult: mainListing([MAIN_BEFORE, MAIN_AFTER]), directMainCommits: [] });
   await dispatchAndWait(merged);
-  assert.deepEqual(patches(merged).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(merged).map((p) => p['status']), ['blocked']);
   const unknown = prHarness({ gitResult: mainListing([MAIN_BEFORE, MAIN_AFTER]), directMainCommits: new Error('GitHub HTTP 502') });
   await dispatchAndWait(unknown);
   assert.deepEqual(patches(unknown).map((p) => p['status']), ['blocked']);
@@ -3633,7 +3651,7 @@ test('PR mode: a blocked coordinator result is still checked for a push to main'
 test('PR mode: auto-merge is still required after an unreachable first check', async () => {
   const h = prHarness({ pullViews: [new Error('GitHub HTTP 502'), pullView({ autoMerge: false })] });
   await dispatchAndWait(h);
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
   await h.sup.recheckPullRequests();
   const last = patches(h).at(-1);
   assert.equal(last?.['status'], 'blocked');
@@ -3644,7 +3662,7 @@ test('PR mode: once verified, a later check does not require auto-merge (GitHub 
   const h = prHarness({ pullViews: [pullView(), pullView({ autoMerge: false })] });
   await dispatchAndWait(h);
   await h.sup.recheckPullRequests();
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
 });
 
 test('PR mode: a Workbench failure when the PR is decided keeps the watch and retries', async () => {
@@ -3762,7 +3780,7 @@ test('denied paths in PR mode: Bullpen pushes the ticket branch, opens the PR, a
   assert.equal(h.openCalls[0]?.head, `bullpen/${TICKET_ID}`);
   assert.equal(h.openCalls[0]?.token, SECRETS['github-token-infra']);
   assert.match(h.openCalls[0]?.title ?? '', /^POUR-7: /);
-  assert.deepEqual(patches(h).map((p) => p['status']), ['review']);
+  assert.deepEqual(patches(h).map((p) => p['status']), ['blocked']);
   assert.ok(String(h.wbCalls.find((c) => c.method === 'comment')?.args[1]).includes(PR_URL));
 });
 

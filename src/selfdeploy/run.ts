@@ -32,6 +32,13 @@ export const EXIT_OK = 0;
 export const EXIT_FAIL = 1;
 /** Keg holds the self-deploy for Kevin's tap on keg-stamper: the coordinator reports blocked (user_input). */
 export const EXIT_AWAITING_APPROVAL = 3;
+/**
+ * BULLPEN-163: Keg refused for a reason that is not the change (frozen, rate limited, another self-deploy in flight):
+ * nothing was deployed; the coordinator leaves the ticket blocked for the release job, which tries again later.
+ */
+export const EXIT_KEG_BUSY = 4;
+/** Keg's refusal codes that mean "not now" rather than "not this change". */
+export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight'];
 const MS_PER_MINUTE = 60_000;
 
 /** The last resort when neither Keg's base nor the ticket's commits give a diff base: review the last commit only. */
@@ -300,7 +307,8 @@ async function submitOrRefuse(connection: KegConnection, submission: SelfDeployS
   try {
     return await submitSelfDeploy(connection, submission, fetchFn);
   } catch (error) {
-    throw new Refusal(`keg refused: ${refusalReason(error)}`);
+    const reason = refusalReason(error);
+    throw new Refusal(`keg refused: ${reason}`, KEG_BUSY_CODES.includes(reason) ? EXIT_KEG_BUSY : EXIT_FAIL);
   }
 }
 
