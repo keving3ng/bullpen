@@ -586,6 +586,15 @@ test('a daytime run end with a runnable ticket in the idle repo dispatches it un
   assert.deepEqual(event?.['started'], ['overpour:P-1']);
 });
 
+test('BULLPEN-156: a heartbeat passes over tickets Workbench would refuse to claim and counts them by reason', async () => {
+  const h = harness();
+  const spy = withDispatcher(h);
+  h.world.ready = { pour: [{ ...ticket('P-1', 'pour', 0), blockedBy: ['P-0'] }, { ...ticket('P-2', 'pour', 1), claimActive: true }, ticket('P-3', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-3']);
+  assert.deepEqual(heartbeatEvents(h.db)[0]?.['unclaimable'], { waiting_on_dependencies: 1, claimed_by_another_agent: 1 });
+});
+
 test('a heartbeat starts the top runnable ticket of every idle repo, in any band', async () => {
   for (const now of [DAYTIME_NOW, OVERNIGHT_NOW]) {
     const h = harness({ world: emptyWorld(now) });

@@ -25,6 +25,15 @@ export interface WorkbenchTicket {
   /** Upper-case ids this ticket depends on, done or not (Workbench `depends_on`). Undefined reads as none. */
   dependsOn?: string[];
   /**
+   * BULLPEN-156: Workbench `dependencies_resolved` when it is a boolean; false means Workbench refuses a claim even if
+   * `blocked_by` is missing from the payload. Undefined when Workbench did not say.
+   */
+  dependenciesResolved?: boolean;
+  /** BULLPEN-156: upper-case Workbench `parent_id`; Workbench refuses to claim a parent while a subticket is unfinished. */
+  parentId?: string;
+  /** True while a claim lease is live (Workbench `claim_active`); Workbench refuses another claim. Optional on hand-built tickets. */
+  claimActive?: boolean;
+  /**
    * True when the task's content came from outside Kevin: its Workbench `source` has `external: true`, or
    * it was imported from a GitHub repository other than Kevin's private intake repo (`source.source: 'github'`).
    * Optional so hand-built tickets read as not external.
@@ -40,7 +49,6 @@ export interface WorkbenchTicket {
 export interface WorkbenchTaskDetail extends WorkbenchTicket {
   /** Epoch seconds (Workbench `created_at`); 0 when missing. */
   createdAt: number;
-  /** True while a claim lease is live (Workbench `claim_active`). */
   claimActive: boolean;
   /** Workbench `work_type`; '' when missing. */
   workType: string;
@@ -223,8 +231,20 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     createdAt: epochSecondsField(raw['created_at']),
     blockedBy: stringList(raw['blocked_by']).map((id) => id.toUpperCase()),
     dependsOn: stringList(raw['depends_on']).map((id) => id.toUpperCase()),
+    ...claimabilityFields(raw),
     externalSource: isExternalSource(raw['source']),
     ...modelFields(raw),
+  };
+}
+
+/** BULLPEN-156: only fields that are present, so a payload without them reads as claimable as before. */
+function claimabilityFields(raw: JsonRecord): Pick<WorkbenchTicket, 'dependenciesResolved' | 'parentId' | 'claimActive'> {
+  const resolved = raw['dependencies_resolved'];
+  const parent = raw['parent_id'];
+  return {
+    ...(typeof resolved === 'boolean' ? { dependenciesResolved: resolved } : {}),
+    ...(typeof parent === 'string' && parent.trim() !== '' ? { parentId: parent.trim().toUpperCase() } : {}),
+    ...(raw['claim_active'] === true ? { claimActive: true } : {}),
   };
 }
 
@@ -269,7 +289,7 @@ function taskDetailFromJson(raw: unknown): WorkbenchTaskDetail {
   return {
     ...ticket,
     createdAt: ticket.createdAt ?? 0,
-    claimActive: record['claim_active'] === true,
+    claimActive: ticket.claimActive === true,
     workType: stringField(record, 'work_type'),
     dependsOn: stringList(record['depends_on']).map((id) => id.toUpperCase()),
     externalSource: isExternalSource(record['source']),

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchTicket } from './clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ProjectConfig } from './config.js';
 import { creatorNameBelievable } from './creator-auth.js';
 import type { AuthCutover } from './creator-auth.js';
@@ -197,8 +197,80 @@ export const UNMET_DEPENDENCIES_REASON = 'waiting_on_dependencies';
  */
 export function refuseUnmetDependencies(ticket: WorkbenchTicket): string | undefined {
   const waitingOn = ticket.blockedBy ?? [];
-  if (waitingOn.length === 0) return undefined;
-  return `${UNMET_DEPENDENCIES_REASON}: ${waitingOn.join(', ')}`;
+  if (waitingOn.length > 0) return `${UNMET_DEPENDENCIES_REASON}: ${waitingOn.join(', ')}`;
+  // BULLPEN-156: Workbench's own verdict when the payload names no blocking ids.
+  if (ticket.dependenciesResolved !== false) return undefined;
+  const dependsOn = ticket.dependsOn ?? [];
+  return dependsOn.length === 0 ? UNMET_DEPENDENCIES_REASON : `${UNMET_DEPENDENCIES_REASON}: ${dependsOn.join(', ')}`;
+}
+
+/** BULLPEN-156: reason prefix when the ticket is a parent with unfinished subtickets; the ids follow. */
+export const OPEN_SUBTICKETS_REASON = 'waiting_on_subtickets';
+/** BULLPEN-156: Workbench shows a live claim lease on the ticket (Bullpen's own run would have made its project busy). */
+export const CLAIMED_ELSEWHERE_REASON = 'claimed_by_another_agent';
+/** BULLPEN-156: reason prefix when the last claim of this ticket failed and the ticket has not changed since. */
+export const CLAIM_FAILED_UNCHANGED_REASON = 'claim_failed_unchanged';
+/**
+ * BULLPEN-156: how long a failed claim keeps an unchanged ticket out. A dependency or subticket finishing does not
+ * change the waiting ticket's own version, so without a limit such a ticket would never be tried again.
+ */
+export const CLAIM_FAILED_RETRY_MS = 6 * 60 * 60 * 1000;
+/** BULLPEN-156: the reason codes (prefixes) of a ticket left out because Workbench would refuse its claim. */
+export const UNCLAIMABLE_REASONS: readonly string[] = [UNMET_DEPENDENCIES_REASON, OPEN_SUBTICKETS_REASON, CLAIMED_ELSEWHERE_REASON, CLAIM_FAILED_UNCHANGED_REASON];
+
+/**
+ * BULLPEN-156: a ticket Workbench would refuse to claim, from what it already reports: dependencies not done, a
+ * subticket not finished (`openSubtickets`, upper-case ids, from the project's open tasks), or a live claim lease.
+ * Each refused claim cost a dispatch slot and a run record that ended claim_failed. Returns the refusal reason.
+ */
+export function refuseUnclaimableTicket(ticket: WorkbenchTicket, openSubtickets: readonly string[]): string | undefined {
+  const dependencyRefusal = refuseUnmetDependencies(ticket);
+  if (dependencyRefusal !== undefined) return dependencyRefusal;
+  if (openSubtickets.length > 0) return `${OPEN_SUBTICKETS_REASON}: ${openSubtickets.join(', ')}`;
+  return ticket.claimActive === true ? CLAIMED_ELSEWHERE_REASON : undefined;
+}
+
+/** Statuses in which a subticket no longer holds its parent back. */
+const FINISHED_STATUSES: readonly string[] = ['done', 'cancelled'];
+
+/**
+ * BULLPEN-156: unfinished subtickets by upper-case parent id, from the project's open tasks (one listing per project),
+ * since Workbench refuses to claim a parent before its subtickets are done. Nothing is listed when `known` (the
+ * tickets already read) is empty. If the listing fails, only `known` is used: a subticket outside it is missed, the
+ * parent's claim fails once, and refuseRepeatClaimFailure then holds the parent.
+ */
+export async function openSubticketsOf(workbench: Pick<WorkbenchClient, 'listTasks'>, workbenchProject: string, known: WorkbenchTicket[]): Promise<Map<string, string[]>> {
+  if (known.length === 0) return new Map();
+  let open: WorkbenchTicket[] = known;
+  try {
+    open = await workbench.listTasks(workbenchProject, 'active');
+  } catch {
+    // Best effort, as said above.
+  }
+  const children = new Map<string, string[]>();
+  for (const task of open) {
+    if (task.parentId === undefined || FINISHED_STATUSES.includes(task.status)) continue;
+    children.set(task.parentId, [...(children.get(task.parentId) ?? []), task.id.toUpperCase()]);
+  }
+  return children;
+}
+
+/**
+ * BULLPEN-156: after a claim failure, the ticket is not dispatched again until its Workbench version moves past the
+ * version it had at that dispatch (and past Bullpen's own last write, noted at the run's end), or until
+ * CLAIM_FAILED_RETRY_MS has passed. Only the ticket's latest dispatch counts: a later run that claimed clears it.
+ */
+export function refuseRepeatClaimFailure(db: DatabaseSync, ticket: Pick<WorkbenchTicket, 'id' | 'version'>, now: Date): string | undefined {
+  const row = db
+    .prepare(`SELECT d.ts AS ts, json_extract(d.payload, '$.version') AS version, r.outcome AS outcome
+      FROM events d LEFT JOIN runs r ON r.id = json_extract(d.payload, '$.runId')
+      WHERE d.kind = 'dispatch' AND d.ticket = ? ORDER BY d.id DESC LIMIT 1`)
+    .get(ticket.id);
+  if (row === undefined || row['outcome'] !== 'claim_failed') return undefined;
+  if (Date.parse(String(row['ts'])) < now.getTime() - CLAIM_FAILED_RETRY_MS) return undefined;
+  const versions = [row['version'], ownVersion(db, ticket.id)].filter((value): value is number => typeof value === 'number');
+  if (versions.length === 0 || ticket.version > Math.max(...versions)) return undefined;
+  return `${CLAIM_FAILED_UNCHANGED_REASON}: Workbench refused the last claim and the ticket has not changed since (version ${ticket.version})`;
 }
 
 /**

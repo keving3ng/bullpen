@@ -4,7 +4,7 @@ import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary, Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
-import { isAutoDispatchCapped, isAutoStartExcluded, isProtectedProject, READY_QUEUE_DIRECTIVE_ID } from '../dispatch-authority.js';
+import { isAutoDispatchCapped, isAutoStartExcluded, isProtectedProject, READY_QUEUE_DIRECTIVE_ID, UNCLAIMABLE_REASONS } from '../dispatch-authority.js';
 import { holdUntilText, refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
@@ -384,6 +384,16 @@ function unapprovedKeys(candidates: ReadyCandidate[]): string[] {
   return unapprovedCandidates(candidates).map((candidate) => `${candidate.project}:${candidate.ticket}`);
 }
 
+/** BULLPEN-156: Ready tickets left out because Workbench would refuse their claim, counted by reason code. */
+function unclaimableCounts(candidates: ReadyCandidate[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const candidate of candidates) {
+    const code = UNCLAIMABLE_REASONS.find((reason) => candidate.verdict === 'refused' && (candidate.reason === reason || candidate.reason?.startsWith(`${reason}:`) === true));
+    if (code !== undefined) counts[code] = (counts[code] ?? 0) + 1;
+  }
+  return counts;
+}
+
 function candidateKeys(candidates: ReadyCandidate[], verdict: CandidateVerdict): string[] {
   return candidates.filter((candidate) => candidate.verdict === verdict).map((candidate) => `${candidate.project}:${candidate.ticket}`);
 }
@@ -555,8 +565,9 @@ export function buildWakePrompt(
 
 // ---- run -------------------------------------------------------------------------------------------
 
+/** `checked` is every candidate this beat read, a started repo's included (BULLPEN-156 counts its unclaimable tickets too). */
 function logHeartbeat(
-  deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[],
+  deps: HeartbeatDeps, state: StoredHeartbeat, changes: HeartbeatChange[], wokeLeon: boolean, options: HeartbeatOptions, started: AutoStart[], checked: ReadyCandidate[],
 ): void {
   const { snapshot } = state;
   appendEvent(deps.db, deps.redactor, {
@@ -568,6 +579,7 @@ function logHeartbeat(
       ready: snapshot.ready.length,
       admissible: candidateKeys(snapshot.ready, 'admissible').length,
       capped: candidateKeys(snapshot.ready, 'capped').length,
+      unclaimable: unclaimableCounts(checked),
       stuck: snapshot.stuck.length,
       endedBad: snapshot.endedBad.length,
       unhealthy: snapshot.unhealthy.length,
@@ -784,7 +796,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const wakeFailed = shouldWake && !wokeLeon;
   // Persisted only once Leon has seen it (or there was nothing to show him).
   saveStoredState(deps.db, wakeFailed ? stateAfterFailedWake(previous, next, now, toReport) : next);
-  logHeartbeat(deps, next, changes, wokeLeon, options, started);
+  logHeartbeat(deps, next, changes, wokeLeon, options, started, collected.snapshot.ready);
   const result: HeartbeatResult = started.length === 0 ? { changes, wokeLeon } : { changes, wokeLeon, started };
   return { result, wakeFailed };
 }

@@ -31,7 +31,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; apiCreditReady?: boolean }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; apiCreditReady?: boolean }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -57,7 +57,11 @@ function setup(): Setup {
         createDocument: async () => { throw new Error('not used'); },
         submitDocument: async () => { throw new Error('not used'); },
         listProjects: async () => (options.paused ?? []).map((id) => ({ id, name: id, status: 'paused' as const })),
-        listTasks: async () => { throw new Error('not used'); },
+        listTasks: async (projectId) => {
+          const open = options.open?.[projectId];
+          if (open === undefined) throw new Error('listing failed');
+          return open.map((task) => ({ ...task, createdAt: 0, claimActive: task.claimActive === true, workType: '', dependsOn: [], externalSource: false }));
+        },
         listComments: async () => { throw new Error('not used'); },
         getTicketState: async () => { throw new Error('not used'); },
       };
@@ -243,13 +247,42 @@ test('a held Ready ticket is refused with the hold reason, before the pacer; an 
   assert.equal((await s.run())[0]?.verdict, 'admissible');
 });
 
-test('a Ready ticket with unmet dependencies is refused before the pacer, and its P1 does not shadow a P2 it waits on', async () => {
+test('BULLPEN-156: a Ready ticket Workbench would refuse to claim is refused before the pacer with the reason; a finished subticket does not hold its parent', async () => {
+  const parent = ticket('P-9', 'pour', 1);
+  const child = (id: string, status: string): WorkbenchTicket => ({ ...ticket(id, 'pour', 2), status, parentId: 'P-9' });
+  const cases: [string, { ready: WorkbenchTicket[]; open?: WorkbenchTicket[] }, string | undefined][] = [
+    ['blocked_by', { ready: [{ ...parent, blockedBy: ['P-35'] }] }, 'waiting_on_dependencies: P-35'],
+    ['dependencies_resolved false', { ready: [{ ...parent, dependenciesResolved: false, dependsOn: ['P-3'] }] }, 'waiting_on_dependencies: P-3'],
+    ['open subticket outside Ready', { ready: [parent], open: [parent, child('P-10', 'in_progress'), child('P-11', 'done')] }, 'waiting_on_subtickets: P-10'],
+    ['open subticket in Ready, listing failed', { ready: [parent, child('P-10', 'ready')] }, 'waiting_on_subtickets: P-10'],
+    ['active claim', { ready: [{ ...parent, claimActive: true }] }, 'claimed_by_another_agent'],
+    ['subtickets all finished', { ready: [parent], open: [parent, child('P-11', 'done'), child('P-12', 'cancelled')] }, undefined],
+  ];
+  for (const [name, world, reason] of cases) {
+    const s = setup();
+    const candidate = (await s.run({ ready: { pour: world.ready }, ...(world.open === undefined ? {} : { open: { pour: world.open } }) })).find((each) => each.ticket === 'P-9');
+    assert.deepEqual([candidate?.verdict, candidate?.reason, s.admitted.includes(1)], reason === undefined ? ['admissible', undefined, true] : ['refused', reason, false], name);
+  }
+});
+
+test('BULLPEN-156: after a failed claim the ticket is not offered again until its version changes, a later claim succeeds, or 6 h pass', async () => {
+  const failedAt = (s: Setup, runId: string, ts: Date, version: number, outcome: string): void => {
+    s.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, outcome) VALUES (?, 'overpour', 'P-1', 0, 'ended', ?, ?)").run(runId, ts.toISOString(), outcome);
+    s.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'supervisor', 'dispatch', 'overpour', 'P-1', 0, ?)").run(ts.toISOString(), JSON.stringify({ runId, auto: true, version }));
+  };
+  const verdictAt = async (s: Setup, version: number): Promise<[string | undefined, string | undefined]> => {
+    const [candidate] = await s.run({ ready: { pour: [{ ...ticket('P-1', 'pour', 2), version }] } });
+    return [candidate?.verdict, candidate?.reason];
+  };
   const s = setup();
-  const waiting: WorkbenchTicket = { ...ticket('P-43', 'pour', 1), blockedBy: ['P-35'] };
-  const candidates = await s.run({ ready: { pour: [waiting, ticket('P-35', 'pour', 2)] } });
-  assert.deepEqual(candidates[0], { project: 'overpour', ticket: 'P-43', title: 'title P-43', priority: 1, version: 1, directiveId: undefined, verdict: 'refused', reason: 'waiting_on_dependencies: P-35' });
-  assert.equal(candidates.find((candidate) => candidate.verdict === 'admissible')?.ticket, 'P-35');
-  assert.deepEqual(s.admitted, [2]);
+  failedAt(s, 'run-1', NOW, 4, 'claim_failed');
+  assert.deepEqual(await verdictAt(s, 4), ['refused', 'claim_failed_unchanged: Workbench refused the last claim and the ticket has not changed since (version 4)']);
+  assert.deepEqual(await verdictAt(s, 5), ['admissible', undefined], 'a new version is tried again');
+  failedAt(s, 'run-2', NOW, 5, 'done');
+  assert.deepEqual(await verdictAt(s, 4), ['admissible', undefined], 'only the latest dispatch counts');
+  const old = setup();
+  failedAt(old, 'run-1', new Date(NOW.getTime() - 6 * 60 * 60 * 1000 - 1000), 4, 'claim_failed');
+  assert.deepEqual(await verdictAt(old, 4), ['admissible', undefined], 'a failure older than 6 h no longer holds the ticket');
 });
 
 test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any project, is refused before the pacer and never admissible', async () => {

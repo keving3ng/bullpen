@@ -1151,6 +1151,16 @@ it may start runs in the background.
     stopping a run, or a failure, does not restart it at the next run end; Leon decides on a retry;
   - the repo lock: busy repos are skipped and the supervisor's guard refuses a second run;
   - the self-ticket trust rule and unmet dependencies (such tickets are refused, never admissible);
+  - claimability (BULLPEN-156): a ticket Workbench would refuse to claim is refused before the pacer, for Leon's
+    `dispatch` too: `waiting_on_dependencies` (`blocked_by` non-empty or `dependencies_resolved: false`),
+    `waiting_on_subtickets` (an open task of the project has it as `parent_id` and is not `done` or `cancelled`; one
+    `status=active` listing per project with Ready tickets, falling back to the Ready list when that fails) and
+    `claimed_by_another_agent` (`claim_active`). After a claim fails, the ticket's latest dispatch ended `claim_failed`
+    and it is refused as `claim_failed_unchanged` until its Workbench version is past that dispatch's `version` (and
+    Bullpen's own last write), a later dispatch claims it, or 6 h pass (a dependency finishing does not change the
+    waiting ticket's version). Kevin's own `dispatch` may retry at once. The `heartbeat` event's `payload.unclaimable`
+    counts the refused tickets by these reason codes. Share of runs ending `claim_failed` in a day:
+    `SELECT ROUND(100.0 * SUM(outcome = 'claim_failed') / COUNT(*), 1) FROM runs WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
   - `/revoke 0`: nothing is started while #0 is inactive.
   In the protected projects (`bullpen`, `workbench`, `kegclaude`) a ticket is admissible only once Kevin
   approved its start in keg-stamper (see "Starting protected tickets"). The heartbeat never auto-starts a `workbench`

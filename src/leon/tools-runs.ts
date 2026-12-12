@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
@@ -131,8 +131,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const unapproved = autonomous || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;
       if (externalRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, externalRefusal);
-      const dependencyRefusal = refuseUnmetDependencies(ticket);
-      if (dependencyRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, dependencyRefusal);
+      // BULLPEN-156: a ticket Workbench would refuse to claim; after a failed claim, an unchanged ticket waits (Kevin's own turn may retry).
+      const subtickets = (await openSubticketsOf(deps.workbench, project.workbenchProject, [ticket])).get(ticket.id.toUpperCase()) ?? [];
+      const claimRefusal = refuseUnclaimableTicket(ticket, subtickets) ?? (autonomous ? refuseRepeatClaimFailure(deps.db, ticket, new Date()) : undefined);
+      if (claimRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, claimRefusal);
       // In every turn, Kevin's included: lifting a hold is /release or release_hold, never a dispatch.
       const holdRefusal = refuseHeldTicket(deps.db, ticket.id, new Date());
       if (holdRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, holdRefusal);

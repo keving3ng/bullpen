@@ -6,7 +6,7 @@ import { githubAuthPaused } from '../coordinator/credential-pause.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, refuseHumanOnlyTicket, refuseUnmetDependencies, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, openSubticketsOf, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
 import { refuseHeldTicket } from '../holds.js';
@@ -107,14 +107,16 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
 }
 
 /** The first refusal that needs no directive, in the order the dispatch guard checks them. */
-async function refusalBeforeDirective(deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, cutoverOnce: CutoverOnce): Promise<string | undefined> {
+async function refusalBeforeDirective(
+  deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
+): Promise<string | undefined> {
   const humanRefusal = refuseHumanOnlyTicket(ticket);
   if (humanRefusal !== undefined) return humanRefusal;
   const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
   if (selfRefusal !== undefined) return selfRefusal;
   const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
   if (externalRefusal !== undefined) return externalRefusal;
-  return refuseUnmetDependencies(ticket) ?? refuseHeldTicket(deps.db, ticket.id, deps.now());
+  return refuseUnclaimableTicket(ticket, openSubtickets) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now());
 }
 
 /** One ready ticket's verdict: refused or capped with the reason, or admissible when the pacer allows it. */
@@ -123,11 +125,12 @@ async function candidateFor(
   project: ProjectConfig,
   ticket: WorkbenchTicket,
   busy: Set<string>,
+  openSubtickets: readonly string[],
   cutoverOnce: CutoverOnce,
   admitOnce: AdmitOnce,
 ): Promise<ReadyCandidate> {
   const base = { project: project.name, ticket: ticket.id, title: ticket.title, priority: ticket.priority, version: ticket.version };
-  const earlyRefusal = await refusalBeforeDirective(deps, project, ticket, cutoverOnce);
+  const earlyRefusal = await refusalBeforeDirective(deps, project, ticket, openSubtickets, cutoverOnce);
   if (earlyRefusal !== undefined) return refused(base, undefined, earlyRefusal);
   const directive = resolveDispatchDirective(deps.db, ticket, undefined);
   if (!directive.ok) return refused(base, undefined, directive.reason);
@@ -181,7 +184,8 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
     if (project.deploy.kind === 'keg' && !(await deps.hasKegToken(project.deploy.kegService))) continue;
     const tickets = (await deps.workbench.listReady(project.workbenchProject)).map((ticket) => withDispatchPriority(project, ticket)).sort(byPriority);
-    for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, cutoverOnce, admitOnce));
+    const children = await openSubticketsOf(deps.workbench, project.workbenchProject, tickets);
+    for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce));
   }
   return candidates.sort((a, b) => a.priority - b.priority);
 }
