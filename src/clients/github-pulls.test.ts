@@ -165,12 +165,12 @@ test('BULLPEN-134: ui-smoke proof needs the commit\'s ui-smoke job passed and it
   const newestFirst = [artifact(9, 'd'.repeat(40), 'main'), artifact(8, sha, 'main'), artifact(7, 'e'.repeat(40), 'feature'), artifact(6, 'f'.repeat(40), 'main', true), artifact(5, 'b'.repeat(40), 'main')];
   const url = (id: number): string => `https://github.com/keving3ng/vivisualizer/actions/runs/${id * 10}/artifacts/${id}`;
   const cases: Array<[string, unknown[], unknown[], unknown]> = [
-    ['passed, before is main\'s previous kept artifact', [{ status: 'completed', conclusion: 'success' }], newestFirst, { kind: 'passed', after: url(8), before: url(5) }],
-    ['passed, nothing before', [{ status: 'completed', conclusion: 'success' }], [artifact(8, sha, 'main')], { kind: 'passed', after: url(8), before: undefined }],
-    ['no artifact kept', [{ status: 'completed', conclusion: 'success' }], [artifact(8, sha, 'main', true)], 'pending'],
-    ['job still running', [{ status: 'in_progress', conclusion: null }], newestFirst, 'pending'],
+    ['passed, before is main\'s previous kept artifact', [{ id: 1, status: 'completed', conclusion: 'failure' }, { id: 2, status: 'completed', conclusion: 'success' }], newestFirst, { kind: 'passed', after: url(8), before: url(5) }],
+    ['passed, nothing before', [{ id: 1, status: 'completed', conclusion: 'success' }], [artifact(8, sha, 'main')], { kind: 'passed', after: url(8), before: undefined }],
+    ['no artifact kept', [{ id: 1, status: 'completed', conclusion: 'success' }], [artifact(8, sha, 'main', true)], 'pending'],
+    ['re-run still running', [{ id: 1, status: 'completed', conclusion: 'success' }, { id: 2, status: 'in_progress', conclusion: null }], newestFirst, 'pending'],
     ['no job yet', [], newestFirst, 'pending'],
-    ['job failed', [{ status: 'completed', conclusion: 'failure' }], newestFirst, 'failed'],
+    ['newer re-run failed after an older pass', [{ id: 2, status: 'completed', conclusion: 'failure' }, { id: 1, status: 'completed', conclusion: 'success' }], newestFirst, 'failed'],
   ];
   for (const [name, checkRuns, artifacts, expected] of cases) {
     const fakeFetch = (async (input: string | URL | Request) => {

@@ -395,12 +395,11 @@ export async function githubUiSmokeProof(options: GitHubPullReaderOptions, slug:
   const get = githubGetter(options, token);
   const runs = await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}&per_page=${CHECK_RUNS_PAGE_SIZE}`);
   const checks = (isRecord(runs) && Array.isArray(runs['check_runs']) ? runs['check_runs'] : []).filter(isRecord);
-  if (checks.length === 0) return { kind: 'pending', reason: `GitHub shows no ${UI_SMOKE_NAME} job for commit ${sha} yet` };
-  if (!checks.some((check) => check['conclusion'] === 'success')) {
-    const done = checks.filter((check) => check['status'] === 'completed');
-    if (done.length < checks.length) return { kind: 'pending', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} has not finished` };
-    return { kind: 'failed', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} did not pass (${done.map((check) => String(check['conclusion'])).join(', ')})` };
-  }
+  // The newest run (highest id) decides: a failed re-run is not hidden by an older pass.
+  const newest = checks.reduce<Record<string, unknown> | undefined>((best, check) => (typeof check['id'] === 'number' && (best === undefined || check['id'] > (best['id'] as number)) ? check : best), undefined);
+  if (newest === undefined) return { kind: 'pending', reason: `GitHub shows no ${UI_SMOKE_NAME} job for commit ${sha} yet` };
+  if (newest['status'] !== 'completed') return { kind: 'pending', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} has not finished` };
+  if (newest['conclusion'] !== 'success') return { kind: 'failed', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} did not pass (${String(newest['conclusion'])})` };
   const artifacts = artifactsOf(await get(`/repos/${slugText(slug)}/actions/artifacts?name=${UI_SMOKE_NAME}&per_page=${ARTIFACTS_PAGE_SIZE}`), slug);
   const index = artifacts.findIndex((artifact) => artifact.headSha === sha);
   const after = artifacts[index];

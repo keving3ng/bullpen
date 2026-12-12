@@ -449,7 +449,9 @@ blocked by it, and the coordinator prompt is unchanged. The older completion che
 denied paths, pull requests, push health watch) still apply. Fix these before turning it on:
 
 1. Keg's release rows have no `state` and no `commit` for ordinary deploys. Fixed for rows that name their deploy
-   job (BULLPEN-134): the commit and state are read from that job (below). A row naming neither still blocks.
+   job (BULLPEN-134, shipped in #28: `withDeployJob` and `LiveCheckGate.completedRelease` in
+   `src/coordinator/live-check.ts`, wired as `deployJob` in `src/app.ts`): the commit and state are read from that
+   job (below). A row naming neither still blocks.
 2. Push projects here record no GitHub deployments (accept a successful check run or commit status), and some of them
    have no `health_url`.
 3. A prototype ticket that only checks something and deploys nothing blocks.
@@ -481,7 +483,8 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    `status` too); a release record Bullpen cannot read blocks the ticket. A row with no commit or state (a plain
    `keg deploy`, as vivisualizer's) gets both from the deploy job it names (`GET /api/jobs/<job>`): the job's
    `result.source_commit.commit` when Keg checked it, and `healthy` only when the job `succeeded` with health
-   `passed`. A row's own values win; an unreadable job leaves the row as it is, so it blocks.
+   `passed`. A row's own values win; an unreadable job leaves the row as it is, so it blocks (test
+   `BULLPEN-134: a vivisualizer-style release row ...` in `src/coordinator/live-check.test.ts`).
    **Two proofs only a project that names them gets (BULLPEN-134; vivisualizer's built-in enrolment names both).**
    `health_reasons`: the health URL's JSON `reasons` list (vivisualizer's /health) is read before the run (kept as
    `health-before.json` in the run's live-check directory) and again after; a reason that was not there before blocks,
@@ -489,7 +492,9 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    reading from before (it failed, or the check runs later from a merged pull request), any reason blocks.
    `ui_smoke`: the commit's `ui-smoke` CI job (check run of that name) must have passed and its `ui-smoke`
    artifact (screenshots of every route at two widths, and `report.json`) must still be kept, polled like a push
-   deploy (every minute, up to 15 minutes; a failed job blocks at once). Read with the project's own GitHub token,
+   deploy (every minute, up to 15 minutes; the newest run of the job decides, a failed one blocks at once, and a
+   GitHub read that fails is retried until the deadline). This wait starts after the push deploy wait, so one check
+   of a push project with both can take about 30 minutes. Read with the project's own GitHub token,
    which needs Actions read. The pass note links that artifact as the after and main's previous kept one as the
    before. Bullpen does not download them or send them to Kevin.
    **Two exceptions, where no checker can read the page.** A **prototype** has no `health_url` and containers cannot

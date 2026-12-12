@@ -722,7 +722,11 @@ export class LiveCheckGate {
       : `the app reports health problems it did not before the run (${list})`;
   }
 
-  /** BULLPEN-134, proof `ui_smoke`: waits for the commit's ui-smoke job like a push deploy; a pass notes the before and after screenshots. */
+  /**
+   * BULLPEN-134, proof `ui_smoke`: waits for the commit's ui-smoke job like a push deploy; a pass notes the before
+   * and after screenshots. Its wait starts after the release and health proofs, so with a push deploy wait a verify
+   * can take up to twice PUSH_DEPLOY_WAIT_MS (about 30 minutes).
+   */
   private async uiSmokeProof(project: ProjectConfig, commit: string): Promise<{ problem?: string; note: string }> {
     if (!proofCounts(this.deps.perProject === true, project, 'ui_smoke')) return { note: '' };
     const read = this.deps.uiSmoke;
@@ -733,7 +737,8 @@ export class LiveCheckGate {
       try {
         proof = await read(project, commit);
       } catch (error) {
-        proof = { kind: 'failed', reason: `the ui-smoke screenshots could not be read from GitHub (${this.deps.redact(errorMessage(error))})` };
+        // A refused or failed read (a GitHub 5xx) is retried like a job still running, until the deadline.
+        proof = { kind: 'pending', reason: `the ui-smoke screenshots could not be read from GitHub (${this.deps.redact(errorMessage(error))})` };
       }
       if (proof.kind === 'passed') {
         const before = proof.before === undefined ? 'none kept from before' : `before ${proof.before}`;

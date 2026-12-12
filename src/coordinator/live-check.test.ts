@@ -523,13 +523,15 @@ test('BULLPEN-134: with ui_smoke enrolled, the commit\'s ui-smoke screenshots mu
     ['passed', async () => passed, project, 'before https://github.com/o/r/actions/runs/1/artifacts/10'],
     ['job failed', async () => ({ kind: 'failed', reason: 'the ui-smoke job did not pass' }), project, 'blocked'],
     ['still pending at the deadline', async () => ({ kind: 'pending', reason: 'not finished' }), project, 'blocked'],
-    ['GitHub refused', async () => Promise.reject(new Error('GitHub HTTP 403')), project, 'blocked'],
+    ['GitHub refused until the deadline', async () => Promise.reject(new Error('GitHub HTTP 403')), project, 'blocked'],
+    ['GitHub 5xx once, then passed', (() => { let calls = 0; return async () => (calls++ === 0 ? Promise.reject(new Error('GitHub HTTP 502')) : passed); })(), project, 'after https://github.com/o/r/actions/runs/2/artifacts/20'],
     ['no reader', undefined, project, 'blocked'],
     ['not enrolled: never read', async () => Promise.reject(new Error('read')), { ...project, liveCheckProofs: ['health'] }, 'acceptance met'],
   ];
   for (const [name, uiSmoke, target, expected] of cases) {
     const f = fixture({ calls: [FETCH_HOME, MET] });
-    const outcome = await new LiveCheckGate({ ...f.deps, perProject: true, uiSmoke }).verify(input({ project: target }));
+    let clock = 0;
+    const outcome = await new LiveCheckGate({ ...f.deps, now: () => clock, sleep: async (ms) => void (clock += ms), deployWaitMs: 120_000, perProject: true, uiSmoke }).verify(input({ project: target }));
     if (expected === 'blocked') assert.equal(outcome.kind, 'blocked', name);
     else assert.ok(outcome.kind === 'pass' && outcome.note.includes(expected), `${name}: ${JSON.stringify(outcome)}`);
   }
