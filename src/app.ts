@@ -108,6 +108,7 @@ import { createTriageRunner, runTriage, TRIAGE_PRIORITY } from './triage/runner.
 import { createTriageTapHandler } from './triage/tap.js';
 import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
+import { createUsageProbe } from './usage/probe.js';
 import { readingsFromRateLimitInfo } from './usage/readings.js';
 import type { OwnerMessage, Telegram, TelegramSendOptions } from './telegram.js';
 import { ApiRouter } from './web/api.js';
@@ -353,8 +354,17 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       return healthUrlStatus(service, url, deps.fetch);
     },
   };
-  // Passive pacer: no active usage probe until Task B4a's probe is verified on Jonas.
-  const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: undefined });
+  // BULLPEN-157: a stale usage reading is refreshed through the SDK's usage call on a query that never runs a turn
+  // (no model tokens), at most once every 5 min, before the pacer would refuse a start as stale_usage.
+  const usageProbe = createUsageProbe({
+    query,
+    env: async () => prepareLeonEnv({ oauthToken: await getSecret('claude-oauth-token'), processEnv: deps.processEnv, dataDir: config.dataDir }),
+    cwd: config.dataDir,
+    db,
+    redactor,
+    now: () => new Date(),
+  });
+  const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: usageProbe });
   // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
   // so the supervisor's notices go through this late-bound notify. The heartbeat runners need the
   // supervisor and Leon, so the supervisor's run-end hook reaches them late-bound too.

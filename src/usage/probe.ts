@@ -22,7 +22,8 @@ export type UsageQueryFn = (
 
 export interface UsageProbeDeps {
   query: UsageQueryFn;
-  env: () => Record<string, string>;
+  /** May read the OAuth token from the vault, so it may be async; a throw fails this probe only. */
+  env: () => Record<string, string> | Promise<Record<string, string>>;
   cwd: string;
   db: DatabaseSync;
   redactor: Redactor;
@@ -37,7 +38,7 @@ async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage
   }
 }
 
-function buildOptions(deps: UsageProbeDeps, abortController: AbortController): Options {
+function buildOptions(deps: UsageProbeDeps, env: Record<string, string>, abortController: AbortController): Options {
   return {
     abortController,
     tools: [],
@@ -45,7 +46,7 @@ function buildOptions(deps: UsageProbeDeps, abortController: AbortController): O
     settingSources: [],
     ...fastModeOffOptions(),
     cwd: deps.cwd,
-    env: deps.env(),
+    env,
   };
 }
 
@@ -75,10 +76,12 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
 
   return async function probe(): Promise<WindowReading[] | undefined> {
     if (disabled) return undefined;
+    // Outside the try: a failed token read (vault hiccup) throws to the caller once, without disabling the probe.
+    const env = await deps.env();
     const abortController = new AbortController();
     let handle: Pick<Query, 'interrupt'> | undefined;
     try {
-      const opened = deps.query({ prompt: silentPrompt(abortController.signal), options: buildOptions(deps, abortController) });
+      const opened = deps.query({ prompt: silentPrompt(abortController.signal), options: buildOptions(deps, env, abortController) });
       handle = opened;
       const usage = opened.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
       const response: unknown = await withTimeout(usage, timeoutMs, 'usage probe');

@@ -882,7 +882,8 @@ export class Supervisor {
   }
 
   private refusePacer(input: DispatchRequest, refusal: PacerRefusal, request: { priority: number; auto: boolean }): GuardResult {
-    const payload = { reason: refusal.reason, band: refusal.band, retryAt: refusal.retryAt ?? null, ...request };
+    const refresh = refusal.usageRefresh === undefined ? {} : { usageRefresh: refusal.usageRefresh };
+    const payload = { reason: refusal.reason, band: refusal.band, retryAt: refusal.retryAt ?? null, ...refresh, ...request };
     this.event('refused', { project: input.project, ticket: input.ticket, payload });
     return { ok: false, reason: refusal.reason };
   }

@@ -10,8 +10,13 @@ import { HARD_CEILING, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOU
 
 export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
 
-/** `retryAt` is Unix epoch seconds, when known. */
-export type PacerDecision = { allow: true; band: Band } | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined };
+/**
+ * `retryAt` is Unix epoch seconds, when known. `usageRefresh: 'failed'` marks a `stale_usage` refusal made after the
+ * pacer tried to fetch a fresh reading and could not (BULLPEN-157); its `retryAt` is when the next refresh may run.
+ */
+export type PacerDecision =
+  | { allow: true; band: Band }
+  | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined; usageRefresh?: 'failed' };
 
 /**
  * Everything `decide` looks at. `override` is set only for a ticket Kevin named in his own Telegram turn
@@ -203,6 +208,8 @@ interface PauseState {
 export class Pacer {
   private lastDecision: PacerDecision | undefined;
   private lastProbeAtMs: number | undefined;
+  /** BULLPEN-157: the refresh in flight; a burst of starts waits on this one instead of refusing or probing again. */
+  private refresh: Promise<void> | undefined;
 
   constructor(private readonly deps: PacerDeps) {}
 
@@ -223,8 +230,17 @@ export class Pacer {
       override: input.override === true,
       ...this.targetInput(now),
     });
-    this.lastDecision = decision;
-    return decision;
+    this.lastDecision = this.withRefreshFailure(decision);
+    return this.lastDecision;
+  }
+
+  /**
+   * BULLPEN-157: still stale after `probeIfStale` means the latest refresh failed (a successful one stays fresh for
+   * 15 min, longer than the 5-min refresh interval). Say so, and retry when the next refresh may run.
+   */
+  private withRefreshFailure(decision: PacerDecision): PacerDecision {
+    if (decision.allow || decision.reason !== 'stale_usage' || this.deps.probe === undefined || this.lastProbeAtMs === undefined) return decision;
+    return { ...decision, retryAt: Math.ceil((this.lastProbeAtMs + PROBE_INTERVAL_MS) / 1000), usageRefresh: 'failed' };
   }
 
   /** Stores readings; any rejected window pauses dispatch until its reset + 120 s (or 30 min without one). */
@@ -310,8 +326,12 @@ export class Pacer {
     this.event('usage_resume', { pausedUntil: pause.pausedUntil, reason: pause.reason ?? null });
   }
 
-  /** Probes when there is no five-hour reading from the last 15 min, at most once every 5 min. */
+  /**
+   * Refreshes usage when there is no five-hour reading from the last 15 min, at most once every 5 min. Starts that
+   * arrive while a refresh runs wait for it, so a burst of starts makes one refresh (BULLPEN-157).
+   */
   private async probeIfStale(): Promise<void> {
+    if (this.refresh !== undefined) return this.refresh;
     const probe = this.deps.probe;
     if (probe === undefined) return;
     const now = this.deps.now();
@@ -319,8 +339,13 @@ export class Pacer {
     if (fiveHour !== undefined && isFresh(fiveHour, now)) return;
     if (this.lastProbeAtMs !== undefined && now.getTime() - this.lastProbeAtMs < PROBE_INTERVAL_MS) return;
     this.lastProbeAtMs = now.getTime();
-    const readings = await this.runProbe(probe);
-    if (readings !== undefined) this.observe(readings);
+    this.refresh = (async () => {
+      const readings = await this.runProbe(probe);
+      if (readings !== undefined) this.observe(readings);
+    })().finally(() => {
+      this.refresh = undefined;
+    });
+    return this.refresh;
   }
 
   /** A failing probe leaves usage unknown (the stale rule decides) and is logged. */

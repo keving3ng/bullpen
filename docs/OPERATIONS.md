@@ -744,9 +744,14 @@ otherwise the reason is `daytime_reserve`.
 - `usage_status` has a `weekly` line in plain words; the morning brief shows it while P2/P3 are held.
 - **Stale usage:** the five-hour reading is unknown when there is none from the last 15 min.
   Overnight allows. Morning and daytime allow only when no coordinator is running and there
-  was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. The
-  active probe (Task B4a) is not wired yet, so the pacer is passive. It learns usage only from
-  coordinator and Leon `rate_limit_event`s.
+  was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. Before
+  deciding on a stale reading the pacer refreshes it (BULLPEN-157) with the usage probe: the SDK's
+  usage call on a query that never runs a turn (no model tokens; 20 s timeout), at most once every
+  5 min. Starts that arrive while a refresh runs wait for it, so a burst makes one refresh. When the
+  refresh fails, the refusal is still `stale_usage`, carries `usageRefresh: "failed"` and a `retryAt`
+  when the next refresh may run. A failed token read fails only that refresh; any other probe error,
+  or a reply with no rate limits, logs `usage_probe_unavailable` and turns the probe off until
+  restart (the pacer then learns usage only from coordinator and Leon `rate_limit_event`s).
 - **Usage probe check (Task B4a Step 0).** Before the probe is wired in, run once on Jonas:
   `docker exec bullpen node dist/usage/probe-check.js`. It reads the OAuth token from the vault the
   way the app does, prints the latest stored `five_hour`/`seven_day` readings, runs the probe,
