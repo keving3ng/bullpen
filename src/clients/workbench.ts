@@ -24,11 +24,6 @@ export interface WorkbenchTicket {
   blockedBy?: string[];
   /** Upper-case ids this ticket depends on, done or not (Workbench `depends_on`). Undefined reads as none. */
   dependsOn?: string[];
-  /**
-   * BULLPEN-156: Workbench `dependencies_resolved` when it is a boolean; false means Workbench refuses a claim even if
-   * `blocked_by` is missing from the payload. Undefined when Workbench did not say.
-   */
-  dependenciesResolved?: boolean;
   /** BULLPEN-156: upper-case Workbench `parent_id`; Workbench refuses to claim a parent while a subticket is unfinished. */
   parentId?: string;
   /** True while a claim lease is live (Workbench `claim_active`); Workbench refuses another claim. Optional on hand-built tickets. */
@@ -238,11 +233,9 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
 }
 
 /** BULLPEN-156: only fields that are present, so a payload without them reads as claimable as before. */
-function claimabilityFields(raw: JsonRecord): Pick<WorkbenchTicket, 'dependenciesResolved' | 'parentId' | 'claimActive'> {
-  const resolved = raw['dependencies_resolved'];
+function claimabilityFields(raw: JsonRecord): Pick<WorkbenchTicket, 'parentId' | 'claimActive'> {
   const parent = raw['parent_id'];
   return {
-    ...(typeof resolved === 'boolean' ? { dependenciesResolved: resolved } : {}),
     ...(typeof parent === 'string' && parent.trim() !== '' ? { parentId: parent.trim().toUpperCase() } : {}),
     ...(raw['claim_active'] === true ? { claimActive: true } : {}),
   };
