@@ -4,6 +4,7 @@ import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { createUsageProbe } from './probe.js';
 import type { UsageQueryFn } from './probe.js';
+import { TimeoutError } from '../async.js';
 
 const NOW = new Date('2026-12-01T17:00:00.000Z');
 const SHORT_TIMEOUT_MS = 20;
@@ -36,9 +37,9 @@ function fakeQuery(usage: () => Promise<unknown>, interrupt?: () => Promise<unde
   return { fn, state };
 }
 
-function makeProbe(fn: UsageQueryFn, timeoutMs?: number) {
+function makeProbe(fn: UsageQueryFn, timeoutMs?: number, env: () => Promise<Record<string, string>> = async () => ({ A: 'b' })) {
   const db = openDatabase(':memory:');
-  const probe = createUsageProbe({ query: fn, env: () => ({ A: 'b' }), cwd: '/tmp', db, redactor: new Redactor(), now: () => NOW, timeoutMs });
+  const probe = createUsageProbe({ query: fn, env, cwd: '/tmp', db, redactor: new Redactor(), now: () => NOW, timeoutMs });
   const unavailableEvents = (): number =>
     Number(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'error' AND payload LIKE '%usage_probe_unavailable%'").get()?.['n']);
   return { probe, unavailableEvents };
@@ -66,6 +67,14 @@ test('null → undefined and disabled after one event', async () => {
   assert.equal(await probe(), undefined);
   assert.equal(state.queries, 1);
   assert.equal(unavailableEvents(), 1);
+  assert.equal(probe.available(), false, 'BULLPEN-157: the pacer stops promising a refresh');
+});
+
+test('BULLPEN-157: a hung token read times out once and leaves the probe on', async () => {
+  const { fn, state } = fakeQuery(async () => ({ rate_limits: { five_hour: { utilization: 5 } } }));
+  const { probe, unavailableEvents } = makeProbe(fn, SHORT_TIMEOUT_MS, () => new Promise(() => undefined));
+  await assert.rejects(probe(), TimeoutError);
+  assert.deepEqual([state.queries, unavailableEvents(), probe.available()], [0, 0, true]);
 });
 
 test('a throw disables the probe after one event', async () => {

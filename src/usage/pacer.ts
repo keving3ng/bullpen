@@ -13,10 +13,11 @@ export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' |
 /**
  * `retryAt` is Unix epoch seconds, when known. `usageRefresh: 'failed'` marks a `stale_usage` refusal made after the
  * pacer tried to fetch a fresh reading and could not (BULLPEN-157); its `retryAt` is when the next refresh may run.
+ * `'unavailable'`: the probe has turned itself off until restart, so no refresh is coming and there is no `retryAt`.
  */
 export type PacerDecision =
   | { allow: true; band: Band }
-  | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined; usageRefresh?: 'failed' };
+  | { allow: false; band: Band; reason: PacerDenial; retryAt: number | undefined; usageRefresh?: 'failed' | 'unavailable' };
 
 /**
  * Everything `decide` looks at. `override` is set only for a ticket Kevin named in his own Telegram turn
@@ -58,8 +59,8 @@ export interface PacerDeps {
   redactor: Redactor;
   tz: string;
   now: () => Date;
-  /** Active usage read (Task B4a); undefined keeps the pacer passive. */
-  probe: (() => Promise<WindowReading[] | undefined>) | undefined;
+  /** Active usage read (Task B4a); undefined keeps the pacer passive. `available() === false`: off until restart. */
+  probe: ((() => Promise<WindowReading[] | undefined>) & { available?: () => boolean }) | undefined;
 }
 
 /** Five-hour ceiling per band: utilization + predicted run cost must stay at or below it. */
@@ -240,6 +241,7 @@ export class Pacer {
    */
   private withRefreshFailure(decision: PacerDecision): PacerDecision {
     if (decision.allow || decision.reason !== 'stale_usage' || this.deps.probe === undefined || this.lastProbeAtMs === undefined) return decision;
+    if (this.deps.probe.available?.() === false) return { ...decision, usageRefresh: 'unavailable' };
     return { ...decision, retryAt: Math.ceil((this.lastProbeAtMs + PROBE_INTERVAL_MS) / 1000), usageRefresh: 'failed' };
   }
 

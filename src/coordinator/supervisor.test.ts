@@ -1963,7 +1963,8 @@ test('supervisor refuses with pacer reason and records usage_delta', async () =>
   // BULLPEN-157: a stale refusal after a failed usage refresh says so in the event.
   const stale = recordingPacer({ allow: false, band: 'daytime', reason: 'stale_usage', retryAt: 1796200300, usageRefresh: 'failed' });
   const staleH = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => stale.pacer });
-  await staleH.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: true }).then(() => assert.equal(staleH.events().find((e) => e.kind === 'refused')?.payload['usageRefresh'], 'failed'));
+  await staleH.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous: true });
+  assert.equal(staleH.events().find((e) => e.kind === 'refused')?.payload['usageRefresh'], 'failed');
 
   const open = recordingPacer({ allow: true, band: 'daytime' });
   const ended: RunSummary[] = [];

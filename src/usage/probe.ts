@@ -31,6 +31,9 @@ export interface UsageProbeDeps {
   timeoutMs?: number;
 }
 
+/** One probe run; `available()` is false once the probe has disabled itself (until restart). */
+export type UsageProbe = (() => Promise<WindowReading[] | undefined>) & { available: () => boolean };
+
 /** A streaming prompt that never yields a message; it ends only when `signal` aborts. */
 async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage, void> {
   if (!signal.aborted) {
@@ -55,7 +58,7 @@ function buildOptions(deps: UsageProbeDeps, env: Record<string, string>, abortCo
  * never runs a turn. Returns undefined on timeout (the next call may retry). A null `rate_limits` or any
  * other failure logs `usage_probe_unavailable` once and disables the probe until restart.
  */
-export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowReading[] | undefined> {
+export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
   const timeoutMs = deps.timeoutMs ?? PROBE_TIMEOUT_MS;
   let disabled = false;
 
@@ -74,10 +77,10 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
     }
   }
 
-  return async function probe(): Promise<WindowReading[] | undefined> {
+  async function probe(): Promise<WindowReading[] | undefined> {
     if (disabled) return undefined;
-    // Outside the try: a failed token read (vault hiccup) throws to the caller once, without disabling the probe.
-    const env = await deps.env();
+    // Outside the try: a failed or hung token read (vault hiccup) throws to the caller once, without disabling the probe.
+    const env = await withTimeout(Promise.resolve(deps.env()), timeoutMs, 'usage probe token read');
     const abortController = new AbortController();
     let handle: Pick<Query, 'interrupt'> | undefined;
     try {
@@ -95,5 +98,7 @@ export function createUsageProbe(deps: UsageProbeDeps): () => Promise<WindowRead
       abortController.abort();
       await interruptQuietly(handle);
     }
-  };
+  }
+
+  return Object.assign(probe, { available: () => !disabled });
 }

@@ -282,7 +282,7 @@ function probingPacer(db: DatabaseSync, clock: () => Date, probe: () => Promise<
   return new Pacer({ db, redactor: new Redactor(), tz: TZ, now: clock, probe });
 }
 
-test('BULLPEN-157: a stale reading is refreshed once, then the normal decision runs on the fresh value', async () => {
+test('BULLPEN-157: a burst of starts on a stale reading makes one refresh, then the normal decision runs on its value', async () => {
   const db = openDatabase(':memory:');
   let probes = 0;
   let clock = DAYTIME;
@@ -291,8 +291,9 @@ test('BULLPEN-157: a stale reading is refreshed once, then the normal decision r
     probes += 1;
     return [reading('five_hour', utilization, clock, { source: 'probe' })];
   });
-  // P0 beside a running coordinator: without the refresh this is stale_usage.
-  assert.deepEqual(await pacer.admit({ priority: 0, activeRuns: 1 }), { allow: true, band: 'daytime' });
+  // P0 beside a running coordinator: without the refresh this is stale_usage. Three at once wait on one refresh.
+  const burst = await Promise.all([0, 0, 0].map(async () => pacer.admit({ priority: 0, activeRuns: 1 })));
+  assert.deepEqual(burst, [0, 0, 0].map(() => ({ allow: true, band: 'daytime' })));
   assert.equal(probes, 1);
   clock = new Date(DAYTIME.getTime() + 20 * MINUTE_MS);
   utilization = 0.45;
@@ -302,21 +303,6 @@ test('BULLPEN-157: a stale reading is refreshed once, then the normal decision r
   // The 20-min probe's reading is fresh: no probe needed, and none would be allowed yet.
   await pacer.admit({ priority: 2, activeRuns: 0 });
   assert.equal(probes, 2);
-});
-
-test('BULLPEN-157: a burst of starts on a stale reading makes one refresh and all decide on its value', async () => {
-  const db = openDatabase(':memory:');
-  let probes = 0;
-  let finish: (readings: WindowReading[]) => void = () => undefined;
-  const pacer = probingPacer(db, () => DAYTIME, () => {
-    probes += 1;
-    return new Promise((resolve) => { finish = resolve; });
-  });
-  const burst = [0, 0, 0].map(async () => pacer.admit({ priority: 0, activeRuns: 1 }));
-  await new Promise(setImmediate);
-  finish([reading('five_hour', 0.1, DAYTIME, { source: 'probe' })]);
-  for (const decision of await Promise.all(burst)) assert.deepEqual(decision, { allow: true, band: 'daytime' });
-  assert.equal(probes, 1);
 });
 
 test('BULLPEN-157: a failed refresh refuses as stale_usage, says so, retries in 5 min, and is not repeated sooner', async () => {
@@ -335,6 +321,9 @@ test('BULLPEN-157: a failed refresh refuses as stale_usage, says so, retries in 
     assert.equal(probes, probesAfter, `minute ${minute}`);
   }
   assert.equal(listEvents(db, 0, 100).find((e) => e.kind === 'error')?.payload['stage'], 'usage_probe');
+  // A probe that turned itself off until restart promises no refresh.
+  const off = new Pacer({ db: openDatabase(':memory:'), redactor: new Redactor(), tz: TZ, now: () => DAYTIME, probe: Object.assign(async () => undefined, { available: () => false }) });
+  assert.deepEqual(await off.admit({ priority: 2, activeRuns: 1 }), { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined, usageRefresh: 'unavailable' });
 });
 
 test('predicted run cost is the median of the last 10 non-null deltas, default 0.10', () => {

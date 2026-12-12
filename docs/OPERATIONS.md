@@ -749,9 +749,12 @@ otherwise the reason is `daytime_reserve`.
   usage call on a query that never runs a turn (no model tokens; 20 s timeout), at most once every
   5 min. Starts that arrive while a refresh runs wait for it, so a burst makes one refresh. When the
   refresh fails, the refusal is still `stale_usage`, carries `usageRefresh: "failed"` and a `retryAt`
-  when the next refresh may run. A failed token read fails only that refresh; any other probe error,
-  or a reply with no rate limits, logs `usage_probe_unavailable` and turns the probe off until
-  restart (the pacer then learns usage only from coordinator and Leon `rate_limit_event`s).
+  when the next refresh may run. A failed or hung token read fails only that refresh; any other probe
+  error, or a reply with no rate limits, logs `usage_probe_unavailable` and turns the probe off until
+  restart: stale refusals then carry `usageRefresh: "unavailable"` and no `retryAt`, and the pacer
+  learns usage only from coordinator and Leon `rate_limit_event`s. The share of start refusals that
+  were `stale_usage` over the last day (target under 10%):
+  `SELECT COUNT(*) AS refusals, ROUND(100.0 * SUM(json_extract(payload, '$.reason') = 'stale_usage') / COUNT(*), 1) AS stale_pct FROM events WHERE kind = 'refused' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
 - **Usage probe check (Task B4a Step 0).** Before the probe is wired in, run once on Jonas:
   `docker exec bullpen node dist/usage/probe-check.js`. It reads the OAuth token from the vault the
   way the app does, prints the latest stored `five_hour`/`seven_day` readings, runs the probe,
