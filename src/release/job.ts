@@ -33,6 +33,7 @@ import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/se
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
 import { EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
+import type { PacerDecision } from '../usage/pacer.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -102,7 +103,7 @@ export interface ReleaseJobDeps {
     activeRuns(): RunSummary[];
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
-    autonomousClaudeAuth(priority: number): Promise<ClaudeAuth | undefined>;
+    autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
@@ -198,7 +199,12 @@ export class ReleaseJob {
     if (base === head || finalReleaseOf(deps.db, head) !== undefined) return;
     const kegRows = await deps.keg.selfDeploys();
     if (kegReadiness(kegRows, deps.now().getTime()).kind !== 'ok') return;
-    const auth = await deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY);
+    // BULLPEN-166 (Kevin: "Yes, exempt releases"): shipping merged work is not paced by the weekly reserve; a pause,
+    // stale usage, the hard ceilings and the five-hour limits still hold. Every denial is logged with its reason.
+    const auth = await deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
+      skipWeeklyPace: true,
+      onDenied: (decision) => this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason }),
+    });
     if (auth === undefined) return;
     // BULLPEN-163 (review): `busy` never rejects, so no failure here can become an unhandled rejection.
     this.busy = this.prepareAndRun(head, base, auth, kegRows)
