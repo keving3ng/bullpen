@@ -400,6 +400,13 @@ test('BULLPEN-134: a vivisualizer-style release row (no commit, no state) is mat
     const outcome = await new LiveCheckGate({ ...f.deps, deployJob }).verify(input());
     assert.equal(outcome.kind === 'pass', expected === true, `${name}: ${JSON.stringify(outcome)}`);
   }
+  // Acceptance 1 end to end: vivisualizer with its built-in enrolment and per-project on, the row matched through its job.
+  const vivi: ProjectConfig = { ...KEG_PROJECT, name: 'vivisualizer' };
+  const health = JSON.stringify({ status: 'ok', reasons: [] });
+  const v = fixture({ calls: [FETCH_HOME, MET] }, { release: { items: [row] }, health: [health, health] });
+  const viviGate = new LiveCheckGate({ ...v.deps, perProject: true, deployJob: async () => job({}), uiSmoke: async () => ({ kind: 'passed', after: 'https://a', before: undefined }) });
+  await viviGate.captureBefore('run-1', vivi);
+  assert.equal((await viviGate.verify(input({ project: vivi }))).kind, 'pass', 'vivisualizer done passes on its job-matched release row');
   const withoutReader = fixture({ calls: [] }, { release: { items: [row] } });
   assert.equal((await new LiveCheckGate(withoutReader.deps).verify(input())).kind, 'blocked', 'no job reader: as before');
 });
@@ -523,7 +530,8 @@ test('BULLPEN-134: with ui_smoke enrolled, the commit\'s ui-smoke screenshots mu
     ['passed', async () => passed, project, 'before https://github.com/o/r/actions/runs/1/artifacts/10'],
     ['job failed', async () => ({ kind: 'failed', reason: 'the ui-smoke job did not pass' }), project, 'blocked'],
     ['still pending at the deadline', async () => ({ kind: 'pending', reason: 'not finished' }), project, 'blocked'],
-    ['GitHub refused until the deadline', async () => Promise.reject(new Error('GitHub HTTP 403')), project, 'blocked'],
+    ['GitHub refused once: blocks at once, no retry', (() => { let calls = 0; return async () => (calls++ === 0 ? Promise.reject(new Error('GitHub HTTP 403')) : passed); })(), project, 'blocked'],
+    ['GitHub 5xx until the deadline', async () => Promise.reject(new Error('GitHub HTTP 503')), project, 'blocked'],
     ['GitHub 5xx once, then passed', (() => { let calls = 0; return async () => (calls++ === 0 ? Promise.reject(new Error('GitHub HTTP 502')) : passed); })(), project, 'after https://github.com/o/r/actions/runs/2/artifacts/20'],
     ['no reader', undefined, project, 'blocked'],
     ['not enrolled: never read', async () => Promise.reject(new Error('read')), { ...project, liveCheckProofs: ['health'] }, 'acceptance met'],

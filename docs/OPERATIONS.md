@@ -489,11 +489,13 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    `health_reasons`: the health URL's JSON `reasons` list (vivisualizer's /health) is read before the run (kept as
    `health-before.json` in the run's live-check directory) and again after; a reason that was not there before blocks,
    a reason that was (say, a stale Instagram collection) does not. A body with no `reasons` list blocks; with no
-   reading from before (it failed, or the check runs later from a merged pull request), any reason blocks.
+   reading from before (it failed, or the check runs later from a merged pull request), any reason blocks. The health
+   URL must answer 2xx for this proof too.
    `ui_smoke`: the commit's `ui-smoke` CI job (check run of that name) must have passed and its `ui-smoke`
    artifact (screenshots of every route at two widths, and `report.json`) must still be kept, polled like a push
    deploy (every minute, up to 15 minutes; the newest run of the job decides, a failed one blocks at once, and a
-   GitHub read that fails is retried until the deadline). This wait starts after the push deploy wait, so one check
+   GitHub server error or timeout is retried until the deadline; a refusal such as 401, 403 or 404 blocks at once). Only
+   the newest 100 kept `ui-smoke` artifacts are read, and the before is taken from branch `main`. This wait starts after the push deploy wait, so one check
    of a push project with both can take about 30 minutes. Read with the project's own GitHub token,
    which needs Actions read. The pass note links that artifact as the after and main's previous kept one as the
    before. Bullpen does not download them or send them to Kevin.

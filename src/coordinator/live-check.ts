@@ -147,6 +147,8 @@ export function liveOriginOf(project: ProjectConfig): string | undefined {
 // ---- the app's own health reasons (BULLPEN-134) ------------------------------------------------
 
 const HEALTH_BEFORE_FILE = 'health-before.json';
+/** A GitHub read failure worth retrying: a server error, a timeout or a dropped connection. */
+const TRANSIENT_READ_ERROR = /HTTP 5\d\d|timed? ?out|abort|fetch failed|ECONNRESET|ECONNREFUSED|socket hang up/i;
 const MAX_REASONS_CHARS = 300;
 
 /** The `reasons` list of a health URL's JSON body (vivisualizer's /health, VIVI-95); undefined when it has none. */
@@ -705,7 +707,7 @@ export class LiveCheckGate {
     } catch (error) {
       return `the health URL did not answer: ${this.deps.redact(errorMessage(error))}`;
     }
-    if (status && (page.status < 200 || page.status >= 300)) return `the health URL answered HTTP ${page.status}`;
+    if (page.status < 200 || page.status >= 300) return `the health URL answered HTTP ${page.status}`;
     return reasons ? this.healthReasonsProblem(input.runId, page.body) : undefined;
   }
 
@@ -737,8 +739,11 @@ export class LiveCheckGate {
       try {
         proof = await read(project, commit);
       } catch (error) {
-        // A refused or failed read (a GitHub 5xx) is retried like a job still running, until the deadline.
-        proof = { kind: 'pending', reason: `the ui-smoke screenshots could not be read from GitHub (${this.deps.redact(errorMessage(error))})` };
+        // Only a passing fault (GitHub 5xx, a timeout, a dropped connection) is retried until the deadline; a refusal
+        // (401/403/404, a missing token) blocks at once.
+        const message = this.deps.redact(errorMessage(error));
+        const reason = `the ui-smoke screenshots could not be read from GitHub (${message})`;
+        proof = TRANSIENT_READ_ERROR.test(message) ? { kind: 'pending', reason } : { kind: 'failed', reason };
       }
       if (proof.kind === 'passed') {
         const before = proof.before === undefined ? 'none kept from before' : `before ${proof.before}`;
