@@ -15,6 +15,14 @@ const UNAVAILABLE_STAGE = 'usage_probe_unavailable';
 const INTERRUPT_TIMEOUT_MS = 2_000;
 const NULL_LIMITS_MESSAGE = 'usage response has no rate_limits';
 
+/** Why the SDK says plan limits are missing (`rate_limits_available`, `subscription_type`), so the event names the cause. */
+function nullLimitsDetail(response: unknown): string {
+  if (typeof response !== 'object' || response === null) return NULL_LIMITS_MESSAGE;
+  const available = 'rate_limits_available' in response ? String(response.rate_limits_available) : 'absent';
+  const subscription = 'subscription_type' in response ? String(response.subscription_type) : 'absent';
+  return `${NULL_LIMITS_MESSAGE} (rate_limits_available=${available}, subscription_type=${subscription})`;
+}
+
 /** The slice of the SDK `query` the probe uses; tests inject a fake. */
 export type UsageQueryFn = (
   params: Parameters<typeof query>[0],
@@ -55,15 +63,23 @@ function buildOptions(deps: UsageProbeDeps, env: Record<string, string>, abortCo
 
 /**
  * EXPERIMENTAL. Reads the subscription windows actively through the SDK's usage method on a query that
- * never runs a turn. Returns undefined on timeout (the next call may retry). A null `rate_limits` or any
- * other failure logs `usage_probe_unavailable` once and disables the probe until restart.
+ * never runs a turn. Returns undefined on timeout (the next call may retry). BULLPEN-167: a null `rate_limits` is a
+ * miss, not a verdict: it logs `usage_probe_unavailable` once until a probe succeeds again, and the next call retries.
+ * Any other failure logs once and disables the probe until restart.
  */
 export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
   const timeoutMs = deps.timeoutMs ?? PROBE_TIMEOUT_MS;
   let disabled = false;
+  let missReported = false;
 
   function disable(reason: string): void {
     disabled = true;
+    appendEvent(deps.db, deps.redactor, { actor: PROBE_ACTOR, kind: 'error', payload: { stage: UNAVAILABLE_STAGE, message: reason } });
+  }
+
+  function reportMiss(reason: string): void {
+    if (missReported) return;
+    missReported = true;
     appendEvent(deps.db, deps.redactor, { actor: PROBE_ACTOR, kind: 'error', payload: { stage: UNAVAILABLE_STAGE, message: reason } });
   }
 
@@ -89,7 +105,8 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
       const usage = opened.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
       const response: unknown = await withTimeout(usage, timeoutMs, 'usage probe');
       const readings = readingsFromUsageResponse(response, deps.now().toISOString());
-      if (readings === undefined) disable(NULL_LIMITS_MESSAGE);
+      if (readings === undefined) reportMiss(nullLimitsDetail(response));
+      else missReported = false;
       return readings;
     } catch (error) {
       if (!(error instanceof TimeoutError)) disable(errorMessage(error));

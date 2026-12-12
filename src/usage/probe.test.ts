@@ -60,14 +60,16 @@ test('returns percent-normalised readings', async () => {
   assert.deepEqual(options['mcpServers'], {});
 });
 
-test('null → undefined and disabled after one event', async () => {
-  const { fn, state } = fakeQuery(async () => ({ rate_limits: null }));
+test('BULLPEN-167: a null rate_limits is a miss: logged once with its cause, retried, and the probe recovers', async () => {
+  const responses: unknown[] = [{ rate_limits: null, rate_limits_available: false, subscription_type: null }, { rate_limits: null }, { rate_limits: { five_hour: { utilization: 5 } } }];
+  const { fn, state } = fakeQuery(async () => responses.shift());
   const { probe, unavailableEvents } = makeProbe(fn);
   assert.equal(await probe(), undefined);
   assert.equal(await probe(), undefined);
-  assert.equal(state.queries, 1);
+  assert.equal(state.queries, 2, 'the next call asks again');
   assert.equal(unavailableEvents(), 1);
-  assert.equal(probe.available(), false, 'BULLPEN-157: the pacer stops promising a refresh');
+  assert.equal(probe.available(), true, 'the pacer keeps refreshing');
+  assert.equal((await probe())?.length, 1);
 });
 
 test('BULLPEN-157: a hung token read times out once and leaves the probe on', async () => {
