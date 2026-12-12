@@ -21,7 +21,7 @@ import { createBlogRunner, runBlogDraft } from './blog/draft.js';
 import { publishApproved } from './blog/publish.js';
 import { createKegClient, createKegMinterClient, createKegRequester } from './clients/keg.js';
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
-import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, repoSlugOf } from './clients/github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
 import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
@@ -405,6 +405,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const token = await getSecret(githubTokenSecretOf(project));
       redactor.register(token);
       return githubDeploymentProblem({ fetch: deps.fetch }, slug, commit, token);
+    },
+    // BULLPEN-134: the commit's ui-smoke CI screenshots (proof ui_smoke, vivisualizer), read with the project's own token.
+    uiSmoke: async (project, commit) => {
+      const slug = repoSlugOf(project.repo);
+      if (slug === undefined) return { kind: 'failed', reason: `${project.repo} is not a GitHub repository Bullpen can read CI screenshots of` };
+      const token = await getSecret(githubTokenSecretOf(project));
+      redactor.register(token);
+      return githubUiSmokeProof({ fetch: deps.fetch }, slug, commit, token);
     },
     // Off unless BULLPEN_SCREENSHOTS=on. Directive #27: the browser runs only as its own user (never coord).
     ...screenshotDepsWhen(config.screenshots, {

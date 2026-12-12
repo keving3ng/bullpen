@@ -311,6 +311,20 @@ export function createGitHubPullOpener(options: GitHubPullReaderOptions): GitHub
   };
 }
 
+/** A GET of GitHub's REST API with `token`; a refusal throws with the path only, never the body. */
+function githubGetter(options: GitHubPullReaderOptions, token: string): (path: string) => Promise<unknown> {
+  const api = options.apiUrl ?? GITHUB_API;
+  return async (path) => {
+    const response = await options.fetch(`${api}${path}`, {
+      method: 'GET',
+      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+    if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${path.split('?')[0]}`);
+    return response.json();
+  };
+}
+
 /** Deployment status states that mean the commit was deployed (`inactive`: deployed, then replaced by a newer one). */
 const DEPLOYED_STATES: readonly string[] = ['success', 'inactive'];
 const DEPLOYMENTS_PAGE_SIZE = 10;
@@ -320,16 +334,7 @@ const DEPLOYMENTS_PAGE_SIZE = 10;
  * or undefined when one of its deployments succeeded. GitHub Pages and most CI deploy actions record deployments.
  */
 export async function githubDeploymentProblem(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<string | undefined> {
-  const api = options.apiUrl ?? GITHUB_API;
-  const get = async (path: string): Promise<unknown> => {
-    const response = await options.fetch(`${api}${path}`, {
-      method: 'GET',
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'bullpen' },
-      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
-    });
-    if (!response.ok) throw new Error(`GitHub HTTP ${response.status} for ${path.split('?')[0]}`);
-    return response.json();
-  };
+  const get = githubGetter(options, token);
   if (!/^[0-9a-f]{40}$/.test(sha)) return `${sha} is not a full commit`;
   const base = `/repos/${slugText(slug)}/deployments`;
   const deployments = await get(`${base}?sha=${sha}&per_page=${DEPLOYMENTS_PAGE_SIZE}`);
@@ -344,4 +349,62 @@ export async function githubDeploymentProblem(options: GitHubPullReaderOptions, 
     if (typeof state === 'string') latest = state;
   }
   return `GitHub shows no successful deployment of commit ${sha} (latest state: ${latest})`;
+}
+
+/** BULLPEN-134: the CI job (and its artifact) that photographs every route of a project, vivisualizer's `ui-smoke` (VIVI-96). */
+export const UI_SMOKE_NAME = 'ui-smoke';
+const ARTIFACTS_PAGE_SIZE = 100;
+
+/** What GitHub shows of a commit's ui-smoke screenshots: links to the commit's artifact and to main's one before it. */
+export type UiSmokeProof =
+  | { kind: 'passed'; after: string; before: string | undefined }
+  | { kind: 'pending'; reason: string }
+  | { kind: 'failed'; reason: string };
+
+interface ArtifactView {
+  url: string;
+  headSha: string | undefined;
+  headBranch: string | undefined;
+}
+
+function artifactsOf(raw: unknown, slug: RepoSlug): ArtifactView[] {
+  const list = isRecord(raw) && Array.isArray(raw['artifacts']) ? raw['artifacts'] : [];
+  const views: ArtifactView[] = [];
+  for (const item of list) {
+    if (!isRecord(item) || item['name'] !== UI_SMOKE_NAME || item['expired'] === true) continue;
+    const run = isRecord(item['workflow_run']) ? item['workflow_run'] : {};
+    const id = item['id'];
+    const runId = run['id'];
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || typeof runId !== 'number' || !Number.isSafeInteger(runId)) continue;
+    views.push({
+      url: `https://github.com/${slugText(slug)}/actions/runs/${runId}/artifacts/${id}`,
+      headSha: stringAt(run, 'head_sha')?.toLowerCase(),
+      headBranch: stringAt(run, 'head_branch'),
+    });
+  }
+  return views;
+}
+
+/**
+ * BULLPEN-134: the commit's `ui-smoke` check run must have completed with `success`, and its `ui-smoke` artifact
+ * (screenshots and report.json) must still be kept. Before: the newest unexpired artifact of another main commit
+ * listed after it (GitHub lists artifacts newest first). Read with the project's own token (needs Actions read).
+ */
+export async function githubUiSmokeProof(options: GitHubPullReaderOptions, slug: RepoSlug, sha: string, token: string): Promise<UiSmokeProof> {
+  if (!SHA_PATTERN.test(sha)) return { kind: 'failed', reason: `${sha} is not a full commit` };
+  const get = githubGetter(options, token);
+  const runs = await get(`/repos/${slugText(slug)}/commits/${sha}/check-runs?check_name=${UI_SMOKE_NAME}&per_page=${CHECK_RUNS_PAGE_SIZE}`);
+  const checks = (isRecord(runs) && Array.isArray(runs['check_runs']) ? runs['check_runs'] : []).filter(isRecord);
+  if (checks.length === 0) return { kind: 'pending', reason: `GitHub shows no ${UI_SMOKE_NAME} job for commit ${sha} yet` };
+  if (!checks.some((check) => check['conclusion'] === 'success')) {
+    const done = checks.filter((check) => check['status'] === 'completed');
+    if (done.length < checks.length) return { kind: 'pending', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} has not finished` };
+    return { kind: 'failed', reason: `the ${UI_SMOKE_NAME} job for commit ${sha} did not pass (${done.map((check) => String(check['conclusion'])).join(', ')})` };
+  }
+  const artifacts = artifactsOf(await get(`/repos/${slugText(slug)}/actions/artifacts?name=${UI_SMOKE_NAME}&per_page=${ARTIFACTS_PAGE_SIZE}`), slug);
+  const index = artifacts.findIndex((artifact) => artifact.headSha === sha);
+  const after = artifacts[index];
+  if (after === undefined) return { kind: 'pending', reason: `GitHub keeps no ${UI_SMOKE_NAME} screenshots for commit ${sha}` };
+  const before = artifacts.slice(index + 1).find((artifact) => artifact.headBranch === 'main' && artifact.headSha !== sha);
+  return { kind: 'passed', after: after.url, before: before?.url };
 }

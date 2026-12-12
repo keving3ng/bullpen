@@ -40,7 +40,7 @@
 | `BULLPEN_ACT_THEN_TELL` | no | `on` turns on act-then-tell (BULLPEN-127): see "Act, then tell". Anything else, or unset (the default): Leon's prompt, tools and questions are unchanged |
 | `BULLPEN_TRUSTED_STARTS` | no | `on` turns on Bullpen's half of tap-free starts for trusted-creator tickets (BULLPEN-126): see "Trusted-creator starts". Anything else, or unset (the default): unchanged |
 | `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. Anything else, or unset (the default): only pages the ticket names |
-| `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all three). Anything else, or unset (the default): every Keg or push project is checked with every proof, as before. No effect while `BULLPEN_LIVE_CHECK` is off |
+| `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). Anything else, or unset (the default): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
 | `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
 | `PORT` | no | Health server port, default `8410` |
@@ -448,8 +448,8 @@ before BULLPEN-90: no checker, no read of main or of the live site before a run,
 blocked by it, and the coordinator prompt is unchanged. The older completion checks (self-deploy record, docs check,
 denied paths, pull requests, push health watch) still apply. Fix these before turning it on:
 
-1. Keg's release rows have no `state` and no `commit` for ordinary deploys, so every Keg app would block. Match the
-   run's release id and the release's creation time instead.
+1. Keg's release rows have no `state` and no `commit` for ordinary deploys. Fixed for rows that name their deploy
+   job (BULLPEN-134): the commit and state are read from that job (below). A row naming neither still blocks.
 2. Push projects here record no GitHub deployments (accept a successful check run or commit status), and some of them
    have no `health_url`.
 3. A prototype ticket that only checks something and deploys nothing blocks.
@@ -478,7 +478,20 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    polled every minute for up to 15 minutes (`GET /repos/<slug>/deployments?sha=`, the project's own GitHub token).
    GitHub Pages and most CI deploy actions record these; a push project whose deploy records none blocks. Then the
    health URL must answer 2xx. The Keg release fields (`commit`, `state`) are read tolerantly (`commit_sha`,
-   `status` too); a release record Bullpen cannot read blocks the ticket.
+   `status` too); a release record Bullpen cannot read blocks the ticket. A row with no commit or state (a plain
+   `keg deploy`, as vivisualizer's) gets both from the deploy job it names (`GET /api/jobs/<job>`): the job's
+   `result.source_commit.commit` when Keg checked it, and `healthy` only when the job `succeeded` with health
+   `passed`. A row's own values win; an unreadable job leaves the row as it is, so it blocks.
+   **Two proofs only a project that names them gets (BULLPEN-134; vivisualizer's built-in enrolment names both).**
+   `health_reasons`: the health URL's JSON `reasons` list (vivisualizer's /health) is read before the run (kept as
+   `health-before.json` in the run's live-check directory) and again after; a reason that was not there before blocks,
+   a reason that was (say, a stale Instagram collection) does not. A body with no `reasons` list blocks; with no
+   reading from before (it failed, or the check runs later from a merged pull request), any reason blocks.
+   `ui_smoke`: the commit's `ui-smoke` CI job (check run of that name) must have passed and its `ui-smoke`
+   artifact (screenshots of every route at two widths, and `report.json`) must still be kept, polled like a push
+   deploy (every minute, up to 15 minutes; a failed job blocks at once). Read with the project's own GitHub token,
+   which needs Actions read. The pass note links that artifact as the after and main's previous kept one as the
+   before. Bullpen does not download them or send them to Kevin.
    **Two exceptions, where no checker can read the page.** A **prototype** has no `health_url` and containers cannot
    reach its address, so Keg's own release health is the check: Keg's health in the prototype's record
    (`GET /api/prototypes`) must be `ok` and be of the service's newest release, and that release must name the run's

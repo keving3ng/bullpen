@@ -102,13 +102,14 @@ interface Fixture {
 }
 
 /** A fake page per URL path: `/` and `/healthz` answer 200, Keg's release names COMMIT, screenshots differ. */
-function fixture(script: Script, overrides: { home?: string; dom?: string; release?: unknown; shots?: Uint8Array[]; deployment?: string } = {}): Fixture {
+function fixture(script: Script, overrides: { home?: string; dom?: string; release?: unknown; shots?: Uint8Array[]; deployment?: string; health?: string[] } = {}): Fixture {
   const queries: Array<Options | undefined> = [];
   const sent: ScreenshotPair[] = [];
   const logs: string[] = [];
   const fetched: string[] = [];
   let tools: SdkMcpToolDefinition[] = [];
   const shots = [...(overrides.shots ?? [PNG_BEFORE, PNG_AFTER])];
+  const healthBodies = [...(overrides.health ?? [])];
   const query: QueryFn = (params) => {
     queries.push(params.options);
     return (async function* (): AsyncGenerator<SDKMessage> {
@@ -125,7 +126,7 @@ function fixture(script: Script, overrides: { home?: string; dom?: string; relea
     const text = String(url);
     fetched.push(text);
     const path = new URL(text).pathname;
-    const body = path === '/' || path === '/settings' ? overrides.home ?? '<title>Pour</title><p>Timer: 3:00</p>' : path === '/healthz' ? 'ok' : 'not found';
+    const body = path === '/' || path === '/settings' ? overrides.home ?? '<title>Pour</title><p>Timer: 3:00</p>' : path === '/healthz' ? healthBodies.shift() ?? 'ok' : 'not found';
     return new Response(body, { status: path === '/' || path === '/healthz' || path === '/settings' ? 200 : 404 });
   }) as typeof fetch;
   const deps: LiveCheckDeps = {
@@ -422,7 +423,7 @@ test('BULLPEN-147: only vivisualizer is enrolled by default; a project\'s own li
     [named('overpour'), false, true, 'flag off: everything is checked as before'],
   ];
   for (const [project, perProject, expected, label] of cases) assert.equal(isEnrolled(perProject, project), expected, label);
-  assert.deepEqual(enrolledProofs(named('vivisualizer')), ['release', 'health', 'screenshots']);
+  assert.deepEqual(enrolledProofs(named('vivisualizer')), ['release', 'health', 'screenshots', 'health_reasons', 'ui_smoke'], 'BULLPEN-134: vivi also rests on its health reasons and ui:smoke screenshots');
 });
 
 test('BULLPEN-147: with per-project enrolment on, a proof the project does not name is not required; with it off every proof counts', async () => {
@@ -490,4 +491,46 @@ test('BULLPEN-154: a page the ticket names only as a file gets a before image at
   await gate.captureBefore('run-1', project, pagesToCapture(project, { description: 'Edit web/src/pages/settings.tsx' }, true));
   assert.equal((await gate.verify(input({ project, changedPaths: ['web/src/pages/settings.tsx'] }))).kind, 'pass');
   assert.deepEqual(f.sent.map((pair) => pair.caption), ['Live now: The pour page shows a countdown timer', 'Live now: The pour page shows a countdown timer (/settings)']);
+});
+
+test('BULLPEN-134: with health_reasons enrolled, a /health reason the run brought blocks; one there before does not; no before reading blocks any reason', async () => {
+  const vivi = (proofs: ProjectConfig['liveCheckProofs']): ProjectConfig => ({ ...KEG_PROJECT, name: 'vivisualizer', liveCheckProofs: proofs });
+  const health = (...reasons: string[]): string => JSON.stringify({ status: reasons.length === 0 ? 'ok' : 'degraded', reasons });
+  const both: ProjectConfig['liveCheckProofs'] = ['health', 'health_reasons'];
+  const cases: Array<[string, ProjectConfig, string | undefined, string, 'pass' | 'blocked']> = [
+    ['healthy before and after', vivi(both), health(), health(), 'pass'],
+    ['a new reason', vivi(both), health(), health('database_disconnected'), 'blocked'],
+    ['a reason that was there before', vivi(both), health('instagram_collection_stale'), health('instagram_collection_stale'), 'pass'],
+    ['a reason fixed by the run', vivi(both), health('instagram_collection_stale'), health(), 'pass'],
+    ['no before reading, healthy after', vivi(both), undefined, health(), 'pass'],
+    ['no before reading, a reason after', vivi(both), undefined, health('instagram_collection_stale'), 'blocked'],
+    ['no reasons list after', vivi(both), health(), 'ok', 'blocked'],
+    ['proof not enrolled: reasons not read', vivi(['health']), health(), health('database_disconnected'), 'pass'],
+  ];
+  for (const [name, project, before, after, expected] of cases) {
+    const f = fixture({ calls: [FETCH_HOME, MET] }, { health: before === undefined ? [after] : [before, after] });
+    const gate = new LiveCheckGate({ ...f.deps, perProject: true });
+    if (before !== undefined) await gate.captureBefore('run-1', project);
+    const outcome = await gate.verify(input({ project }));
+    assert.equal(outcome.kind, expected, `${name}: ${JSON.stringify(outcome)}`);
+  }
+});
+
+test('BULLPEN-134: with ui_smoke enrolled, the commit\'s ui-smoke screenshots must have passed in CI, and the pass links before and after', async () => {
+  const project: ProjectConfig = { ...KEG_PROJECT, name: 'vivisualizer', liveCheckProofs: ['ui_smoke'] };
+  const passed = { kind: 'passed', after: 'https://github.com/o/r/actions/runs/2/artifacts/20', before: 'https://github.com/o/r/actions/runs/1/artifacts/10' } as const;
+  const cases: Array<[string, LiveCheckDeps['uiSmoke'], ProjectConfig, string | 'blocked']> = [
+    ['passed', async () => passed, project, 'before https://github.com/o/r/actions/runs/1/artifacts/10'],
+    ['job failed', async () => ({ kind: 'failed', reason: 'the ui-smoke job did not pass' }), project, 'blocked'],
+    ['still pending at the deadline', async () => ({ kind: 'pending', reason: 'not finished' }), project, 'blocked'],
+    ['GitHub refused', async () => Promise.reject(new Error('GitHub HTTP 403')), project, 'blocked'],
+    ['no reader', undefined, project, 'blocked'],
+    ['not enrolled: never read', async () => Promise.reject(new Error('read')), { ...project, liveCheckProofs: ['health'] }, 'acceptance met'],
+  ];
+  for (const [name, uiSmoke, target, expected] of cases) {
+    const f = fixture({ calls: [FETCH_HOME, MET] });
+    const outcome = await new LiveCheckGate({ ...f.deps, perProject: true, uiSmoke }).verify(input({ project: target }));
+    if (expected === 'blocked') assert.equal(outcome.kind, 'blocked', name);
+    else assert.ok(outcome.kind === 'pass' && outcome.note.includes(expected), `${name}: ${JSON.stringify(outcome)}`);
+  }
 });

@@ -30,8 +30,13 @@ export const DEFAULT_FAILOVER_CAPS: FailoverCaps = { apiCreditMonthlyUsd: DEFAUL
 const RUNTIME_SETTINGS_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
 const LIVE_CHECK_PROJECTS_ON_VALUE = 'on';
-/** BULLPEN-147: what a live check can rest on: Keg's release row, the health URL, and before/after screenshots. */
-export const LIVE_PROOFS = ['release', 'health', 'screenshots'] as const;
+/**
+ * BULLPEN-147: what a live check can rest on: Keg's release row, the health URL, and before/after screenshots.
+ * BULLPEN-134 added two a project must name to use (never counted for a project that does not): `health_reasons`
+ * (the health URL's JSON `reasons` list gains none during the run) and `ui_smoke` (the commit's `ui-smoke` CI job
+ * passed and kept its screenshots artifact, linked with the one before it on main).
+ */
+export const LIVE_PROOFS = ['release', 'health', 'screenshots', 'health_reasons', 'ui_smoke'] as const;
 export type LiveProof = (typeof LIVE_PROOFS)[number];
 const ALLOW_UNISOLATED_VALUE = '1';
 /** BULLPEN_ROTATION_WRITES: on by default (the vault lets Bullpen write only the canary); this value turns it off. */
@@ -108,8 +113,9 @@ export interface ProjectConfig {
    */
   readingList?: boolean;
   /**
-   * `live_check_proofs` (BULLPEN-147): which proof sources the live check counts for this project. Read only when
-   * BULLPEN_LIVE_CHECK_PROJECTS=on. Unset: the built-in enrolment (src/coordinator/live-check-proofs.ts), else not enrolled.
+   * `live_check_proofs` (BULLPEN-147): which proof sources the live check counts for this project, with
+   * BULLPEN_LIVE_CHECK_PROJECTS=on (off, only its `health_reasons` and `ui_smoke` are read). Unset: the built-in
+   * enrolment (src/coordinator/live-check-proofs.ts), else not enrolled.
    */
   liveCheckProofs?: LiveProof[];
   /** Set only for a project Bullpen reads from Keg's catalog: the prototype's name (src/prototypes/). Never in projects.json. */

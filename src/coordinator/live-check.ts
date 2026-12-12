@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import type { UiSmokeProof } from '../clients/github-pulls.js';
 import type { ProjectConfig } from '../config.js';
 import { errorMessage, isRecord } from '../errors.js';
 import type { QueryFn } from '../leon/agent.js';
@@ -141,6 +142,24 @@ export function liveOriginOf(project: ProjectConfig): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+// ---- the app's own health reasons (BULLPEN-134) ------------------------------------------------
+
+const HEALTH_BEFORE_FILE = 'health-before.json';
+const MAX_REASONS_CHARS = 300;
+
+/** The `reasons` list of a health URL's JSON body (vivisualizer's /health, VIVI-95); undefined when it has none. */
+export function healthReasonsOf(body: string): string[] | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  const reasons = isRecord(parsed) ? parsed['reasons'] : undefined;
+  if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string')) return undefined;
+  return reasons as string[];
 }
 
 // ---- Keg's release record --------------------------------------------------------------------
@@ -468,6 +487,11 @@ export interface LiveCheckDeps extends CheckerDeps {
   screenshot?: (url: string) => Promise<{ png: Uint8Array; dom: string }>;
   /** Sends Kevin the pair; absent: no screenshots. */
   sendScreenshots?: (pair: ScreenshotPair) => Promise<void>;
+  /**
+   * BULLPEN-134, proof `ui_smoke`: what GitHub shows of the commit's ui-smoke CI screenshots. Absent: a project
+   * enrolled with that proof blocks.
+   */
+  uiSmoke?: (project: ProjectConfig, commit: string) => Promise<UiSmokeProof>;
   /** Push projects: why GitHub does not show `commit` deployed, or undefined once it does. Absent: push dones block. */
   pushDeployment?: (project: ProjectConfig, commit: string) => Promise<string | undefined>;
   /** Logs a step that did not stop the check (a screenshot skipped or failed). */
@@ -544,12 +568,17 @@ export class LiveCheckGate {
     return RUN_ID_PATTERN.test(runId) ? join(this.shotsDir(), runId) : undefined;
   }
 
-  /** Before the coordinator starts: screenshots of the live home page and of `pages`, if they may be taken. Never throws. */
+  /**
+   * Before the coordinator starts: the health URL's `reasons` (proof `health_reasons`), and screenshots of the live
+   * home page and of `pages`, if they may be taken. Never throws.
+   */
   async captureBefore(runId: string, project: ProjectConfig, pages: readonly string[] = []): Promise<void> {
     this.pruneOld();
     const dir = this.runDir(runId);
     const origin = liveOriginOf(project);
-    if (dir === undefined || origin === undefined || !this.mayPhotographProject(project)) return;
+    if (dir === undefined || origin === undefined) return;
+    if (proofCounts(this.deps.perProject === true, project, 'health_reasons')) await this.keepHealthReasons(runId, dir, project.healthUrl ?? `${origin}/`);
+    if (!this.mayPhotographProject(project)) return;
     await this.keepBefore(runId, dir, BEFORE_FILE, `${origin}/`);
     for (const route of pages) await this.keepBefore(runId, dir, beforeFileOf(route), `${origin}${route}`);
   }
@@ -557,6 +586,28 @@ export class LiveCheckGate {
   /** BULLPEN-147: photographs only when the project's enrolled proofs include screenshots (every project, when per-project enrolment is off). */
   private mayPhotographProject(project: ProjectConfig): boolean {
     return mayPhotograph(project) && proofCounts(this.deps.perProject === true, project, 'screenshots');
+  }
+
+  /** The health URL's reasons before the run, so only reasons the run brought block it. A failed read keeps none (logged). */
+  private async keepHealthReasons(runId: string, dir: string, healthUrl: string): Promise<void> {
+    try {
+      const reasons = healthReasonsOf((await readPage(this.deps.fetch, healthUrl)).body);
+      if (reasons === undefined) throw new Error('the health URL gave no reasons list');
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(dir, HEALTH_BEFORE_FILE), JSON.stringify({ reasons }), { mode: 0o600 });
+    } catch (error) {
+      this.deps.log(runId, 'live_check_health', `no health reasons kept before the run: ${this.deps.redact(errorMessage(error))}`);
+    }
+  }
+
+  /** The reasons kept before the run, or undefined when none were kept. */
+  private healthReasonsBefore(runId: string): string[] | undefined {
+    const dir = this.runDir(runId);
+    try {
+      return dir === undefined ? undefined : healthReasonsOf(readFileSync(join(dir, HEALTH_BEFORE_FILE), 'utf8'));
+    } catch {
+      return undefined;
+    }
   }
 
   private async keepBefore(runId: string, dir: string, file: string, url: string): Promise<void> {
@@ -596,12 +647,15 @@ export class LiveCheckGate {
     if (origin === undefined) return blocked(`project ${project.name} has no live address (health_url) to check`);
     const live = await this.liveProblem(input, commit, origin);
     if (live !== undefined) return blocked(live);
+    const smoke = await this.uiSmokeProof(input.project, commit);
+    if (smoke.problem !== undefined) return blocked(smoke.problem);
+    const pass = (note: string): LiveCheckOutcome => ({ kind: 'pass', note: `${note}${smoke.note}` });
     // Bullpen's own page answers only Kevin's devices, so a checker in this container would see 403 on every page.
     if (input.releaseVerified) {
-      return { kind: 'pass', note: `Independent live check: commit ${commit} is live (Keg's self-deploy record) and healthy. Bullpen's page refuses containers, so no checker compared the ticket's acceptance with it.` };
+      return pass(`Independent live check: commit ${commit} is live (Keg's self-deploy record) and healthy. Bullpen's page refuses containers, so no checker compared the ticket's acceptance with it.`);
     }
     if (!needsChecker(input.changedPaths)) {
-      return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; docs or tests only, so no checker ran.` };
+      return pass(`Independent live check: commit ${commit} is live and healthy; docs or tests only, so no checker ran.`);
     }
     const verdict = await runChecker({ ticket: input.ticket, origin, commit }, this.deps);
     if (verdict.kind === 'error') return blocked(`the checker could not give a verdict (${verdict.reason}); this is an error, not a pass`);
@@ -610,7 +664,7 @@ export class LiveCheckGate {
       return blocked(`the release is live and healthy, but the checker could see none of the acceptance on the live site, so it is not a pass; Kevin decides: ${criteriaLine(verdict.criteria)}`, 'user_input');
     }
     if (verdict.visibleChange && this.mayPhotographProject(project)) await this.sendPair(input, origin);
-    return { kind: 'pass', note: `Independent live check: commit ${commit} is live and healthy; acceptance met on the live site. ${criteriaLine(verdict.criteria)}` };
+    return pass(`Independent live check: commit ${commit} is live and healthy; acceptance met on the live site. ${criteriaLine(verdict.criteria)}`);
   }
 
   /** A prototype's whole check: no checker and no health URL, because containers cannot reach its address. */
@@ -642,15 +696,52 @@ export class LiveCheckGate {
       const problem = await this.pushDeployProblem(project, commit);
       if (problem !== undefined) return problem;
     }
-    if (!proofCounts(perProject, project, 'health')) return undefined;
-    const healthUrl = project.healthUrl ?? `${origin}/`;
+    const status = proofCounts(perProject, project, 'health');
+    const reasons = proofCounts(perProject, project, 'health_reasons');
+    if (!status && !reasons) return undefined;
+    let page: PageRead;
     try {
-      const page = await readPage(this.deps.fetch, healthUrl);
-      if (page.status < 200 || page.status >= 300) return `the health URL answered HTTP ${page.status}`;
+      page = await readPage(this.deps.fetch, project.healthUrl ?? `${origin}/`);
     } catch (error) {
       return `the health URL did not answer: ${this.deps.redact(errorMessage(error))}`;
     }
-    return undefined;
+    if (status && (page.status < 200 || page.status >= 300)) return `the health URL answered HTTP ${page.status}`;
+    return reasons ? this.healthReasonsProblem(input.runId, page.body) : undefined;
+  }
+
+  /** BULLPEN-134: a reason the health URL gives now that it did not give before the run (with no before, any reason). */
+  private healthReasonsProblem(runId: string, body: string): string | undefined {
+    const after = healthReasonsOf(body);
+    if (after === undefined) return 'the health URL gave no reasons list, so the app\'s own health is not known';
+    const before = this.healthReasonsBefore(runId);
+    const added = after.filter((reason) => !(before ?? []).includes(reason));
+    if (added.length === 0) return undefined;
+    const list = this.deps.redact(added.join(', ')).slice(0, MAX_REASONS_CHARS);
+    return before === undefined
+      ? `the app reports health problems (${list}) and no reading from before the run shows they are not new`
+      : `the app reports health problems it did not before the run (${list})`;
+  }
+
+  /** BULLPEN-134, proof `ui_smoke`: waits for the commit's ui-smoke job like a push deploy; a pass notes the before and after screenshots. */
+  private async uiSmokeProof(project: ProjectConfig, commit: string): Promise<{ problem?: string; note: string }> {
+    if (!proofCounts(this.deps.perProject === true, project, 'ui_smoke')) return { note: '' };
+    const read = this.deps.uiSmoke;
+    if (read === undefined) return { problem: 'Bullpen cannot read the ui-smoke screenshots from CI', note: '' };
+    const deadline = this.deps.now() + (this.deps.deployWaitMs ?? PUSH_DEPLOY_WAIT_MS);
+    for (;;) {
+      let proof: UiSmokeProof;
+      try {
+        proof = await read(project, commit);
+      } catch (error) {
+        proof = { kind: 'failed', reason: `the ui-smoke screenshots could not be read from GitHub (${this.deps.redact(errorMessage(error))})` };
+      }
+      if (proof.kind === 'passed') {
+        const before = proof.before === undefined ? 'none kept from before' : `before ${proof.before}`;
+        return { note: ` ui-smoke screenshots passed in CI: after ${proof.after}; ${before}.` };
+      }
+      if (proof.kind === 'failed' || this.deps.now() >= deadline) return { problem: proof.reason, note: '' };
+      await this.deps.sleep(PUSH_DEPLOY_POLL_MS);
+    }
   }
 
   /** Waits for GitHub to show the commit deployed (Pages or a CI deploy), polling up to PUSH_DEPLOY_WAIT_MS. */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createGitHubPullOpener, createGitHubPullReader, openedPullFromJson, isPullMergeCommit, failedCheckRuns, failedStatuses, githubDeploymentProblem, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
+import { createGitHubPullOpener, createGitHubPullReader, openedPullFromJson, isPullMergeCommit, failedCheckRuns, failedStatuses, githubDeploymentProblem, githubUiSmokeProof, parsePullUrl, pullViewFromJson, repoSlugOf } from './github-pulls.js';
 
 const REPO = 'https://github.com/keving3ng/jonas-config.git';
 
@@ -155,5 +155,32 @@ test('BULLPEN-90: a push commit counts as deployed only when one of its GitHub d
     }) as typeof fetch;
     const problem = await githubDeploymentProblem({ fetch: fakeFetch }, slug, sha, 'token');
     assert.equal(problem === undefined, deployed, `${deployments.length} ${state ?? ''}`);
+  }
+});
+
+test('BULLPEN-134: ui-smoke proof needs the commit\'s ui-smoke job passed and its artifact kept; before is main\'s previous one', async () => {
+  const sha = 'c'.repeat(40);
+  const slug = { owner: 'keving3ng', repo: 'vivisualizer' };
+  const artifact = (id: number, headSha: string, branch: string, expired = false): unknown => ({ id, name: 'ui-smoke', expired, workflow_run: { id: id * 10, head_sha: headSha, head_branch: branch } });
+  const newestFirst = [artifact(9, 'd'.repeat(40), 'main'), artifact(8, sha, 'main'), artifact(7, 'e'.repeat(40), 'feature'), artifact(6, 'f'.repeat(40), 'main', true), artifact(5, 'b'.repeat(40), 'main')];
+  const url = (id: number): string => `https://github.com/keving3ng/vivisualizer/actions/runs/${id * 10}/artifacts/${id}`;
+  const cases: Array<[string, unknown[], unknown[], unknown]> = [
+    ['passed, before is main\'s previous kept artifact', [{ status: 'completed', conclusion: 'success' }], newestFirst, { kind: 'passed', after: url(8), before: url(5) }],
+    ['passed, nothing before', [{ status: 'completed', conclusion: 'success' }], [artifact(8, sha, 'main')], { kind: 'passed', after: url(8), before: undefined }],
+    ['no artifact kept', [{ status: 'completed', conclusion: 'success' }], [artifact(8, sha, 'main', true)], 'pending'],
+    ['job still running', [{ status: 'in_progress', conclusion: null }], newestFirst, 'pending'],
+    ['no job yet', [], newestFirst, 'pending'],
+    ['job failed', [{ status: 'completed', conclusion: 'failure' }], newestFirst, 'failed'],
+  ];
+  for (const [name, checkRuns, artifacts, expected] of cases) {
+    const fakeFetch = (async (input: string | URL | Request) => {
+      const text = String(input);
+      if (text.includes(`/commits/${sha}/check-runs?check_name=ui-smoke`)) return Response.json({ check_runs: checkRuns });
+      assert.ok(text.includes('/actions/artifacts?name=ui-smoke'), text);
+      return Response.json({ artifacts });
+    }) as typeof fetch;
+    const proof = await githubUiSmokeProof({ fetch: fakeFetch }, slug, sha, 'token');
+    if (typeof expected === 'string') assert.equal(proof.kind, expected, name);
+    else assert.deepEqual(proof, expected, name);
   }
 });
