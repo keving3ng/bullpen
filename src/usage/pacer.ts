@@ -35,6 +35,8 @@ export interface PacerInput {
   override?: boolean;
   /** BULLPEN-146: Kevin's active five-hour target; raises the five-hour ceiling for every band, never past the hard ceiling. */
   fiveHourTarget?: number;
+  /** BULLPEN-166: skips the weekly pace only (the release job); pause, stale usage, the hard ceilings and the five-hour limits still apply. */
+  skipWeeklyPace?: boolean;
 }
 
 export interface UsageStatus {
@@ -183,7 +185,8 @@ export function decide(input: PacerInput): PacerDecision {
   const concurrency = concurrencyDecision(input, band);
   if (concurrency !== undefined) return concurrency;
   if (input.override === true) return { allow: true, band };
-  const refusal = warningDecision(band, fiveHour) ?? weeklyDecision(input, band, readings) ?? fiveHourDecision(input, band, fiveHour);
+  const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, readings);
+  const refusal = warningDecision(band, fiveHour) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
   return refusal ?? { allow: true, band };
 }
 
@@ -215,7 +218,7 @@ export class Pacer {
   constructor(private readonly deps: PacerDeps) {}
 
   /** Verdict for one dispatch. Clears an expired pause (logging `usage_resume`) and probes stale usage first. */
-  async admit(input: { priority: number; activeRuns: number; override?: boolean }): Promise<PacerDecision> {
+  async admit(input: { priority: number; activeRuns: number; override?: boolean; skipWeeklyPace?: boolean }): Promise<PacerDecision> {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
@@ -229,6 +232,7 @@ export class Pacer {
       priority: input.priority,
       recentPause: this.hadRecentPause(now),
       override: input.override === true,
+      skipWeeklyPace: input.skipWeeklyPace === true,
       ...this.targetInput(now),
     });
     this.lastDecision = this.withRefreshFailure(decision);

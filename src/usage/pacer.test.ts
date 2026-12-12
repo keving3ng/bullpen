@@ -440,3 +440,14 @@ test('BULLPEN-146: a five-hour target lifts the daytime ceiling, never passes th
   probeAt(start).observe([reading('five_hour', 0.97, start)]);
   assert.equal((await probeAt(start).admit(ask)).allow, false, 'hard ceiling still refuses');
 });
+
+test('BULLPEN-166: skipWeeklyPace lifts only the weekly pace; the hard ceiling and a pause still refuse', () => {
+  const week = (utilization: number): WindowReading => reading('seven_day', utilization, DAYTIME, { resetsAt: nowSeconds(DAYTIME) + 3 * 24 * HOUR_S });
+  const base = (readings: WindowReading[], extra: Partial<PacerInput> = {}): PacerInput =>
+    input(DAYTIME, { priority: 1, readings: [reading('five_hour', 0.1, DAYTIME), ...readings], ...extra });
+  const overPace = base([week(0.83)]);
+  assert.equal(decide(overPace).allow, false, 'without the exemption the weekly pace refuses');
+  assert.equal(decide({ ...overPace, skipWeeklyPace: true }).allow, true);
+  assert.equal(decide({ ...base([week(0.99)]), skipWeeklyPace: true }).allow, false, 'the hard ceiling still holds');
+  assert.equal(decide({ ...overPace, skipWeeklyPace: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false, 'a pause still holds');
+});

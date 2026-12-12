@@ -69,6 +69,8 @@ interface Setup {
   mintFailures?: number;
   /** Workbench refuses this many updates of each ticket before accepting (Infinity: always). */
   updateFailures?: Record<string, number>;
+  /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
+  pacerDenial?: 'weekly_reserve' | 'usage_paused';
 }
 
 /** Bullpen's own awaiting-release blocker (finalize.ts), the only block the release job closes. */
@@ -97,6 +99,7 @@ function setup(options: Setup = {}) {
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const failures = { ...options.updateFailures };
+  const pacerAsks: Array<{ skipWeeklyPace?: boolean }> = [];
   const minted: string[] = [];
   const revoked: string[] = [];
   const autonomy = [...(options.autonomy ?? [true])];
@@ -111,7 +114,14 @@ function setup(options: Setup = {}) {
         if (options.fetchFails?.fail === true) throw new Error('git fetch failed: could not resolve github.com');
         return { dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head };
       },
-      autonomousClaudeAuth: async () => ('auth' in options ? options.auth : { kind: 'oauth', token: 'oauth-secret' }),
+      autonomousClaudeAuth: async (_priority, asked) => {
+        pacerAsks.push(asked);
+        if (options.pacerDenial !== undefined) {
+          asked.onDenied?.({ allow: false, band: 'daytime', reason: options.pacerDenial, retryAt: undefined });
+          return undefined;
+        }
+        return 'auth' in options ? options.auth : { kind: 'oauth', token: 'oauth-secret' };
+      },
     },
     keg: {
       liveCommit: async () => ('base' in options ? options.base : BASE),
@@ -172,7 +182,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, job, clock, runs, updates, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, job, clock, runs, updates, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -194,6 +204,17 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
     await h.beats(1);
     assert.equal(h.runs.length, expected, name);
   }
+});
+
+test('BULLPEN-166: a release asks the pacer without the weekly pace, and each pacer denial is logged with its reason', async () => {
+  const allowed = setup();
+  await allowed.beats(1);
+  assert.deepEqual(allowed.pacerAsks.map((asked) => asked.skipWeeklyPace), [true], 'the release is exempt from the weekly reserve');
+  const denied = setup({ pacerDenial: 'usage_paused' });
+  await denied.beats(1);
+  assert.equal(denied.runs.length, 0);
+  const event = listEvents(denied.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_pacer_denied');
+  assert.equal(event?.payload['reason'], 'usage_paused');
 });
 
 test('BULLPEN-163: the self-deploy names the oldest trusted ticket and batches the rest; one release at a time', async () => {
