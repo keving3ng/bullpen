@@ -18,6 +18,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { noticeRecorded } from '../coordinator/awaiting-deploy.js';
+import { envSafe, MAX_TICKET_TITLE_ENV_CHARS } from '../coordinator/env.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import type { SelfDeployRecord } from '../coordinator/self-deploy-record.js';
@@ -31,7 +32,7 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { closeShippedTickets } from './close.js';
+import { closeShippedTickets, UNTRUSTED_SKIP } from './close.js';
 import { chooseAnchor, kegReadiness, releaseTickets, releaseTitle } from './plan.js';
 import { endRelease, insertRelease, markSubmitted, openRelease, retryAfter, setCredentialId } from './store.js';
 import type { EndedReleaseState, ReleaseRow } from './store.js';
@@ -73,7 +74,12 @@ export interface ReleaseJobDeps {
     autonomousClaudeAuth(priority: number): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
+  /**
+   * Whether Kevin lets Bullpen start work on its own now: directive #0 active (`/revoke 0` pauses it) and the bullpen
+   * Workbench project active (not paused or archived). False: no release starts; one already open is still followed.
+   */
+  autonomyAllowed: () => Promise<boolean>;
   /** A Bullpen ticket filed by a trusted creator (dispatch's own rule): only such a ticket may name the self-deploy. */
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
   /** Subjects of the commits `base..main` in the bundle's repository, oldest first (history.ts). */
@@ -91,7 +97,8 @@ interface Plan {
   head: string;
   bundle: SeedBundle;
   tickets: string[];
-  titles: Map<string, string>;
+  /** The tickets that pass the trust rule, with their titles; only these are described to the reviewer or closed. */
+  trustedTitles: Map<string, string>;
   anchor: string;
 }
 
@@ -144,6 +151,7 @@ export class ReleaseJob {
     const { deps } = this;
     if (retryAfter(deps.db, deps.now().toISOString()) !== undefined) return;
     if (deps.supervisor.activeRuns().some((run) => run.project === deps.projectName)) return;
+    if (!(await deps.autonomyAllowed())) return;
     const head = await deps.supervisor.remoteMain(deps.projectName);
     const base = await deps.keg.liveCommit();
     if (base === head) return;
@@ -173,12 +181,10 @@ export class ReleaseJob {
     const tickets = releaseTickets(await this.deps.subjectsSince(bundle, base));
     const read = new Map<string, WorkbenchTicket>();
     for (const id of tickets) read.set(id, await this.deps.workbench.getTicket(id));
-    const titles = new Map([...read].map(([id, ticket]) => [id, ticket.title]));
-    const anchor = await chooseAnchor(tickets, async (id) => {
-      const ticket = read.get(id);
-      return ticket !== undefined && (await this.deps.isTrustedAnchor(ticket));
-    });
-    if (anchor !== undefined) return { head: bundle.commit, bundle, tickets, titles, anchor };
+    const trustedTitles = new Map<string, string>();
+    for (const [id, ticket] of read) if (await this.deps.isTrustedAnchor(ticket)) trustedTitles.set(id, ticket.title);
+    const anchor = await chooseAnchor(tickets, async (id) => trustedTitles.has(id));
+    if (anchor !== undefined) return { head: bundle.commit, bundle, tickets, trustedTitles, anchor };
     await this.noticeOnce({
       kind: 'job_report',
       ref: `release:no-anchor:${bundle.commit}`,
@@ -191,7 +197,11 @@ export class ReleaseJob {
   }
 
   private selfDeployEnv(plan: Plan): Record<string, string> {
-    const lines = plan.tickets.map((id) => `- ${id}: ${plan.titles.get(id) ?? '(title not read)'}`);
+    // BULLPEN-163: only a trusted ticket's title reaches the reviewer (control characters removed); others by id only.
+    const lines = plan.tickets.map((id) => {
+      const title = plan.trustedTitles.get(id);
+      return title === undefined ? `- ${id} (not a trusted ticket: its text is not shown)` : `- ${id}: ${envSafe(title, MAX_TICKET_TITLE_ENV_CHARS)}`;
+    });
     const acceptance = [`Release of main at ${plan.head}, carrying every ticket merged since the last release:`, ...lines].join('\n');
     return {
       WORKBENCH_TASK_ID: plan.anchor,
@@ -330,11 +340,13 @@ export class ReleaseJob {
     const outcome = await closeShippedTickets(
       {
         workbench: deps.workbench,
+        isTrusted: deps.isTrustedAnchor,
         activeTickets,
         redact: (text) => deps.redactor.redact(text),
       },
       release,
     );
+    await this.reportUntrusted(selfDeployId, outcome.skipped.filter((skip) => skip.status === UNTRUSTED_SKIP).map((skip) => skip.ticket));
     endRelease(deps.db, row.id, {
       state: 'succeeded',
       reason: `release ${releaseId}`,
@@ -346,6 +358,16 @@ export class ReleaseJob {
       selfDeployId,
       releaseId,
       ...outcome,
+    });
+  }
+
+  /** BULLPEN-163: shipped tickets from untrusted creators are never closed by the release job; Kevin hears of them once. */
+  private async reportUntrusted(selfDeployId: string, untrusted: readonly string[]): Promise<void> {
+    if (untrusted.length === 0) return;
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${selfDeployId}:untrusted`,
+      text: `Self-deploy ${selfDeployId} is live and carries ${untrusted.join(', ')}, which a trusted creator did not file, so Bullpen left them open. Close them yourself if the work is right.`,
     });
   }
 

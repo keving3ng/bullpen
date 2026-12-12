@@ -6,7 +6,7 @@ import { rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import type { KegMinterClient } from '../clients/keg.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
-import type { AppConfig } from '../config.js';
+import type { AppConfig, ProjectConfig } from '../config.js';
 import type { GitRunner } from '../coordinator/worktree.js';
 import { readSelfDeployRecord } from '../coordinator/self-deploy-record.js';
 import { realFsOps } from '../fs-ops.js';
@@ -33,10 +33,20 @@ export interface ReleaseJobOptions {
   readMinterToken: () => Promise<string | undefined>;
   fetch: typeof fetch;
   trustedGit: GitRunner;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
   /** Dispatch's trust rule for a bullpen ticket (app.ts wires refuseUntrustedSelfTicket). */
   isTrustedAnchor: ReleaseJobDeps['isTrustedAnchor'];
+  /** Directive #0 active and the Workbench project active (app.ts). */
+  autonomyAllowed: ReleaseJobDeps['autonomyAllowed'];
   notify: (notice: Notice) => Promise<unknown>;
+}
+
+/** Whether Bullpen's own Workbench project is active (BENCH-124: a paused or archived project is not deployed). */
+export async function releaseProjectActive(workbench: Pick<WorkbenchClient, 'listProjects'>, projects: readonly ProjectConfig[]): Promise<boolean> {
+  const own = projects.find((project) => project.name === SELF_DEPLOY_SERVICE);
+  if (own === undefined) return false;
+  const status = (await workbench.listProjects()).find((project) => project.id === own.workbenchProject)?.status;
+  return status === undefined || status === 'active';
 }
 
 function createReleaseKeg(options: ReleaseJobOptions): ReleaseKeg {
@@ -92,6 +102,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     supervisor: options.supervisor,
     keg: createReleaseKeg(options),
     workbench: options.workbench,
+    autonomyAllowed: options.autonomyAllowed,
     isTrustedAnchor: async (ticket) => ticket.projectId === project.workbenchProject && (await options.isTrustedAnchor(ticket)),
     subjectsSince: (bundle, base) => mainSubjectsSince(options.trustedGit, bundle.dir, base),
     run: (input, signal) =>

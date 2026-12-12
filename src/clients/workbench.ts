@@ -62,12 +62,16 @@ export interface TicketBlocker {
   resolutionOwner?: string;
   /** Workbench `blocker.resolution.task_id` (the ticket this one waits on), upper-case; undefined when missing. */
   resolutionTaskId?: string;
+  /** Workbench `blocker.resolution.action`; undefined when missing (BULLPEN-163: the release job closes only release waits). */
+  resolutionAction?: string;
 }
 
 /** A ticket with its current blocker (undefined when it has none). */
 export interface TicketState {
   ticket: WorkbenchTicket;
   blocker: TicketBlocker | undefined;
+  /** Workbench `claim_active`: a claim lease is live. Undefined (hand-built states) reads as unknown. */
+  claimActive?: boolean;
 }
 
 /** One comment on a task (a Workbench `comment` event). */
@@ -299,12 +303,15 @@ function blockerFromJson(raw: unknown): TicketBlocker | undefined {
     const taskId = stringField(resolution, 'task_id').trim();
     if (owner !== '') blocker.resolutionOwner = owner;
     if (taskId !== '') blocker.resolutionTaskId = taskId.toUpperCase();
+    const action = stringField(resolution, 'action');
+    if (action !== '') blocker.resolutionAction = action;
   }
   return blocker;
 }
 
 function ticketStateFromJson(raw: unknown): TicketState {
-  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined) };
+  const claimActive = isRecord(raw) && raw['claim_active'] === true;
+  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined), claimActive };
 }
 
 function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {

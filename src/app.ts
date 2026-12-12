@@ -40,7 +40,7 @@ import { createGitRunner } from './coordinator/git.js';
 import type { GitRunnerOptions } from './coordinator/git.js';
 import { Supervisor } from './coordinator/supervisor.js';
 import { containerMemoryLimit, memoryCapBytes, notifyCommand, realProcSource, ResourceGuard } from './coordinator/resource-guard.js';
-import { seedDirectiveZero } from './directives.js';
+import { getDirective, seedDirectiveZero } from './directives.js';
 import { buildHealer } from './healing/build.js';
 import type { Healer } from './healing/healer.js';
 import { cgroupMemoryUsage, diskUsage, httpReachable } from './healing/probes.js';
@@ -76,7 +76,7 @@ import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
 import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
-import { createReleaseJob } from './release/create.js';
+import { createReleaseJob, releaseProjectActive } from './release/create.js';
 import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
@@ -123,6 +123,8 @@ const LEON_AGENT = 'bullpen-leon';
 const HTTP_NOT_FOUND = 404;
 /** X-Agent label of the supervisor's Keg minter calls (mint, revoke, catalog). */
 const KEG_MINTER_AGENT = 'bullpen-supervisor';
+/** BULLPEN-163: the standing directive whose `/revoke 0` pauses autonomous work, the release job included. */
+const DIRECTIVE_ZERO = 0;
 /** BULLPEN-163: the Workbench agent the release job closes shipped tickets as. */
 const RELEASE_AGENT = 'bullpen-release';
 /** The self-audit's own Workbench identity: it only creates and submits proposal documents. */
@@ -632,6 +634,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // BULLPEN-163: ships unreleased merges to main through Keg's gated self-deploy, after each heartbeat.
   const releaseJob = createReleaseJob({
     db, redactor, config, supervisor, kegMinter, minterAgent: KEG_MINTER_AGENT,
+    autonomyAllowed: async () => getDirective(db, DIRECTIVE_ZERO)?.active === true && (await releaseProjectActive(leonWorkbench, config.projects)),
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
     trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), notify: (notice) => notifier.notify(notice),
   });

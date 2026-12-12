@@ -1,16 +1,21 @@
 /**
  * BULLPEN-163: after a release is live and healthy (Keg's self-deploy `succeeded`, watch passed), each ticket it shipped
- * is marked done with a `## Proof` block naming Keg's release, the commit and the health watch. Only tickets still open
- * on Bullpen's side (blocked, review, in_progress) are closed; a ticket in any other state, or one a live run of
- * Bullpen holds, is left alone.
+ * that waits on a release is marked done with a `## Proof` block naming Keg's release, the commit and the health watch.
+ * Only a trusted ticket (dispatch's rule) is closed, and only when it waits on a release: blocked with cause
+ * `dependency`, owner `agent` and the awaiting-release action, or in_progress with no live claim (nobody else is
+ * working it). Review tickets (Kevin's queue), user-owned blocks and anything else are left alone.
  */
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { errorMessage } from '../errors.js';
 
-/** The ticket states a shipped ticket may be closed from (the ruling); anything else is left as it is. */
-const CLOSABLE_STATUSES: readonly string[] = ['blocked', 'review', 'in_progress'];
+const BLOCKED = 'blocked';
 const IN_PROGRESS = 'in_progress';
 const DONE = 'done';
+const RELEASE_WAIT_CAUSE = 'dependency';
+const RELEASE_WAIT_OWNER = 'agent';
+/** The status reported for a shipped ticket left open because it is not a trusted ticket. */
+export const UNTRUSTED_SKIP = 'untrusted';
 
 export interface ShippedRelease {
   selfDeployId: string;
@@ -22,7 +27,9 @@ export interface ShippedRelease {
 }
 
 export interface CloseDeps {
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'updateTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
+  /** Dispatch's trust rule for a bullpen ticket: an untrusted ticket is never closed. */
+  isTrusted: (ticket: WorkbenchTicket) => Promise<boolean>;
   /** Tickets a live Bullpen run holds right now: their run finishes them. */
   activeTickets: () => readonly string[];
   redact: (text: string) => string;
@@ -57,18 +64,26 @@ function retroactiveReason(release: ShippedRelease): string {
   return `Keg self-deploy ${release.selfDeployId} released ${release.commit} (release ${release.releaseId}); the ticket holds no claim`;
 }
 
-/** Closes one ticket when it is still open on Bullpen's side; returns the status it was left in otherwise. */
+/** Whether the ticket waits on a release: blocked by Bullpen's awaiting-release blocker, or in progress unclaimed. */
+export function waitsOnRelease(state: TicketState): boolean {
+  if (state.ticket.status === IN_PROGRESS) return state.claimActive === false;
+  if (state.ticket.status !== BLOCKED || state.blocker === undefined) return false;
+  const { cause, resolutionOwner, resolutionAction } = state.blocker;
+  return cause === RELEASE_WAIT_CAUSE && resolutionOwner === RELEASE_WAIT_OWNER && resolutionAction === AWAITING_RELEASE_ACTION;
+}
+
+/** Closes one ticket when it is trusted and waits on a release; returns why it was left otherwise. */
 async function closeOne(deps: CloseDeps, release: ShippedRelease, ticketId: string): Promise<string | undefined> {
-  const ticket = await deps.workbench.getTicket(ticketId);
-  if (!CLOSABLE_STATUSES.includes(ticket.status)) return ticket.status;
-  if (ticket.status === IN_PROGRESS && deps.activeTickets().includes(ticketId)) return ticket.status;
+  const state = await deps.workbench.getTicketState(ticketId);
+  if (!(await deps.isTrusted(state.ticket))) return UNTRUSTED_SKIP;
+  if (!waitsOnRelease(state) || deps.activeTickets().includes(ticketId)) return state.ticket.status;
   const patch = {
     status: DONE,
     blocker: null,
     result: deps.redact(releaseProof(release)),
     retroactive_reason: retroactiveReason(release),
   };
-  await deps.workbench.updateTicket(ticketId, ticket.version, patch);
+  await deps.workbench.updateTicket(ticketId, state.ticket.version, patch);
   return undefined;
 }
 
