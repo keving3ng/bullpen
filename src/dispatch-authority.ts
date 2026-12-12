@@ -198,10 +198,9 @@ export const UNMET_DEPENDENCIES_REASON = 'waiting_on_dependencies';
 export function refuseUnmetDependencies(ticket: WorkbenchTicket): string | undefined {
   const waitingOn = ticket.blockedBy ?? [];
   if (waitingOn.length > 0) return `${UNMET_DEPENDENCIES_REASON}: ${waitingOn.join(', ')}`;
-  // BULLPEN-156: Workbench's own verdict when the payload names no blocking ids.
-  if (ticket.dependenciesResolved !== false) return undefined;
-  const dependsOn = ticket.dependsOn ?? [];
-  return dependsOn.length === 0 ? UNMET_DEPENDENCIES_REASON : `${UNMET_DEPENDENCIES_REASON}: ${dependsOn.join(', ')}`;
+  // BULLPEN-164: only `blocked_by` says a claim is refused. Workbench's `dependencies_resolved` is false on every
+  // ordinary Ready ticket (true only for a Blocked ticket whose dependencies finished), so it is never read here.
+  return undefined;
 }
 
 /** BULLPEN-156: reason prefix when the ticket is a parent with unfinished subtickets; the ids follow. */

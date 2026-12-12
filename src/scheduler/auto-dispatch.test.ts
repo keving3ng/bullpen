@@ -252,7 +252,7 @@ test('BULLPEN-156: a Ready ticket Workbench would refuse to claim is refused bef
   const child = (id: string, status: string): WorkbenchTicket => ({ ...ticket(id, 'pour', 2), status, parentId: 'P-9' });
   const cases: [string, { ready: WorkbenchTicket[]; open?: WorkbenchTicket[] }, string | undefined][] = [
     ['blocked_by', { ready: [{ ...parent, blockedBy: ['P-35'] }] }, 'waiting_on_dependencies: P-35'],
-    ['dependencies_resolved false', { ready: [{ ...parent, dependenciesResolved: false, dependsOn: ['P-3'] }] }, 'waiting_on_dependencies: P-3'],
+    ['BULLPEN-164: dependencies_resolved false on an ordinary Ready ticket is not a blocker', { ready: [{ ...parent, dependsOn: ['P-3'] }] }, undefined],
     ['open subticket outside Ready', { ready: [parent], open: [parent, child('P-10', 'in_progress'), child('P-11', 'done')] }, 'waiting_on_subtickets: P-10'],
     ['open subticket in Ready, listing failed', { ready: [parent, child('P-10', 'ready')] }, 'waiting_on_subtickets: P-10'],
     ['active claim', { ready: [{ ...parent, claimActive: true }] }, 'claimed_by_another_agent'],
