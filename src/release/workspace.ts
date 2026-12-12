@@ -141,7 +141,11 @@ function inheritedEnv(home: string): Record<string, string> {
 
 /** Root creates every entry exclusively (a planted path or symlink fails), then hands the tree to coord. */
 function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths): void {
-  fs.mkdir(join(input.dataDir, RELEASES_DIR_NAME), RUNS_DIR_MODE);
+  // BULLPEN-165: mkdir's mode is masked by Bullpen's 077 umask (a 0700 dir coord cannot enter, so git saw no bundle);
+  // set it exactly, as isolation.ts does for `${data}/run`, so an already-created dir is repaired too.
+  const releasesDir = join(input.dataDir, RELEASES_DIR_NAME);
+  fs.mkdir(releasesDir, RUNS_DIR_MODE);
+  fs.chmod(releasesDir, RUNS_DIR_MODE);
   fs.mkdirNew(paths.dir, RUN_DIR_MODE);
   fs.chmod(paths.dir, RUN_DIR_MODE);
   fs.writeNewFile(paths.tokenFile, input.kegToken, KEG_TOKEN_FILE_MODE);
