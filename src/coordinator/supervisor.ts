@@ -52,7 +52,7 @@ import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
-import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, recordGithubAuthFailure } from './credential-pause.js';
+import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -1458,7 +1458,8 @@ export class Supervisor {
   private setupFailure(run: ActiveRun, error: unknown): Decision {
     const message = errorMessage(error);
     if (!isGithubAuthFailure(message)) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
-    const secretName = error instanceof GithubCredentialError ? error.secret : githubTokenSecretOf(run.project);
+    const fallback = run.project.prototype === undefined ? githubTokenSecretOf(run.project) : prototypeRepoCredential(run.project.prototype);
+    const secretName = error instanceof GithubCredentialError ? error.secret : fallback;
     recordGithubAuthFailure(this.deps.db, this.deps.redactor, this.deps.now(), { project: run.project.name, ticket: run.ticketId, secretName });
     return { kind: 'requeued', reason: githubAuthReason(secretName) };
   }
@@ -2486,12 +2487,12 @@ export class Supervisor {
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
     // BULLPEN-63: the Keg CLI clone's main is fetched with its own read-only token when Kevin has stored it.
     // BULLPEN-162: each seed carries the vault secret it authenticates with, so a rejection names that one.
-    const projectSecret = githubTokenSecretOf(run.project);
+    const projectSecret = run.project.prototype === undefined ? githubTokenSecretOf(run.project) : prototypeRepoCredential(run.project.prototype);
     const storedKegCliToken = await this.kegCliToken();
     const kegCli = storedKegCliToken !== undefined
       ? { token: storedKegCliToken, secret: KEG_CLI_TOKEN_SECRET }
       : run.project.prototype === undefined
-        ? { token: githubToken, secret: projectSecret }
+        ? { token: githubToken, secret: githubTokenSecretOf(run.project) }
         : { token: await this.secret(DEFAULT_GITHUB_TOKEN_SECRET), secret: DEFAULT_GITHUB_TOKEN_SECRET };
     // BULLPEN-62: token-bearing git runs only as Bullpen, in fresh repositories it owns; the coord-writable clone and
     // tool cache are then brought up to date from those bundles with no credential (seedRepoFromBundle).
@@ -2592,7 +2593,7 @@ export class Supervisor {
         authEnv: buildHardenedGitAuthEnv(request.token, checkParentDir),
       });
     } catch (error) {
-      throw new GithubCredentialError(request.secret, errorMessage(error));
+      throw new GithubCredentialError(request.secret, errorMessage(error), { cause: error });
     }
   }
 

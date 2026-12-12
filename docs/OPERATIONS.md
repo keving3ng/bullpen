@@ -2033,7 +2033,7 @@ when it exists) at boot and every 30 minutes. A 401 sets the same credential pau
 (naming the vault secret, never its value); an accepted probe lifts the pause. Other statuses and network errors change nothing.
 
 The pause is per secret (BULLPEN-162). A rejection met at setup names the secret that fetch used: the project clone its
-project's token, the Keg CLI clone `github-keg-cli-token` (or the project's token while that is not stored). The
+project's token (a prototype: its Keg-minted repo token), the Keg CLI clone `github-keg-cli-token` (or the project's token while that is not stored). The
 `github_auth` warn and error events carry it in `secret` (`kv/projects/bullpen/<name>`), Leon's notice is sent once per 6
 hours per secret, and auto-starts wait only for projects whose runs use a rejected secret.
 

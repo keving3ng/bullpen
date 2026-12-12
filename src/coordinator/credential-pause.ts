@@ -5,9 +5,24 @@ import { DEFAULT_GITHUB_TOKEN_SECRET, githubTokenSecretOf, hasGuardedPush, KEG_C
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 
-/** BULLPEN-162: the vault path of a GitHub secret, as events and Leon name it (its name, never its value). */
+const PROTOTYPE_REPO_TOKEN = 'keg-prototype-repo-token:';
+
+/** BULLPEN-162: a prototype's repo token is minted by Keg per run, not read from the vault; this names it. */
+export function prototypeRepoCredential(prototype: string): string {
+  return `${PROTOTYPE_REPO_TOKEN}${prototype}`;
+}
+
+/**
+ * BULLPEN-162: how events and Leon name a credential (its name, never its value): a vault secret by its path, a
+ * prototype's Keg-minted token as is. Older probe events stored a bare vault name; it maps to the same path.
+ */
 export function githubSecretPath(name: string): string {
+  if (name.startsWith(PROTOTYPE_REPO_TOKEN) || name.startsWith('kv/')) return name;
   return `kv/projects/bullpen/${name}`;
+}
+
+function describeCredential(path: string): string {
+  return path.startsWith(PROTOTYPE_REPO_TOKEN) ? `the Keg-minted repo token of prototype ${path.slice(PROTOTYPE_REPO_TOKEN.length)}` : `vault secret ${path}`;
 }
 
 /**
@@ -15,8 +30,8 @@ export function githubSecretPath(name: string): string {
  * pause and Leon's notice name the credential that was actually rejected (the Keg CLI clone has its own).
  */
 export class GithubCredentialError extends Error {
-  constructor(readonly secret: string, message: string) {
-    super(message);
+  constructor(readonly secret: string, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'GithubCredentialError';
   }
 }
@@ -37,7 +52,7 @@ export function isGithubAuthFailure(message: string): boolean {
 
 /** Why a run went back to Ready: names the vault secret GitHub rejected (BULLPEN-162: the one the failing step used). */
 export function githubAuthReason(secretName: string): string {
-  return `GitHub rejected Bullpen's token (vault secret ${githubSecretPath(secretName)}); the ticket is back in Ready and auto-starts wait until the token is replaced`;
+  return `GitHub rejected Bullpen's token (${describeCredential(githubSecretPath(secretName))}); the ticket is back in Ready and auto-starts wait until the token is replaced`;
 }
 
 /** The latest rejection per secret within `withinMs`; a key of null is an older event that named no secret. */
@@ -50,16 +65,18 @@ function latestRejections(db: DatabaseSync, withinMs: number, now: Date): Map<st
   for (const row of rows) {
     const secret = row['secret'];
     const ts = row['ts'];
-    if (typeof ts === 'string') latest.set(typeof secret === 'string' ? secret : null, Date.parse(ts));
+    if (typeof ts !== 'string') continue;
+    const key = typeof secret === 'string' ? githubSecretPath(secret) : null;
+    latest.set(key, Math.max(latest.get(key) ?? 0, Date.parse(ts)));
   }
   return latest;
 }
 
-/** Whether Leon already heard about this secret within GITHUB_AUTH_NOTICE_MS (BULLPEN-162: once per secret). */
+/** Whether Leon already heard about this secret within GITHUB_AUTH_NOTICE_MS (BULLPEN-162: once per secret; an older notice naming none counts for all). */
 function noticedRecently(db: DatabaseSync, now: Date, secretPath: string): boolean {
   const since = new Date(now.getTime() - GITHUB_AUTH_NOTICE_MS).toISOString();
   const row = db
-    .prepare("SELECT 1 AS hit FROM events WHERE kind = 'error' AND ts >= ? AND json_extract(payload, '$.stage') = ? AND json_extract(payload, '$.secret') = ? LIMIT 1")
+    .prepare("SELECT 1 AS hit FROM events WHERE kind = 'error' AND ts >= ? AND json_extract(payload, '$.stage') = ? AND (json_extract(payload, '$.secret') IS NULL OR json_extract(payload, '$.secret') = ?) LIMIT 1")
     .get(since, GITHUB_AUTH_STAGE, secretPath);
   return row !== undefined;
 }
@@ -100,9 +117,12 @@ export function pausedGithubSecrets(db: DatabaseSync, now: Date): Array<string |
  * Whether auto-starts should wait because GitHub rejected a credential recently and no later probe found it accepted.
  * BULLPEN-162: with `secretNames`, only a rejection of one of those secrets (or one naming no secret) counts.
  */
-export function githubAuthPaused(db: DatabaseSync, now: Date, secretNames?: readonly string[]): boolean {
-  const paused = pausedGithubSecrets(db, now);
-  if (secretNames === undefined) return paused.length > 0;
+export function githubAuthPaused(db: DatabaseSync, now: Date): boolean {
+  return pausedGithubSecrets(db, now).length > 0;
+}
+
+/** BULLPEN-162: whether any of `secretNames` is among the paused secrets (a rejection naming no secret pauses all). */
+export function pauseCovers(paused: ReadonlyArray<string | null>, secretNames: readonly string[]): boolean {
   const wanted = new Set(secretNames.map(githubSecretPath));
   return paused.some((secret) => secret === null || wanted.has(secret));
 }
@@ -115,7 +135,8 @@ export function githubSecretsUsedBy(project: Pick<ProjectConfig, 'githubTokenSec
   const own = githubTokenSecretOf(project);
   if (hasGuardedPush(project)) return [own];
   // A prototype's repo token comes from Keg, not the vault; its Keg CLI fallback is the default token.
-  return [project.prototype === undefined ? own : DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET];
+  if (project.prototype !== undefined) return [prototypeRepoCredential(project.prototype), DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET];
+  return [own, KEG_CLI_TOKEN_SECRET];
 }
 
 /** BULLPEN-162: what Leon says while paused, naming each rejected secret; undefined when not paused. */
@@ -123,7 +144,7 @@ export function githubAuthPauseReason(db: DatabaseSync, now: Date): string | und
   const paused = pausedGithubSecrets(db, now);
   if (paused.length === 0) return undefined;
   const named = paused.filter((secret): secret is string => secret !== null);
-  const which = named.length === 0 ? 'a GitHub token' : named.map((secret) => `vault secret ${secret}`).join(', ');
+  const which = named.length === 0 ? 'a GitHub token' : named.map(describeCredential).join(', ');
   return `GitHub rejected Bullpen's token (${which}); tickets go back to Ready and auto-starts wait until it is replaced`;
 }
 

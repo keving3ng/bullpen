@@ -1683,13 +1683,13 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
 });
 
 test('BULLPEN-162: a GitHub auth failure at setup names the secret the failing fetch used, in the event, the reason and Leon\'s notice', async () => {
-  for (const [repo, kegCliToken, secret] of [[KEG_CLI_REPO, true, 'github-keg-cli-token'], [KEG_CLI_REPO, false, 'github-token'], [PROJECT_REPO, true, 'github-token']] as const) {
-    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken, seedAuthFailFor: repo });
+  const vault = (name: string): [string, string] => [`kv/projects/bullpen/${name}`, `vault secret kv/projects/bullpen/${name}`];
+  for (const [repo, kegCliToken, prototype, [secret, named]] of [[KEG_CLI_REPO, true, false, vault('github-keg-cli-token')], [KEG_CLI_REPO, false, false, vault('github-token')], [PROJECT_REPO, true, false, vault('github-token')], [PROJECT_REPO, true, true, ['keg-prototype-repo-token:films', 'the Keg-minted repo token of prototype films']]] as const) { // a prototype's token is Keg's, not the vault's
+    const h = (prototype ? prototypeHarness : makeHarness)({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken, seedAuthFailFor: repo });
     const runId = await dispatchAndWait(h);
-    const path = `kv/projects/bullpen/${secret}`;
-    const notice = h.events().find((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth');
-    assert.equal(h.events().find((e) => e.kind === 'warn' && e.payload['stage'] === 'github_auth')?.payload['secret'], path, secret);
-    for (const text of [notice?.payload['message'], h.runRow(runId)?.['reason']]) assert.match(String(text), new RegExp(`vault secret ${path}\\)`), secret);
+    const auth = (kind: string) => h.events().find((e) => e.kind === kind && e.payload['stage'] === 'github_auth')?.payload;
+    assert.equal(auth('warn')?.['secret'], secret, secret);
+    for (const text of [auth('error')?.['message'], h.runRow(runId)?.['reason']]) assert.ok(String(text).includes(`(${named})`), `${secret}: ${String(text)}`);
   }
 });
 

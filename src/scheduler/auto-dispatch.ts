@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { dispatchPriorityOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { githubAuthPaused, githubSecretsUsedBy } from '../coordinator/credential-pause.js';
+import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordinator/credential-pause.js';
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
@@ -172,14 +172,17 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
   let cutover: AuthCutover | undefined;
   const cutoverOnce = async (): Promise<AuthCutover> => (cutover ??= await deps.authCutover());
 
+  // BULLPEN-133: GitHub rejected a token a moment ago; starts that use it would fail the same way, so none is tried.
+  // BULLPEN-162: per secret: a dead project token holds only the projects whose runs use it.
+  const paused = pausedGithubSecrets(deps.db, deps.now());
+  const authPaused = (project: ProjectConfig): boolean => paused.length > 0 && pauseCovers(paused, githubSecretsUsedBy(project));
+  if (deps.projects.every(authPaused)) return [];
   const inactive = await inactiveWorkbenchProjects(deps.workbench);
   const candidates: ReadyCandidate[] = [];
   for (const project of deps.projects) {
     if (only !== undefined && !only.includes(project.name)) continue;
     if (busy.has(project.name)) continue;
-    // BULLPEN-133: GitHub rejected a token this project's runs use a moment ago; its starts would fail the same way.
-    // BULLPEN-162: per secret: a dead project token pauses only the projects that use it.
-    if (githubAuthPaused(deps.db, deps.now(), githubSecretsUsedBy(project))) continue;
+    if (authPaused(project)) continue;
     // BULLPEN-131: a paused or archived Workbench project is left alone, as Workbench's own queue does.
     if (inactive.has(project.workbenchProject)) continue;
     // Before Workbench and the pacer: a run for this project would fail at setup and block the ticket.
