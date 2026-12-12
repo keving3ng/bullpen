@@ -263,6 +263,7 @@ CREATE TABLE IF NOT EXISTS self_releases (
   closable TEXT NOT NULL DEFAULT '[]',
   untrusted TEXT NOT NULL DEFAULT '[]',
   close_attempts INTEGER NOT NULL DEFAULT 0,
+  counts_toward_cap INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL,
   self_deploy_id TEXT,
   credential_id TEXT,

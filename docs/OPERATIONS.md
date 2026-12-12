@@ -470,7 +470,7 @@ When they differ (or Keg records none) it:
    tests failed or the reviewer blocked it (`npm run self-deploy` exit 5), or Keg rejected, rolled back or superseded
    it. Such a commit is never retried: the next release waits for main to move. Everything else is passing trouble
    and backs off an hour with no notice: fetching main, Workbench reads, the clone, `npm ci`, minting, Keg unreachable
-   or busy, a reviewer outage (exit 1), or Keg ending it `failed`. Each attempt sends its own
+   or busy, a reviewer outage (exit 1), or Keg ending it `failed`. A commit that defers 3 times for a reason other than Keg being busy (exit 4, frozen, rate limited) is recorded final with one notice naming the last error. Each attempt sends its own
    `BULLPEN_SELF_DEPLOY_ATTEMPT`, which `npm run self-deploy` adds to Keg's idempotency key, so a retry is a new request
    rather than a replay or an `idempotency_conflict`;
 2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when

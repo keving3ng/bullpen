@@ -12,7 +12,7 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { MAX_CLOSE_ATTEMPTS, ReleaseJob } from './job.js';
+import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, ReleaseJob } from './job.js';
 import type { ReleaseJobDeps } from './job.js';
 import { releaseTitle } from './plan.js';
 import type { ReleaseRunOutcome } from './workspace.js';
@@ -363,6 +363,23 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
     h.clock.head = NEXT_HEAD;
     await h.beats(1);
     assert.equal(h.runs.length, 2, `${name}: main moved`);
+  }
+});
+
+test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; Keg-busy tries never count', async () => {
+  const cases: Array<[string, ReleaseRunOutcome, number, number]> = [
+    ['reviewer outage every time', { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' }, MAX_DEFERRED_TRIES, 1],
+    ['Keg frozen every time', { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_frozen' }, 6, 0],
+  ];
+  for (const [name, outcome, runs, notices] of cases) {
+    const h = setup({ accepted: false, outcome });
+    for (let hour = 0; hour < 6; hour += 1) {
+      await h.beats(2);
+      h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);
+    }
+    assert.equal(h.runs.length, runs, name);
+    assert.equal(h.sent.length, notices, name);
+    if (notices > 0) assert.match(h.sent[0] ?? '', /gave up after 3 tries; the last error: self-deploy did not finish \(exit 1\): self-deploy failed: the reviewer could not run: API 529/);
   }
 });
 

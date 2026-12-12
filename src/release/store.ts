@@ -121,15 +121,24 @@ export function endRelease(
     reason: string;
     at: string;
     retryAfter?: string;
+    /** A deferred try that ran and failed for a reason other than Keg being busy (counted by deferredTriesOf). */
+    countsTowardCap?: boolean;
   },
 ): void {
-  db.prepare('UPDATE self_releases SET state = ?, reason = ?, ended_at = ?, retry_after = ? WHERE id = ?').run(
+  db.prepare('UPDATE self_releases SET state = ?, reason = ?, ended_at = ?, retry_after = ?, counts_toward_cap = ? WHERE id = ?').run(
     end.state,
     end.reason,
     end.at,
     end.retryAfter ?? null,
+    end.countsTowardCap === true ? 1 : 0,
     id,
   );
+}
+
+/** BULLPEN-163: deferred tries of `head` that count toward the retry cap (Keg-busy deferrals do not). */
+export function deferredTriesOf(db: DatabaseSync, head: string): number {
+  const raw = db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE head = ? AND state = 'deferred' AND counts_toward_cap = 1").get(head);
+  return Number(raw?.['n'] ?? 0);
 }
 
 /** The latest retry time a deferred release set, if it is still in the future. */

@@ -31,7 +31,7 @@ import { errorMessage } from '../errors.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
-import { EXIT_CHANGE_REFUSED } from '../selfdeploy/run.js';
+import { EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
@@ -39,7 +39,7 @@ import type { Redactor } from '../store/redact.js';
 import { closeShippedTickets, UNTRUSTED_SKIP } from './close.js';
 import type { CloseOutcome } from './close.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedOnlyTickets } from './plan.js';
-import { countCloseAttempt, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, retryAfter, setCredentialId } from './store.js';
 import type { EndedReleaseState, ReleaseRow } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -49,6 +49,8 @@ const ACTOR = 'release';
 export const RELEASE_PRIORITY = 1;
 /** Keg names no retry time for a freeze or a busy answer: the job asks again after this, or when its limit frees up if later. */
 export const BUSY_RETRY_MS = 60 * 60 * 1000;
+/** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
+export const MAX_DEFERRED_TRIES = 3;
 /** Tries at closing a live release's tickets (one per beat) before the rest are reported stranded. */
 export const MAX_CLOSE_ATTEMPTS = 5;
 /** How often a running release re-checks that autonomy is still allowed (it is aborted once it is not). */
@@ -458,7 +460,8 @@ export class ReleaseJob {
       await this.end(row, 'failed', `the change was refused: ${said}`);
       return;
     }
-    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`);
+    const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
+    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, kegBusy);
   }
 
   /** The record `npm run self-deploy` wrote after Keg's 202, when it names this release; marks the row submitted. */
@@ -514,7 +517,7 @@ export class ReleaseJob {
     const reason = `self-deploy ${selfDeployId} ${status.state}: ${failureReason(status)}`;
     // Keg's verdicts (rejected, rolled back, superseded) are final; its `failed` (frozen, a build or Keg error) is not.
     if (KEG_VERDICT_STATES.includes(status.state)) await this.end(row, 'failed', reason);
-    else await this.defer(row, reason);
+    else await this.defer(row, reason, status.code !== null && KEG_BUSY_CODES.includes(status.code));
   }
 
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string): Promise<void> {
@@ -575,7 +578,16 @@ export class ReleaseJob {
   // ---- ending ------------------------------------------------------------------------------------
 
   /** Keg is busy: try again after an hour, or once Keg's own limit frees up if that is later. */
-  private async defer(row: ReleaseRow, reason: string): Promise<void> {
+  /**
+   * Passing trouble: try again later. A try that is not Keg being busy counts toward MAX_DEFERRED_TRIES for this head;
+   * the last one is recorded final instead, with one notice naming the error, so a permanent failure stops spending
+   * npm ci, the tests and the reviewer every hour.
+   */
+  private async defer(row: ReleaseRow, reason: string, kegBusy = false): Promise<void> {
+    if (!kegBusy && deferredTriesOf(this.deps.db, row.head) + 1 >= MAX_DEFERRED_TRIES) {
+      await this.end(row, 'failed', `gave up after ${MAX_DEFERRED_TRIES} tries; the last error: ${reason}`);
+      return;
+    }
     const nowMs = this.deps.now().getTime();
     let retryAtMs = nowMs + BUSY_RETRY_MS;
     try {
@@ -584,15 +596,15 @@ export class ReleaseJob {
     } catch (error) {
       this.event('error', { stage: 'release_defer', release: row.id, message: errorMessage(error) });
     }
-    await this.end(row, 'deferred', reason, new Date(retryAtMs).toISOString());
+    await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: !kegBusy });
   }
 
-  private async end(row: ReleaseRow, state: EndedReleaseState, reason: string, retryAfterIso?: string): Promise<void> {
+  private async end(row: ReleaseRow, state: EndedReleaseState, reason: string, deferral?: { retryAfter: string; countsTowardCap: boolean }): Promise<void> {
     endRelease(this.deps.db, row.id, {
       state,
       reason,
       at: this.deps.now().toISOString(),
-      ...(retryAfterIso === undefined ? {} : { retryAfter: retryAfterIso }),
+      ...deferral,
     });
     this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets });
     if (state === 'failed') await this.noticeFailed(row.head, row.tickets, reason);
