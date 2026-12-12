@@ -103,7 +103,7 @@ export interface ReleaseJobDeps {
     activeRuns(): RunSummary[];
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
-    autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
+    autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
   workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
@@ -203,6 +203,7 @@ export class ReleaseJob {
     // stale usage, the hard ceilings and the five-hour limits still hold. Every denial is logged with its reason.
     const auth = await deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
       skipWeeklyPace: true,
+      skipConcurrency: true, // BULLPEN-168 (Kevin: "Yes, exempt it"): a release may run alongside one build.
       onDenied: (decision) => this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason }),
     });
     if (auth === undefined) return;

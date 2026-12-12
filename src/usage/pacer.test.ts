@@ -451,3 +451,10 @@ test('BULLPEN-166: skipWeeklyPace lifts only the weekly pace; the hard ceiling a
   assert.equal(decide({ ...base([week(0.99)]), skipWeeklyPace: true }).allow, false, 'the hard ceiling still holds');
   assert.equal(decide({ ...overPace, skipWeeklyPace: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false, 'a pause still holds');
 });
+
+test('BULLPEN-168: skipConcurrency lifts only the one-run daytime limit; a pause still refuses', () => {
+  const busy = input(DAYTIME, { priority: 1, activeRuns: 1 });
+  assert.equal(decide(busy).allow, false, 'without the exemption a running build refuses');
+  assert.equal(decide({ ...busy, skipConcurrency: true }).allow, true);
+  assert.equal(decide({ ...busy, skipConcurrency: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false);
+});
