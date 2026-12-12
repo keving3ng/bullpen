@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { sleepUnlessAborted } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { noticeRecorded } from '../coordinator/awaiting-deploy.js';
 import { envSafe, MAX_TICKET_TITLE_ENV_CHARS } from '../coordinator/env.js';
@@ -52,6 +53,10 @@ export const BUSY_RETRY_MS = 60 * 60 * 1000;
 export const MAX_CLOSE_ATTEMPTS = 5;
 /** How often a running release re-checks that autonomy is still allowed (it is aborted once it is not). */
 const AUTONOMY_POLL_MS = 30_000;
+const HTTP_NOT_FOUND = 404;
+
+/** Workbench could not be read (anything but a 404): the beat is skipped and the next try backs off like Keg-busy. */
+class WorkbenchUnavailable extends Error {}
 const WATCH_PASSED = 'passed';
 const RELEASE_ID_BYTES = 8;
 const MAX_ACCEPTANCE_CHARS = 4000;
@@ -191,6 +196,7 @@ export class ReleaseJob {
       if (plan !== undefined) await this.release(plan, auth);
     } catch (error) {
       this.event('error', { stage: 'release', message: errorMessage(error) });
+      if (error instanceof WorkbenchUnavailable) this.backOffWithoutRelease(bundle.commit, error.message);
     } finally {
       this.deps.removeBundle(bundle);
     }
@@ -200,13 +206,15 @@ export class ReleaseJob {
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
     const subjects = await this.deps.subjectsSince(bundle, base);
     const tickets = releaseTickets(subjects);
-    const trustedTitles = await this.trustedTitlesOf(tickets);
+    const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
     const trustedAnchor = await chooseAnchor(tickets, async (id) => trustedTitles.has(id));
     if (trustedAnchor === undefined) {
       await this.noTrustedTicket(bundle.commit, tickets);
       return undefined;
     }
+    // An unknown ticket (a typo, a deleted ticket) counts as untrusted: id only, Kevin taps, never closed.
     const untrusted = tickets.filter((id) => !trustedTitles.has(id));
+    await this.reportUnknown(bundle.commit, unknown);
     const reverted = revertedOnlyTickets(subjects);
     const plan: Plan = {
       head: bundle.commit,
@@ -221,13 +229,42 @@ export class ReleaseJob {
     return (await this.alreadyDecided(plan, kegRows)) ? undefined : plan;
   }
 
-  private async trustedTitlesOf(tickets: readonly string[]): Promise<Map<string, string>> {
+  private async trustedTitlesOf(tickets: readonly string[]): Promise<{ trustedTitles: Map<string, string>; unknown: string[] }> {
     const trustedTitles = new Map<string, string>();
+    const unknown: string[] = [];
     for (const id of tickets) {
-      const ticket: WorkbenchTicket = await this.deps.workbench.getTicket(id);
-      if (await this.deps.isTrustedAnchor(ticket)) trustedTitles.set(id, ticket.title);
+      const ticket = await this.readTicket(id);
+      if (ticket === undefined) unknown.push(id);
+      else if (await this.deps.isTrustedAnchor(ticket)) trustedTitles.set(id, ticket.title);
     }
-    return trustedTitles;
+    return { trustedTitles, unknown };
+  }
+
+  /** The ticket, or undefined when Workbench has no such ticket (404); any other failure is WorkbenchUnavailable. */
+  private async readTicket(id: string): Promise<WorkbenchTicket | undefined> {
+    try {
+      return await this.deps.workbench.getTicket(id);
+    } catch (error) {
+      if (error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND) return undefined;
+      throw new WorkbenchUnavailable(`could not read ${id} from Workbench: ${errorMessage(error)}`, { cause: error });
+    }
+  }
+
+  private async reportUnknown(head: string, unknown: readonly string[]): Promise<void> {
+    if (unknown.length === 0) return;
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${head}:unknown`,
+      text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted: the release needs your tap and they are never closed.`,
+    });
+  }
+
+  /** No release row was opened; one deferred row records when to try again (like Keg-busy). */
+  private backOffWithoutRelease(head: string, reason: string): void {
+    const at = this.deps.now();
+    const release = { id: randomBytes(RELEASE_ID_BYTES).toString('hex'), startedAt: at.toISOString(), head, tickets: [], anchor: '', closable: [], untrusted: [] };
+    insertRelease(this.deps.db, release);
+    endRelease(this.deps.db, release.id, { state: 'deferred', reason, at: release.startedAt, retryAfter: new Date(at.getTime() + BUSY_RETRY_MS).toISOString() });
   }
 
   /** Keg already ended a self-deploy of this head under this anchor: recorded as final (never resubmitted), told once. */

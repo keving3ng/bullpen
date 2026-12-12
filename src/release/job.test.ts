@@ -58,6 +58,10 @@ interface Setup {
   /** Whether `npm run self-deploy` recorded Keg's 202 for this release. */
   accepted?: boolean;
   status?: Partial<SelfDeployStatus>;
+  /** Ticket ids Workbench does not have (404). */
+  unknown?: string[];
+  /** Workbench reads fail with a 503 while this is true. */
+  workbenchDown?: { down: boolean };
   /** Workbench refuses this many updates of each ticket before accepting (Infinity: always). */
   updateFailures?: Record<string, number>;
 }
@@ -108,7 +112,11 @@ function setup(options: Setup = {}) {
       revoke: async (id) => { revoked.push(id); },
     },
     workbench: {
-      getTicket: async (id) => ticket(id, tickets[id]),
+      getTicket: async (id) => {
+        if (options.workbenchDown?.down === true) throw new WorkbenchError('workbench is down', 503);
+        if (options.unknown?.includes(id) === true) throw new WorkbenchError('not found', 404);
+        return ticket(id, tickets[id]);
+      },
       getTicketState: async (id) => ({ ticket: ticket(id, tickets[id]), blocker: tickets[id]?.blocker }),
       updateTicket: async (id, _version, patch) => {
         updates.push({ id, patch });
@@ -203,6 +211,25 @@ test('BULLPEN-163 (review 4): an untrusted ticket in the release names it to Keg
   assert.match(acceptance, /- BULLPEN-95 \(not a trusted ticket: its text is not shown\)/);
   assert.equal(h.sent.length, 1);
   assert.match(h.sent[0] ?? '', /needs your tap because BULLPEN-95 was not filed by a trusted creator/);
+});
+
+test('BULLPEN-163: a commit naming a ticket Workbench lacks ships as untrusted; a Workbench outage backs off', async () => {
+  const typo = setup({ subjects: [...SUBJECTS, 'BULLPEN-9999: typo'], unknown: ['BULLPEN-9999'], status: { state: 'succeeded' } });
+  await typo.beats(4);
+  assert.deepEqual(typo.minted, ['BULLPEN-9999'], 'the credential names the unknown ticket, so Keg needs the tap');
+  assert.match(typo.runs[0]?.selfDeployEnv['BULLPEN_TICKET_ACCEPTANCE'] ?? '', /- BULLPEN-9999 \(not a trusted ticket: its text is not shown\)/);
+  assert.deepEqual(typo.updates.map((update) => update.id), SHIPPED, 'never closed');
+  assert.equal(typo.sent.filter((text) => /BULLPEN-9999, which Workbench does not have/.test(text)).length, 1);
+  const workbench = { down: true };
+  const outage = setup({ workbenchDown: workbench });
+  await outage.beats(3);
+  assert.equal(outage.runs.length, 0);
+  assert.equal(outage.sent.length, 0);
+  assert.equal(outage.db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE state = 'deferred'").get()?.['n'], 1, 'one back-off, not a try per beat');
+  workbench.down = false;
+  outage.clock.now = new Date(START.getTime() + HOUR_MS + 1);
+  await outage.beats(1);
+  assert.equal(outage.runs.length, 1);
 });
 
 test('BULLPEN-163: with no trusted ticket nothing ships and Kevin is told once for that main commit', async () => {
