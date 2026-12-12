@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { githubAuthPaused, GITHUB_AUTH_REASON } from '../coordinator/credential-pause.js';
+import { githubAuthPauseReason } from '../coordinator/credential-pause.js';
 import { listActiveHolds } from '../store/holds.js';
 import { listRecentRuns } from '../store/runs.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -87,8 +87,9 @@ function holdsSection(db: DatabaseSync, now: Date): string {
 
 /** BULLPEN-152: said on every turn while the GitHub credential is rejected, not once per six hours like the notice. */
 function credentialPauseSection(db: DatabaseSync, now: Date): string {
-  if (!githubAuthPaused(db, now)) return 'GitHub credential: not paused.';
-  return `GitHub credential PAUSED: ${GITHUB_AUTH_REASON}. Starts bounce back to Ready until Kevin replaces it; say this, not the usage pacer, when asked why a start did not run.`;
+  const reason = githubAuthPauseReason(db, now);
+  if (reason === undefined) return 'GitHub credential: not paused.';
+  return `GitHub credential PAUSED: ${reason}. Starts bounce back to Ready until Kevin replaces it; say this, not the usage pacer, when asked why a start did not run.`;
 }
 
 /**

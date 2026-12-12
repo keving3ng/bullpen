@@ -2032,6 +2032,11 @@ On by default since BULLPEN-163: set `BULLPEN_CREDENTIAL_PROBE=off` (exactly `of
 when it exists) at boot and every 30 minutes. A 401 sets the same credential pause as a rejected run and tells Leon once per 6 hours
 (naming the vault secret, never its value); an accepted probe lifts the pause. Other statuses and network errors change nothing.
 
+The pause is per secret (BULLPEN-162). A rejection met at setup names the secret that fetch used: the project clone its
+project's token, the Keg CLI clone `github-keg-cli-token` (or the project's token while that is not stored). The
+`github_auth` warn and error events carry it in `secret` (`kv/projects/bullpen/<name>`), Leon's notice is sent once per 6
+hours per secret, and auto-starts wait only for projects whose runs use a rejected secret.
+
 ### Easier usage overrides (BULLPEN-149)
 
 `BULLPEN_USAGE_OVERRIDE` (on by default since BULLPEN-163; exactly `off` disables, set in bullpen's `env` in jonas-config's `catalog.json`) adds three ways for Kevin to override the daytime usage limit without typing ticket codes. Every one comes from Kevin's own action, decided in code from the turn or the Telegram callback, never from tool input:

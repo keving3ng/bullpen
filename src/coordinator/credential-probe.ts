@@ -3,13 +3,12 @@
 // an accepted probe lifts it. The token value is only ever sent to api.github.com in a header; nothing here logs it.
 import type { DatabaseSync } from 'node:sqlite';
 import { reportSafely, sleepUnlessAborted } from '../async.js';
-import { DEFAULT_GITHUB_TOKEN_SECRET, githubTokenSecretOf, type GithubTokenSecretName, type ProjectConfig } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, githubTokenSecretOf, KEG_CLI_TOKEN_SECRET, type GithubTokenSecretName, type ProjectConfig } from '../config.js';
 import type { CredentialOutcome } from '../clients/github-credential.js';
 import type { Redactor } from '../store/redact.js';
 import { githubAuthPaused, recordGithubAuthAccepted, recordGithubProbeRejection } from './credential-pause.js';
 
 export const CREDENTIAL_PROBE_INTERVAL_MS = 30 * 60_000;
-const KEG_CLI_TOKEN_SECRET = 'github-keg-cli-token';
 
 /** The vault names of GitHub credentials. */
 export type GithubSecretName = GithubTokenSecretName | typeof KEG_CLI_TOKEN_SECRET;

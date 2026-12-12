@@ -151,6 +151,8 @@ interface FakeOptions {
   /** `fs.kind` throws for any path containing this text. */
   failKindFor?: string;
   failToolClone?: boolean;
+  /** BULLPEN-162: the seed fetch of this repo URL fails with GitHub's "Invalid username or token". */
+  seedAuthFailFor?: string;
   /** Awaited at the start of every fake git call; may throw to simulate a git runner failure. */
   onGit?: (args: string[], cwd: string) => Promise<void>;
   /** Tee the coordinator stream into `${dataDir}/transcripts`. */
@@ -527,6 +529,7 @@ test('a prototype never runs without its own user', async () => {
 });
 
 const KEG_CLI_REPO = 'https://github.com/keving3ng/jonas-config.git';
+const PROJECT_REPO = 'https://github.com/keving3ng/overpour.git';
 /** The harness's overpour project deploying as Bullpen itself (Keg service bullpen). */
 const SELF_DEPLOY_PROJECT_DEPLOY: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
 
@@ -582,7 +585,7 @@ function makeHarness(options: FakeOptions): Harness {
       {
         name: 'overpour',
         kind: options.overpourKind ?? 'code', workbenchProject: options.overpourWorkbenchProject ?? 'pour',
-        repo: 'https://github.com/keving3ng/overpour.git',
+        repo: PROJECT_REPO,
         testCommand: ['npm', 'run', 'build'],
         deploy: options.overpourDeploy ?? { kind: 'keg', kegService: 'overpour', deployCommand: ['npm', 'run', 'homelab:deploy'] },
         healthUrl: 'https://overpour.example.test/',
@@ -685,6 +688,7 @@ function makeHarness(options: FakeOptions): Harness {
   const guardedSeed = async (input: SeedInput): Promise<SeedBundle> => {
     seedInputs.push(input);
     if (options.failToolClone === true && input.repoUrl === KEG_CLI_REPO) throw new Error('git fetch of main failed (exit 128): fatal: repository not found');
+    if (input.repoUrl === options.seedAuthFailFor) throw new Error('git fetch of main failed (exit 128): remote: Invalid username or token. Password authentication is not supported');
     const dir = mkdtempSync(join(input.checkParentDir, 'seed-'));
     const bundlePath = join(dir, 'main.bundle');
     writeFileSync(bundlePath, 'fake bundle of main');
@@ -1459,7 +1463,7 @@ test('token-bearing git runs only as Bullpen in its own fresh repositories, hard
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(h);
   const token = SECRETS['github-token'] ?? '';
-  assert.deepEqual(h.seedInputs.map((input) => input.repoUrl), ['https://github.com/keving3ng/overpour.git', KEG_CLI_REPO]);
+  assert.deepEqual(h.seedInputs.map((input) => input.repoUrl), [PROJECT_REPO, KEG_CLI_REPO]);
   for (const input of h.seedInputs) {
     assert.equal(input.checkParentDir, join(h.dataDir, 'guarded-push'), 'a Bullpen-owned dir, never a coordinator-writable one');
     assert.equal(input.authEnv['GITHUB_TOKEN'], token);
@@ -1673,9 +1677,20 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
   const errors = first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth');
   assert.equal(errors.length, 1);
   assert.match(String(errors[0]?.payload['message']), /kv\/projects\/bullpen\/github-token/);
-  recordGithubAuthFailure(first.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9' });
+  recordGithubAuthFailure(first.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token' });
   assert.equal(first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth').length, 1, 'one exception only');
   assert.equal(githubAuthPaused(first.db, new Date()), true);
+});
+
+test('BULLPEN-162: a GitHub auth failure at setup names the secret the failing fetch used, in the event, the reason and Leon\'s notice', async () => {
+  for (const [repo, kegCliToken, secret] of [[KEG_CLI_REPO, true, 'github-keg-cli-token'], [KEG_CLI_REPO, false, 'github-token'], [PROJECT_REPO, true, 'github-token']] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, kegCliToken, seedAuthFailFor: repo });
+    const runId = await dispatchAndWait(h);
+    const path = `kv/projects/bullpen/${secret}`;
+    const notice = h.events().find((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth');
+    assert.equal(h.events().find((e) => e.kind === 'warn' && e.payload['stage'] === 'github_auth')?.payload['secret'], path, secret);
+    for (const text of [notice?.payload['message'], h.runRow(runId)?.['reason']]) assert.match(String(text), new RegExp(`vault secret ${path}\\)`), secret);
+  }
 });
 
 const COORD_USER: CoordUser = { uid: 1001, gid: 1001 };

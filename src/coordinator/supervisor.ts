@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -52,7 +52,7 @@ import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
-import { GITHUB_AUTH_REASON, isGithubAuthFailure, recordGithubAuthFailure } from './credential-pause.js';
+import { githubAuthReason, GithubCredentialError, isGithubAuthFailure, recordGithubAuthFailure } from './credential-pause.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -1452,12 +1452,15 @@ export class Supervisor {
 
   /**
    * R11: setup failures block the ticket. BULLPEN-133: when GitHub rejected the credential, that is one global problem:
-   * the ticket goes back to Ready (not blocked) and the credential pause tells Leon once.
+   * the ticket goes back to Ready (not blocked) and the credential pause tells Leon once. BULLPEN-162: the pause and
+   * notice name the secret the failing step used (the Keg CLI clone has its own), not always the project's token.
    */
-  private setupFailure(run: ActiveRun, message: string): Decision {
+  private setupFailure(run: ActiveRun, error: unknown): Decision {
+    const message = errorMessage(error);
     if (!isGithubAuthFailure(message)) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
-    recordGithubAuthFailure(this.deps.db, this.deps.redactor, this.deps.now(), { project: run.project.name, ticket: run.ticketId });
-    return { kind: 'requeued', reason: GITHUB_AUTH_REASON };
+    const secretName = error instanceof GithubCredentialError ? error.secret : githubTokenSecretOf(run.project);
+    recordGithubAuthFailure(this.deps.db, this.deps.redactor, this.deps.now(), { project: run.project.name, ticket: run.ticketId, secretName });
+    return { kind: 'requeued', reason: githubAuthReason(secretName) };
   }
 
   /** BULLPEN-131: Workbench refused the claim because the project is paused: a skip, not a failure. Nothing was claimed or started. */
@@ -1515,7 +1518,7 @@ export class Supervisor {
       decision = await this.runCoordinator(run);
     } catch (error) {
       // R11: setup failures (secrets, token file, git, spawn) block the ticket. Redact: the reason goes to Workbench.
-      decision = run.termination ?? this.setupFailure(run, errorMessage(error));
+      decision = run.termination ?? this.setupFailure(run, error);
     } finally {
       clearInterval(heartbeat);
       clearTimeout(deadline);
@@ -2482,13 +2485,20 @@ export class Supervisor {
       : await this.prototypeRepoToken(run.project.prototype, run.kegToken);
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
     // BULLPEN-63: the Keg CLI clone's main is fetched with its own read-only token when Kevin has stored it.
-    const kegCliToken = (await this.kegCliToken()) ?? (run.project.prototype === undefined ? githubToken : await this.secret(DEFAULT_GITHUB_TOKEN_SECRET));
+    // BULLPEN-162: each seed carries the vault secret it authenticates with, so a rejection names that one.
+    const projectSecret = githubTokenSecretOf(run.project);
+    const storedKegCliToken = await this.kegCliToken();
+    const kegCli = storedKegCliToken !== undefined
+      ? { token: storedKegCliToken, secret: KEG_CLI_TOKEN_SECRET }
+      : run.project.prototype === undefined
+        ? { token: githubToken, secret: projectSecret }
+        : { token: await this.secret(DEFAULT_GITHUB_TOKEN_SECRET), secret: DEFAULT_GITHUB_TOKEN_SECRET };
     // BULLPEN-62: token-bearing git runs only as Bullpen, in fresh repositories it owns; the coord-writable clone and
     // tool cache are then brought up to date from those bundles with no credential (seedRepoFromBundle).
     const { runDir, repoDir, worktreeDir, toolWorktreeDir } = run.paths;
     await this.withSeeds([
-      { repoUrl: run.project.repo, token: githubToken, target: seedBundleFor(runDir) },
-      { repoUrl: this.deps.config.kegCliRepo, token: kegCliToken, target: toolSeedBundleFor(runDir) },
+      { repoUrl: run.project.repo, token: githubToken, secret: projectSecret, target: seedBundleFor(runDir) },
+      { repoUrl: this.deps.config.kegCliRepo, token: kegCli.token, secret: kegCli.secret, target: toolSeedBundleFor(runDir) },
     ], (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, user, seeds));
     this.ensureReposDir(sandbox, user);
     const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
@@ -2532,7 +2542,7 @@ export class Supervisor {
     const githubToken = await this.secret(githubTokenSecretOf(run.project));
     const reviewerAuth = this.isSelfDeployProject(run.project.name) ? claudeAuth : undefined;
     const { repoDir, worktreeDir, runDir } = run.paths;
-    await this.withSeeds([{ repoUrl: run.project.repo, token: githubToken, target: seedBundleFor(runDir) }],
+    await this.withSeeds([{ repoUrl: run.project.repo, token: githubToken, secret: githubTokenSecretOf(run.project), target: seedBundleFor(runDir) }],
       (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, guarded.user, seeds));
     this.ensureGuardedReposDir(guarded.user);
     const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
@@ -2561,21 +2571,28 @@ export class Supervisor {
    * BULLPEN-62: fetches each repo's main as Bullpen (hardened env, fresh repositories under `${data}/guarded-push`),
    * hands `use` the bundles to copy into the run dir, then removes the fresh repositories whatever happens.
    */
-  private async withSeeds(requests: Array<{ repoUrl: string; token: string; target: string }>, use: (seeds: RunSeed[]) => void): Promise<void> {
+  private async withSeeds(requests: Array<{ repoUrl: string; token: string; secret: string; target: string }>, use: (seeds: RunSeed[]) => void): Promise<void> {
     const checkParentDir = this.guardedCheckParentDir();
     const made: SeedBundle[] = [];
     try {
-      for (const request of requests) {
-        made.push(await (this.deps.guardedSeed ?? seedMainBundle)({
-          trustedGit: this.trustedGit,
-          checkParentDir,
-          repoUrl: request.repoUrl,
-          authEnv: buildHardenedGitAuthEnv(request.token, checkParentDir),
-        }));
-      }
+      for (const request of requests) made.push(await this.seedOne(request, checkParentDir));
       use(made.map((seed, index) => ({ source: seed.bundlePath, target: requests[index]?.target ?? '' })));
     } finally {
       for (const seed of made) rmSync(seed.dir, { recursive: true, force: true });
+    }
+  }
+
+  /** One seed fetch; BULLPEN-162: a failure names the vault secret it used (the message is unchanged). */
+  private async seedOne(request: { repoUrl: string; token: string; secret: string }, checkParentDir: string): Promise<SeedBundle> {
+    try {
+      return await (this.deps.guardedSeed ?? seedMainBundle)({
+        trustedGit: this.trustedGit,
+        checkParentDir,
+        repoUrl: request.repoUrl,
+        authEnv: buildHardenedGitAuthEnv(request.token, checkParentDir),
+      });
+    } catch (error) {
+      throw new GithubCredentialError(request.secret, errorMessage(error));
     }
   }
 
@@ -2615,7 +2632,7 @@ export class Supervisor {
    */
   private async kegCliToken(): Promise<string | undefined> {
     try {
-      return await this.secret('github-keg-cli-token');
+      return await this.secret(KEG_CLI_TOKEN_SECRET);
     } catch (error) {
       if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
       throw error;

@@ -73,7 +73,7 @@ test('BULLPEN-152: the brief names the credential pause on every turn while it i
   const db = openDatabase(':memory:');
   const now = new Date('2026-12-10T15:00:00Z');
   assert.match(bullpenStatusPreface(db, PROJECTS, undefined, now), /GitHub credential: not paused\./);
-  recordGithubAuthFailure(db, new Redactor(), new Date('2026-12-10T14:50:00Z'), { project: 'overpour', ticket: 'POUR-9' });
+  recordGithubAuthFailure(db, new Redactor(), new Date('2026-12-10T14:50:00Z'), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token' });
   for (const turn of [now, new Date('2026-12-10T15:05:00Z')]) {
     assert.match(bullpenStatusPreface(db, PROJECTS, undefined, turn), /GitHub credential PAUSED: .*kv\/projects\/bullpen\/github-token/);
   }

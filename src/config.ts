@@ -71,6 +71,8 @@ export const DELIVERY_MODES: readonly DeliveryMode[] = ['push', 'pr'];
 
 /** The default GitHub credential: Kevin's `github-token`, used by every project without github_token_secret. */
 export const DEFAULT_GITHUB_TOKEN_SECRET = 'github-token';
+/** BULLPEN-63: the Keg CLI clone's own read-only token. */
+export const KEG_CLI_TOKEN_SECRET = 'github-keg-cli-token';
 /** A per-project GitHub credential must be a vault name of this shape (`github-token-infra`), never another secret. */
 export const PROJECT_GITHUB_TOKEN_SECRET_PATTERN = /^github-token-[a-z0-9]+(-[a-z0-9]+)*$/;
 export type GithubTokenSecretName = typeof DEFAULT_GITHUB_TOKEN_SECRET | `github-token-${string}`;
