@@ -463,27 +463,35 @@ newest bullpen release (`GET /api/services/bullpen/releases`, minter token; else
 When they differ (or Keg records none) it:
 1. skips while: autonomy is paused (directive #0 revoked with `/revoke 0`, or the bullpen Workbench project paused
    or archived), a release of its own is open (one at a time, row in `self_releases`), a deferred release's
-   `retry_after` has not passed, a bullpen coordinator run is active, Keg's self-deploy list (last 24 h) shows one in
-   flight or the rate limit would refuse (20 requests, or 6 deploys Kevin did not approve), or the pacer and failover
-   (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never OpenRouter);
+   `retry_after` has not passed, a bullpen coordinator run is active, Keg's self-deploy list shows one in flight (any
+   age) or the rate limit would refuse (20 requests, or 6 deploys Kevin did not approve, in 24 h), the pacer and
+   failover (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never
+   OpenRouter), or a release of this main commit already ended for good (failed, rejected or live). A failed commit is
+   never retried: the next release waits for main to move;
 2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when
-   there is none), with Bullpen's own git in a fresh bundle of main;
-3. picks the anchor, the oldest of those that is a bullpen ticket from a trusted creator (dispatch's own rule). With
-   none, nothing ships and Leon gets one `job_report` per main commit. The reviewer's ticket text lists every ticket,
-   but only a trusted ticket's title (control characters removed); an untrusted ticket is named by id only, so its
-   text never reaches the reviewer;
-4. mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones the bundle into
-   `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the anchor,
-   `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the reviewer
-   credential from step 1. The credential is revoked when the child exits;
+   there is none), with Bullpen's own git in a fresh bundle of main. A ticket named only by `Revert "..."` commits
+   ships but is never closed;
+3. picks the anchor. With no trusted ticket (a bullpen ticket from a trusted creator, dispatch's own rule) nothing
+   ships and Leon gets one `job_report` per main commit. Otherwise the anchor is the oldest untrusted ticket when the
+   release carries one, so Keg classifies the release protected and Kevin's tap is needed (his notice says why), else
+   the oldest trusted ticket. When Keg's list already has a finished self-deploy of this commit under this anchor
+   (for example one Kevin rejected), it is never resubmitted: the head is recorded as failed and Kevin hears once.
+   The reviewer's ticket text lists every ticket, but only a trusted ticket's title (control characters removed); an
+   untrusted ticket is named by id only, so its text never reaches the reviewer;
+4. checks autonomy again, mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones
+   the bundle into `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the
+   anchor, `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the
+   reviewer credential from step 1. Autonomy is re-checked every 30 s while it runs; once paused, the child is
+   aborted and the release abandoned. The credential is revoked when the child exits;
 5. follows Keg on later beats (the deploy restarts Bullpen; the release's state is in SQLite): `pending_approval`
    sends Kevin one `approval_request` (ref `selfdeploy:<id>`) listing the tickets; `succeeded` with a passed watch and
-   a `release_id` marks each shipped ticket that is trusted and waits on the release `done` with a `## Proof` result
-   (Keg release, self-deploy id, commit, health watch) and `retroactive_reason`. Waits on the release means: blocked
-   with cause `dependency`, owner `agent` and action `ships with next self-deploy`, or `in_progress` with no live claim
-   and no live Bullpen run. Review tickets, blocks Kevin owns (`user_action` steps) and anything else are left; shipped
-   tickets from untrusted creators are left open and listed in one `job_report`. A failure leaves the tickets and sends one `job_report`. Exit 4 (Keg frozen, rate limited
-   or busy) defers the next try by an hour. A release Keg never accepted before a restart is abandoned silently.
+   a `release_id` marks each shipped trusted ticket blocked with cause `dependency`, owner `agent` and action `ships
+   with next self-deploy` `done` with a `## Proof` result (Keg release, self-deploy id, commit, health watch) and
+   `retroactive_reason`. Review, in-progress and user-owned tickets are left. A close Workbench refuses is tried again
+   on the next beats (the release stays open, at most 5 tries), then the stranded tickets are listed in one
+   `job_report`; shipped untrusted tickets are listed in another. A failure leaves the tickets and sends one
+   `job_report` per main commit. Exit 4 (Keg frozen, rate limited or busy) defers the next try by an hour, or until
+   Keg's rate window frees up if that is later. A release Keg never accepted before a restart is abandoned silently.
 
 The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
 

@@ -521,6 +521,13 @@ const BLOCKED_STATUS = 'blocked';
 const USER_INPUT_CAUSE = 'user_input';
 /** Row status of an awaiting run whose parked ticket someone else moved on: Bullpen wrote nothing. */
 const TICKET_CHANGED_STATUS = 'ticket_changed';
+/** BULLPEN-163: a legacy PR ticket in review that Workbench will not let Bullpen move on (403); the watch ends. */
+const REVIEW_REFUSED_STATUS = 'review_refused';
+const HTTP_FORBIDDEN = 403;
+
+function isForbidden(error: unknown): boolean {
+  return error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN;
+}
 
 /** The row status a finished awaiting run ends with: the decision's, finalize_failed, or ticket_changed. */
 function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
@@ -2020,6 +2027,10 @@ export class Supervisor {
     try {
       await applyDecisionToWorkbench(target, decision);
     } catch (error) {
+      if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
+        await this.endRefusedReviewWatch(row, errorMessage(error));
+        return true;
+      }
       // The watch is kept: the next check writes again (the PR's state does not change back).
       this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
@@ -2029,6 +2040,25 @@ export class Supervisor {
     this.endRow(row.run_id, FINAL_STATUS[decision.kind], decision.kind);
     if (decision.kind === 'done') this.afterPrMerged(row, decision);
     return true;
+  }
+
+  /**
+   * BULLPEN-163: Workbench refuses (403) to move a legacy PR ticket out of review for Bullpen (BENCH-115: only its
+   * submitter, with an unchanged result, or Kevin). Retrying cannot help, so the watch ends and Kevin is told once.
+   */
+  private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {
+    this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: `Workbench refused to move the ticket out of review; watch ended: ${message}` } });
+    this.endRow(row.run_id, REVIEW_REFUSED_STATUS, REVIEW_REFUSED_STATUS, message);
+    try {
+      await this.deps.notify?.({
+        kind: 'job_report',
+        ref: `pr-review-refused:${row.run_id}`,
+        tickets: [{ id: row.ticket }],
+        text: `${row.ticket} is in Workbench review and its pull request ${row.pr_url} is decided, but Workbench will not let Bullpen move it out of review (${this.deps.redactor.redact(message)}). Decide it in Workbench yourself.`,
+      });
+    } catch (error) {
+      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_review_notice', message: errorMessage(error) } });
+    }
   }
 
   /** A merged PR of a `push` project with a health_url gets the same deploy watch as a push-mode done. */

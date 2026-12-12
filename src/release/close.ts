@@ -2,15 +2,14 @@
  * BULLPEN-163: after a release is live and healthy (Keg's self-deploy `succeeded`, watch passed), each ticket it shipped
  * that waits on a release is marked done with a `## Proof` block naming Keg's release, the commit and the health watch.
  * Only a trusted ticket (dispatch's rule) is closed, and only when it waits on a release: blocked with cause
- * `dependency`, owner `agent` and the awaiting-release action, or in_progress with no live claim (nobody else is
- * working it). Review tickets (Kevin's queue), user-owned blocks and anything else are left alone.
+ * `dependency`, owner `agent` and the awaiting-release action. Review tickets (Kevin's queue), user-owned blocks,
+ * in-progress tickets and anything else are left alone.
  */
 import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import { errorMessage } from '../errors.js';
 
 const BLOCKED = 'blocked';
-const IN_PROGRESS = 'in_progress';
 const DONE = 'done';
 const RELEASE_WAIT_CAUSE = 'dependency';
 const RELEASE_WAIT_OWNER = 'agent';
@@ -23,15 +22,16 @@ export interface ShippedRelease {
   commit: string;
   /** Keg's health watch result, e.g. `passed`. */
   watch: string;
+  /** Every ticket the release carries (named in the proof). */
   tickets: readonly string[];
+  /** The ones the job may close (trusted, named by a commit that is not a revert). */
+  closable: readonly string[];
 }
 
 export interface CloseDeps {
   workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
   /** Dispatch's trust rule for a bullpen ticket: an untrusted ticket is never closed. */
   isTrusted: (ticket: WorkbenchTicket) => Promise<boolean>;
-  /** Tickets a live Bullpen run holds right now: their run finishes them. */
-  activeTickets: () => readonly string[];
   redact: (text: string) => string;
 }
 
@@ -64,9 +64,8 @@ function retroactiveReason(release: ShippedRelease): string {
   return `Keg self-deploy ${release.selfDeployId} released ${release.commit} (release ${release.releaseId}); the ticket holds no claim`;
 }
 
-/** Whether the ticket waits on a release: blocked by Bullpen's awaiting-release blocker, or in progress unclaimed. */
+/** Whether the ticket waits on a release: blocked by Bullpen's awaiting-release blocker (BULLPEN-163). */
 export function waitsOnRelease(state: TicketState): boolean {
-  if (state.ticket.status === IN_PROGRESS) return state.claimActive === false;
   if (state.ticket.status !== BLOCKED || state.blocker === undefined) return false;
   const { cause, resolutionOwner, resolutionAction } = state.blocker;
   return cause === RELEASE_WAIT_CAUSE && resolutionOwner === RELEASE_WAIT_OWNER && resolutionAction === AWAITING_RELEASE_ACTION;
@@ -76,7 +75,7 @@ export function waitsOnRelease(state: TicketState): boolean {
 async function closeOne(deps: CloseDeps, release: ShippedRelease, ticketId: string): Promise<string | undefined> {
   const state = await deps.workbench.getTicketState(ticketId);
   if (!(await deps.isTrusted(state.ticket))) return UNTRUSTED_SKIP;
-  if (!waitsOnRelease(state) || deps.activeTickets().includes(ticketId)) return state.ticket.status;
+  if (!waitsOnRelease(state)) return state.ticket.status;
   const patch = {
     status: DONE,
     blocker: null,
@@ -101,6 +100,6 @@ async function closeInto(deps: CloseDeps, release: ShippedRelease, ticket: strin
 /** Closes every shipped ticket it may; one failure never stops the others. */
 export async function closeShippedTickets(deps: CloseDeps, release: ShippedRelease): Promise<CloseOutcome> {
   const outcome: CloseOutcome = { closed: [], skipped: [], failed: [] };
-  for (const ticket of release.tickets) await closeInto(deps, release, ticket, outcome);
+  for (const ticket of release.closable) await closeInto(deps, release, ticket, outcome);
   return outcome;
 }

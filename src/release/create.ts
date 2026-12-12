@@ -15,13 +15,14 @@ import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERV
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Redactor } from '../store/redact.js';
 import { mainSubjectsSince } from './history.js';
-import { DAY_MS } from './plan.js';
 import { ReleaseJob } from './job.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
 import { removeWorkspace, runReleaseSelfDeploy } from './workspace.js';
 
 /** Long enough for the clone, install, tests, reviewer and submit (the run revokes it right after). */
 const CREDENTIAL_TTL_SECONDS = 7200;
+/** The list's lower bound: the epoch, so Keg's whole list (its own limit) is read. */
+const EVERY_SELF_DEPLOY_SINCE = new Date(0).toISOString();
 
 export interface ReleaseJobOptions {
   db: DatabaseSync;
@@ -60,17 +61,17 @@ function createReleaseKeg(options: ReleaseJobOptions): ReleaseKeg {
     agent: options.minterAgent,
     token: await minterToken(),
   });
-  const recentSelfDeploys: ReleaseKeg['recentSelfDeploys'] = async () =>
-    options.kegMinter.listSelfDeploys(new Date(Date.now() - DAY_MS).toISOString(), await minterToken());
+  // BULLPEN-163 (review): every self-deploy Keg lists, of any age, so an old one still in flight blocks a new release.
+  const selfDeploys: ReleaseKeg['selfDeploys'] = async () => options.kegMinter.listSelfDeploys(EVERY_SELF_DEPLOY_SINCE, await minterToken());
   return {
-    recentSelfDeploys,
+    selfDeploys,
     // Keg's own base, as run.ts reads it; when releases are unreadable, the newest succeeded self-deploy.
     liveCommit: async () => {
       try {
         return await liveReleaseCommit(await connection(), options.fetch);
       } catch {
         return lastSucceededCommit(
-          (await recentSelfDeploys()).flatMap((row) => (row.commitSha === null ? [] : [{ state: row.state, commitSha: row.commitSha }])),
+          (await selfDeploys()).flatMap((row) => (row.commitSha === null ? [] : [{ state: row.state, commitSha: row.commitSha }])),
         );
       }
     },

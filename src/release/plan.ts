@@ -28,6 +28,24 @@ export function releaseTickets(subjectsOldestFirst: readonly string[]): string[]
   return [...new Set(named)];
 }
 
+/** A `git revert` subject (`Revert "BULLPEN-9: ..."`): it names a ticket whose change it takes back. */
+const REVERT_SUBJECT = /^Revert "/;
+
+/**
+ * BULLPEN-163: the tickets named only by revert commits in the range. They still ship (the scope check must accept
+ * them), but the release does not deliver their work, so the job never closes them.
+ */
+export function revertedOnlyTickets(subjectsOldestFirst: readonly string[]): string[] {
+  const named = releaseTickets(subjectsOldestFirst);
+  const kept = new Set(releaseTickets(subjectsOldestFirst.filter((subject) => !REVERT_SUBJECT.test(subject))));
+  return named.filter((id) => !kept.has(id));
+}
+
+/** Keg's terminal self-deploy of this commit under this ticket, if any: Keg decided it for good, so it is never resubmitted. */
+export function decidedByKeg(rows: readonly KegSelfDeployRow[], anchor: string, head: string): KegSelfDeployRow | undefined {
+  return rows.find((row) => row.ticket === anchor && row.commitSha === head && TERMINAL_STATES.includes(row.state));
+}
+
 /** The first ticket (oldest first) that `qualifies`, or undefined. Stops at the first that does. */
 export async function chooseAnchor(tickets: readonly string[], qualifies: (id: string) => Promise<boolean>): Promise<string | undefined> {
   for (const id of tickets) {

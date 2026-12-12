@@ -3575,6 +3575,21 @@ test('BULLPEN-163: a legacy PR ticket still in review is finished from there; a 
   }
 });
 
+test('BULLPEN-163: Workbench refusing (403) a legacy review ticket ends the watch with one notice instead of retrying', async () => {
+  const notices: Notice[] = [];
+  const updateErrors: number[] = [];
+  const h = prHarness({ pullViews: [pullView(), pullView({ state: 'closed', merged: true, mergeCommitSha: 'a'.repeat(40) })], updateErrors, notify: async (notice) => { notices.push(notice); } });
+  const runId = await dispatchAndWait(h);
+  h.ticketStates.set(TICKET_ID, { status: 'review', blocker: undefined });
+  updateErrors.push(403);
+  for (let beat = 0; beat < 3; beat += 1) await h.sup.recheckPullRequests();
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM pr_watches').get()?.['n'], 0);
+  assert.equal(h.runRow(runId)?.['status'], 'review_refused');
+  assert.equal(patches(h).length, 2, 'one refused write, then no retry');
+  assert.deepEqual(notices.map((notice) => notice.kind), ['job_report']);
+  assert.match(notices[0]?.text ?? '', /Workbench will not let Bullpen move it out of review/);
+});
+
 test('PR mode: the coordinator prompt pushes only bullpen/<id>, opens a PR with auto-merge and never pushes main', async () => {
   const h = prHarness();
   await dispatchAndWait(h);

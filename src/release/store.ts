@@ -18,6 +18,12 @@ export interface ReleaseRow {
   tickets: string[];
   /** The ticket Keg's credential and self-deploy name (provenance). */
   anchor: string;
+  /** The tickets the job may close once live: trusted, and named by a commit that is not a revert. */
+  closable: string[];
+  /** Shipped tickets that fail the trust rule; with any, the anchor is one of them, so Keg asks Kevin's tap. */
+  untrusted: string[];
+  /** How many times closing the shipped tickets has been tried (a failed close is retried on later beats). */
+  closeAttempts: number;
   state: OpenReleaseState | EndedReleaseState;
   selfDeployId: string | undefined;
   credentialId: string | undefined;
@@ -29,20 +35,29 @@ export interface NewRelease {
   head: string;
   tickets: readonly string[];
   anchor: string;
+  closable: readonly string[];
+  untrusted: readonly string[];
 }
 
 function optionalText(value: unknown): string | undefined {
   return typeof value === 'string' && value !== '' ? value : undefined;
 }
 
+function idList(raw: unknown): string[] {
+  const parsed: unknown = JSON.parse(String(raw ?? '[]'));
+  return Array.isArray(parsed) ? parsed.map(String) : [];
+}
+
 function rowOf(raw: Record<string, unknown>): ReleaseRow {
-  const tickets: unknown = JSON.parse(String(raw['tickets']));
   return {
     id: String(raw['id']),
     startedAt: String(raw['started_at']),
     head: String(raw['head']),
-    tickets: Array.isArray(tickets) ? tickets.map(String) : [],
+    tickets: idList(raw['tickets']),
     anchor: String(raw['anchor']),
+    closable: idList(raw['closable']),
+    untrusted: idList(raw['untrusted']),
+    closeAttempts: Number(raw['close_attempts'] ?? 0),
     state: String(raw['state']) as ReleaseRow['state'],
     selfDeployId: optionalText(raw['self_deploy_id']),
     credentialId: optionalText(raw['credential_id']),
@@ -56,13 +71,37 @@ export function openRelease(db: DatabaseSync): ReleaseRow | undefined {
 }
 
 export function insertRelease(db: DatabaseSync, release: NewRelease): void {
-  db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state) VALUES (?, ?, ?, ?, ?, 'preparing')").run(
+  db.prepare(
+    "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'preparing')",
+  ).run(
     release.id,
     release.startedAt,
     release.head,
     JSON.stringify(release.tickets),
     release.anchor,
+    JSON.stringify(release.closable),
+    JSON.stringify(release.untrusted),
   );
+}
+
+/** Records one more try at closing the shipped tickets of a live release. */
+export function countCloseAttempt(db: DatabaseSync, id: string): void {
+  db.prepare('UPDATE self_releases SET close_attempts = close_attempts + 1 WHERE id = ?').run(id);
+}
+
+/**
+ * BULLPEN-163: the reason a release of `head` already ended for good (failed, rejected, or shipped), if one did. The job
+ * never starts another release of that head: a failure waits for main to move, and Kevin's rejection is never re-asked.
+ */
+export function finalReleaseOf(db: DatabaseSync, head: string): string | undefined {
+  const raw = db.prepare("SELECT reason FROM self_releases WHERE head = ? AND state IN ('failed', 'succeeded') LIMIT 1").get(head);
+  return raw === undefined ? undefined : String(raw['reason'] ?? '');
+}
+
+/** A release of `head` that ends before it starts: Keg already decided this commit for good (never resubmitted). */
+export function recordFinal(db: DatabaseSync, release: NewRelease, reason: string): void {
+  insertRelease(db, release);
+  endRelease(db, release.id, { state: 'failed', reason, at: release.startedAt });
 }
 
 /** The minted Keg credential's id (never the token), so a restart can revoke it. Null once revoked. */
