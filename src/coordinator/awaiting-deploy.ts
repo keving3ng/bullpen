@@ -282,7 +282,7 @@ export class AwaitingDeploys {
 }
 
 /** Whether this notice (kind and ref) was ever recorded, at any time: the self-deploy id makes the ref unique. Uses the notices (kind, ref) index. */
-function noticeRecorded(db: DatabaseSync, kind: Notice['kind'], ref: string): boolean {
+export function noticeRecorded(db: DatabaseSync, kind: Notice['kind'], ref: string): boolean {
   return db.prepare('SELECT 1 FROM notices WHERE kind = ? AND ref = ? LIMIT 1').get(kind, ref) !== undefined;
 }
 

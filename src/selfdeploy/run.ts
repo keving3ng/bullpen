@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { isOverrulable, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
@@ -32,6 +33,18 @@ export const EXIT_OK = 0;
 export const EXIT_FAIL = 1;
 /** Keg holds the self-deploy for Kevin's tap on keg-stamper: the coordinator reports blocked (user_input). */
 export const EXIT_AWAITING_APPROVAL = 3;
+/**
+ * BULLPEN-163: Keg refused for a reason that is not the change (frozen, rate limited, another self-deploy in flight):
+ * nothing was deployed; the coordinator leaves the ticket blocked for the release job, which tries again later.
+ */
+export const EXIT_KEG_BUSY = 4;
+/**
+ * BULLPEN-163: the change itself was refused: the tests failed or the reviewer blocked it. Nothing was submitted; the
+ * release job does not try this commit again. Any other failure (exit 1) is treated as passing trouble and retried.
+ */
+export const EXIT_CHANGE_REFUSED = 5;
+/** Keg's refusal codes that mean "not now" rather than "not this change". */
+export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight'];
 const MS_PER_MINUTE = 60_000;
 
 /** The last resort when neither Keg's base nor the ticket's commits give a diff base: review the last commit only. */
@@ -47,6 +60,29 @@ interface RunSettings {
   tokenFile: string;
   /** BULLPEN_SELF_DEPLOY_FILE: unset outside a coordinator run, where there is no supervisor to read it. */
   recordFile: string | undefined;
+}
+
+/**
+ * BULLPEN-163: the release job's attempt id, added to Keg's idempotency key so each retry is a new request. It is read
+ * only from this file next to the Keg token file, which the release job creates in its own workspace (never from env).
+ */
+export const ATTEMPT_FILE_NAME = 'self-deploy-attempt';
+/** Short lower-case hex or letters, so the idempotency key stays within Keg's limit. */
+const ATTEMPT_PATTERN = /^[a-z0-9]{1,32}$/;
+const NOT_FOUND_CODE = 'ENOENT';
+
+/** The attempt id beside the token file, or undefined when there is none (a coordinator's own self-deploy). */
+async function readAttempt(deps: SelfDeployDeps, tokenFile: string): Promise<string | undefined> {
+  let raw: string;
+  try {
+    raw = await deps.readTextFile(join(dirname(tokenFile), ATTEMPT_FILE_NAME));
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === NOT_FOUND_CODE) return undefined;
+    throw error;
+  }
+  const attempt = raw.trim();
+  if (!ATTEMPT_PATTERN.test(attempt)) throw new Refusal(`${ATTEMPT_FILE_NAME} must hold 1-32 of a-z 0-9`);
+  return attempt;
 }
 
 class Refusal extends Error {
@@ -238,8 +274,9 @@ function objectionsOverrulable(deps: SelfDeployDeps): boolean {
 async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewTicket): Promise<ReviewVerdict> {
   const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude)]);
   printFindings(deps, review);
-  if (!testsPassed) throw new Refusal('tests failed');
-  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) throw new Refusal('the reviewer blocked the change');
+  if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
+  if (review.unavailable === true) throw new Refusal(`the reviewer could not run: ${review.findings[0]?.text ?? ''}`);
+  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) throw new Refusal('the reviewer blocked the change', EXIT_CHANGE_REFUSED);
   if (review.verdict === 'block') deps.print('self-deploy: the reviewer objected; submitting for Kevin to approve or reject in keg-stamper');
   return review;
 }
@@ -300,7 +337,8 @@ async function submitOrRefuse(connection: KegConnection, submission: SelfDeployS
   try {
     return await submitSelfDeploy(connection, submission, fetchFn);
   } catch (error) {
-    throw new Refusal(`keg refused: ${refusalReason(error)}`);
+    const reason = refusalReason(error);
+    throw new Refusal(`keg refused: ${reason}`, KEG_BUSY_CODES.includes(reason) ? EXIT_KEG_BUSY : EXIT_FAIL);
   }
 }
 
@@ -308,6 +346,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const settings = settingsFrom(deps.env);
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);
+  const attempt = await readAttempt(deps, settings.tokenFile);
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
   const live = await kegBase(deps, connection);
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
@@ -318,7 +357,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const diffStat = await diffStatOrUndefined(deps.git, base);
   // Unreachable: testAndReview refuses a review that cannot be submitted.
   if (review === undefined) throw new Refusal('the reviewer blocked the change');
-  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review };
+  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review, ...(attempt === undefined ? {} : { attempt }) };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat);

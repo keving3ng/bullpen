@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXIT_AWAITING_APPROVAL, EXIT_FAIL, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
+import { ATTEMPT_FILE_NAME, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 
@@ -104,7 +104,10 @@ function makeFake(options: FakeOptions = {}): Fake {
     claude: async (prompt) => { order.push('review'); reviewerPrompts.push(prompt); return options.review ?? PASSING_REVIEW; },
     fetch: fakeFetch,
     env: ENV,
-    readTextFile: async () => `${TOKEN}\n`,
+    readTextFile: async (path) => {
+      if (path.endsWith(ATTEMPT_FILE_NAME)) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+      return `${TOKEN}\n`;
+    },
     writeTextFile: async (path, content) => { writes.push({ path, content, atPoll: pollUrls.length }); },
     registerSecret: (value) => registered.push(value),
     print: (line) => printed.push(line),
@@ -155,6 +158,24 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
   assert.ok(!fake.printed.join('\n').includes(TOKEN), 'token printed');
   assert.match(fake.reviewerPrompts[0] ?? '', /Brief lists self-deploys/);
 });
+test('BULLPEN-163: the attempt id comes only from the file beside the token file; the env var is ignored', async () => {
+  const keyWith = async (env: Record<string, string | undefined>, attemptFile: string | undefined): Promise<unknown> => {
+    const fake = makeFake();
+    fake.deps.env = env;
+    fake.deps.readTextFile = async (path) => {
+      if (path === `/run/${ATTEMPT_FILE_NAME}`) {
+        if (attemptFile === undefined) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+        return `${attemptFile}\n`;
+      }
+      return `${TOKEN}\n`;
+    };
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+    return (JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>)['idempotency_key'];
+  };
+  assert.equal(await keyWith(ENV, 'ab12'), `BULLPEN-31-${HEAD}-ab12`);
+  assert.equal(await keyWith({ ...ENV, BULLPEN_SELF_DEPLOY_ATTEMPT: 'zz99' }, undefined), `BULLPEN-31-${HEAD}`);
+});
+
 
 test('tests and reviewer run at the same time', { timeout: 5_000 }, async () => {
   const fake = makeFake();
@@ -168,15 +189,20 @@ test('tests and reviewer run at the same time', { timeout: 5_000 }, async () => 
   assert.ok(reviewStarted);
 });
 
-test('a test failure or a reviewer block exits non-zero without submitting', async () => {
+test('a test failure or a reviewer block exits non-zero without submitting; BULLPEN-163: 5 for the change, 1 for a reviewer outage', async () => {
   const failing = makeFake({ testsPass: false });
-  assert.equal(await runSelfDeploy(failing.deps), EXIT_FAIL);
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_CHANGE_REFUSED);
   assert.equal(failing.posts.length, 0);
   assert.match(failing.printed.join('\n'), /tests failed/);
   const blocking = makeFake({ review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'important', text: 'misses acceptance' }] }) }) });
-  assert.equal(await runSelfDeploy(blocking.deps), EXIT_FAIL);
+  assert.equal(await runSelfDeploy(blocking.deps), EXIT_CHANGE_REFUSED);
   assert.equal(blocking.posts.length, 0);
   assert.match(blocking.printed.join('\n'), /reviewer important: misses acceptance/);
+  const outage = makeFake();
+  outage.deps.claude = async () => { throw new Error('API 529 overloaded'); };
+  assert.equal(await runSelfDeploy(outage.deps), EXIT_FAIL);
+  assert.equal(outage.posts.length, 0);
+  assert.match(outage.printed.join('\n'), /the reviewer could not run/);
 });
 
 const reviewOf = (severity: string, text: string): string => JSON.stringify({ result: JSON.stringify({ findings: [{ severity, text }] }) });
@@ -195,18 +221,21 @@ test('BULLPEN-142: with the flag on, an important-only block is submitted as obj
 test('BULLPEN-142: with the flag on, a critical block or failing tests still refuse and submit nothing', async () => {
   const critical = makeFake({ review: reviewOf('critical', 'leaks a secret') });
   critical.deps.env = OBJECTED_ON;
-  assert.equal(await runSelfDeploy(critical.deps), EXIT_FAIL);
+  assert.equal(await runSelfDeploy(critical.deps), EXIT_CHANGE_REFUSED);
   assert.equal(critical.posts.length, 0);
   const failing = makeFake({ testsPass: false, review: reviewOf('important', 'misses acceptance') });
   failing.deps.env = OBJECTED_ON;
-  assert.equal(await runSelfDeploy(failing.deps), EXIT_FAIL);
+  assert.equal(await runSelfDeploy(failing.deps), EXIT_CHANGE_REFUSED);
   assert.equal(failing.posts.length, 0);
 });
 
-test('a Keg 409 exits non-zero with the code as the reason', async () => {
-  const fake = makeFake({ submit: { status: 409, payload: { error: 'frozen', code: 'self_deploy_frozen' } } });
-  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
-  assert.equal(fake.printed.at(-1), 'self-deploy failed: keg refused: self_deploy_frozen');
+test('a Keg refusal exits non-zero with the code as the reason; BULLPEN-163: "not now" codes exit 4', async () => {
+  const cases: Array<[string, number]> = [['self_deploy_frozen', EXIT_KEG_BUSY], ['self_deploy_rate_limited', EXIT_KEG_BUSY], ['self_deploy_in_flight', EXIT_KEG_BUSY], ['provenance_mismatch', EXIT_FAIL]];
+  for (const [code, exit] of cases) {
+    const fake = makeFake({ submit: { status: 409, payload: { error: 'refused', code } } });
+    assert.equal(await runSelfDeploy(fake.deps), exit, code);
+    assert.equal(fake.printed.at(-1), `self-deploy failed: keg refused: ${code}`);
+  }
 });
 
 test('the diff base falls back to HEAD~1 when Keg has no succeeded self-deploy', async () => {

@@ -21,7 +21,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string }
   | Termination;
@@ -40,6 +40,11 @@ export interface FinalizeTarget {
    * self-deploy's ticket: blocked tickets cannot be claimed). Workbench records it as a retroactive completion.
    */
   retroactiveReason?: string;
+  /**
+   * BULLPEN-163: sent as Workbench's `reason` with a patch that is not a done, for a ticket that may still sit in
+   * review (a legacy PR-mode ticket): Workbench refuses to withdraw a task from review without one.
+   */
+  withdrawReason?: string;
 }
 
 export const NO_RESULT_REASON = 'coordinator produced no valid result';
@@ -47,6 +52,11 @@ export const NO_RESULT_REASON = 'coordinator produced no valid result';
 export const FINALIZE_ATTEMPTS = 3;
 const LIMIT_RELEASE_REASON = 'Claude usage limit reached; returning to Ready';
 const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
+/** BULLPEN-163: merged work that is not live yet; the release job ships it and closes the ticket (src/release/). */
+export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
+const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_ACTION };
+const USER_STEPS_ACTION = 'Do the numbered steps in user_action, then move the ticket back to Ready';
+const AWAITING_RELEASE_CAUSE: BlockerCause = 'dependency';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 /** Never cause `dependency`: the dependency sweep (src/leon/dependency-unblock.ts) clears those by itself. */
 const STOPPED_CAUSE = 'user_input';
@@ -67,14 +77,30 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
   healing_blocked: 'blocked',
 };
 
-/** `acceptsCause`: only the self-deploy project may name a blocker cause; elsewhere it is ignored (verification). */
+/**
+ * `acceptsCause`: only the self-deploy project may name a blocker cause or Kevin's steps (BULLPEN-163); elsewhere the
+ * cause is verification and the steps are appended to the reason for Leon.
+ */
 export function decisionFromResult(result: CoordinatorResult | undefined, acceptsCause: boolean): Decision {
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
   const reason = result.blocker_reason ?? result.summary;
   const retro = result.retro === undefined ? {} : { retro: result.retro };
-  if (!acceptsCause || result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...retro };
+  const userAction = result.user_action;
+  if (!acceptsCause) {
+    const withSteps = userAction === undefined ? reason : `${reason}\n\nSteps for Kevin:\n${userAction}`;
+    return { kind: 'blocked', reason: withSteps, fromCoordinator: true, ...retro };
+  }
+  if (userAction !== undefined) return { kind: 'blocked', reason, cause: 'user_input', userAction, fromCoordinator: true, ...retro };
+  if (result.blocker_cause === undefined) return { kind: 'blocked', reason, fromCoordinator: true, ...retro };
   return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true, ...retro };
+}
+
+/** Who resolves a coordinator's block: Kevin with his steps, the release job for merged work, else Leon. */
+function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
+  if (decision.userAction !== undefined) return { owner: 'user', action: USER_STEPS_ACTION, user_action: decision.userAction };
+  if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
+  return REVIEW_RESOLUTION;
 }
 
 function setupFailureReason(message: string): string {
@@ -93,8 +119,8 @@ function formatDoneResult(result: CoordinatorResult): string {
   return `${result.summary}\n\nEvidence: ${JSON.stringify(result.evidence)}`;
 }
 
-function blockedPatch(cause: string, reason: string): Record<string, unknown> {
-  return { status: 'blocked', blocker: { cause, reason, resolution: REVIEW_RESOLUTION } };
+function blockedPatch(cause: string, reason: string, resolution: Record<string, unknown> = REVIEW_RESOLUTION): Record<string, unknown> {
+  return { status: 'blocked', blocker: { cause, reason, resolution } };
 }
 
 /** The Workbench PATCH for decisions that close the ticket, or undefined for those that release or do nothing.
@@ -102,7 +128,7 @@ function blockedPatch(cause: string, reason: string): Record<string, unknown> {
  * applyDecisionToWorkbench spreads this patch) keeps no stale blocker. */
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
-  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason);
+  if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason, blockedResolution(decision));
   if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   if (decision.kind === 'healing_blocked') return blockedPatch('resource', healingBlockReason(decision.reason));
@@ -169,7 +195,8 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   if (patch !== undefined) {
     // Every close, retroactive or not, is this patch (a done one carries blocker: null).
     const retroactive = decision.kind === 'done' && target.claimToken === undefined && target.retroactiveReason !== undefined;
-    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : patch);
+    const withdraw = decision.kind !== 'done' && target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
+    await updateWithRetry(target, retroactive ? { ...patch, retroactive_reason: target.retroactiveReason } : { ...patch, ...withdraw });
     return;
   }
   if (decision.kind === 'limit_hit' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, LIMIT_RELEASE_REASON);

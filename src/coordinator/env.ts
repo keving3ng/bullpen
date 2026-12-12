@@ -123,7 +123,7 @@ export const MAX_TICKET_ACCEPTANCE_ENV_CHARS = 4000;
 const CONTROL_CHARS_EXCEPT_NEWLINE = /[\u0000-\u0009\u000b-\u001f\u007f]/g;
 
 /** Untrusted ticket text made safe for an env value: no control characters but newline, capped. */
-function envSafe(text: string, maxChars: number): string {
+export function envSafe(text: string, maxChars: number): string {
   return text.replace(CONTROL_CHARS_EXCEPT_NEWLINE, '').slice(0, maxChars);
 }
 

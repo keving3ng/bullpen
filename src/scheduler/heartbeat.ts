@@ -84,6 +84,11 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    * Absent: none.
    */
   unblockDependencies?: (only?: readonly string[]) => Promise<string[]>;
+  /**
+   * BULLPEN-163: the release job's look at main after each heartbeat (src/release/job.ts). It never throws, and the
+   * self-deploy it may start runs in the background, so a beat never waits on tests or Keg. Absent: no release job.
+   */
+  release?: { tick(): Promise<void> };
 }
 
 /** A run the heartbeat started under directive #0 (BULLPEN-52). */
@@ -818,7 +823,11 @@ export function createHeartbeatRunners(deps: HeartbeatDeps): HeartbeatRunners {
     return outcome.wakeFailed ? 'error' : 'ok';
   };
   return {
-    heartbeat: () => runBeat({}),
+    heartbeat: async () => {
+      const status = await runBeat({});
+      await deps.release?.tick();
+      return status;
+    },
     overnightKickoff: () => runBeat({ alwaysWake: true, reason: 'overnight_kickoff' }),
     afterRunEnd: (run) => serial(() => heartbeatAfterRunEnd(deps, run)),
   };

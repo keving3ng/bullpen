@@ -29,6 +29,8 @@ export interface KegConnection {
 export interface SelfDeploySubmission {
   commitSha: string;
   workbenchTaskId: string;
+  /** BULLPEN-163: the release job's attempt id, so a retry after a Keg failure is a new request, not a replay. */
+  attempt?: string;
   title: string;
   review: KegReview;
 }
@@ -45,9 +47,9 @@ export interface SelfDeploySummary {
 
 type JsonRecord = Record<string, unknown>;
 
-/** The idempotency key Keg dedupes on: one submit per ticket and commit. */
-export function selfDeployIdempotencyKey(ticket: string, commitSha: string): string {
-  return `${ticket}-${commitSha}`;
+/** The idempotency key Keg dedupes on: one submit per ticket and commit (and release-job attempt, when given). */
+export function selfDeployIdempotencyKey(ticket: string, commitSha: string, attempt?: string): string {
+  return attempt === undefined ? `${ticket}-${commitSha}` : `${ticket}-${commitSha}-${attempt}`;
 }
 
 /** The request body, exactly the contract's fields (keg-self-deploy-contract.md §3). */
@@ -55,7 +57,7 @@ export function selfDeployBody(submission: SelfDeploySubmission): JsonRecord {
   return {
     commit_sha: submission.commitSha,
     workbench_task_id: submission.workbenchTaskId,
-    idempotency_key: selfDeployIdempotencyKey(submission.workbenchTaskId, submission.commitSha),
+    idempotency_key: selfDeployIdempotencyKey(submission.workbenchTaskId, submission.commitSha, submission.attempt),
     title: submission.title,
     reviewer_verdict: submission.review.reviewer_verdict,
     reviewer_summary: submission.review.reviewer_summary,

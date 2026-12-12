@@ -144,9 +144,9 @@ async function leonSettingsWithFlag(flag: string | undefined): Promise<unknown> 
   }
 }
 
-test('BULLPEN-145: Leon\'s query pins fast mode off only with BULLPEN_RUNTIME_SETTINGS=on', async () => {
-  assert.deepEqual(await leonSettingsWithFlag('on'), { fastMode: false });
-  assert.equal(await leonSettingsWithFlag(undefined), undefined);
+test('BULLPEN-145, BULLPEN-163: Leon\'s query pins fast mode off unless BULLPEN_RUNTIME_SETTINGS=off', async () => {
+  assert.deepEqual(await leonSettingsWithFlag(undefined), { fastMode: false });
+  assert.equal(await leonSettingsWithFlag('off'), undefined);
 });
 
 test('reply text returned and both messages logged', async () => {

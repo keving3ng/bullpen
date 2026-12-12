@@ -17,6 +17,8 @@ export interface ReviewFinding {
 export interface ReviewVerdict {
   verdict: 'pass' | 'block';
   findings: ReviewFinding[];
+  /** BULLPEN-163: the reviewer could not run at all (an API outage, say): a block about the reviewer, not the change. */
+  unavailable?: boolean;
 }
 
 export interface ReviewTicket {
@@ -135,7 +137,7 @@ export async function runReviewer(diff: string, ticket: ReviewTicket, run: Claud
     stdout = await run(buildReviewerPrompt(diff, ticket));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    return blocked(`reviewer could not run: ${detail}`);
+    return { ...blocked(`reviewer could not run: ${detail}`), unavailable: true };
   }
   return parseReviewerOutput(stdout);
 }

@@ -1,0 +1,678 @@
+/**
+ * BULLPEN-163: ship continuously. On every heartbeat, when origin/main has commits Keg has not released (the commit of
+ * Keg's newest bullpen release differs from main, or Keg recorded none), the release job runs the gated self-deploy of
+ * main HEAD once, batching every Bullpen ticket the unreleased commits name:
+ * - at most one release is open (table `self_releases`), and none starts while a bullpen run is active, while Keg has
+ *   a self-deploy in flight or would refuse for its rate limits, before a deferred release's retry time, or for a head
+ *   whose release already ended for good (failed, rejected or live): a failure waits for main to move;
+ * - it runs on the Claude credential an autonomous start may use now (subscription, else API credit), or not at all;
+ * - Keg's provenance names one ticket: the oldest unreleased one that is a Bullpen ticket filed by a trusted creator,
+ *   unless an untrusted ticket ships too: then that one, so Keg classifies the release protected and Kevin taps it.
+ *   No trusted ticket at all: one notice per main commit, nothing deployed;
+ * - the self-deploy is `npm run self-deploy` itself (tests, reviewer, Keg), run as coord in a fresh workspace
+ *   (workspace.ts) with the other tickets in BULLPEN_SELF_DEPLOY_ALSO, so its scope check passes;
+ * - Keg decides the outcome, read with the minter token: succeeded with a passed watch closes the shipped tickets that
+ *   wait on it (close.ts, retried on later beats a bounded number of times); waiting for Kevin's tap tells him once per
+ *   self-deploy, listing the tickets; a failure leaves the tickets and tells him once per main commit.
+ */
+import { randomBytes } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { sleepUnlessAborted } from '../async.js';
+import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { WorkbenchError } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { noticeRecorded } from '../coordinator/awaiting-deploy.js';
+import { envSafe, MAX_TICKET_TITLE_ENV_CHARS } from '../coordinator/env.js';
+import type { ClaudeAuth } from '../coordinator/env.js';
+import type { SeedBundle } from '../coordinator/guarded-push.js';
+import type { SelfDeployRecord } from '../coordinator/self-deploy-record.js';
+import type { RunSummary } from '../coordinator/supervisor.js';
+import { errorMessage } from '../errors.js';
+import type { Notice } from '../messaging/notifier.js';
+import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
+import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
+import { EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
+import type { SelfDeployStatus } from '../selfdeploy/submit.js';
+import { appendEvent } from '../store/events.js';
+import type { EventKind } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { closeShippedTickets, UNTRUSTED_SKIP } from './close.js';
+import type { CloseOutcome } from './close.js';
+import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedOnlyTickets } from './plan.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, retryAfter, setCredentialId } from './store.js';
+import type { EndedReleaseState, ReleaseRow } from './store.js';
+import { releasePaths } from './workspace.js';
+import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
+
+const ACTOR = 'release';
+/** The pacer priority a release asks with: shipping merged work is urgent, but not P0. */
+export const RELEASE_PRIORITY = 1;
+/** Keg names no retry time for a freeze or a busy answer: the job asks again after this, or when its limit frees up if later. */
+export const BUSY_RETRY_MS = 60 * 60 * 1000;
+/**
+ * Keg's freeze cannot be read (SELF-DEPLOY.md), so a freeze refusal waits longer and counts toward the cap, instead of
+ * asking Keg every hour through a long freeze.
+ */
+export const FROZEN_RETRY_MS = 6 * 60 * 60 * 1000;
+const FROZEN_CODE = 'self_deploy_frozen';
+
+/** How a deferral is treated: Keg rate limited or in flight (1 h, not counted), frozen (6 h, counted), other (1 h, counted). */
+type DeferralKind = 'keg_busy' | 'frozen' | 'trouble';
+
+function deferralKind(kegBusy: boolean, said: string): DeferralKind {
+  if (said.includes(FROZEN_CODE)) return 'frozen';
+  return kegBusy ? 'keg_busy' : 'trouble';
+}
+
+/** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
+export const MAX_DEFERRED_TRIES = 3;
+/** Tries at closing a live release's tickets (one per beat) before the rest are reported stranded. */
+export const MAX_CLOSE_ATTEMPTS = 5;
+/** How often a running release re-checks that autonomy is still allowed (it is aborted once it is not). */
+const AUTONOMY_POLL_MS = 30_000;
+const HTTP_NOT_FOUND = 404;
+
+/** Workbench could not be read (anything but a 404): the beat is skipped and the next try backs off like Keg-busy. */
+class WorkbenchUnavailable extends Error {}
+const WATCH_PASSED = 'passed';
+const RELEASE_ID_BYTES = 8;
+const MAX_ACCEPTANCE_CHARS = 4000;
+const RELEASE_AGENT = 'bullpen-release';
+
+/** Keg as the release job reads and uses it; every call but the self-deploy itself uses the minter token. */
+export interface ReleaseKeg {
+  /** The commit of Keg's newest bullpen release; undefined when it records none. */
+  liveCommit(): Promise<string | undefined>;
+  /** Bullpen's self-deploys as Keg lists them (newest first, any age): in-flight ones, the rate window, past verdicts. */
+  selfDeploys(): Promise<KegSelfDeployRow[]>;
+  selfDeploy(id: string): Promise<SelfDeployStatus>;
+  /** A bullpen credential naming `anchor` as its provenance; the token goes only into the workspace's 0600 file. */
+  mint(anchor: string, subject: string): Promise<{ id: string; token: string }>;
+  revoke(credentialId: string): Promise<void>;
+}
+
+export interface ReleaseJobDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  now: () => Date;
+  kegUrl: string;
+  /** Bullpen's own project name (`bullpen`). */
+  projectName: string;
+  supervisor: {
+    activeRuns(): RunSummary[];
+    remoteMain(projectName: string): Promise<string>;
+    mainBundle(projectName: string): Promise<SeedBundle>;
+    autonomousClaudeAuth(priority: number): Promise<ClaudeAuth | undefined>;
+  };
+  keg: ReleaseKeg;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
+  /**
+   * Whether Kevin lets Bullpen start work on its own now: directive #0 active (`/revoke 0` pauses it) and the bullpen
+   * Workbench project active (not paused or archived). False: no release starts; one already open is still followed.
+   */
+  autonomyAllowed: () => Promise<boolean>;
+  /** A Bullpen ticket filed by a trusted creator (dispatch's own rule): only such a ticket may name the self-deploy. */
+  isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
+  /** Subjects of the commits `base..main` in the bundle's repository, oldest first (history.ts). */
+  subjectsSince: (bundle: SeedBundle, base: string | undefined) => Promise<string[]>;
+  run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
+  readRecord: (path: string, ticket: string) => SelfDeployRecord | undefined;
+  removeWorkspace: (releaseId: string) => Promise<void>;
+  removeBundle: (bundle: SeedBundle) => void;
+  /** releasePaths' data dir, for the record file. */
+  dataDir: string;
+  /** How often a running release re-checks autonomyAllowed; default AUTONOMY_POLL_MS. */
+  autonomyPollMs?: number;
+  notify?: (notice: Notice) => Promise<unknown>;
+}
+
+interface Plan {
+  head: string;
+  bundle: SeedBundle;
+  tickets: string[];
+  /** The tickets that pass the trust rule, with their titles; only these are described to the reviewer or closed. */
+  trustedTitles: Map<string, string>;
+  anchor: string;
+  closable: string[];
+  untrusted: string[];
+}
+
+interface RunResult {
+  outcome: ReleaseRunOutcome;
+  /** Why the run was stopped before it finished (shutdown or autonomy paused), if it was. */
+  stopped: string | undefined;
+}
+
+/** The reviewer's one credential line for the run's auth (as the supervisor writes it for a coordinator). */
+function reviewerCredentialOf(auth: ClaudeAuth): {
+  key: string;
+  value: string;
+} {
+  if (auth.kind === 'oauth') return { key: 'CLAUDE_CODE_OAUTH_TOKEN', value: auth.token };
+  if (auth.kind === 'api_key') return { key: 'ANTHROPIC_API_KEY', value: auth.key };
+  return { key: 'ANTHROPIC_AUTH_TOKEN', value: auth.token };
+}
+
+function lastLine(text: string): string {
+  return text.trim().split('\n').at(-1) ?? '';
+}
+
+export class ReleaseJob {
+  private busy: Promise<void> | undefined;
+  private readonly abort = new AbortController();
+
+  constructor(private readonly deps: ReleaseJobDeps) {}
+
+  /** One heartbeat's look. Never throws; a release it starts runs on in the background (see `whenIdle`). */
+  async tick(): Promise<void> {
+    if (this.busy !== undefined) return;
+    try {
+      const open = openRelease(this.deps.db);
+      if (open === undefined) await this.maybeStart();
+      else await this.follow(open);
+    } catch (error) {
+      this.event('error', { stage: 'release', message: errorMessage(error) });
+    }
+  }
+
+  /** Stops a running release's commands and waits for it to settle (shutdown, before the database closes). */
+  async stop(): Promise<void> {
+    this.abort.abort();
+    await this.busy;
+  }
+
+  /** Resolves once no release is being prepared or run in this process. */
+  async whenIdle(): Promise<void> {
+    await this.busy;
+  }
+
+  // ---- starting ----------------------------------------------------------------------------------
+
+  private async maybeStart(): Promise<void> {
+    const { deps } = this;
+    if (retryAfter(deps.db, deps.now().toISOString()) !== undefined) return;
+    if (deps.supervisor.activeRuns().some((run) => run.project === deps.projectName)) return;
+    if (!(await deps.autonomyAllowed())) return;
+    const head = await deps.supervisor.remoteMain(deps.projectName);
+    const base = await deps.keg.liveCommit();
+    if (base === head || finalReleaseOf(deps.db, head) !== undefined) return;
+    const kegRows = await deps.keg.selfDeploys();
+    if (kegReadiness(kegRows, deps.now().getTime()).kind !== 'ok') return;
+    const auth = await deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY);
+    if (auth === undefined) return;
+    // BULLPEN-163 (review): `busy` never rejects, so no failure here can become an unhandled rejection.
+    this.busy = this.prepareAndRun(head, base, auth, kegRows)
+      .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))
+      .finally(() => {
+        this.busy = undefined;
+      });
+  }
+
+  /** Fetches main, plans and runs the release. Anything that fails before a release row exists backs off like Keg-busy. */
+  private async prepareAndRun(head: string, base: string | undefined, auth: ClaudeAuth, kegRows: readonly KegSelfDeployRow[]): Promise<void> {
+    let bundle: SeedBundle | undefined;
+    try {
+      bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
+      const plan = await this.plan(bundle, base, kegRows);
+      if (plan !== undefined) await this.release(plan, auth);
+    } catch (error) {
+      this.event('error', { stage: 'release', message: errorMessage(error) });
+      this.backOffWithoutRelease(bundle?.commit ?? head, errorMessage(error));
+    } finally {
+      if (bundle !== undefined) this.deps.removeBundle(bundle);
+    }
+  }
+
+  /** The tickets and the anchor, or undefined (with one notice per main commit) when no ticket may name the release. */
+  private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
+    const subjects = await this.deps.subjectsSince(bundle, base);
+    const tickets = releaseTickets(subjects);
+    const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
+    const trustedAnchor = await chooseAnchor(tickets, async (id) => trustedTitles.has(id));
+    if (trustedAnchor === undefined) {
+      await this.noTrustedTicket(bundle.commit, tickets);
+      return undefined;
+    }
+    // An unknown ticket (a typo, a deleted ticket) counts as untrusted: id only, never closed. Keg cannot mint for it,
+    // so it never names the release: the oldest untrusted ticket that exists does, and Kevin taps.
+    const untrusted = tickets.filter((id) => !trustedTitles.has(id));
+    const untrustedKnown = untrusted.filter((id) => !unknown.includes(id));
+    const reverted = revertedOnlyTickets(subjects);
+    const plan: Plan = {
+      head: bundle.commit,
+      bundle,
+      tickets,
+      trustedTitles,
+      // BULLPEN-163 (review): an untrusted ticket in the release names it, so Keg needs Kevin's tap for it.
+      anchor: untrustedKnown[0] ?? trustedAnchor,
+      closable: tickets.filter((id) => trustedTitles.has(id) && !reverted.includes(id)),
+      untrusted,
+    };
+    if (unknown.length > 0 && untrustedKnown.length === 0) {
+      await this.blockOnUnknown(plan, unknown);
+      return undefined;
+    }
+    await this.reportUnknown(bundle.commit, unknown);
+    return (await this.alreadyDecided(plan, kegRows)) ? undefined : plan;
+  }
+
+  /**
+   * Every ticket that is not trusted is unknown to Workbench: naming a trusted one would skip Kevin's tap for work no
+   * trusted ticket covers, and Keg cannot mint for an unknown one. Nothing ships for this head; Kevin gets the steps.
+   */
+  private async blockOnUnknown(plan: Plan, unknown: readonly string[]): Promise<void> {
+    const reason = `main names ${unknown.join(', ')}, which Workbench does not have`;
+    recordFinal(this.deps.db, this.newRelease(plan), reason);
+    this.event('deploy', { stage: 'release_blocked_unknown', head: plan.head, unknown });
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${plan.head}:unknown`,
+      text: [
+        `Bullpen cannot release main at ${plan.head}: its commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket), and Keg will not take a self-deploy for a ticket it cannot find. Either:`,
+        `1. Fix or recreate ${unknown.join(', ')} in Workbench, then push the next commit to main (this commit is not retried).`,
+        "2. Or ship main yourself as admin: run `keg deploy bullpen` with the Keg CLI in jonas-config's scripts.",
+      ].join('\n'),
+    });
+  }
+
+  private async trustedTitlesOf(tickets: readonly string[]): Promise<{ trustedTitles: Map<string, string>; unknown: string[] }> {
+    const trustedTitles = new Map<string, string>();
+    const unknown: string[] = [];
+    for (const id of tickets) {
+      const ticket = await this.readTicket(id);
+      if (ticket === undefined) unknown.push(id);
+      else if (await this.deps.isTrustedAnchor(ticket)) trustedTitles.set(id, ticket.title);
+    }
+    return { trustedTitles, unknown };
+  }
+
+  /** The ticket, or undefined when Workbench has no such ticket (404); any other failure is WorkbenchUnavailable. */
+  private async readTicket(id: string): Promise<WorkbenchTicket | undefined> {
+    try {
+      return await this.deps.workbench.getTicket(id);
+    } catch (error) {
+      if (error instanceof WorkbenchError && error.status === HTTP_NOT_FOUND) return undefined;
+      throw new WorkbenchUnavailable(`could not read ${id} from Workbench: ${errorMessage(error)}`, { cause: error });
+    }
+  }
+
+  private async reportUnknown(head: string, unknown: readonly string[]): Promise<void> {
+    if (unknown.length === 0) return;
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${head}:unknown`,
+      text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted: the release needs your tap and they are never closed.`,
+    });
+  }
+
+  /** No release row was opened; one deferred row records when to try again (like Keg-busy). */
+  private backOffWithoutRelease(head: string, reason: string): void {
+    const at = this.deps.now();
+    const release = { id: randomBytes(RELEASE_ID_BYTES).toString('hex'), startedAt: at.toISOString(), head, tickets: [], anchor: '', closable: [], untrusted: [] };
+    insertRelease(this.deps.db, release);
+    endRelease(this.deps.db, release.id, { state: 'deferred', reason, at: release.startedAt, retryAfter: new Date(at.getTime() + BUSY_RETRY_MS).toISOString() });
+  }
+
+  /** Keg already ended a self-deploy of this head under this anchor: recorded as final (never resubmitted), told once. */
+  private async alreadyDecided(plan: Plan, kegRows: readonly KegSelfDeployRow[]): Promise<boolean> {
+    const decided = decidedByKeg(kegRows, plan.head);
+    if (decided === undefined) return false;
+    const reason = `Keg already ended self-deploy ${decided.id} of this commit (${decided.state}); it is not submitted again`;
+    const release = { ...this.newRelease(plan), startedAt: this.deps.now().toISOString() };
+    recordFinal(this.deps.db, release, reason);
+    this.event('deploy', { stage: 'release_already_decided', release: release.id, selfDeployId: decided.id, state: decided.state });
+    if (decided.state !== SUCCEEDED) await this.noticeFailed(plan.head, plan.tickets, reason);
+    return true;
+  }
+
+  private newRelease(plan: Plan): { id: string; startedAt: string; head: string; tickets: string[]; anchor: string; closable: string[]; untrusted: string[] } {
+    return {
+      id: randomBytes(RELEASE_ID_BYTES).toString('hex'),
+      startedAt: this.deps.now().toISOString(),
+      head: plan.head,
+      tickets: plan.tickets,
+      anchor: plan.anchor,
+      closable: plan.closable,
+      untrusted: plan.untrusted,
+    };
+  }
+
+  private async noTrustedTicket(head: string, tickets: readonly string[]): Promise<void> {
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:no-anchor:${head}`,
+      text:
+        tickets.length === 0
+          ? 'Main has Bullpen commits that are not live, but none names a Bullpen ticket, so the release job cannot ship them. Ship them with a ticket.'
+          : `Main has Bullpen work that is not live (${tickets.join(', ')}), but none of those tickets was filed by a trusted creator, so the release job cannot name one for Keg. Ship it from a trusted ticket.`,
+    });
+  }
+
+  private selfDeployEnv(plan: Plan): Record<string, string> {
+    // BULLPEN-163: only a trusted ticket's title reaches the reviewer (control characters removed); others by id only.
+    const lines = plan.tickets.map((id) => {
+      const title = plan.trustedTitles.get(id);
+      return title === undefined ? `- ${id} (not a trusted ticket: its text is not shown)` : `- ${id}: ${envSafe(title, MAX_TICKET_TITLE_ENV_CHARS)}`;
+    });
+    const acceptance = [`Release of main at ${plan.head}, carrying every ticket merged since the last release:`, ...lines].join('\n');
+    return {
+      WORKBENCH_TASK_ID: plan.anchor,
+      KEG_URL: this.deps.kegUrl,
+      KEG_AGENT: RELEASE_AGENT,
+      BULLPEN_TICKET_TITLE: releaseTitle(plan.tickets),
+      BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
+      BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
+    };
+  }
+
+  private async release(plan: Plan, auth: ClaudeAuth): Promise<void> {
+    const { deps } = this;
+    const release = this.newRelease(plan);
+    const { id } = release;
+    insertRelease(deps.db, release);
+    this.event('deploy', {
+      stage: 'release_start',
+      release: id,
+      head: plan.head,
+      anchor: plan.anchor,
+      tickets: plan.tickets,
+      untrusted: plan.untrusted,
+    });
+    try {
+      // BULLPEN-163 (review): Kevin may have paused Bullpen while the release was prepared; nothing is minted then.
+      if (!(await deps.autonomyAllowed())) {
+        await this.end(this.rowOf(id), 'abandoned', 'autonomy was paused before the release was submitted');
+        return;
+      }
+      const result = await this.runWithCredential(id, plan, auth);
+      await this.afterRun(this.rowOf(id), result);
+    } catch (error) {
+      // Minting, Keg or the workspace failing is passing trouble, not a verdict on the change.
+      await this.defer(this.rowOf(id), `the release could not run: ${errorMessage(error)}`);
+    } finally {
+      await deps.removeWorkspace(id);
+    }
+  }
+
+  private async runWithCredential(id: string, plan: Plan, auth: ClaudeAuth): Promise<RunResult> {
+    const credential = await this.deps.keg.mint(plan.anchor, `release-${id}`);
+    this.deps.redactor.register(credential.token);
+    setCredentialId(this.deps.db, id, credential.id);
+    try {
+      const input = {
+        releaseId: id,
+        bundlePath: plan.bundle.bundlePath,
+        kegToken: credential.token,
+        reviewerCredential: reviewerCredentialOf(auth),
+        selfDeployEnv: this.selfDeployEnv(plan),
+      };
+      return await this.runChild(input);
+    } finally {
+      await this.revoke(id, credential.id);
+    }
+  }
+
+  /** Runs the release's commands, stopping them on shutdown or once autonomy is paused (checked every poll interval). */
+  private async runChild(input: Parameters<ReleaseJobDeps['run']>[0]): Promise<RunResult> {
+    const controller = new AbortController();
+    let stopped: string | undefined;
+    const stop = (why: string): void => {
+      stopped ??= why;
+      controller.abort();
+    };
+    const onShutdown = (): void => stop('Bullpen shut down before Keg accepted the release');
+    this.abort.signal.addEventListener('abort', onShutdown);
+    if (this.abort.signal.aborted) onShutdown();
+    const finished = new AbortController();
+    const watching = this.watchAutonomy(AbortSignal.any([controller.signal, finished.signal]), () => stop('autonomy was paused while the release ran'));
+    try {
+      const outcome = await this.deps.run(input, controller.signal);
+      return { outcome, stopped };
+    } finally {
+      finished.abort();
+      await watching;
+      this.abort.signal.removeEventListener('abort', onShutdown);
+    }
+  }
+
+  /** Re-checks autonomy every poll interval until `until` aborts; calls `onPaused` once it is paused. */
+  private async watchAutonomy(until: AbortSignal, onPaused: () => void): Promise<void> {
+    const pollMs = this.deps.autonomyPollMs ?? AUTONOMY_POLL_MS;
+    for (;;) {
+      await sleepUnlessAborted(pollMs, until);
+      if (until.aborted) return;
+      if (await this.pausedNow()) {
+        onPaused();
+        return;
+      }
+    }
+  }
+
+  /** Whether autonomy is paused now; an error reading it is logged and counts as not paused (Keg still gates). */
+  private async pausedNow(): Promise<boolean> {
+    try {
+      return !(await this.deps.autonomyAllowed());
+    } catch (error) {
+      this.event('error', { stage: 'release_autonomy', message: errorMessage(error) });
+      return false;
+    }
+  }
+
+  /** Keg accepted it (the record names this release's anchor and head): Keg decides from here. Otherwise it ended here. */
+  private async afterRun(row: ReleaseRow, result: RunResult): Promise<void> {
+    if (this.adoptRecord(row) !== undefined) return;
+    const { outcome, stopped } = result;
+    if (stopped !== undefined) {
+      await this.end(row, 'abandoned', stopped);
+      return;
+    }
+    const said = lastLine(this.deps.redactor.redact(outcome.output));
+    // BULLPEN-163 (review): final only when the change itself was refused (tests failed or the reviewer blocked it).
+    // Clone, npm ci, Keg unreachable or busy, a reviewer outage: passing trouble, tried again after the back-off.
+    if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
+      await this.end(row, 'failed', `the change was refused: ${said}`);
+      return;
+    }
+    const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
+    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, said));
+  }
+
+  /** The record `npm run self-deploy` wrote after Keg's 202, when it names this release; marks the row submitted. */
+  private adoptRecord(row: ReleaseRow): string | undefined {
+    const record = this.deps.readRecord(releasePaths(this.deps.dataDir, row.id).recordFile, row.anchor);
+    if (record === undefined || record.commitSha !== row.head) return undefined;
+    markSubmitted(this.deps.db, row.id, record.selfDeployId);
+    this.event('deploy', {
+      stage: 'release_submitted',
+      release: row.id,
+      selfDeployId: record.selfDeployId,
+    });
+    return record.selfDeployId;
+  }
+
+  // ---- following an open release -----------------------------------------------------------------
+
+  private async follow(row: ReleaseRow): Promise<void> {
+    // Nothing of this release runs in this process (tick returns while one does): what a restart left is cleared.
+    if (row.credentialId !== undefined) await this.revoke(row.id, row.credentialId);
+    const selfDeployId = row.selfDeployId ?? this.adoptRecord(row);
+    await this.deps.removeWorkspace(row.id);
+    if (selfDeployId === undefined) {
+      await this.end(row, 'abandoned', 'Bullpen restarted before Keg accepted the release');
+      return;
+    }
+    const status = await this.deps.keg.selfDeploy(selfDeployId);
+    await this.decide(row, selfDeployId, status);
+  }
+
+  private async decide(row: ReleaseRow, selfDeployId: string, status: SelfDeployStatus): Promise<void> {
+    if (status.workbench_task_id !== row.anchor || status.commit_sha !== row.head) {
+      await this.end(
+        row,
+        'failed',
+        `Keg's self-deploy ${selfDeployId} is not this release (ticket ${String(status.workbench_task_id)}, commit ${String(status.commit_sha)})`,
+      );
+      return;
+    }
+    if (status.state === PENDING_APPROVAL) {
+      await this.askKevin(row, selfDeployId);
+      return;
+    }
+    if (status.state === SUCCEEDED && status.release_id !== null && status.watch_result === WATCH_PASSED) {
+      await this.shipped(row, selfDeployId, status.release_id);
+      return;
+    }
+    if (status.state === SUCCEEDED) {
+      await this.end(row, 'failed', `self-deploy ${selfDeployId} succeeded without a passed health watch`);
+      return;
+    }
+    if (!FAILED_STATES.includes(status.state)) return;
+    const reason = `self-deploy ${selfDeployId} ${status.state}: ${failureReason(status)}`;
+    // Keg's verdicts (rejected, rolled back, superseded) are final; its `failed` (frozen, a build or Keg error) is not.
+    if (KEG_VERDICT_STATES.includes(status.state)) await this.end(row, 'failed', reason);
+    else await this.defer(row, reason, deferralKind(status.code !== null && KEG_BUSY_CODES.includes(status.code), status.code ?? ''));
+  }
+
+  private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string): Promise<void> {
+    const { deps } = this;
+    const release = { selfDeployId, releaseId, commit: row.head, watch: WATCH_PASSED, tickets: row.tickets, closable: row.closable };
+    const outcome = await closeShippedTickets(
+      { workbench: deps.workbench, isTrusted: deps.isTrustedAnchor, redact: (text) => deps.redactor.redact(text) },
+      release,
+    );
+    countCloseAttempt(deps.db, row.id);
+    // BULLPEN-163 (review): a failed close is tried again on later beats (the row stays open) before it is reported.
+    if (outcome.failed.length > 0 && row.closeAttempts + 1 < MAX_CLOSE_ATTEMPTS) {
+      this.event('error', { stage: 'release_close_retry', release: row.id, failed: outcome.failed });
+      return;
+    }
+    await this.reportLeftOpen(row, selfDeployId, outcome);
+    endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
+    this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
+  }
+
+  /** Tickets the live release could not close: untrusted ones (never closed by the job) and closes that kept failing. */
+  private async reportLeftOpen(row: ReleaseRow, selfDeployId: string, outcome: CloseOutcome): Promise<void> {
+    const untrusted = [...new Set([...row.untrusted, ...outcome.skipped.filter((skip) => skip.status === UNTRUSTED_SKIP).map((skip) => skip.ticket)])];
+    if (untrusted.length > 0) {
+      await this.noticeOnce({
+        kind: 'job_report',
+        ref: `release:${selfDeployId}:untrusted`,
+        text: `Self-deploy ${selfDeployId} is live and carries ${untrusted.join(', ')}, which a trusted creator did not file, so Bullpen left them open. Close them yourself if the work is right.`,
+      });
+    }
+    if (outcome.failed.length === 0) return;
+    const stranded = outcome.failed.map((failure) => failure.ticket);
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${selfDeployId}:stranded`,
+      tickets: stranded.map((id) => ({ id })),
+      text: `Self-deploy ${selfDeployId} is live, but Bullpen could not close ${stranded.join(', ')} after ${MAX_CLOSE_ATTEMPTS} tries (${outcome.failed[0]?.message ?? ''}). Close them yourself.`,
+    });
+  }
+
+  private async askKevin(row: ReleaseRow, selfDeployId: string): Promise<void> {
+    const why =
+      row.untrusted.length === 0
+        ? []
+        : [`It needs your tap because ${row.untrusted.join(', ')} was not filed by a trusted creator, so Bullpen named it to Keg rather than a trusted ticket.`];
+    await this.noticeOnce({
+      kind: 'approval_request',
+      ref: parkNoticeRef(selfDeployId),
+      tickets: row.tickets.map((id) => ({ id })),
+      text: [
+        `The next Bullpen release waits for your tap. It ships ${row.tickets.length === 1 ? 'one ticket' : `${row.tickets.length} tickets`}: ${row.tickets.join(', ')}.`,
+        ...why,
+        `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
+      ].join('\n'),
+    });
+  }
+
+  // ---- ending ------------------------------------------------------------------------------------
+
+  /** Keg is busy: try again after an hour, or once Keg's own limit frees up if that is later. */
+  /**
+   * Passing trouble: try again later. A try that is not Keg being busy counts toward MAX_DEFERRED_TRIES for this head;
+   * the last one is recorded final instead, with one notice naming the error, so a permanent failure stops spending
+   * npm ci, the tests and the reviewer every hour.
+   */
+  private async defer(row: ReleaseRow, reason: string, kind: DeferralKind = 'trouble'): Promise<void> {
+    const counts = kind !== 'keg_busy';
+    if (counts && deferredTriesOf(this.deps.db, row.head) + 1 >= MAX_DEFERRED_TRIES) {
+      await this.end(row, 'failed', `gave up after ${MAX_DEFERRED_TRIES} tries; the last error: ${reason}`);
+      return;
+    }
+    const nowMs = this.deps.now().getTime();
+    let retryAtMs = nowMs + (kind === 'frozen' ? FROZEN_RETRY_MS : BUSY_RETRY_MS);
+    try {
+      const readiness = kegReadiness(await this.deps.keg.selfDeploys(), nowMs);
+      if (readiness.kind === 'rate_limited') retryAtMs = Math.max(retryAtMs, readiness.retryAtMs);
+    } catch (error) {
+      this.event('error', { stage: 'release_defer', release: row.id, message: errorMessage(error) });
+    }
+    await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: counts });
+  }
+
+  private async end(row: ReleaseRow, state: EndedReleaseState, reason: string, deferral?: { retryAfter: string; countsTowardCap: boolean }): Promise<void> {
+    endRelease(this.deps.db, row.id, {
+      state,
+      reason,
+      at: this.deps.now().toISOString(),
+      ...deferral,
+    });
+    this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets });
+    if (state === 'failed') await this.noticeFailed(row.head, row.tickets, reason);
+  }
+
+  /** One notice per main commit (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. */
+  private async noticeFailed(head: string, tickets: readonly string[], reason: string): Promise<void> {
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${head}:failed`,
+      tickets: tickets.map((id) => ({ id })),
+      text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}. Bullpen will not retry this commit; it releases again once main moves.`,
+    });
+  }
+
+  private async revoke(id: string, credentialId: string): Promise<void> {
+    try {
+      await this.deps.keg.revoke(credentialId);
+      setCredentialId(this.deps.db, id, null);
+    } catch (error) {
+      this.event('error', {
+        stage: 'release_revoke',
+        release: id,
+        message: errorMessage(error),
+      });
+    }
+  }
+
+  private rowOf(id: string): ReleaseRow {
+    const row = openRelease(this.deps.db);
+    if (row === undefined || row.id !== id) throw new Error(`release ${id} is not open`);
+    return row;
+  }
+
+  /** Sends a notice unless one of its kind and ref was ever recorded. A failed send is logged, never thrown. */
+  private async noticeOnce(notice: Notice & { ref: string }): Promise<void> {
+    const notify = this.deps.notify;
+    if (notify === undefined || noticeRecorded(this.deps.db, notice.kind, notice.ref)) return;
+    try {
+      await notify(notice);
+    } catch (error) {
+      this.event('error', {
+        stage: 'release_notice',
+        message: errorMessage(error),
+      });
+    }
+  }
+
+  private event(kind: EventKind, payload: Record<string, unknown>): void {
+    appendEvent(this.deps.db, this.deps.redactor, {
+      actor: ACTOR,
+      kind,
+      project: this.deps.projectName,
+      payload,
+    });
+  }
+}

@@ -1,0 +1,149 @@
+/**
+ * BULLPEN-163: the release job's rows (table `self_releases`). At most one row is open (`preparing` or `submitted`) at a
+ * time; the job opens one only when none is. A row survives a restart: Keg's deploy replaces the container that
+ * submitted it, and the next beat finishes it from Keg's record. The table is created in src/store/db.ts.
+ */
+import type { DatabaseSync } from 'node:sqlite';
+
+/** `preparing`: workspace, tests and reviewer, before Keg answered. `submitted`: Keg accepted it (self_deploy_id set). */
+export type OpenReleaseState = 'preparing' | 'submitted';
+/** How a release ended. `deferred`: Keg was frozen or rate limited; the job tries again after `retry_after`. */
+export type EndedReleaseState = 'succeeded' | 'failed' | 'deferred' | 'abandoned';
+
+export interface ReleaseRow {
+  id: string;
+  startedAt: string;
+  head: string;
+  /** Every ticket the release ships, oldest first; the anchor is one of them. */
+  tickets: string[];
+  /** The ticket Keg's credential and self-deploy name (provenance). */
+  anchor: string;
+  /** The tickets the job may close once live: trusted, and named by a commit that is not a revert. */
+  closable: string[];
+  /** Shipped tickets that fail the trust rule; with any, the anchor is one of them, so Keg asks Kevin's tap. */
+  untrusted: string[];
+  /** How many times closing the shipped tickets has been tried (a failed close is retried on later beats). */
+  closeAttempts: number;
+  state: OpenReleaseState | EndedReleaseState;
+  selfDeployId: string | undefined;
+  credentialId: string | undefined;
+}
+
+export interface NewRelease {
+  id: string;
+  startedAt: string;
+  head: string;
+  tickets: readonly string[];
+  anchor: string;
+  closable: readonly string[];
+  untrusted: readonly string[];
+}
+
+function optionalText(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
+
+function idList(raw: unknown): string[] {
+  const parsed: unknown = JSON.parse(String(raw ?? '[]'));
+  return Array.isArray(parsed) ? parsed.map(String) : [];
+}
+
+function rowOf(raw: Record<string, unknown>): ReleaseRow {
+  return {
+    id: String(raw['id']),
+    startedAt: String(raw['started_at']),
+    head: String(raw['head']),
+    tickets: idList(raw['tickets']),
+    anchor: String(raw['anchor']),
+    closable: idList(raw['closable']),
+    untrusted: idList(raw['untrusted']),
+    closeAttempts: Number(raw['close_attempts'] ?? 0),
+    state: String(raw['state']) as ReleaseRow['state'],
+    selfDeployId: optionalText(raw['self_deploy_id']),
+    credentialId: optionalText(raw['credential_id']),
+  };
+}
+
+/** The one open release, if any. */
+export function openRelease(db: DatabaseSync): ReleaseRow | undefined {
+  const raw = db.prepare("SELECT * FROM self_releases WHERE state IN ('preparing', 'submitted') ORDER BY started_at DESC LIMIT 1").get();
+  return raw === undefined ? undefined : rowOf(raw);
+}
+
+export function insertRelease(db: DatabaseSync, release: NewRelease): void {
+  db.prepare(
+    "INSERT INTO self_releases (id, started_at, head, tickets, anchor, closable, untrusted, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'preparing')",
+  ).run(
+    release.id,
+    release.startedAt,
+    release.head,
+    JSON.stringify(release.tickets),
+    release.anchor,
+    JSON.stringify(release.closable),
+    JSON.stringify(release.untrusted),
+  );
+}
+
+/** Records one more try at closing the shipped tickets of a live release. */
+export function countCloseAttempt(db: DatabaseSync, id: string): void {
+  db.prepare('UPDATE self_releases SET close_attempts = close_attempts + 1 WHERE id = ?').run(id);
+}
+
+/**
+ * BULLPEN-163: the reason a release of `head` already ended for good (failed, rejected, or shipped), if one did. The job
+ * never starts another release of that head: a failure waits for main to move, and Kevin's rejection is never re-asked.
+ */
+export function finalReleaseOf(db: DatabaseSync, head: string): string | undefined {
+  const raw = db.prepare("SELECT reason FROM self_releases WHERE head = ? AND state IN ('failed', 'succeeded') LIMIT 1").get(head);
+  return raw === undefined ? undefined : String(raw['reason'] ?? '');
+}
+
+/** A release of `head` that ends before it starts: Keg already decided this commit for good (never resubmitted). */
+export function recordFinal(db: DatabaseSync, release: NewRelease, reason: string): void {
+  insertRelease(db, release);
+  endRelease(db, release.id, { state: 'failed', reason, at: release.startedAt });
+}
+
+/** The minted Keg credential's id (never the token), so a restart can revoke it. Null once revoked. */
+export function setCredentialId(db: DatabaseSync, id: string, credentialId: string | null): void {
+  db.prepare('UPDATE self_releases SET credential_id = ? WHERE id = ?').run(credentialId, id);
+}
+
+export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string): void {
+  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ? WHERE id = ?").run(selfDeployId, id);
+}
+
+export function endRelease(
+  db: DatabaseSync,
+  id: string,
+  end: {
+    state: EndedReleaseState;
+    reason: string;
+    at: string;
+    retryAfter?: string;
+    /** A deferred try that ran and failed for a reason other than Keg being busy (counted by deferredTriesOf). */
+    countsTowardCap?: boolean;
+  },
+): void {
+  db.prepare('UPDATE self_releases SET state = ?, reason = ?, ended_at = ?, retry_after = ?, counts_toward_cap = ? WHERE id = ?').run(
+    end.state,
+    end.reason,
+    end.at,
+    end.retryAfter ?? null,
+    end.countsTowardCap === true ? 1 : 0,
+    id,
+  );
+}
+
+/** BULLPEN-163: deferred tries of `head` that count toward the retry cap (Keg-busy deferrals do not). */
+export function deferredTriesOf(db: DatabaseSync, head: string): number {
+  const raw = db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE head = ? AND state = 'deferred' AND counts_toward_cap = 1").get(head);
+  return Number(raw?.['n'] ?? 0);
+}
+
+/** The latest retry time a deferred release set, if it is still in the future. */
+export function retryAfter(db: DatabaseSync, nowIso: string): string | undefined {
+  const raw = db.prepare('SELECT MAX(retry_after) AS until FROM self_releases WHERE retry_after IS NOT NULL').get();
+  const until = optionalText(raw?.['until']);
+  return until !== undefined && until > nowIso ? until : undefined;
+}

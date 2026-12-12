@@ -14,22 +14,15 @@ import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 
 const DEFAULT_DATA_DIR = '/data';
 const SCREENSHOTS_ON_VALUE = 'on';
-const SCREENSHOT_DIFF_ROUTES_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
-const ACT_THEN_TELL_ON_VALUE = 'on';
-const CAPTURE_ON_VALUE = 'on';
-const CREDENTIAL_PROBE_ON_VALUE = 'on';
-const SETUP_TIMING_ON_VALUE = 'on';
-const TICKET_PRIORITY_ON_VALUE = 'on';
+/** BULLPEN-163: new behaviour ships on; exactly this value turns a default-on flag off. */
+const FLAG_OFF_VALUE = 'off';
 const USAGE_TARGET_ON_VALUE = 'on';
-const USAGE_OVERRIDE_ON_VALUE = 'on';
 /** BULLPEN-159: the plan's monthly API credit; 0 turns the API-credit tier off. */
 const DEFAULT_API_CREDIT_MONTHLY_USD = 100;
 const DEFAULT_OPENROUTER_MONTHLY_USD = 25;
 export const DEFAULT_FAILOVER_CAPS: FailoverCaps = { apiCreditMonthlyUsd: DEFAULT_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: DEFAULT_OPENROUTER_MONTHLY_USD };
-const RUNTIME_SETTINGS_ON_VALUE = 'on';
 const TRUSTED_STARTS_ON_VALUE = 'on';
-const LIVE_CHECK_PROJECTS_ON_VALUE = 'on';
 /**
  * BULLPEN-147: what a live check can rest on: Keg's release row, the health URL, and before/after screenshots.
  * BULLPEN-134 added two a project must name to use (never counted for a project that does not): `health_reasons`
@@ -238,7 +231,7 @@ export interface AppConfig {
   screenshots: boolean;
   /**
    * BULLPEN_SCREENSHOT_DIFF_ROUTES=on (BULLPEN-148): with screenshots on, the live check also photographs the pages a change's
-   * files map to (kgeng.dev, vivisualizer), after the pages the ticket names, at most two in all. Off by default.
+   * files map to (kgeng.dev, vivisualizer), after the pages the ticket names, at most two in all. On by default (BULLPEN-163); `off` turns it off.
    */
   screenshotDiffRoutes: boolean;
   /**
@@ -247,29 +240,29 @@ export interface AppConfig {
    */
   liveCheck: boolean;
   /**
-   * BULLPEN_ACT_THEN_TELL=on (BULLPEN-127): Leon acts on his recommendation for a reversible step and tells Kevin with an
-   * Undo button, and a reviewer deadlock is split instead of asked. Off by default: with anything else, or unset, Leon's
-   * prompt, tools and questions are exactly as before. Kevin turns it on himself (docs/OPERATIONS.md, "Act, then tell").
+   * BULLPEN_ACT_THEN_TELL (BULLPEN-127): Leon acts on his recommendation for a reversible step and tells Kevin with an
+   * Undo button, and a reviewer deadlock is split instead of asked. On by default (BULLPEN-163); `off` restores Leon's
+   * prompt, tools and questions exactly as before (docs/OPERATIONS.md, "Act, then tell").
    */
   actThenTell: boolean;
-  /** BULLPEN_CAPTURE=on (BULLPEN-95): Kevin's links, pictures and forwarded messages are filed as parked tickets with Undo. Anything else: they go to Leon as before. */
+  /** BULLPEN_CAPTURE (BULLPEN-95, on by default since BULLPEN-163): Kevin's links, pictures and forwarded messages are filed as parked tickets with Undo. `off`: they go to Leon as before. */
   capture: boolean;
-  /** BULLPEN_CREDENTIAL_PROBE=on (BULLPEN-153): GitHub credentials are probed at boot and every 30 minutes; a 401 sets the credential pause. Anything else: no probe (/readyz still reports the state it can see). */
+  /** BULLPEN_CREDENTIAL_PROBE (BULLPEN-153, on by default since BULLPEN-163): GitHub credentials are probed at boot and every 30 minutes; a 401 sets the credential pause. `off`: no probe (/readyz still reports the state it can see). */
   credentialProbe: boolean;
-  /** BULLPEN_SETUP_TIMING=on (BULLPEN-94): each run records how long its workspace setup took (a `setup_timing` event). Anything else: nothing recorded. */
+  /** BULLPEN_SETUP_TIMING (BULLPEN-94, on by default since BULLPEN-163): each run records how long its workspace setup took (a `setup_timing` event). `off`: nothing recorded. */
   setupTiming: boolean;
-  /** BULLPEN_TICKET_PRIORITY=on (BULLPEN-150): create_ticket and update_ticket accept a priority. Anything else: a given priority is refused. */
+  /** BULLPEN_TICKET_PRIORITY (BULLPEN-150, on by default since BULLPEN-163): create_ticket and update_ticket accept a priority. `off`: a given priority is refused. */
   ticketPriority: boolean;
   /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target, Kevin's time-boxed five-hour usage target. Anything else: no such tool. */
   usageTarget: boolean;
-  /** BULLPEN_USAGE_OVERRIDE=on (BULLPEN-149): usage overrides by button tap or "those", offer_usage_override, and "sprint until HH:MM". Anything else: none of them. */
+  /** BULLPEN_USAGE_OVERRIDE (BULLPEN-149, on by default since BULLPEN-163): usage overrides by button tap or "those", offer_usage_override, and "sprint until HH:MM". `off`: none of them. */
   usageOverride: boolean;
   /**
    * BULLPEN-159: monthly caps of the off-subscription tiers: BULLPEN_API_CREDIT_MONTHLY_USD (default 100) and
    * BULLPEN_OPENROUTER_MONTHLY_USD (default 25). 0 turns a tier off.
    */
   failoverCaps: FailoverCaps;
-  /** BULLPEN_RUNTIME_SETTINGS=on (BULLPEN-145): fast mode pinned off at every Claude spawn, Leon's runtime_settings tool and a weekly digest line. Anything else: none of them. */
+  /** BULLPEN_RUNTIME_SETTINGS (BULLPEN-145, on by default since BULLPEN-163): fast mode pinned off at every Claude spawn, Leon's runtime_settings tool and a weekly digest line. `off`: none of them. */
   runtimeSettings: boolean;
   /**
    * BULLPEN_TRUSTED_STARTS=on (BULLPEN-126): Bullpen's half of tap-free starts for tickets a trusted creator filed in a
@@ -278,9 +271,9 @@ export interface AppConfig {
    */
   trustedStarts: boolean;
   /**
-   * BULLPEN_LIVE_CHECK_PROJECTS=on (BULLPEN-147): with BULLPEN_LIVE_CHECK=on, the live check applies only to enrolled
-   * projects and counts only the proof sources each names (`live_check_proofs`). Off by default: every Keg or push
-   * project is checked with every proof, as before. Has no effect while BULLPEN_LIVE_CHECK is off.
+   * BULLPEN_LIVE_CHECK_PROJECTS (BULLPEN-147, on by default since BULLPEN-163): with BULLPEN_LIVE_CHECK=on, the live check
+   * applies only to enrolled projects and counts only the proof sources each names (`live_check_proofs`). `off`: every Keg
+   * or push project is checked with every proof, as before. Has no effect while BULLPEN_LIVE_CHECK is off.
    */
   liveCheckProjects: boolean;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
@@ -748,6 +741,11 @@ export function guardedRunRefusal(
 }
 
 /** A comma-separated env list: each entry trimmed, empty entries ignored. */
+/** A default-on feature flag (BULLPEN-163): on unless the value is exactly `off`. */
+function defaultOn(raw: string | undefined): boolean {
+  return raw !== FLAG_OFF_VALUE;
+}
+
 function parseCommaList(raw: string | undefined): string[] {
   if (raw === undefined) return [];
   return raw.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0);
@@ -799,19 +797,19 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     prototypeCoordUser,
     screenshotUser,
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
-    screenshotDiffRoutes: values.BULLPEN_SCREENSHOT_DIFF_ROUTES === SCREENSHOT_DIFF_ROUTES_ON_VALUE,
+    screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
-    actThenTell: values.BULLPEN_ACT_THEN_TELL === ACT_THEN_TELL_ON_VALUE,
-    capture: values.BULLPEN_CAPTURE === CAPTURE_ON_VALUE,
-    credentialProbe: values.BULLPEN_CREDENTIAL_PROBE === CREDENTIAL_PROBE_ON_VALUE,
-    setupTiming: values.BULLPEN_SETUP_TIMING === SETUP_TIMING_ON_VALUE,
-    ticketPriority: values.BULLPEN_TICKET_PRIORITY === TICKET_PRIORITY_ON_VALUE,
+    actThenTell: defaultOn(values.BULLPEN_ACT_THEN_TELL),
+    capture: defaultOn(values.BULLPEN_CAPTURE),
+    credentialProbe: defaultOn(values.BULLPEN_CREDENTIAL_PROBE),
+    setupTiming: defaultOn(values.BULLPEN_SETUP_TIMING),
+    ticketPriority: defaultOn(values.BULLPEN_TICKET_PRIORITY),
     usageTarget: values.BULLPEN_USAGE_TARGET === USAGE_TARGET_ON_VALUE,
-    usageOverride: values.BULLPEN_USAGE_OVERRIDE === USAGE_OVERRIDE_ON_VALUE,
-    runtimeSettings: values.BULLPEN_RUNTIME_SETTINGS === RUNTIME_SETTINGS_ON_VALUE,
+    usageOverride: defaultOn(values.BULLPEN_USAGE_OVERRIDE),
+    runtimeSettings: defaultOn(values.BULLPEN_RUNTIME_SETTINGS),
     failoverCaps: { apiCreditMonthlyUsd: values.BULLPEN_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: values.BULLPEN_OPENROUTER_MONTHLY_USD },
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
-    liveCheckProjects: values.BULLPEN_LIVE_CHECK_PROJECTS === LIVE_CHECK_PROJECTS_ON_VALUE,
+    liveCheckProjects: defaultOn(values.BULLPEN_LIVE_CHECK_PROJECTS),
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,
     tz: values.BULLPEN_TZ,
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),

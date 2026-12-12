@@ -7,14 +7,38 @@ import { errorMessage } from '../errors.js';
 
 /**
  * PR-mode projects (projects.json `delivery.mode: "pr"`, BULLPEN-61). The coordinator pushes `bullpen/<ticket>`,
- * opens a pull request to main and turns on auto-merge; GitHub's rulesets decide the merge. Bullpen moves the
- * ticket to review with the PR URL on it, then watches the PR: merged is done, closed unmerged or a failed check
+ * opens a pull request to main and turns on auto-merge; GitHub's rulesets decide the merge. Bullpen blocks the
+ * ticket on the PR (BULLPEN-163; review before) with the PR URL on it, then watches the PR: merged is done, closed unmerged or a failed check
  * is blocked, the same way a failed run is.
  */
 
-/** Row status of a run whose PR is open: the ticket is in review until GitHub merges or closes it. */
+/** Row status of a run whose PR is open (Bullpen's runs table; the ticket itself is blocked, see prOpenPatch). */
 export const PR_REVIEW_STATUS = 'review';
 export const PR_REVIEW_OUTCOME = 'pr_open';
+/** Ticket statuses a watched PR's decision may still be written over: blocked on the PR, or legacy review. */
+const PR_WAIT_TICKET_STATUSES: readonly string[] = ['blocked', PR_REVIEW_STATUS];
+const PR_BLOCKER_CAUSE = 'dependency';
+const PR_RESOLUTION = { owner: 'agent', action: 'Bullpen finishes the ticket when the PR merges, or reopens it if the PR closes unmerged or fails checks' };
+
+function prOpenReason(url: string): string {
+  return `PR ${url} is open; GitHub merges it`;
+}
+
+/**
+ * BULLPEN-163: while its PR is open the ticket is blocked on it (cause dependency, owner agent), never in review:
+ * Workbench's review is only for Kevin's decisions (BENCH-145). `reason` is Workbench's reason for leaving review.
+ */
+export function prOpenPatch(url: string): Record<string, unknown> {
+  const reason = prOpenReason(url);
+  return { status: 'blocked', reason, blocker: { cause: PR_BLOCKER_CAUSE, reason, resolution: PR_RESOLUTION } };
+}
+
+/** Whether the ticket still waits on this PR (blocked on it, or in legacy review), so its decision may be written. */
+export function waitsOnPull(state: { status: string; blocker?: { cause: string; reason: string } | undefined }, url: string): boolean {
+  if (!PR_WAIT_TICKET_STATUSES.includes(state.status)) return false;
+  if (state.status === PR_REVIEW_STATUS) return true;
+  return state.blocker?.cause === PR_BLOCKER_CAUSE && state.blocker.reason === prOpenReason(url);
+}
 export const PR_BASE_BRANCH = 'main';
 
 export interface PrExpectation {

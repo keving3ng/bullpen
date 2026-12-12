@@ -62,12 +62,16 @@ export interface TicketBlocker {
   resolutionOwner?: string;
   /** Workbench `blocker.resolution.task_id` (the ticket this one waits on), upper-case; undefined when missing. */
   resolutionTaskId?: string;
+  /** Workbench `blocker.resolution.action`; undefined when missing (BULLPEN-163: the release job closes only release waits). */
+  resolutionAction?: string;
 }
 
 /** A ticket with its current blocker (undefined when it has none). */
 export interface TicketState {
   ticket: WorkbenchTicket;
   blocker: TicketBlocker | undefined;
+  /** Workbench `claim_active`: a claim lease is live. Undefined (hand-built states) reads as unknown. */
+  claimActive?: boolean;
 }
 
 /** One comment on a task (a Workbench `comment` event). */
@@ -299,12 +303,15 @@ function blockerFromJson(raw: unknown): TicketBlocker | undefined {
     const taskId = stringField(resolution, 'task_id').trim();
     if (owner !== '') blocker.resolutionOwner = owner;
     if (taskId !== '') blocker.resolutionTaskId = taskId.toUpperCase();
+    const action = stringField(resolution, 'action');
+    if (action !== '') blocker.resolutionAction = action;
   }
   return blocker;
 }
 
 function ticketStateFromJson(raw: unknown): TicketState {
-  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined) };
+  const claimActive = isRecord(raw) && raw['claim_active'] === true;
+  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined), claimActive };
 }
 
 function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
@@ -362,6 +369,8 @@ function errorFromResponse(status: number, payload: unknown): WorkbenchError {
 
 /** Where Workbench's auth (bench-auth, BENCH-85) reports its mode and cutover. */
 export const AUTH_INFO_PATH = '/api/auth/info';
+/** BULLPEN-163 (BENCH-145): why a submission goes to Kevin's review; Bullpen submits only documents. */
+const DOCUMENT_REVIEW_REASON = 'proposal_review';
 
 /** One Workbench JSON request with Bullpen's headers; resolves to the parsed body of a 2xx, else rejects with a WorkbenchError. */
 async function workbenchRequest(opts: WorkbenchClientOptions, method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> {
@@ -566,7 +575,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
     async submitDocument(id, version, revision) {
-      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision });
+      // BULLPEN-163 (BENCH-145): every document Bullpen submits is a document for Kevin's review.
+      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON });
     },
   };
 }

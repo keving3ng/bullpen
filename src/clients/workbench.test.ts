@@ -161,7 +161,8 @@ test('createDocument posts a proposal and returns id, version and revision; subm
   await client.submitDocument('DOC-9', 1, 2);
   assert.deepEqual(fake.calls.map((call) => [call.method, call.url, call.body]), [
     ['POST', 'http://wb.test/api/documents', { project_id: 'bullpen', kind: 'proposal', title: 'Audit', content: '# Audit' }],
-    ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2 }],
+    // BULLPEN-163: a document submission names its review reason (BENCH-145).
+    ['POST', 'http://wb.test/api/documents/DOC-9/reviews', { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' }],
   ]);
   assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
 });
@@ -244,11 +245,12 @@ test('getTicketState reads the blocker resolution owner and task id (upper-case)
   assert.deepEqual(state.blocker, { cause: 'dependency', reason: 'waits', resolutionOwner: 'agent', resolutionTaskId: 'BULLPEN-62' });
 });
 
-test('getTicketState reads the ticket and its blocker cause and reason', async () => {
+test('getTicketState reads the ticket, its blocker (BULLPEN-163: with the resolution action) and whether a claim is live', async () => {
   const blocker = { cause: 'user_input', reason: 'A or B?', resolution: { owner: 'user', action: 'x', user_action: 'A or B?', task_id: '', url: '' } };
-  const state = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'human', blocker })).getTicketState('T-1');
+  const state = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'human', blocker, claim_active: true })).getTicketState('T-1');
   assert.equal(state.ticket.id, 'T-1');
-  assert.deepEqual(state.blocker, { cause: 'user_input', reason: 'A or B?', resolutionOwner: 'user' });
+  assert.deepEqual(state.blocker, { cause: 'user_input', reason: 'A or B?', resolutionOwner: 'user', resolutionAction: 'x' });
+  assert.equal(state.claimActive, true);
   assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, blocker: null })).getTicketState('T-1')).blocker, undefined);
 });
 

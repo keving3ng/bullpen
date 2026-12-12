@@ -18,7 +18,7 @@ import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls
 import { copyCoordFile, guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { createGitRunner } from './git.js';
-import { evaluatePull, insertPrWatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches } from './pr-watch.js';
+import { evaluatePull, insertPrWatch, prOpenPatch, PR_REVIEW_OUTCOME, PR_REVIEW_STATUS, PrWatches, waitsOnPull } from './pr-watch.js';
 import type { PrStep, PrWatchRow } from './pr-watch.js';
 import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
@@ -521,6 +521,13 @@ const BLOCKED_STATUS = 'blocked';
 const USER_INPUT_CAUSE = 'user_input';
 /** Row status of an awaiting run whose parked ticket someone else moved on: Bullpen wrote nothing. */
 const TICKET_CHANGED_STATUS = 'ticket_changed';
+/** BULLPEN-163: a legacy PR ticket in review that Workbench will not let Bullpen move on (403); the watch ends. */
+const REVIEW_REFUSED_STATUS = 'review_refused';
+const HTTP_FORBIDDEN = 403;
+
+function isForbidden(error: unknown): boolean {
+  return error instanceof WorkbenchError && error.status === HTTP_FORBIDDEN;
+}
 
 /** The row status a finished awaiting run ends with: the decision's, finalize_failed, or ticket_changed. */
 function finishStatus(decision: AwaitingDecision, written: string | undefined | 'skipped'): string {
@@ -940,6 +947,38 @@ export class Supervisor {
     if (!decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority }).allow) return false;
     if (!this.tierVerdictOf('anthropic').open) return false;
     return (await this.readOverflowKey('anthropic')) !== undefined;
+  }
+
+  // ---- release job (BULLPEN-163) -----------------------------------------------------------------
+
+  /**
+   * The Claude credential an autonomous start of `priority` would run on now: the subscription when the pacer admits
+   * it, else the plan's API credit when a usage refusal falls over to it (concurrency, switch, cap, key). Never
+   * OpenRouter, which is only for a ticket Kevin named. Undefined: nothing autonomous may start now.
+   */
+  async autonomousClaudeAuth(priority: number): Promise<ClaudeAuth | undefined> {
+    const decision = this.deps.pacer === undefined ? undefined : await this.deps.pacer.admit({ priority, activeRuns: this.active.size });
+    if (decision === undefined || decision.allow) return { kind: 'oauth', token: await this.secret('claude-oauth-token') };
+    if (!isSubscriptionUsageRefusal(decision.reason)) return undefined;
+    if (!(await this.apiCreditReady(priority))) return undefined;
+    const key = await this.readOverflowKey('anthropic');
+    return key === undefined ? undefined : { kind: 'api_key', key };
+  }
+
+  /** The commit on the project's remote main (`git ls-remote` as Bullpen, with the project's own token). */
+  async remoteMain(projectName: string): Promise<string> {
+    return this.mainHead(this.projectNamed(projectName));
+  }
+
+  /**
+   * The project's main fetched by Bullpen itself (trusted git, the project's token) into a fresh bundle in a
+   * Bullpen-owned dir (`${data}/guarded-push`), as a guarded run is seeded. The caller removes `dir` when done.
+   */
+  async mainBundle(projectName: string): Promise<SeedBundle> {
+    const project = this.projectNamed(projectName);
+    const checkParentDir = this.guardedCheckParentDir();
+    const authEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkParentDir);
+    return (this.deps.guardedSeed ?? seedMainBundle)({ trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv });
   }
 
   /**
@@ -1861,8 +1900,8 @@ export class Supervisor {
   /**
    * BULLPEN-61: a PR-mode run's "done" means its PR is open, never that the work merged. The PR URL must name this
    * project's repository; GitHub's view decides: merged is done now, closed unmerged, a failed check, a wrong
-   * branch or auto-merge off is blocked, and an open PR (or GitHub not answering) moves the ticket to review
-   * with the PR URL on it, watched until GitHub merges or closes it.
+   * branch or auto-merge off is blocked, and an open PR (or GitHub not answering) blocks the ticket on the PR
+   * (BULLPEN-163) with its URL on it, watched until GitHub merges or closes it.
    */
   private async deliverPullRequest(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<void> {
     const ref = parsePullUrl(decision.result.evidence.url ?? '', run.project.repo);
@@ -1886,9 +1925,9 @@ export class Supervisor {
       await this.finish(run, step.decision);
       return;
     }
-    const failure = await this.moveToReview(run, url, decision.result.summary);
+    const failure = await this.blockOnOpenPull(run, url, decision.result.summary);
     if (failure !== undefined) {
-      await this.finish(run, { kind: 'blocked', reason: `PR mode: could not move the ticket to review (${failure}); pull request ${url}` });
+      await this.finish(run, { kind: 'blocked', reason: `PR mode: could not block the ticket on its pull request (${failure}); pull request ${url}` });
       return;
     }
     insertPrWatch(this.deps.db, {
@@ -1899,16 +1938,19 @@ export class Supervisor {
     this.prWatches.start();
   }
 
-  /** Puts the ticket in review under the run's claim and the PR URL on it as a comment; the failure message, else undefined. */
-  private async moveToReview(run: ActiveRun, url: string, summary: string): Promise<string | undefined> {
+  /**
+   * BULLPEN-163: blocks the ticket on its open PR under the run's claim (never review: that is only for Kevin's
+   * decisions) and puts the PR URL on it as a comment; the failure message, else undefined.
+   */
+  private async blockOnOpenPull(run: ActiveRun, url: string, summary: string): Promise<string | undefined> {
     try {
       const version = (await run.wb.getTicket(run.ticketId)).version;
-      await run.wb.updateTicket(run.ticketId, version, { status: PR_REVIEW_STATUS }, run.claimToken);
+      await run.wb.updateTicket(run.ticketId, version, prOpenPatch(url), run.claimToken);
     } catch (error) {
       return this.deps.redactor.redact(errorMessage(error));
     }
     try {
-      await run.wb.comment(run.ticketId, this.deps.redactor.redact(`Pull request: ${url}\nIn review until GitHub merges it (auto-merge on).\n\n${summary}`));
+      await run.wb.comment(run.ticketId, this.deps.redactor.redact(`Pull request: ${url}\nBlocked on it until GitHub merges it (auto-merge on).\n\n${summary}`));
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, stage: 'pr_comment', message: errorMessage(error) });
     }
@@ -1951,21 +1993,21 @@ export class Supervisor {
   }
 
   /**
-   * A watched PR merged or failed: the ticket is written only while it is still in review (anyone who moved it
-   * on decided already; logged, not overwritten). It holds no claim, so a done is a retroactive completion.
+   * A watched PR merged or failed: the ticket is written only while it still waits on the PR (blocked on it, or in
+   * legacy review; anyone who moved it on decided already; logged, not overwritten). It holds no claim, so a done is a retroactive completion.
    */
   private async finishPrWatch(row: PrWatchRow, merged: Extract<Decision, { kind: 'done' | 'blocked' }>): Promise<boolean> {
     const context = { project: row.project, ticket: row.ticket };
     const wb = this.deps.workbench(coordinatorAgent(row.project, row.ticket));
-    let status: string;
+    let state: TicketState;
     try {
-      status = (await wb.getTicketState(row.ticket)).ticket.status;
+      state = await wb.getTicketState(row.ticket);
     } catch (error) {
       this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `could not re-read the ticket: ${errorMessage(error)}` } });
       return false;
     }
-    if (status !== PR_REVIEW_STATUS) {
-      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket left review (now ${status}) before ${row.pr_url} was decided; not overwritten` } });
+    if (!waitsOnPull({ status: state.ticket.status, blocker: state.blocker }, row.pr_url)) {
+      this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `ticket no longer waits on ${row.pr_url} (now ${state.ticket.status}) before it was decided; not overwritten` } });
       this.endRow(row.run_id, TICKET_CHANGED_STATUS, TICKET_CHANGED_STATUS);
       return true;
     }
@@ -1978,12 +2020,17 @@ export class Supervisor {
       claimToken: undefined,
       redact: (text: string): string => this.deps.redactor.redact(text),
       retryDelayMs: this.finalizeBackoffMs,
-      // Sent with a done only: the ticket in review holds no claim.
-      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket was in review, so it holds no claim`,
+      // Sent with a done only: the ticket waiting on its PR holds no claim.
+      retroactiveReason: `pull request ${row.pr_url} was merged by GitHub; the ticket waited on it, so it holds no claim`,
+      withdrawReason: `pull request ${row.pr_url} was not merged`,
     };
     try {
       await applyDecisionToWorkbench(target, decision);
     } catch (error) {
+      if (state.ticket.status === PR_REVIEW_STATUS && isForbidden(error)) {
+        await this.endRefusedReviewWatch(row, errorMessage(error));
+        return true;
+      }
       // The watch is kept: the next check writes again (the PR's state does not change back).
       this.event('error', { ...context, payload: { runId: row.run_id, stage: 'pr_check', message: `workbench finalize failed, retrying at the next check: ${errorMessage(error)}` } });
       return false;
@@ -1993,6 +2040,25 @@ export class Supervisor {
     this.endRow(row.run_id, FINAL_STATUS[decision.kind], decision.kind);
     if (decision.kind === 'done') this.afterPrMerged(row, decision);
     return true;
+  }
+
+  /**
+   * BULLPEN-163: Workbench refuses (403) to move a legacy PR ticket out of review for Bullpen (BENCH-115: only its
+   * submitter, with an unchanged result, or Kevin). Retrying cannot help, so the watch ends and Kevin is told once.
+   */
+  private async endRefusedReviewWatch(row: PrWatchRow, message: string): Promise<void> {
+    this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_check', message: `Workbench refused to move the ticket out of review; watch ended: ${message}` } });
+    this.endRow(row.run_id, REVIEW_REFUSED_STATUS, REVIEW_REFUSED_STATUS, message);
+    try {
+      await this.deps.notify?.({
+        kind: 'job_report',
+        ref: `pr-review-refused:${row.run_id}`,
+        tickets: [{ id: row.ticket }],
+        text: `${row.ticket} is in Workbench review and its pull request ${row.pr_url} is decided, but Workbench will not let Bullpen move it out of review (${this.deps.redactor.redact(message)}). Decide it in Workbench yourself.`,
+      });
+    } catch (error) {
+      this.event('error', { project: row.project, ticket: row.ticket, payload: { runId: row.run_id, stage: 'pr_review_notice', message: errorMessage(error) } });
+    }
   }
 
   /** A merged PR of a `push` project with a health_url gets the same deploy watch as a push-mode done. */

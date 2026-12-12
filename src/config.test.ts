@@ -573,14 +573,22 @@ test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none
 });
 
 const ON_ONLY_FLAGS: Array<[string, string]> = [
-  ['BULLPEN_ACT_THEN_TELL', 'actThenTell'], ['BULLPEN_TRUSTED_STARTS', 'trustedStarts'], ['BULLPEN_LIVE_CHECK_PROJECTS', 'liveCheckProjects'],
-  ['BULLPEN_SCREENSHOT_DIFF_ROUTES', 'screenshotDiffRoutes'], ['BULLPEN_USAGE_TARGET', 'usageTarget'], ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'],
-  ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'],
+  ['BULLPEN_TRUSTED_STARTS', 'trustedStarts'], ['BULLPEN_USAGE_TARGET', 'usageTarget'],
 ];
 
-test('BULLPEN-126, 127, 145, 146, 147, 148, 149: each default-off flag is on only when exactly "on"', () => {
-  for (const [name, key] of ON_ONLY_FLAGS) {
-    for (const [value, expected] of [[undefined, false], ['true', false], ['1', false], ['ON', false], ['on', true]] as const) {
+/** BULLPEN-163: new behaviour ships on; only exactly "off" turns these off. */
+const DEFAULT_ON_FLAGS: Array<[string, string]> = [
+  ['BULLPEN_ACT_THEN_TELL', 'actThenTell'], ['BULLPEN_LIVE_CHECK_PROJECTS', 'liveCheckProjects'], ['BULLPEN_SCREENSHOT_DIFF_ROUTES', 'screenshotDiffRoutes'],
+  ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'], ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'], ['BULLPEN_CAPTURE', 'capture'],
+  ['BULLPEN_CREDENTIAL_PROBE', 'credentialProbe'], ['BULLPEN_SETUP_TIMING', 'setupTiming'], ['BULLPEN_TICKET_PRIORITY', 'ticketPriority'],
+];
+
+test('BULLPEN-126, 146: each default-off flag is on only when exactly "on"; BULLPEN-163: the others are on unless exactly "off"', () => {
+  const offOnly = [[undefined, false], ['true', false], ['1', false], ['ON', false], ['on', true]] as const;
+  const onUnlessOff = [[undefined, true], ['on', true], ['', true], ['OFF', true], ['off', false]] as const;
+  const cases = [...ON_ONLY_FLAGS.map(([name, key]) => ({ name, key, values: offOnly })), ...DEFAULT_ON_FLAGS.map(([name, key]) => ({ name, key, values: onUnlessOff }))];
+  for (const { name, key, values } of cases) {
+    for (const [value, expected] of values) {
       const env = value === undefined ? COORD_ENV : { ...COORD_ENV, [name]: value };
       assert.equal((loadConfig(env, PROJECTS_JSON) as unknown as Record<string, unknown>)[key], expected, `${name}=${String(value)}`);
     }
