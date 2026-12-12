@@ -280,7 +280,7 @@ test('BULLPEN-163 (review): passing trouble is retried after an hour with no not
     ['npm ci failed', { accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' } }],
     ['reviewer outage or Keg unreachable (exit 1)', { accepted: false, outcome: { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run' } }],
     ['Keg minting answered 503', { mintFailures: 1 }],
-    ['Keg ended it failed (frozen after admission)', { status: { state: 'failed', release_id: null, watch_result: null, code: 'self_deploy_frozen' } }],
+    ['Keg ended it failed (a build error)', { status: { state: 'failed', release_id: null, watch_result: null, code: 'build_failed' } }],
   ];
   for (const [name, options] of cases) {
     const h = setup(options);
@@ -290,7 +290,7 @@ test('BULLPEN-163 (review): passing trouble is retried after an hour with no not
     h.clock.now = new Date(START.getTime() + HOUR_MS + 1);
     await h.beats(1);
     assert.equal(h.runs.length, runsBefore + 1, `${name}: tried again after the back-off`);
-    assert.match(h.runs.at(-1)?.selfDeployEnv['BULLPEN_SELF_DEPLOY_ATTEMPT'] ?? '', /^[0-9a-f]{16}$/, `${name}: a fresh attempt id`);
+    assert.notEqual(h.runs.at(-1)?.releaseId, h.runs.at(-2)?.releaseId, `${name}: a fresh attempt id (Keg's idempotency key)`);
   }
 });
 
@@ -366,25 +366,27 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
   }
 });
 
-test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; Keg-busy tries never count', async () => {
+test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; a freeze waits 6 h; Keg-busy never counts', async () => {
   const cases: Array<[string, ReleaseRunOutcome, number, number]> = [
     ['reviewer outage every time', { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' }, MAX_DEFERRED_TRIES, 1],
-    ['Keg frozen every time', { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_frozen' }, 6, 0],
+    ['Keg frozen every time: one try per 6 h, then given up', { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_frozen' }, MAX_DEFERRED_TRIES, 1],
+    ['Keg rate limited every time', { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg refused: self_deploy_rate_limited' }, 15, 0],
   ];
   for (const [name, outcome, runs, notices] of cases) {
     const h = setup({ accepted: false, outcome });
-    for (let hour = 0; hour < 6; hour += 1) {
+    for (let hour = 0; hour < 15; hour += 1) {
       await h.beats(2);
       h.clock.now = new Date(h.clock.now.getTime() + HOUR_MS + 1);
     }
     assert.equal(h.runs.length, runs, name);
     assert.equal(h.sent.length, notices, name);
-    if (notices > 0) assert.match(h.sent[0] ?? '', /gave up after 3 tries; the last error: self-deploy did not finish \(exit 1\): self-deploy failed: the reviewer could not run: API 529/);
+    if (notices > 0) assert.match(h.sent[0] ?? '', /gave up after 3 tries; the last error: self-deploy did not finish/, name);
   }
 });
 
-test('BULLPEN-163 (review 1): a commit Keg already decided under the same ticket is never resubmitted', async () => {
-  const rejected = row('rejected', START.getTime() - 3 * DAY_MS, { ticket: 'BULLPEN-94', commitSha: HEAD });
+test('BULLPEN-163 (review 1): a commit Keg already decided under any ticket is never resubmitted', async () => {
+  // Under another ticket than the one that would name this try: the commit is decided whatever the ticket.
+  const rejected = row('rejected', START.getTime() - 3 * DAY_MS, { ticket: 'BULLPEN-1', commitSha: HEAD });
   const h = setup({ kegRows: [rejected] });
   await h.beats(4);
   assert.equal(h.runs.length, 0);

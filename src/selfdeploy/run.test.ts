@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
+import { ATTEMPT_FILE_NAME, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 
@@ -104,7 +104,10 @@ function makeFake(options: FakeOptions = {}): Fake {
     claude: async (prompt) => { order.push('review'); reviewerPrompts.push(prompt); return options.review ?? PASSING_REVIEW; },
     fetch: fakeFetch,
     env: ENV,
-    readTextFile: async () => `${TOKEN}\n`,
+    readTextFile: async (path) => {
+      if (path.endsWith(ATTEMPT_FILE_NAME)) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+      return `${TOKEN}\n`;
+    },
     writeTextFile: async (path, content) => { writes.push({ path, content, atPoll: pollUrls.length }); },
     registerSecret: (value) => registered.push(value),
     print: (line) => printed.push(line),
@@ -155,11 +158,22 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
   assert.ok(!fake.printed.join('\n').includes(TOKEN), 'token printed');
   assert.match(fake.reviewerPrompts[0] ?? '', /Brief lists self-deploys/);
 });
-test('BULLPEN-163: the release job\'s attempt id makes each retry a new Keg request (a new idempotency key)', async () => {
-  const fake = makeFake();
-  fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ATTEMPT: 'ab12' };
-  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
-  assert.equal((JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>)['idempotency_key'], `BULLPEN-31-${HEAD}-ab12`);
+test('BULLPEN-163: the attempt id comes only from the file beside the token file; the env var is ignored', async () => {
+  const keyWith = async (env: Record<string, string | undefined>, attemptFile: string | undefined): Promise<unknown> => {
+    const fake = makeFake();
+    fake.deps.env = env;
+    fake.deps.readTextFile = async (path) => {
+      if (path === `/run/${ATTEMPT_FILE_NAME}`) {
+        if (attemptFile === undefined) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+        return `${attemptFile}\n`;
+      }
+      return `${TOKEN}\n`;
+    };
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+    return (JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>)['idempotency_key'];
+  };
+  assert.equal(await keyWith(ENV, 'ab12'), `BULLPEN-31-${HEAD}-ab12`);
+  assert.equal(await keyWith({ ...ENV, BULLPEN_SELF_DEPLOY_ATTEMPT: 'zz99' }, undefined), `BULLPEN-31-${HEAD}`);
 });
 
 

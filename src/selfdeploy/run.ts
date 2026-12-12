@@ -1,3 +1,4 @@
+import { dirname, join } from 'node:path';
 import { isOverrulable, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
@@ -59,12 +60,30 @@ interface RunSettings {
   tokenFile: string;
   /** BULLPEN_SELF_DEPLOY_FILE: unset outside a coordinator run, where there is no supervisor to read it. */
   recordFile: string | undefined;
-  /** BULLPEN_SELF_DEPLOY_ATTEMPT (BULLPEN-163): the release job's attempt id, added to Keg's idempotency key. */
-  attempt: string | undefined;
 }
 
-/** An attempt id the release job sets: short lower-case hex or letters, so the idempotency key stays within Keg's limit. */
+/**
+ * BULLPEN-163: the release job's attempt id, added to Keg's idempotency key so each retry is a new request. It is read
+ * only from this file next to the Keg token file, which the release job creates in its own workspace (never from env).
+ */
+export const ATTEMPT_FILE_NAME = 'self-deploy-attempt';
+/** Short lower-case hex or letters, so the idempotency key stays within Keg's limit. */
 const ATTEMPT_PATTERN = /^[a-z0-9]{1,32}$/;
+const NOT_FOUND_CODE = 'ENOENT';
+
+/** The attempt id beside the token file, or undefined when there is none (a coordinator's own self-deploy). */
+async function readAttempt(deps: SelfDeployDeps, tokenFile: string): Promise<string | undefined> {
+  let raw: string;
+  try {
+    raw = await deps.readTextFile(join(dirname(tokenFile), ATTEMPT_FILE_NAME));
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === NOT_FOUND_CODE) return undefined;
+    throw error;
+  }
+  const attempt = raw.trim();
+  if (!ATTEMPT_PATTERN.test(attempt)) throw new Refusal(`${ATTEMPT_FILE_NAME} must hold 1-32 of a-z 0-9`);
+  return attempt;
+}
 
 class Refusal extends Error {
   readonly exitCode: number;
@@ -116,15 +135,12 @@ function settingsFrom(env: Record<string, string | undefined>): RunSettings {
   const title = givenTitle === '' ? id : givenTitle;
   const ticket = { id, title: title.slice(0, MAX_TITLE_CHARS), acceptance: env['BULLPEN_TICKET_ACCEPTANCE'] ?? '' };
   const recordFile = env['BULLPEN_SELF_DEPLOY_FILE']?.trim();
-  const attempt = env['BULLPEN_SELF_DEPLOY_ATTEMPT']?.trim() ?? '';
-  if (attempt !== '' && !ATTEMPT_PATTERN.test(attempt)) throw new Refusal('BULLPEN_SELF_DEPLOY_ATTEMPT must be 1-32 of a-z 0-9');
   return {
     ticket,
     kegUrl: required(env, 'KEG_URL'),
     agent: required(env, 'KEG_AGENT'),
     tokenFile: required(env, 'KEG_TOKEN_FILE'),
     recordFile: recordFile === '' ? undefined : recordFile,
-    attempt: attempt === '' ? undefined : attempt,
   };
 }
 
@@ -330,6 +346,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const settings = settingsFrom(deps.env);
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);
+  const attempt = await readAttempt(deps, settings.tokenFile);
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
   const live = await kegBase(deps, connection);
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
@@ -340,7 +357,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const diffStat = await diffStatOrUndefined(deps.git, base);
   // Unreachable: testAndReview refuses a review that cannot be submitted.
   if (review === undefined) throw new Refusal('the reviewer blocked the change');
-  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review, ...(settings.attempt === undefined ? {} : { attempt: settings.attempt }) };
+  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review, ...(attempt === undefined ? {} : { attempt }) };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat);

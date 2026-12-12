@@ -470,17 +470,19 @@ When they differ (or Keg records none) it:
    tests failed or the reviewer blocked it (`npm run self-deploy` exit 5), or Keg rejected, rolled back or superseded
    it. Such a commit is never retried: the next release waits for main to move. Everything else is passing trouble
    and backs off an hour with no notice: fetching main, Workbench reads, the clone, `npm ci`, minting, Keg unreachable
-   or busy, a reviewer outage (exit 1), or Keg ending it `failed`. A commit that defers 3 times for a reason other than Keg being busy (exit 4, frozen, rate limited) is recorded final with one notice naming the last error. Each attempt sends its own
-   `BULLPEN_SELF_DEPLOY_ATTEMPT`, which `npm run self-deploy` adds to Keg's idempotency key, so a retry is a new request
-   rather than a replay or an `idempotency_conflict`;
+   or busy, a reviewer outage (exit 1), or Keg ending it `failed`. A commit that defers 3 times for a reason other than Keg being rate limited or busy with another self-deploy is
+   recorded final with one notice naming the last error. Keg's freeze cannot be read, so a freeze refusal waits 6 h and
+   counts toward those 3. Each attempt writes its release id to `self-deploy-attempt` beside the Keg token file in its
+   own workspace; `npm run self-deploy` reads it only from there (never from env) and adds it to Keg's idempotency
+   key, so a retry is a new request rather than a replay or an `idempotency_conflict`;
 2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when
    there is none), with Bullpen's own git in a fresh bundle of main. A ticket named only by `Revert "..."` commits
    ships but is never closed;
 3. picks the anchor. With no trusted ticket (a bullpen ticket from a trusted creator, dispatch's own rule) nothing
    ships and Leon gets one `job_report` per main commit. Otherwise the anchor is the oldest untrusted ticket when the
    release carries one, so Keg classifies the release protected and Kevin's tap is needed (his notice says why), else
-   the oldest trusted ticket. When Keg's list already has a finished self-deploy of this commit under this anchor
-   (for example one Kevin rejected), it is never resubmitted: the head is recorded as failed and Kevin hears once.
+   the oldest trusted ticket. When Keg's list (its newest 50) already has a self-deploy of this commit that Kevin
+   rejected or Keg rolled back, superseded or shipped, under any ticket, it is never resubmitted: the head is recorded as failed and Kevin hears once.
    The reviewer's ticket text lists every ticket, but only a trusted ticket's title (control characters removed); an
    untrusted ticket is named by id only, so its text never reaches the reviewer;
 4. checks autonomy again, mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones

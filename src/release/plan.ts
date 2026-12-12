@@ -44,9 +44,12 @@ export function revertedOnlyTickets(subjectsOldestFirst: readonly string[]): str
 /** Keg's verdicts on a change (contract §3): final for that commit. Its `failed` (frozen, build or Keg error) is not. */
 export const KEG_VERDICT_STATES: readonly string[] = ['rejected', 'rolled_back', 'superseded'];
 
-/** Keg's verdict (or success) on this commit under this ticket, if any: decided for good, so it is never resubmitted. */
-export function decidedByKeg(rows: readonly KegSelfDeployRow[], anchor: string, head: string): KegSelfDeployRow | undefined {
-  return rows.find((row) => row.ticket === anchor && row.commitSha === head && (KEG_VERDICT_STATES.includes(row.state) || row.state === 'succeeded'));
+/**
+ * Keg's verdict (or success) on this commit under any ticket, if any: decided for good, so it is never resubmitted.
+ * A commit Kevin rejected, or Keg rolled back or superseded, stays decided whichever ticket names the next try.
+ */
+export function decidedByKeg(rows: readonly KegSelfDeployRow[], head: string): KegSelfDeployRow | undefined {
+  return rows.find((row) => row.commitSha === head && (KEG_VERDICT_STATES.includes(row.state) || row.state === 'succeeded'));
 }
 
 /** The first ticket (oldest first) that `qualifies`, or undefined. Stops at the first that does. */

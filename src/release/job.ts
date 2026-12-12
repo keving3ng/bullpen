@@ -49,6 +49,21 @@ const ACTOR = 'release';
 export const RELEASE_PRIORITY = 1;
 /** Keg names no retry time for a freeze or a busy answer: the job asks again after this, or when its limit frees up if later. */
 export const BUSY_RETRY_MS = 60 * 60 * 1000;
+/**
+ * Keg's freeze cannot be read (SELF-DEPLOY.md), so a freeze refusal waits longer and counts toward the cap, instead of
+ * asking Keg every hour through a long freeze.
+ */
+export const FROZEN_RETRY_MS = 6 * 60 * 60 * 1000;
+const FROZEN_CODE = 'self_deploy_frozen';
+
+/** How a deferral is treated: Keg rate limited or in flight (1 h, not counted), frozen (6 h, counted), other (1 h, counted). */
+type DeferralKind = 'keg_busy' | 'frozen' | 'trouble';
+
+function deferralKind(kegBusy: boolean, said: string): DeferralKind {
+  if (said.includes(FROZEN_CODE)) return 'frozen';
+  return kegBusy ? 'keg_busy' : 'trouble';
+}
+
 /** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
 export const MAX_DEFERRED_TRIES = 3;
 /** Tries at closing a live release's tickets (one per beat) before the rest are reported stranded. */
@@ -300,7 +315,7 @@ export class ReleaseJob {
 
   /** Keg already ended a self-deploy of this head under this anchor: recorded as final (never resubmitted), told once. */
   private async alreadyDecided(plan: Plan, kegRows: readonly KegSelfDeployRow[]): Promise<boolean> {
-    const decided = decidedByKeg(kegRows, plan.anchor, plan.head);
+    const decided = decidedByKeg(kegRows, plan.head);
     if (decided === undefined) return false;
     const reason = `Keg already ended self-deploy ${decided.id} of this commit (${decided.state}); it is not submitted again`;
     const release = { ...this.newRelease(plan), startedAt: this.deps.now().toISOString() };
@@ -333,7 +348,7 @@ export class ReleaseJob {
     });
   }
 
-  private selfDeployEnv(plan: Plan, releaseId: string): Record<string, string> {
+  private selfDeployEnv(plan: Plan): Record<string, string> {
     // BULLPEN-163: only a trusted ticket's title reaches the reviewer (control characters removed); others by id only.
     const lines = plan.tickets.map((id) => {
       const title = plan.trustedTitles.get(id);
@@ -347,8 +362,6 @@ export class ReleaseJob {
       BULLPEN_TICKET_TITLE: releaseTitle(plan.tickets),
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
-      // Each attempt is its own Keg request: a retry after a Keg failure is never an idempotent replay or a conflict.
-      BULLPEN_SELF_DEPLOY_ATTEMPT: releaseId,
     };
   }
 
@@ -391,7 +404,7 @@ export class ReleaseJob {
         bundlePath: plan.bundle.bundlePath,
         kegToken: credential.token,
         reviewerCredential: reviewerCredentialOf(auth),
-        selfDeployEnv: this.selfDeployEnv(plan, id),
+        selfDeployEnv: this.selfDeployEnv(plan),
       };
       return await this.runChild(input);
     } finally {
@@ -461,7 +474,7 @@ export class ReleaseJob {
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
-    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, kegBusy);
+    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, said));
   }
 
   /** The record `npm run self-deploy` wrote after Keg's 202, when it names this release; marks the row submitted. */
@@ -517,7 +530,7 @@ export class ReleaseJob {
     const reason = `self-deploy ${selfDeployId} ${status.state}: ${failureReason(status)}`;
     // Keg's verdicts (rejected, rolled back, superseded) are final; its `failed` (frozen, a build or Keg error) is not.
     if (KEG_VERDICT_STATES.includes(status.state)) await this.end(row, 'failed', reason);
-    else await this.defer(row, reason, status.code !== null && KEG_BUSY_CODES.includes(status.code));
+    else await this.defer(row, reason, deferralKind(status.code !== null && KEG_BUSY_CODES.includes(status.code), status.code ?? ''));
   }
 
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string): Promise<void> {
@@ -583,20 +596,21 @@ export class ReleaseJob {
    * the last one is recorded final instead, with one notice naming the error, so a permanent failure stops spending
    * npm ci, the tests and the reviewer every hour.
    */
-  private async defer(row: ReleaseRow, reason: string, kegBusy = false): Promise<void> {
-    if (!kegBusy && deferredTriesOf(this.deps.db, row.head) + 1 >= MAX_DEFERRED_TRIES) {
+  private async defer(row: ReleaseRow, reason: string, kind: DeferralKind = 'trouble'): Promise<void> {
+    const counts = kind !== 'keg_busy';
+    if (counts && deferredTriesOf(this.deps.db, row.head) + 1 >= MAX_DEFERRED_TRIES) {
       await this.end(row, 'failed', `gave up after ${MAX_DEFERRED_TRIES} tries; the last error: ${reason}`);
       return;
     }
     const nowMs = this.deps.now().getTime();
-    let retryAtMs = nowMs + BUSY_RETRY_MS;
+    let retryAtMs = nowMs + (kind === 'frozen' ? FROZEN_RETRY_MS : BUSY_RETRY_MS);
     try {
       const readiness = kegReadiness(await this.deps.keg.selfDeploys(), nowMs);
       if (readiness.kind === 'rate_limited') retryAtMs = Math.max(retryAtMs, readiness.retryAtMs);
     } catch (error) {
       this.event('error', { stage: 'release_defer', release: row.id, message: errorMessage(error) });
     }
-    await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: !kegBusy });
+    await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: counts });
   }
 
   private async end(row: ReleaseRow, state: EndedReleaseState, reason: string, deferral?: { retryAfter: string; countsTowardCap: boolean }): Promise<void> {

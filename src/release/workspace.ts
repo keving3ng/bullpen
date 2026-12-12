@@ -15,6 +15,7 @@ import { copyCoordFile } from '../coordinator/guarded-push.js';
 import { COORD_DIR_MODE, KEG_TOKEN_FILE_MODE, REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, RUNS_DIR_MODE } from '../coordinator/paths.js';
 import type { FsOps } from '../fs-ops.js';
 import { REVIEWER_AUTH_FILE_ENV, reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
+import { ATTEMPT_FILE_NAME } from '../selfdeploy/run.js';
 
 const RELEASES_DIR_NAME = 'release';
 const HOME_DIR_NAME = 'home';
@@ -40,6 +41,8 @@ export interface ReleasePaths {
   repo: string;
   bundle: string;
   tokenFile: string;
+  /** BULLPEN-163: the release id, beside the token file, where `npm run self-deploy` reads its attempt id. */
+  attemptFile: string;
   reviewerAuthFile: string;
   recordFile: string;
 }
@@ -52,6 +55,7 @@ export function releasePaths(dataDir: string, releaseId: string): ReleasePaths {
     repo: join(dir, REPO_DIR_NAME),
     bundle: join(dir, BUNDLE_NAME),
     tokenFile: join(dir, TOKEN_FILE_NAME),
+    attemptFile: join(dir, ATTEMPT_FILE_NAME),
     reviewerAuthFile: join(dir, REVIEWER_AUTH_FILE_NAME),
     recordFile: join(dir, RECORD_FILE_NAME),
   };
@@ -142,13 +146,15 @@ function prepareDir(fs: FsOps, input: ReleaseRunInput, paths: ReleasePaths): voi
   fs.chmod(paths.dir, RUN_DIR_MODE);
   fs.writeNewFile(paths.tokenFile, input.kegToken, KEG_TOKEN_FILE_MODE);
   fs.chmod(paths.tokenFile, KEG_TOKEN_FILE_MODE);
+  fs.writeNewFile(paths.attemptFile, input.releaseId, KEG_TOKEN_FILE_MODE);
+  fs.chmod(paths.attemptFile, KEG_TOKEN_FILE_MODE);
   fs.writeNewFile(paths.reviewerAuthFile, reviewerAuthFileContent(input.reviewerCredential), REVIEWER_AUTH_FILE_MODE);
   fs.chmod(paths.reviewerAuthFile, REVIEWER_AUTH_FILE_MODE);
   copyCoordFile(input.bundlePath, paths.bundle);
   fs.mkdirNew(paths.home, COORD_DIR_MODE);
   fs.chmod(paths.home, COORD_DIR_MODE);
   if (input.user === undefined) return;
-  for (const path of [paths.tokenFile, paths.reviewerAuthFile, paths.bundle, paths.home, paths.dir]) fs.chown(path, input.user.uid, input.user.gid);
+  for (const path of [paths.tokenFile, paths.attemptFile, paths.reviewerAuthFile, paths.bundle, paths.home, paths.dir]) fs.chown(path, input.user.uid, input.user.gid);
 }
 
 /**
