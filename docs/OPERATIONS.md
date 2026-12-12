@@ -356,7 +356,7 @@ Other projects get neither the file nor the variable.
    its own. A frozen routine self-deploy ends `failed` with code `self_deploy_frozen`; a deploy whose
    base moved fails with `stale_base`.
 4. Done means live and healthy, and Bullpen decides it from Keg, never from the coordinator's word.
-   The script prints by exit code (`0` succeeded, `3` waiting for Kevin, `1` anything else), and
+   The script prints by exit code (`0` succeeded, `3` waiting for Kevin, `4` Keg busy, `5` tests failed or the reviewer blocked the change, `1` anything else), and
    writes `{"self_deploy_id", "ticket", "commit_sha"}` to `$BULLPEN_SELF_DEPLOY_FILE`
    (`/data/run/<runId>/self-deploy.json`, the run's coord-owned dir on the volume) right after the
    202, before polling. When a bullpen run ends, the supervisor:
@@ -466,8 +466,13 @@ When they differ (or Keg records none) it:
    `retry_after` has not passed, a bullpen coordinator run is active, Keg's self-deploy list shows one in flight (any
    age) or the rate limit would refuse (20 requests, or 6 deploys Kevin did not approve, in 24 h), the pacer and
    failover (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never
-   OpenRouter), or a release of this main commit already ended for good (failed, rejected or live). A failed commit is
-   never retried: the next release waits for main to move;
+   OpenRouter), or a release of this main commit already ended for good. Only a verdict on the change is final: the
+   tests failed or the reviewer blocked it (`npm run self-deploy` exit 5), or Keg rejected, rolled back or superseded
+   it. Such a commit is never retried: the next release waits for main to move. Everything else is passing trouble
+   and backs off an hour with no notice: fetching main, Workbench reads, the clone, `npm ci`, minting, Keg unreachable
+   or busy, a reviewer outage (exit 1), or Keg ending it `failed`. Each attempt sends its own
+   `BULLPEN_SELF_DEPLOY_ATTEMPT`, which `npm run self-deploy` adds to Keg's idempotency key, so a retry is a new request
+   rather than a replay or an `idempotency_conflict`;
 2. reads the ticket ids (`BULLPEN-<n>`) named by commit subjects since that release (or the last 50 commits when
    there is none), with Bullpen's own git in a fresh bundle of main. A ticket named only by `Revert "..."` commits
    ships but is never closed;
@@ -491,7 +496,10 @@ When they differ (or Keg records none) it:
    on the next beats (the release stays open, at most 5 tries), then the stranded tickets are listed in one
    `job_report`; shipped untrusted tickets are listed in another. A failure leaves the tickets and sends one
    `job_report` per main commit. Exit 4 (Keg frozen, rate limited or busy) defers the next try by an hour, or until
-   Keg's rate window frees up if that is later. A release Keg never accepted before a restart is abandoned silently. A commit naming a ticket Workbench does not have (404) counts as untrusted (id only, Kevin taps, never closed; one notice per main commit); any other Workbench read failure skips the beat and backs off an hour.
+   Keg's rate window frees up if that is later. A release Keg never accepted before a restart is abandoned silently. A commit naming a ticket Workbench does not have (404) counts as untrusted (id only, never closed) but never names
+   the release, since Keg cannot mint for it: the oldest untrusted ticket that exists does (Kevin taps). When every
+   ticket that is not trusted is unknown, nothing ships for that commit and Kevin gets one notice with the two ways
+   out (fix or recreate the ticket in Workbench and push again, or `keg deploy bullpen` as admin).
 
 The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
 

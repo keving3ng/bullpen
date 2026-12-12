@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { KegError } from '../clients/keg.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import type { TicketBlocker, WorkbenchTicket } from '../clients/workbench.js';
 import { WorkbenchError } from '../clients/workbench.js';
@@ -62,6 +63,10 @@ interface Setup {
   unknown?: string[];
   /** Workbench reads fail with a 503 while this is true. */
   workbenchDown?: { down: boolean };
+  /** mainBundle (Bullpen's fetch of main) throws while this is true. */
+  fetchFails?: { fail: boolean };
+  /** Keg's mint answers 5xx this many times first. */
+  mintFailures?: number;
   /** Workbench refuses this many updates of each ticket before accepting (Infinity: always). */
   updateFailures?: Record<string, number>;
 }
@@ -96,19 +101,32 @@ function setup(options: Setup = {}) {
   const revoked: string[] = [];
   const autonomy = [...(options.autonomy ?? [true])];
   let accepted = options.accepted ?? true;
+  let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', autonomyPollMs: 5,
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
       remoteMain: async () => clock.head,
-      mainBundle: async () => ({ dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head }),
+      mainBundle: async () => {
+        if (options.fetchFails?.fail === true) throw new Error('git fetch failed: could not resolve github.com');
+        return { dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head };
+      },
       autonomousClaudeAuth: async () => ('auth' in options ? options.auth : { kind: 'oauth', token: 'oauth-secret' }),
     },
     keg: {
       liveCommit: async () => ('base' in options ? options.base : BASE),
       selfDeploys: async () => (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [],
       selfDeploy: async (id) => ({ id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: clock.head, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
-      mint: async (anchor) => { minted.push(anchor); return { id: 'cred-1', token: 'minted-secret' }; },
+      mint: async (anchor) => {
+        // Like Keg's real mint: no credential for a ticket Workbench does not have.
+        if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
+        if (mintFailures > 0) {
+          mintFailures -= 1;
+          throw new KegError('keg is restarting', 503);
+        }
+        minted.push(anchor);
+        return { id: 'cred-1', token: 'minted-secret' };
+      },
       revoke: async (id) => { revoked.push(id); },
     },
     workbench: {
@@ -213,23 +231,67 @@ test('BULLPEN-163 (review 4): an untrusted ticket in the release names it to Keg
   assert.match(h.sent[0] ?? '', /needs your tap because BULLPEN-95 was not filed by a trusted creator/);
 });
 
-test('BULLPEN-163: a commit naming a ticket Workbench lacks ships as untrusted; a Workbench outage backs off', async () => {
-  const typo = setup({ subjects: [...SUBJECTS, 'BULLPEN-9999: typo'], unknown: ['BULLPEN-9999'], status: { state: 'succeeded' } });
-  await typo.beats(4);
-  assert.deepEqual(typo.minted, ['BULLPEN-9999'], 'the credential names the unknown ticket, so Keg needs the tap');
-  assert.match(typo.runs[0]?.selfDeployEnv['BULLPEN_TICKET_ACCEPTANCE'] ?? '', /- BULLPEN-9999 \(not a trusted ticket: its text is not shown\)/);
-  assert.deepEqual(typo.updates.map((update) => update.id), SHIPPED, 'never closed');
-  assert.equal(typo.sent.filter((text) => /BULLPEN-9999, which Workbench does not have/.test(text)).length, 1);
-  const workbench = { down: true };
-  const outage = setup({ workbenchDown: workbench });
-  await outage.beats(3);
-  assert.equal(outage.runs.length, 0);
-  assert.equal(outage.sent.length, 0);
-  assert.equal(outage.db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE state = 'deferred'").get()?.['n'], 1, 'one back-off, not a try per beat');
-  workbench.down = false;
-  outage.clock.now = new Date(START.getTime() + HOUR_MS + 1);
-  await outage.beats(1);
-  assert.equal(outage.runs.length, 1);
+test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, nothing ships and Kevin gets the steps once', async () => {
+  const withUntrusted = setup({
+    subjects: [...SUBJECTS, 'BULLPEN-9999: typo', 'BULLPEN-300: other'],
+    unknown: ['BULLPEN-9999'],
+    tickets: { ...ALL_WAITING, 'BULLPEN-300': { ...WAITING, createdBy: UNTRUSTED_CREATOR } },
+  });
+  await withUntrusted.beats(4);
+  assert.deepEqual(withUntrusted.minted, ['BULLPEN-300'], 'the oldest untrusted ticket that exists names it');
+  assert.match(withUntrusted.runs[0]?.selfDeployEnv['BULLPEN_TICKET_ACCEPTANCE'] ?? '', /- BULLPEN-9999 \(not a trusted ticket: its text is not shown\)/);
+  assert.deepEqual(withUntrusted.updates.map((update) => update.id), SHIPPED, 'neither is ever closed');
+  const alone = setup({ subjects: [...SUBJECTS, 'BULLPEN-9999: typo'], unknown: ['BULLPEN-9999'] });
+  for (let hour = 0; hour < 3; hour += 1) {
+    await alone.beats(2);
+    alone.clock.now = new Date(alone.clock.now.getTime() + 2 * HOUR_MS);
+  }
+  assert.equal(alone.runs.length, 0);
+  assert.deepEqual(alone.minted, []);
+  assert.equal(alone.sent.length, 1);
+  assert.match(alone.sent[0] ?? '', /1\. Fix or recreate BULLPEN-9999 in Workbench[^\n]*\n2\. Or ship main yourself as admin: run `keg deploy bullpen`/);
+  alone.clock.head = NEXT_HEAD;
+  await alone.beats(1);
+  assert.equal(alone.sent.length, 2, 'a new commit is a new head: still blocked, told once more');
+});
+
+test('BULLPEN-163: a Workbench outage or a failed fetch of main backs off an hour instead of crashing or retrying each beat', async () => {
+  const cases: Array<[string, (flag: { on: boolean }) => Setup]> = [
+    ['Workbench is down', (flag) => ({ workbenchDown: { get down() { return flag.on; } } })],
+    ['fetching main fails', (flag) => ({ fetchFails: { get fail() { return flag.on; } } })],
+  ];
+  for (const [name, options] of cases) {
+    const flag = { on: true };
+    const h = setup(options(flag));
+    await h.beats(3);
+    assert.equal(h.runs.length, 0, name);
+    assert.equal(h.sent.length, 0, name);
+    assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM self_releases WHERE state = 'deferred'").get()?.['n'], 1, `${name}: one back-off, not a try per beat`);
+    flag.on = false;
+    h.clock.now = new Date(START.getTime() + HOUR_MS + 1);
+    await h.beats(1);
+    assert.equal(h.runs.length, 1, name);
+  }
+});
+
+test('BULLPEN-163 (review): passing trouble is retried after an hour with no notice; only a refused change is final', async () => {
+  const cases: Array<[string, Setup]> = [
+    ['clone failed', { accepted: false, outcome: { step: 'clone', code: 128, output: 'fatal: bundle' } }],
+    ['npm ci failed', { accepted: false, outcome: { step: 'install', code: 1, output: 'npm ERR! network' } }],
+    ['reviewer outage or Keg unreachable (exit 1)', { accepted: false, outcome: { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run' } }],
+    ['Keg minting answered 503', { mintFailures: 1 }],
+    ['Keg ended it failed (frozen after admission)', { status: { state: 'failed', release_id: null, watch_result: null, code: 'self_deploy_frozen' } }],
+  ];
+  for (const [name, options] of cases) {
+    const h = setup(options);
+    await h.beats(3);
+    assert.equal(h.sent.length, 0, name);
+    const runsBefore = h.runs.length;
+    h.clock.now = new Date(START.getTime() + HOUR_MS + 1);
+    await h.beats(1);
+    assert.equal(h.runs.length, runsBefore + 1, `${name}: tried again after the back-off`);
+    assert.match(h.runs.at(-1)?.selfDeployEnv['BULLPEN_SELF_DEPLOY_ATTEMPT'] ?? '', /^[0-9a-f]{16}$/, `${name}: a fresh attempt id`);
+  }
 });
 
 test('BULLPEN-163: with no trusted ticket nothing ships and Kevin is told once for that main commit', async () => {
@@ -285,7 +347,7 @@ test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that
 
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
   const cases: Array<[string, Setup]> = [
-    ['tests failed before Keg', { accepted: false, outcome: { step: 'self-deploy', code: 1, output: 'self-deploy failed: tests failed' } }],
+    ['tests failed before Keg (exit 5)', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],
     ['Keg rolled it back', { status: { state: 'rolled_back', release_id: null, watch_result: 'failed', watch_reason: 'readyz failed' } }],
     ['Kevin rejected it', { status: { state: 'rejected', release_id: null, watch_result: null } }],
   ];

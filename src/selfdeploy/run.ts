@@ -37,6 +37,11 @@ export const EXIT_AWAITING_APPROVAL = 3;
  * nothing was deployed; the coordinator leaves the ticket blocked for the release job, which tries again later.
  */
 export const EXIT_KEG_BUSY = 4;
+/**
+ * BULLPEN-163: the change itself was refused: the tests failed or the reviewer blocked it. Nothing was submitted; the
+ * release job does not try this commit again. Any other failure (exit 1) is treated as passing trouble and retried.
+ */
+export const EXIT_CHANGE_REFUSED = 5;
 /** Keg's refusal codes that mean "not now" rather than "not this change". */
 export const KEG_BUSY_CODES: readonly string[] = ['self_deploy_frozen', 'self_deploy_rate_limited', 'self_deploy_in_flight'];
 const MS_PER_MINUTE = 60_000;
@@ -54,7 +59,12 @@ interface RunSettings {
   tokenFile: string;
   /** BULLPEN_SELF_DEPLOY_FILE: unset outside a coordinator run, where there is no supervisor to read it. */
   recordFile: string | undefined;
+  /** BULLPEN_SELF_DEPLOY_ATTEMPT (BULLPEN-163): the release job's attempt id, added to Keg's idempotency key. */
+  attempt: string | undefined;
 }
+
+/** An attempt id the release job sets: short lower-case hex or letters, so the idempotency key stays within Keg's limit. */
+const ATTEMPT_PATTERN = /^[a-z0-9]{1,32}$/;
 
 class Refusal extends Error {
   readonly exitCode: number;
@@ -106,12 +116,15 @@ function settingsFrom(env: Record<string, string | undefined>): RunSettings {
   const title = givenTitle === '' ? id : givenTitle;
   const ticket = { id, title: title.slice(0, MAX_TITLE_CHARS), acceptance: env['BULLPEN_TICKET_ACCEPTANCE'] ?? '' };
   const recordFile = env['BULLPEN_SELF_DEPLOY_FILE']?.trim();
+  const attempt = env['BULLPEN_SELF_DEPLOY_ATTEMPT']?.trim() ?? '';
+  if (attempt !== '' && !ATTEMPT_PATTERN.test(attempt)) throw new Refusal('BULLPEN_SELF_DEPLOY_ATTEMPT must be 1-32 of a-z 0-9');
   return {
     ticket,
     kegUrl: required(env, 'KEG_URL'),
     agent: required(env, 'KEG_AGENT'),
     tokenFile: required(env, 'KEG_TOKEN_FILE'),
     recordFile: recordFile === '' ? undefined : recordFile,
+    attempt: attempt === '' ? undefined : attempt,
   };
 }
 
@@ -245,8 +258,9 @@ function objectionsOverrulable(deps: SelfDeployDeps): boolean {
 async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewTicket): Promise<ReviewVerdict> {
   const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude)]);
   printFindings(deps, review);
-  if (!testsPassed) throw new Refusal('tests failed');
-  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) throw new Refusal('the reviewer blocked the change');
+  if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
+  if (review.unavailable === true) throw new Refusal(`the reviewer could not run: ${review.findings[0]?.text ?? ''}`);
+  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) throw new Refusal('the reviewer blocked the change', EXIT_CHANGE_REFUSED);
   if (review.verdict === 'block') deps.print('self-deploy: the reviewer objected; submitting for Kevin to approve or reject in keg-stamper');
   return review;
 }
@@ -326,7 +340,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const diffStat = await diffStatOrUndefined(deps.git, base);
   // Unreachable: testAndReview refuses a review that cannot be submitted.
   if (review === undefined) throw new Refusal('the reviewer blocked the change');
-  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review };
+  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review, ...(settings.attempt === undefined ? {} : { attempt: settings.attempt }) };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat);

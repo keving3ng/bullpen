@@ -31,14 +31,14 @@ import { errorMessage } from '../errors.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
-import { EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
+import { EXIT_CHANGE_REFUSED } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { closeShippedTickets, UNTRUSTED_SKIP } from './close.js';
 import type { CloseOutcome } from './close.js';
-import { chooseAnchor, decidedByKeg, kegReadiness, releaseTickets, releaseTitle, revertedOnlyTickets } from './plan.js';
+import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedOnlyTickets } from './plan.js';
 import { countCloseAttempt, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, retryAfter, setCredentialId } from './store.js';
 import type { EndedReleaseState, ReleaseRow } from './store.js';
 import { releasePaths } from './workspace.js';
@@ -183,22 +183,26 @@ export class ReleaseJob {
     if (kegReadiness(kegRows, deps.now().getTime()).kind !== 'ok') return;
     const auth = await deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY);
     if (auth === undefined) return;
-    const started = this.prepareAndRun(base, auth, kegRows).finally(() => {
-      this.busy = undefined;
-    });
-    this.busy = started;
+    // BULLPEN-163 (review): `busy` never rejects, so no failure here can become an unhandled rejection.
+    this.busy = this.prepareAndRun(head, base, auth, kegRows)
+      .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))
+      .finally(() => {
+        this.busy = undefined;
+      });
   }
 
-  private async prepareAndRun(base: string | undefined, auth: ClaudeAuth, kegRows: readonly KegSelfDeployRow[]): Promise<void> {
-    const bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
+  /** Fetches main, plans and runs the release. Anything that fails before a release row exists backs off like Keg-busy. */
+  private async prepareAndRun(head: string, base: string | undefined, auth: ClaudeAuth, kegRows: readonly KegSelfDeployRow[]): Promise<void> {
+    let bundle: SeedBundle | undefined;
     try {
+      bundle = await this.deps.supervisor.mainBundle(this.deps.projectName);
       const plan = await this.plan(bundle, base, kegRows);
       if (plan !== undefined) await this.release(plan, auth);
     } catch (error) {
       this.event('error', { stage: 'release', message: errorMessage(error) });
-      if (error instanceof WorkbenchUnavailable) this.backOffWithoutRelease(bundle.commit, error.message);
+      this.backOffWithoutRelease(bundle?.commit ?? head, errorMessage(error));
     } finally {
-      this.deps.removeBundle(bundle);
+      if (bundle !== undefined) this.deps.removeBundle(bundle);
     }
   }
 
@@ -212,9 +216,10 @@ export class ReleaseJob {
       await this.noTrustedTicket(bundle.commit, tickets);
       return undefined;
     }
-    // An unknown ticket (a typo, a deleted ticket) counts as untrusted: id only, Kevin taps, never closed.
+    // An unknown ticket (a typo, a deleted ticket) counts as untrusted: id only, never closed. Keg cannot mint for it,
+    // so it never names the release: the oldest untrusted ticket that exists does, and Kevin taps.
     const untrusted = tickets.filter((id) => !trustedTitles.has(id));
-    await this.reportUnknown(bundle.commit, unknown);
+    const untrustedKnown = untrusted.filter((id) => !unknown.includes(id));
     const reverted = revertedOnlyTickets(subjects);
     const plan: Plan = {
       head: bundle.commit,
@@ -222,11 +227,35 @@ export class ReleaseJob {
       tickets,
       trustedTitles,
       // BULLPEN-163 (review): an untrusted ticket in the release names it, so Keg needs Kevin's tap for it.
-      anchor: untrusted[0] ?? trustedAnchor,
+      anchor: untrustedKnown[0] ?? trustedAnchor,
       closable: tickets.filter((id) => trustedTitles.has(id) && !reverted.includes(id)),
       untrusted,
     };
+    if (unknown.length > 0 && untrustedKnown.length === 0) {
+      await this.blockOnUnknown(plan, unknown);
+      return undefined;
+    }
+    await this.reportUnknown(bundle.commit, unknown);
     return (await this.alreadyDecided(plan, kegRows)) ? undefined : plan;
+  }
+
+  /**
+   * Every ticket that is not trusted is unknown to Workbench: naming a trusted one would skip Kevin's tap for work no
+   * trusted ticket covers, and Keg cannot mint for an unknown one. Nothing ships for this head; Kevin gets the steps.
+   */
+  private async blockOnUnknown(plan: Plan, unknown: readonly string[]): Promise<void> {
+    const reason = `main names ${unknown.join(', ')}, which Workbench does not have`;
+    recordFinal(this.deps.db, this.newRelease(plan), reason);
+    this.event('deploy', { stage: 'release_blocked_unknown', head: plan.head, unknown });
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${plan.head}:unknown`,
+      text: [
+        `Bullpen cannot release main at ${plan.head}: its commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket), and Keg will not take a self-deploy for a ticket it cannot find. Either:`,
+        `1. Fix or recreate ${unknown.join(', ')} in Workbench, then push the next commit to main (this commit is not retried).`,
+        "2. Or ship main yourself as admin: run `keg deploy bullpen` with the Keg CLI in jonas-config's scripts.",
+      ].join('\n'),
+    });
   }
 
   private async trustedTitlesOf(tickets: readonly string[]): Promise<{ trustedTitles: Map<string, string>; unknown: string[] }> {
@@ -302,7 +331,7 @@ export class ReleaseJob {
     });
   }
 
-  private selfDeployEnv(plan: Plan): Record<string, string> {
+  private selfDeployEnv(plan: Plan, releaseId: string): Record<string, string> {
     // BULLPEN-163: only a trusted ticket's title reaches the reviewer (control characters removed); others by id only.
     const lines = plan.tickets.map((id) => {
       const title = plan.trustedTitles.get(id);
@@ -316,6 +345,8 @@ export class ReleaseJob {
       BULLPEN_TICKET_TITLE: releaseTitle(plan.tickets),
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
+      // Each attempt is its own Keg request: a retry after a Keg failure is never an idempotent replay or a conflict.
+      BULLPEN_SELF_DEPLOY_ATTEMPT: releaseId,
     };
   }
 
@@ -341,7 +372,8 @@ export class ReleaseJob {
       const result = await this.runWithCredential(id, plan, auth);
       await this.afterRun(this.rowOf(id), result);
     } catch (error) {
-      await this.end(this.rowOf(id), 'failed', `the release could not run: ${errorMessage(error)}`);
+      // Minting, Keg or the workspace failing is passing trouble, not a verdict on the change.
+      await this.defer(this.rowOf(id), `the release could not run: ${errorMessage(error)}`);
     } finally {
       await deps.removeWorkspace(id);
     }
@@ -357,7 +389,7 @@ export class ReleaseJob {
         bundlePath: plan.bundle.bundlePath,
         kegToken: credential.token,
         reviewerCredential: reviewerCredentialOf(auth),
-        selfDeployEnv: this.selfDeployEnv(plan),
+        selfDeployEnv: this.selfDeployEnv(plan, id),
       };
       return await this.runChild(input);
     } finally {
@@ -419,11 +451,14 @@ export class ReleaseJob {
       await this.end(row, 'abandoned', stopped);
       return;
     }
-    if (outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY) {
-      await this.defer(row, `Keg is not taking self-deploys now: ${lastLine(this.deps.redactor.redact(outcome.output))}`);
+    const said = lastLine(this.deps.redactor.redact(outcome.output));
+    // BULLPEN-163 (review): final only when the change itself was refused (tests failed or the reviewer blocked it).
+    // Clone, npm ci, Keg unreachable or busy, a reviewer outage: passing trouble, tried again after the back-off.
+    if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
+      await this.end(row, 'failed', `the change was refused: ${said}`);
       return;
     }
-    await this.end(row, 'failed', `${outcome.step} failed: ${lastLine(this.deps.redactor.redact(outcome.output))}`);
+    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`);
   }
 
   /** The record `npm run self-deploy` wrote after Keg's 202, when it names this release; marks the row submitted. */
@@ -476,10 +511,10 @@ export class ReleaseJob {
       return;
     }
     if (!FAILED_STATES.includes(status.state)) return;
-    const busy = status.code !== null && KEG_BUSY_CODES.includes(status.code);
     const reason = `self-deploy ${selfDeployId} ${status.state}: ${failureReason(status)}`;
-    if (busy) await this.defer(row, reason);
-    else await this.end(row, 'failed', reason);
+    // Keg's verdicts (rejected, rolled back, superseded) are final; its `failed` (frozen, a build or Keg error) is not.
+    if (KEG_VERDICT_STATES.includes(status.state)) await this.end(row, 'failed', reason);
+    else await this.defer(row, reason);
   }
 
   private async shipped(row: ReleaseRow, selfDeployId: string, releaseId: string): Promise<void> {
