@@ -301,14 +301,24 @@ function describeFailure(method: string, cause: unknown): string {
   return `${method} failed: ${errorName(cause)}`;
 }
 
+/** BULLPEN-122: in failure messages, a 400 saying the forum topic is gone (deleted or closed). Read by isTopicGone. */
+const TOPIC_GONE = 'topic gone';
+const TOPIC_GONE_PATTERN = /thread not found|TOPIC_(?:DELETED|CLOSED|ID_INVALID)/i;
+
+/** BULLPEN-122: true when a send failed because its group topic no longer exists or is closed. */
+export function isTopicGone(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(`(${TOPIC_GONE})`);
+}
+
 class TelegramApiError extends Error {
   constructor(
     method: string,
     readonly status: number,
     /** Telegram's `parameters.retry_after` (seconds), when a 429 body carried one. */
     readonly retryAfterS?: number,
+    topicGone = false,
   ) {
-    super(`${method} failed: HTTP ${status}`);
+    super(`${method} failed: HTTP ${status}${topicGone ? ` (${TOPIC_GONE})` : ''}`);
     this.name = 'TelegramApiError';
   }
 }
@@ -317,6 +327,18 @@ class TelegramApiError extends Error {
 function isRetryable(cause: unknown): boolean {
   if (cause instanceof TelegramApiError) return cause.status === HTTP_TOO_MANY_REQUESTS || cause.status >= HTTP_SERVER_ERROR;
   return true;
+}
+
+const HTTP_BAD_REQUEST = 400;
+
+/** Telegram's error `description`, read only to tell a missing topic apart; '' when unreadable. Never logged. */
+async function descriptionOf(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json();
+    return isRecord(body) && typeof body['description'] === 'string' ? body['description'] : '';
+  } catch {
+    return '';
+  }
 }
 
 async function retryAfterOf(response: Response): Promise<number | undefined> {
@@ -393,7 +415,8 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     const response = await opts.fetch(`${API_BASE}/bot${opts.token}/${method}${query}`, init);
     if (!response.ok) {
       const retryAfterS = response.status === HTTP_TOO_MANY_REQUESTS ? await retryAfterOf(response) : undefined;
-      throw new TelegramApiError(method, response.status, retryAfterS);
+      const topicGone = response.status === HTTP_BAD_REQUEST && TOPIC_GONE_PATTERN.test(await descriptionOf(response));
+      throw new TelegramApiError(method, response.status, retryAfterS, topicGone);
     }
     return response.json();
   }

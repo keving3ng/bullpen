@@ -4,6 +4,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { KevinReply } from '../leon/ticket-decisions.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
+import { isTopicGone } from '../telegram.js';
 import type { GroupPlace, OwnerButtonTap, OwnerMessage, TelegramTarget } from '../telegram.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './ask-buttons.js';
 import { isNoneOfTheseTap } from './image-ask.js';
@@ -97,6 +98,37 @@ async function ensureTopicNow(deps: TopicDeps, topic: string): Promise<boolean> 
   setTopic(deps.db, topic, threadId, deps.now());
   appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_topic', project: topic, payload: { threadId, how: 'created' } });
   return true;
+}
+
+/**
+ * The notifier's topicGone: when `error` says the topic no longer exists, forgets the project's topic (the next use
+ * creates a new one) and returns true.
+ */
+export function forgetGoneTopic(deps: Pick<TopicDeps, 'db' | 'redactor'>, topic: string, error: unknown): boolean {
+  if (!isTopicGone(error)) return false;
+  deps.db.prepare('DELETE FROM telegram_topics WHERE project = ?').run(topic);
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_topic', project: topic, payload: { how: 'gone' } });
+  return true;
+}
+
+/**
+ * BULLPEN-122: sends to `topic` in the group (creating it on first use), else to Kevin's private chat: when there is no
+ * group, the topic cannot be created, or it is gone (then it is forgotten). Used for albums, which bypass the notifier.
+ */
+export async function sendToTopic(deps: TopicDeps, topic: string, send: (target: TelegramTarget | undefined) => Promise<void>): Promise<void> {
+  let target: TelegramTarget | undefined;
+  try {
+    target = (await ensureTopic(deps, topic)) ? topicTarget(deps.db, topic) : undefined;
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'warn', payload: { stage: 'topic_create', topic, message: error instanceof Error ? error.message : String(error) } });
+  }
+  if (target === undefined) return send(undefined);
+  try {
+    await send(target);
+  } catch (error) {
+    if (!forgetGoneTopic(deps, topic, error)) throw error;
+    await send(undefined);
+  }
 }
 
 /** The project whose topic this group place is in; undefined in General, an unbound topic or another chat. */

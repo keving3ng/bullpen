@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MAX_CHOICE_IMAGE_BYTES, readChoiceImages } from './choice-images.js';
@@ -20,12 +20,14 @@ test('BULLPEN-122: screenshots are read only from the run\'s worktree, only as P
     writeFileSync(join(worktree, 'shots', 'big.png'), Buffer.concat([PNG, Buffer.alloc(MAX_CHOICE_IMAGE_BYTES)]));
     symlinkSync(join(base, 'secret.png'), join(worktree, 'shots', 'link.png'));
     symlinkSync(base, join(worktree, 'up'));
+    linkSync(join(base, 'secret.png'), join(worktree, 'shots', 'hard.png'));
     assert.deepEqual(readChoiceImages(worktree, ['shots/a.png', 'shots/b.jpg']).map((image) => Buffer.from(image)), [PNG, JPEG]);
     const refused: [string, RegExp][] = [
       ['../secret.png', /not a path inside the worktree/],
       [join(base, 'secret.png'), /not a path inside the worktree/],
       ['shots/link.png', /leads outside the worktree/],
       ['up/secret.png', /leads outside the worktree/],
+      ['shots/hard.png', /has other links/],
       ['shots/notes.txt', /not a PNG or JPEG/],
       ['shots/big.png', /over 5 MB/],
       ['shots', /not a regular file/],

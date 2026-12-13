@@ -10,7 +10,8 @@ import type { OwnerMessage } from '../telegram.js';
 import { askWithImages } from './image-ask.js';
 import { createNotifier } from './notifier.js';
 import type { Notice, NotifyResult, SendOptions } from './notifier.js';
-import { createGroupRouter, createGroupTapHandler, ensureTopic, topicTarget } from './topics.js';
+import { createGroupRouter, createGroupTapHandler, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './topics.js';
+import { SendFailure } from './send-failure.js';
 
 const GROUP = -100777;
 const THREAD = 55;
@@ -26,7 +27,7 @@ function ticket(id: string, projectId: string, status: string): WorkbenchTicket 
 }
 
 /** One project group, adopted by Kevin's /usegroup, with Bullpen's notifier, ticket answers and capture wired as in app.ts. */
-async function setup(captureOn = true) {
+async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const now = (): Date => NOW;
@@ -47,12 +48,23 @@ async function setup(captureOn = true) {
     },
     async getTicket(id: string) { return ticket(id, 'overpour', 'needs_spec'); },
   };
-  const topicDeps = { db, redactor, now, projects: () => PROJECTS, createTopic: async (chatId: number, name: string) => { topicsCreated.push([chatId, name]); return THREAD; } };
+  const topicDeps = { db, redactor, now, projects: () => PROJECTS, createTopic: async (chatId: number, name: string) => {
+    if (failures.createTopic === true) throw new Error('createForumTopic failed: HTTP 400');
+    topicsCreated.push([chatId, name]);
+    return THREAD + topicsCreated.length - 1;
+  } };
   let messageId = 900;
   const notifier = createNotifier({
     db, redactor, tz: 'UTC', now,
-    send: async (text, opts) => { sent.push({ text, opts }); messageId += 1; return [messageId]; },
+    send: async (text, opts) => {
+      if (opts.topic === 'overpour' && failures.topicGoneOnce === true) {
+        failures.topicGoneOnce = false;
+        throw new SendFailure('sendMessage failed: HTTP 400 (topic gone)', false, 0);
+      }
+      sent.push({ text, opts }); messageId += 1; return [messageId];
+    },
     topicReady: (topic) => ensureTopic(topicDeps, topic),
+    topicGone: (topic, error) => forgetGoneTopic(topicDeps, topic, error),
   });
   const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: PROJECTS, workbench: workbench as never, now });
   const capture = createCaptureHandler({
@@ -72,7 +84,7 @@ async function setup(captureOn = true) {
   const albums: { photos: number; target: unknown }[] = [];
   const ask = (notify = (notice: Notice): Promise<NotifyResult> => notifier.notify(notice)): Promise<string> => askWithImages({
     db, redactor, projects: PROJECTS, workbench, now, notify,
-    sendPhotos: async (_caption, photos, topic) => { await ensureTopic(topicDeps, topic); albums.push({ photos: photos.length, target: topicTarget(db, topic) }); },
+    sendPhotos: (_caption, photos, topic) => sendToTopic(topicDeps, topic, async (target) => { albums.push({ photos: photos.length, target }); }),
   }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options: ['Design 1', 'Design 2'], images: [PNG, PNG] });
   return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask };
 }
@@ -147,4 +159,16 @@ test('BULLPEN-122 (reviewer): with captures off, a message in a project topic fi
   await t.routeGroup({ text: 'The pour timer resets when the screen locks', messageId: 81, group: { chatId: GROUP, threadId: THREAD } });
   assert.deepEqual(t.filed, []);
   assert.equal(t.route.length, 1);
+});
+
+test('BULLPEN-122 (reviewer): when a topic cannot be created or is gone, the question still reaches Kevin in his chat', async () => {
+  const noTopic = await setup(true, { createTopic: true });
+  assert.match(await noTopic.ask(), /asked/);
+  assert.deepEqual(noTopic.albums, [{ photos: 2, target: undefined }]);
+  assert.equal(noTopic.sent.at(-1)?.opts.topic, undefined);
+  // Kevin deleted the topic: the question goes to his chat, and the topic is forgotten (the next use creates a new one).
+  const gone = await setup(true, { topicGoneOnce: true });
+  await gone.ask();
+  assert.equal(gone.sent.at(-1)?.opts.topic, undefined);
+  assert.equal(topicTarget(gone.db, 'overpour'), undefined);
 });

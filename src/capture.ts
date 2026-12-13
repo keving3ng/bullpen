@@ -275,7 +275,10 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   /** BULLPEN-122: a message in a project's topic; the project is the topic's, never guessed from the words. */
   async function takeInTopic(message: OwnerMessage, project: ProjectConfig): Promise<void> {
     const classified = classify(message, [project]);
-    const raw: Capture = classified ?? { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' };
+    // Someone else's words (forwarded) are never Kevin's own: classify fences them as outside content.
+    const raw: Capture = classified ?? (message.forwarded === true
+      ? { kind: 'forwarded message', messageId: message.messageId, own: '', outside: message.text }
+      : { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' });
     const capture: Capture = { ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name };
     if (classified === undefined && isUnclear(message.text)) {
       const id = save({ ...capture, offered: [project.name] });

@@ -60,7 +60,7 @@ import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
-import { createGroupRouter, createGroupTapHandler, ensureTopic, topicTarget } from './messaging/topics.js';
+import { createGroupRouter, createGroupTapHandler, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
 import type { TopicDeps } from './messaging/topics.js';
 import { askWithImages } from './messaging/image-ask.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
@@ -460,8 +460,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       },
       sendPhotos: async (caption, photos, topic) => {
         if (late.telegram === undefined) throw new Error('telegram is not started');
-        const ready = await ensureTopic(topicDeps, topic);
-        await late.telegram.sendPhotos(caption, photos, ready ? topicTarget(db, topic) : undefined);
+        const telegram = late.telegram;
+        await sendToTopic(topicDeps, topic, (target) => telegram.sendPhotos(caption, photos, target));
       },
     }, question),
     prototypeRepoToken: async (name, mintedToken) => {
@@ -584,6 +584,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       return late.telegram.send(text, sendOptions);
     },
     topicReady: (topic) => ensureTopic(topicDeps, topic),
+    topicGone: (topic, error) => forgetGoneTopic(topicDeps, topic, error),
     edit: async (messageId, text, opts) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
       await late.telegram.edit(messageId, text, [], opts.layout);

@@ -130,6 +130,8 @@ export interface NotifierDeps {
    * was just created). Absent, false or throwing: the notice goes to Kevin's private chat.
    */
   topicReady?: (topic: string) => Promise<boolean>;
+  /** BULLPEN-122: a send to this topic failed because the topic is gone: forget it (the next use creates a new one). */
+  topicGone?: (topic: string, error: unknown) => boolean;
 }
 
 /** An exception with the same ref is sent once per this window. */
@@ -313,7 +315,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   }
   let messageIds: readonly number[] | void;
   try {
-    messageIds = await deps.send(text, sendOptionsFor(pending, silent));
+    messageIds = await sendOrFallBack(deps, text, pending, silent);
   } catch (cause) {
     // A permanent failure throws before anything is recorded, so a retry is not treated as a duplicate.
     if (!queueable || !isSendFailure(cause) || !cause.retryable || pendingCount(deps) >= MAX_PENDING_NOTICES) throw cause;
@@ -321,9 +323,25 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   }
   // A notice whose stored text differs from what Kevin saw (a secret link) is never edited: the edit would show the stored text.
   const messageId = original.storedText === undefined ? singleMessageId(messageIds) : null;
-  record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic });
+  record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic: pending.topic });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
+}
+
+/**
+ * BULLPEN-122: a send to a topic that is gone (Kevin deleted or closed it) forgets the topic and goes to Kevin's
+ * private chat instead, so the notice is not lost. `pending.topic` is cleared to say where it went.
+ */
+async function sendOrFallBack(deps: NotifierDeps, text: string, pending: PendingSend, silent: boolean, noRetry = false): Promise<readonly number[] | void> {
+  try {
+    return await deps.send(text, sendOptionsFor(pending, silent, noRetry));
+  } catch (cause) {
+    const topic = pending.topic;
+    if (topic === undefined || deps.topicGone?.(topic, cause) !== true) throw cause;
+    delete pending.topic;
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_topic_gone', topic } });
+    return deps.send(text, sendOptionsFor({ ...pending, deliveredChunks: 0 }, silent, noRetry));
+  }
 }
 
 function sendOptionsFor(pending: PendingSend, silent: boolean, noRetry = false): SendOptions {
@@ -377,9 +395,9 @@ function dropPending(deps: NotifierDeps, id: number, notice: Notice, message: st
 
 type SendAttempt = { ok: true; messageIds: readonly number[] | void } | { ok: false; cause: unknown };
 
-async function trySend(deps: NotifierDeps, text: string, options: ReturnType<typeof sendOptionsFor>): Promise<SendAttempt> {
+async function trySend(deps: NotifierDeps, text: string, pending: PendingSend, silent: boolean): Promise<SendAttempt> {
   try {
-    return { ok: true, messageIds: await deps.send(text, options) };
+    return { ok: true, messageIds: await sendOrFallBack(deps, text, pending, silent, true) };
   } catch (cause) {
     return { ok: false, cause };
   }
@@ -410,7 +428,7 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
     const topic = await resolvedTopic(deps, pending.topic);
     if (topic === undefined) delete pending.topic;
     else pending.topic = topic;
-    const sent = await trySend(deps, notice.text, sendOptionsFor(pending, silent, true));
+    const sent = await trySend(deps, notice.text, pending, silent);
     if (!sent.ok && isSendFailure(sent.cause) && sent.cause.retryable) {
       const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, sent.cause.deliveredChunks) };
       deps.db.prepare('UPDATE notices SET pending_send = ? WHERE id = ?').run(JSON.stringify(progress), id);

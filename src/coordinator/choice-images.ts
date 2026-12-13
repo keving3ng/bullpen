@@ -42,6 +42,8 @@ function readOne(root: string, name: string): Buffer {
     if (!inside(root, readlinkSync(`/proc/self/fd/${fd}`))) throw new Error(`${shown} leads outside the worktree`);
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new Error(`${shown} is not a regular file`);
+    // A hard link can name a file outside the worktree under a path inside it.
+    if (stat.nlink !== 1) throw new Error(`${shown} has other links, so it may live outside the worktree`);
     if (stat.size > MAX_CHOICE_IMAGE_BYTES) throw new Error(`${shown} is over ${MAX_CHOICE_IMAGE_BYTES / 1024 / 1024} MB`);
     const image = readAll(fd, stat.size);
     if (!isImage(image)) throw new Error(`${shown} is not a PNG or JPEG`);

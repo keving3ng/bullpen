@@ -1490,7 +1490,9 @@ Bullpen reads the chat id from that message itself (no ids or keys are pasted) a
 `createForumTopic`, named after the project, the first time Bullpen has something for it. To use an existing topic
 instead, type `/topic <project>` inside it (the project's Bullpen name, for example `/topic overpour`); that also
 re-binds a project. **Adding a project** needs nothing more: its topic appears with its first question or notice, or
-bind one by hand with `/topic`.
+bind one by hand with `/topic`. If a topic cannot be created (Leon lacks "Manage topics") or Kevin deleted or closed it,
+that message goes to the private chat instead; a deleted or closed topic is forgotten and the next message for the
+project creates a new one.
 
 **What goes where.**
 - Leon's `ask_kevin` about a ticket, and `notify_kevin` about tickets of one project, go to that project's topic.
@@ -1511,7 +1513,7 @@ ignored (send them in the private chat).
 type experimental, or acceptance that says to show Kevin screenshots) saves 2 to 10 PNG or JPEG screenshots in its
 worktree and ends with a `blocked` result carrying `choice: {question, options, images}`. Bullpen reads each image
 itself while the worktree exists: the path must stay inside the worktree after symlinks are resolved (and the opened
-file is checked again), the file must be a regular PNG or JPEG by its first bytes, at most 5 MB each. Once the ticket is
+file is checked again), the file must be a regular file with no other hard links, a PNG or JPEG by its first bytes, at most 5 MB each. Once the ticket is
 blocked, the images go to the project's topic as one album (`sendMediaGroup`), then the question with one button per
 option and "None of these". A tap is recorded on the ticket in code as a comment (and, when it resolves the blocker,
 the ticket moves to Ready with the decision in its acceptance, as for any ticket question). In the group, "None of these" asks
