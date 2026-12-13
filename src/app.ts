@@ -883,7 +883,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     projects: () => config.projects,
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
-    fileInProject: (message, project) => capture.fileIn(message, project),
+    // Filing from a topic is a capture: with captures off, there is none (the message is a normal conversation).
+    ...(config.capture ? { fileInProject: (message: OwnerMessage, project: string) => capture.fileIn(message, project) } : {}),
     route: routeMessage,
   });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {

@@ -57,7 +57,7 @@ export interface Notice {
 }
 
 /** BULLPEN-122: the group's General topic, for replies to what Kevin wrote there. */
-export const GENERAL_TOPIC = 'general';
+export const GENERAL_TOPIC = '#general';
 
 /**
  * BULLPEN-100: what `editByRef` did with one message: `edited`; left alone because Kevin answered it (`answered`) or it is
@@ -406,6 +406,10 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
       continue;
     }
     const silent = bandAt(deps.now(), deps.tz) === 'overnight';
+    // BULLPEN-122: the group may have changed while it waited: where it goes is decided again now.
+    const topic = await resolvedTopic(deps, pending.topic);
+    if (topic === undefined) delete pending.topic;
+    else pending.topic = topic;
     const sent = await trySend(deps, notice.text, sendOptionsFor(pending, silent, true));
     if (!sent.ok && isSendFailure(sent.cause) && sent.cause.retryable) {
       const progress: PendingSend = { ...pending, deliveredChunks: Math.max(pending.deliveredChunks, sent.cause.deliveredChunks) };

@@ -218,7 +218,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const headings = await headingsFor(deps, input.tickets ?? []);
       // BULLPEN-122: a notice about one project's tickets goes to its topic; a cause or several projects stay in the chat.
       const projects = [...new Set((input.tickets ?? []).map((id) => deps.projects.find((candidate) => id.trim().toUpperCase().startsWith(`${ticketPrefixOf(candidate)}-`))?.name))];
-      const topic = projects.length === 1 ? projects[0] : undefined;
+      const topic = input.cause === undefined && projects.length === 1 ? projects[0] : undefined;
       const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }) });
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';

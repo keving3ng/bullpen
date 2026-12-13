@@ -26,7 +26,7 @@ function ticket(id: string, projectId: string, status: string): WorkbenchTicket 
 }
 
 /** One project group, adopted by Kevin's /usegroup, with Bullpen's notifier, ticket answers and capture wired as in app.ts. */
-async function setup() {
+async function setup(captureOn = true) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const now = (): Date => NOW;
@@ -62,7 +62,7 @@ async function setup() {
   const route: OwnerMessage[] = [];
   const routeGroup = createGroupRouter({
     db, redactor, now, projects: () => PROJECTS, notify: (notice) => notifier.notify(notice), ticketAnswers,
-    fileInProject: (message, project) => capture.fileIn(message, project), route: async (message) => { route.push(message); },
+    ...(captureOn ? { fileInProject: (message: OwnerMessage, project: string) => capture.fileIn(message, project) } : {}), route: async (message) => { route.push(message); },
   });
   const tapInGroup = createGroupTapHandler({
     db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
@@ -139,4 +139,12 @@ test('BULLPEN-122 (reviewer): a question that never reached Kevin is not left op
   const t = await setup();
   await assert.rejects(t.ask(async () => { throw new Error('telegram down'); }), /telegram down/);
   assert.deepEqual(openTicketAsks(t.db, NOW), []);
+});
+
+test('BULLPEN-122 (reviewer): with captures off, a message in a project topic files nothing and is a normal conversation', async () => {
+  const t = await setup(false);
+  await t.ask();
+  await t.routeGroup({ text: 'The pour timer resets when the screen locks', messageId: 81, group: { chatId: GROUP, threadId: THREAD } });
+  assert.deepEqual(t.filed, []);
+  assert.equal(t.route.length, 1);
 });

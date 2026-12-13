@@ -118,9 +118,12 @@ export interface GroupRouterDeps {
   notify: (notice: Notice) => Promise<NotifyResult>;
   /** createTicketAnswerHandler: records Kevin's reply to a question on its ticket; undefined when it is not open. */
   ticketAnswers: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
-  /** Files Kevin's message as a ticket in `project` (asking first when unclear); replies in the project's topic. */
-  fileInProject: (message: OwnerMessage, project: string) => Promise<void>;
-  /** A message in General (or an unbound topic): the normal router, Leon answering in General. */
+  /**
+   * Files Kevin's message as a ticket in `project` (asking first when unclear); replies in the project's topic. Absent
+   * while captures are off: the message is then a normal conversation (`route`).
+   */
+  fileInProject?: (message: OwnerMessage, project: string) => Promise<void>;
+  /** A message in General (or an unbound topic): the normal router; Leon answers in Kevin's private chat. */
   route: (message: OwnerMessage) => Promise<void>;
 }
 
@@ -160,6 +163,7 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
       const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
       return say(note === undefined ? NOT_OPEN : 'Got it: your answer is on the ticket.', project);
     }
+    if (deps.fileInProject === undefined) return deps.route(message);
     await deps.fileInProject(message, project);
   };
 }
