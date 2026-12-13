@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { createCaptureHandler, isCaptureTap } from '../capture.js';
-import { createTicketAnswerHandler } from '../leon/ticket-decisions.js';
+import { createTicketAnswerHandler, openTicketAsks } from '../leon/ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import type { OwnerMessage } from '../telegram.js';
 import { askWithImages } from './image-ask.js';
 import { createNotifier } from './notifier.js';
-import type { SendOptions } from './notifier.js';
+import type { Notice, NotifyResult, SendOptions } from './notifier.js';
 import { createGroupRouter, createGroupTapHandler, ensureTopic, topicTarget } from './topics.js';
 
 const GROUP = -100777;
@@ -70,8 +70,8 @@ async function setup() {
   });
   await routeGroup({ text: '/usegroup', messageId: 1, group: { chatId: GROUP } });
   const albums: { photos: number; target: unknown }[] = [];
-  const ask = (): Promise<string> => askWithImages({
-    db, redactor, projects: PROJECTS, workbench, now, notify: (notice) => notifier.notify(notice),
+  const ask = (notify = (notice: Notice): Promise<NotifyResult> => notifier.notify(notice)): Promise<string> => askWithImages({
+    db, redactor, projects: PROJECTS, workbench, now, notify,
     sendPhotos: async (_caption, photos, topic) => { await ensureTopic(topicDeps, topic); albums.push({ photos: photos.length, target: topicTarget(db, topic) }); },
   }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options: ['Design 1', 'Design 2'], images: [PNG, PNG] });
   return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask };
@@ -133,4 +133,10 @@ test('BULLPEN-122: Kevin\'s message in the overpour topic files an overpour tick
   // General is the normal conversation.
   await t.routeGroup({ text: 'how is it going', messageId: 83, group: { chatId: GROUP } });
   assert.equal(t.route.length, 1);
+});
+
+test('BULLPEN-122 (reviewer): a question that never reached Kevin is not left open to take his later answers', async () => {
+  const t = await setup();
+  await assert.rejects(t.ask(async () => { throw new Error('telegram down'); }), /telegram down/);
+  assert.deepEqual(openTicketAsks(t.db, NOW), []);
 });

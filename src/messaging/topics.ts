@@ -35,8 +35,9 @@ export function groupChatId(db: DatabaseSync): number | undefined {
 
 function setGroup(db: DatabaseSync, chatId: number, now: Date): void {
   db.prepare('INSERT INTO telegram_group (id, chat_id, set_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET chat_id = excluded.chat_id, set_at = excluded.set_at').run(chatId, now.toISOString());
-  // A new group has new topics: the old map pointed into the old group.
+  // A new group has new topics: the old map pointed into the old group, and the old group's message ids mean nothing here.
   db.prepare('DELETE FROM telegram_topics').run();
+  db.prepare('UPDATE notices SET message_id = NULL WHERE topic IS NOT NULL').run();
 }
 
 function topicThread(db: DatabaseSync, project: string): number | undefined {
@@ -77,6 +78,17 @@ export interface TopicDeps {
  * first use. False with no group, or for a name that is no managed project.
  */
 export async function ensureTopic(deps: TopicDeps, topic: string): Promise<boolean> {
+  // Two notices for a new project at once share one createForumTopic call.
+  const running = creating.get(topic);
+  if (running !== undefined) return running;
+  const work = ensureTopicNow(deps, topic).finally(() => creating.delete(topic));
+  creating.set(topic, work);
+  return work;
+}
+
+const creating = new Map<string, Promise<boolean>>();
+
+async function ensureTopicNow(deps: TopicDeps, topic: string): Promise<boolean> {
   const chatId = groupChatId(deps.db);
   if (chatId === undefined) return false;
   if (topic === GENERAL_TOPIC || topicThread(deps.db, topic) !== undefined) return true;

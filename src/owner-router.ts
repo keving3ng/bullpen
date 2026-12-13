@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from './leon/agent.js';
 import type { TurnOrigin } from './leon/turn-context.js';
-import { deliverTurnReply, GENERAL_TOPIC } from './messaging/notifier.js';
+import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
 import type { TypingIndicator } from './messaging/typing-indicator.js';
 import { handleOwnerCommand } from './owner-commands.js';
@@ -64,8 +64,9 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
       const note = voice ? VOICE_NOTE : deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
       const text = note === undefined ? message.text : `${message.text}\n\n${note}`;
-      // BULLPEN-122: a message from the group's General topic is answered there.
-      await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(text, origin), message.group === undefined ? undefined : GENERAL_TOPIC);
+      // BULLPEN-122: a message from the group's General topic is answered in Kevin's private chat: the group may have
+      // other members, and Leon's conversation is Kevin's alone.
+      await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(text, origin));
     };
     // The indicator never changes the outcome: it returns or throws exactly what the turn does.
     await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));

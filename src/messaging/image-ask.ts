@@ -49,10 +49,28 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
   const { question, ticket, project } = planned.plan;
   // Screenshots cannot wait for the morning brief (it carries no pictures): they always go now.
   const { deferred: _deferred, ...payload } = planned.plan.payload;
-  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, ...payload } });
+  // The album first: when it fails, no question is open that Kevin never saw.
   await deps.sendPhotos(`Pictures for the question below (1 to ${input.images.length}).`, input.images, project);
-  await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project });
-  return `asked (ask ${askId}) in ${project}'s topic with ${input.images.length} pictures`;
+  // Logged before the question: its buttons name this event.
+  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, ...payload } });
+  let result: NotifyResult;
+  try {
+    result = await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project });
+  } catch (error) {
+    withdraw(deps, askId, ticket, 'not_sent');
+    throw error;
+  }
+  // A queued question is still delivered (in order, once Telegram recovers); anything else never reaches Kevin.
+  if (result !== 'sent' && result !== 'queued') {
+    withdraw(deps, askId, ticket, result);
+    return `not sent: the question was ${result}`;
+  }
+  return `${result === 'sent' ? 'asked' : 'queued'} (ask ${askId}) for ${project}'s topic with ${input.images.length} pictures`;
+}
+
+/** Closes an ask Kevin never saw, so it cannot take his later typed answers (isAnswered reads this event). */
+function withdraw(deps: ImageAskDeps, askEventId: number, ticket: string, result: string): void {
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ticket_decision', ticket, payload: { askEventId, ticket, source: 'bullpen', result, reason: 'the question did not reach Kevin' } });
 }
 
 /** True when the tap is on an image question's "None of these": Kevin then replies with his own words instead. */

@@ -537,7 +537,7 @@ export async function runPendingResend(notifier: Pick<Notifier, 'resendPending'>
  * Sends a Leon turn's reply to Kevin. Only a turn Kevin started on Telegram has a voice: replies of
  * heartbeat, job and system turns are never sent (they speak through notify_kevin or code-sent notices).
  */
-export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string, topic?: string): Promise<void> {
+export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string): Promise<void> {
   if (origin.kind !== 'kevin_telegram') return;
-  await notifier.notify({ kind: 'conversation_reply', text: reply, ...(topic === undefined ? {} : { topic }) });
+  await notifier.notify({ kind: 'conversation_reply', text: reply });
 }

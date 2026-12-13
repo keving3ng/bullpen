@@ -1499,7 +1499,8 @@ bind one by hand with `/topic`.
   with an Undo button; protected projects refuse captures). A question, a word or two, or a command asks first
   ("File this as a ticket in overpour?"). A Telegram reply to a question Bullpen asked in the topic answers that
   question instead and is recorded on its ticket.
-- A message in General is a normal conversation with Leon, who answers there.
+- A message in General (or a topic not bound to a project) is a normal conversation with Leon; he answers in Kevin's
+  private chat, never in the group, since the group may have other members.
 
 **Owner gate.** Unchanged: only Kevin's Telegram user id counts, in his private chat or in a supergroup. Other
 members, other bots and anonymous admins (who post as the group) are rejected and logged as `telegram_rejected`.
@@ -1513,8 +1514,9 @@ itself while the worktree exists: the path must stay inside the worktree after s
 file is checked again), the file must be a regular PNG or JPEG by its first bytes, at most 5 MB each. Once the ticket is
 blocked, the images go to the project's topic as one album (`sendMediaGroup`), then the question with one button per
 option and "None of these". A tap is recorded on the ticket in code as a comment (and, when it resolves the blocker,
-the ticket moves to Ready with the decision in its acceptance, as for any ticket question). "None of these" asks Kevin
-to reply to the question in his own words; his reply is recorded the same way. Outcomes are `choice_ask` events. The
+the ticket moves to Ready with the decision in its acceptance, as for any ticket question). In the group, "None of these" asks
+Kevin to reply to the question in his own words; his reply is recorded the same way. Without a group the question
+comes to the private chat, where "None of these" is recorded as a no (the ticket stays blocked) and Leon follows up. Outcomes are `choice_ask` events. The
 question and labels pass the same redaction and plain-words rules as any notice.
 
 ## Web access

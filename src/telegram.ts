@@ -614,7 +614,11 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       for (const [key, value] of Object.entries(targetFields(target, opts.ownerId))) form.append(key, String(value));
       const media = photos.map((_, index) => ({ type: 'photo', media: `attach://photo${index}`, ...(index === 0 ? { caption } : {}) }));
       form.append('media', JSON.stringify(media));
-      photos.forEach((photo, index) => form.append(`photo${index}`, new Blob([Buffer.from(photo)], { type: 'image/png' }), `photo${index}.png`));
+      photos.forEach((photo, index) => {
+        // BULLPEN-122: design screenshots may be JPEG; the type is read from the bytes.
+        const jpeg = photo[0] === 0xff && photo[1] === 0xd8;
+        form.append(`photo${index}`, new Blob([Buffer.from(photo)], { type: jpeg ? 'image/jpeg' : 'image/png' }), `photo${index}.${jpeg ? 'jpg' : 'png'}`);
+      });
       try {
         await callApi('sendMediaGroup', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
       } catch (cause) {

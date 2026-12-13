@@ -129,6 +129,12 @@ function isUnclear(text: string): boolean {
   return words.startsWith('/') || words.endsWith('?') || words.split(/\s+/).filter((word) => word !== '').length < MIN_CLEAR_WORDS;
 }
 
+/** BULLPEN-122: the group topic a capture row was written in, if any. */
+function topicOf(row: Record<string, unknown>): string | undefined {
+  const topic = (JSON.parse(String(row['payload'] ?? '{}')) as { topic?: unknown }).topic;
+  return typeof topic === 'string' ? topic : undefined;
+}
+
 function titleOf(capture: Capture): string {
   // Kevin's words only: a title is not fenced, so outside content never goes in it.
   const detail = flattenDirectiveText(capture.own, MAX_TITLE_CHARS);
@@ -184,7 +190,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     // A retried tap may find the ticket already blocked: Tess asks "Work it?" about it.
     const parked = ticket.status === 'needs_spec' || ticket.status === 'blocked';
     if (!parked || !isOurs(ticket) || ticket.projectId !== project.workbenchProject) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
-    deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = '{}' WHERE id = ?").run(ticket.id, id);
+    // Only the topic is kept (BULLPEN-122: the Undo reply goes where the capture was filed).
+    deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = ? WHERE id = ?").run(ticket.id, JSON.stringify(capture.topic === undefined ? {} : { topic: capture.topic }), id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);
     await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${missing}`, [undoButton(id)], capture.topic);
@@ -223,18 +230,18 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   async function offerAgain(data: string): Promise<void> {
     const id = Number(BUTTON.exec(data)?.[2]);
     const row = deps.db.prepare('SELECT payload, state FROM captures WHERE id = ?').get(id);
-    if (row?.['state'] === 'filed') return say("I couldn't do that just now. Tap to try again.", [undoButton(id)]);
+    if (row?.['state'] === 'filed') return say("I couldn't do that just now. Tap to try again.", [undoButton(id)], topicOf(row));
     if (row?.['state'] !== 'asking') return;
     const capture = JSON.parse(String(row['payload'])) as Capture;
     await say("I couldn't file that just now. Tap to try again.", projectButtons(id, capture.offered ?? []), capture.topic);
   }
 
-  async function undo(id: number, ticketId: string): Promise<void> {
+  async function undo(id: number, ticketId: string, topic: string | undefined): Promise<void> {
     const ticket = await deps.workbench.getTicket(ticketId);
-    if (!isOurs(ticket) || !UNDOABLE_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`);
+    if (!isOurs(ticket) || !UNDOABLE_STATUSES.includes(ticket.status)) return say(`${ticketId} has already moved on, so I left it.`, undefined, topic);
     await deps.workbench.updateTicket(ticketId, ticket.version, { status: 'cancelled', cancellation: { resolution: 'requester_withdrew', reason: 'Kevin tapped Undo on the capture.' } });
     deps.db.prepare("UPDATE captures SET state = 'undone' WHERE id = ?").run(id);
-    await say(`Undone: ${ticketId} is cancelled.`);
+    await say(`Undone: ${ticketId} is cancelled.`, undefined, topic);
   }
 
   async function handleTap(data: string): Promise<void> {
@@ -244,7 +251,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     const row = deps.db.prepare('SELECT payload, state, ticket FROM captures WHERE id = ?').get(id);
     if (row === undefined) return;
     if (match[1] === 'undo') {
-      if (row['state'] === 'filed') await undo(id, String(row['ticket']));
+      if (row['state'] === 'filed') await undo(id, String(row['ticket']), topicOf(row));
       return;
     }
     if (row['state'] !== 'asking') return;
