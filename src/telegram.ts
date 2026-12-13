@@ -18,6 +18,23 @@ export interface OwnerMessage {
   voice?: boolean;
   /** BULLPEN-95: Kevin forwarded it, so the words are someone else's. Read only by capture. */
   forwarded?: boolean;
+  /** BULLPEN-122: Kevin wrote it in a supergroup (Leon's project group), not in his private chat. */
+  group?: GroupPlace;
+}
+
+/** BULLPEN-122: where in a supergroup a message was written (or where a tapped button was). */
+export interface GroupPlace {
+  chatId: number;
+  /** The forum topic (message_thread_id); undefined in the General topic. */
+  threadId?: number;
+  /** The message_id this message replies to, when it is a reply (not the topic's own root). */
+  replyTo?: number;
+}
+
+/** BULLPEN-122: a send to a supergroup topic instead of Kevin's private chat. */
+export interface TelegramTarget {
+  chatId: number;
+  threadId?: number;
 }
 
 /** A voice message from Kevin (already past the owner gate), not yet downloaded. */
@@ -40,6 +57,8 @@ export interface OwnerButtonTap {
   data: string;
   /** message_id of the message that carried the button. */
   messageId: number;
+  /** BULLPEN-122: the button was on a message in a supergroup. */
+  group?: GroupPlace;
 }
 
 /** One inline button. `data` must fit Telegram's 64-byte callback_data. */
@@ -79,6 +98,8 @@ export interface TelegramSendOptions {
   skipChunks?: number;
   /** BULLPEN-55: one try per bubble, no backoff (the notifier's resend of a queued notice). */
   noRetry?: boolean;
+  /** BULLPEN-122: send to this group topic instead of Kevin's private chat. */
+  target?: TelegramTarget;
 }
 
 export interface Telegram {
@@ -96,7 +117,9 @@ export interface Telegram {
   /** sendChatAction "typing" to Kevin's chat. Throws on failure (HTTP status or error name only, never the URL). */
   sendTyping(signal: AbortSignal): Promise<void>;
   /** BULLPEN-90: two or more PNGs as one album, `caption` on the first. Throws on failure (status or error name only, never the URL). */
-  sendPhotos(caption: string, photos: readonly Uint8Array[]): Promise<void>;
+  sendPhotos(caption: string, photos: readonly Uint8Array[], target?: TelegramTarget): Promise<void>;
+  /** BULLPEN-122: createForumTopic in a supergroup; returns the new topic's message_thread_id. Throws (status only) on failure. */
+  createTopic(chatId: number, name: string): Promise<number>;
   run(signal: AbortSignal): Promise<void>;
   lastPollOkAt(): number | undefined;
 }
@@ -128,6 +151,8 @@ const POLL_FAILURES_BEFORE_ERROR = 3;
 /** BULLPEN-57: at most one getUpdates warning per this long. */
 const POLL_WARNING_INTERVAL_MS = 10 * 60_000;
 const PRIVATE_CHAT = 'private';
+/** BULLPEN-122: Leon's project group. Only Kevin's own messages and taps there pass the gate, like in his private chat. */
+const SUPERGROUP_CHAT = 'supergroup';
 export const MAX_CALLBACK_DATA_BYTES = 64;
 /** Set on every poll: Telegram otherwise reuses the last list it was given, which may leave out button taps. */
 const ALLOWED_UPDATES = encodeURIComponent(JSON.stringify(['message', 'callback_query']));
@@ -144,6 +169,20 @@ interface TelegramUpdate {
   forwarded?: boolean;
   /** Set for a button tap (callback_query): its id and callback_data. */
   callback?: { id: string; data: string | undefined };
+  /** The chat's id, thread and reply, for a group chat. */
+  place?: GroupPlace;
+}
+
+/** The chat id, forum topic and replied-to message of a message (BULLPEN-122). */
+function placeOf(message: Record<string, unknown>): GroupPlace | undefined {
+  const chat = message['chat'];
+  if (!isRecord(chat) || typeof chat['id'] !== 'number') return undefined;
+  const place: GroupPlace = { chatId: chat['id'] };
+  if (message['is_topic_message'] === true && typeof message['message_thread_id'] === 'number') place.threadId = message['message_thread_id'];
+  const reply = message['reply_to_message'];
+  // In a forum every message "replies" to its topic's first message: that is not a reply Kevin made.
+  if (isRecord(reply) && typeof reply['message_id'] === 'number' && reply['message_id'] !== place.threadId) place.replyTo = reply['message_id'];
+  return place;
 }
 
 /** A callback_query: the tapper is `from`; the chat and message are those of the message that carried the button. */
@@ -157,7 +196,8 @@ function parseCallback(updateId: number, query: Record<string, unknown>): Telegr
   const chatType = isRecord(chat) && typeof chat['type'] === 'string' ? chat['type'] : undefined;
   const messageId = isRecord(message) && typeof message['message_id'] === 'number' ? message['message_id'] : undefined;
   const data = typeof query['data'] === 'string' ? query['data'] : undefined;
-  return { updateId, senderId, chatType, text: undefined, messageId, callback: { id, data } };
+  const place = isRecord(message) ? placeOf(message) : undefined;
+  return { updateId, senderId, chatType, text: undefined, messageId, callback: { id, data }, ...(place === undefined ? {} : { place }) };
 }
 
 /** Telegram lists a photo's sizes smallest first: the largest one within the limit is taken. */
@@ -188,7 +228,8 @@ function parseUpdate(raw: unknown): TelegramUpdate | undefined {
   const photo = parsePhoto(message['photo'], message['caption']);
   // BULLPEN-95: a message sent through an inline bot carries that bot's words, so it counts as forwarded.
   const forwarded = message['forward_origin'] !== undefined || message['forward_date'] !== undefined || message['via_bot'] !== undefined;
-  return { updateId, senderId, chatType, text, messageId, ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };
+  const place = placeOf(message);
+  return { updateId, senderId, chatType, text, messageId, ...(place === undefined ? {} : { place }), ...(voiceFileId === undefined ? {} : { voiceFileId }), ...(photo === undefined ? {} : { photo }), ...(forwarded ? { forwarded } : {}) };
 }
 
 function parseUpdates(payload: unknown): TelegramUpdate[] {
@@ -309,6 +350,16 @@ function waitFor(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** The group place of an update from a supergroup; undefined in the private chat. */
+function groupOf(update: TelegramUpdate): GroupPlace | undefined {
+  return update.chatType === SUPERGROUP_CHAT ? update.place : undefined;
+}
+
+function targetFields(target: TelegramTarget | undefined, ownerId: number): Record<string, unknown> {
+  if (target === undefined) return { chat_id: ownerId };
+  return target.threadId === undefined ? { chat_id: target.chatId } : { chat_id: target.chatId, message_thread_id: target.threadId };
+}
+
 export function createTelegram(opts: TelegramOptions): Telegram {
   const backoffMs = opts.backoffMs ?? DEFAULT_BACKOFF_MS;
   const now = opts.now ?? Date.now;
@@ -366,7 +417,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
    * Best effort: stops the button's spinner and removes the buttons so a choice is tapped once. BULLPEN-53: each step is
    * retried on a network error, 429 or 5xx, and the buttons are removed even when the spinner could not be stopped.
    */
-  async function acknowledgeTap(callbackId: string, messageId: number | undefined): Promise<void> {
+  async function acknowledgeTap(callbackId: string, messageId: number | undefined, chatId: number): Promise<void> {
     try {
       await postWithRetry('answerCallbackQuery', { callback_query_id: callbackId });
     } catch (cause) {
@@ -374,17 +425,18 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     }
     if (messageId === undefined) return;
     try {
-      await postWithRetry('editMessageReplyMarkup', { chat_id: opts.ownerId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+      await postWithRetry('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (cause) {
       logError(describeFailure('acknowledgeTap', cause));
     }
   }
 
   async function handleButton(update: TelegramUpdate, callback: { id: string; data: string | undefined }): Promise<void> {
-    await acknowledgeTap(callback.id, update.messageId);
+    const group = groupOf(update);
+    await acknowledgeTap(callback.id, update.messageId, group?.chatId ?? opts.ownerId);
     if (opts.onButton === undefined || callback.data === undefined || update.messageId === undefined) return;
     try {
-      await opts.onButton({ data: callback.data, messageId: update.messageId });
+      await opts.onButton({ data: callback.data, messageId: update.messageId, ...(group === undefined ? {} : { group }) });
     } catch (cause) {
       logError(`onButton failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -393,15 +445,20 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   async function handleUpdate(update: TelegramUpdate): Promise<void> {
     nextOffset = update.updateId + 1;
     if (update.senderId === undefined) return;
-    // The same gate for messages and taps: Kevin, in his private chat with the bot.
-    if (update.senderId !== opts.ownerId || update.chatType !== PRIVATE_CHAT) {
+    // The same gate for messages and taps: Kevin, in his private chat with the bot or (BULLPEN-122) in a supergroup.
+    // Anyone else in the group, another bot or an anonymous admin (sent as the group) never passes.
+    const chatAllowed = update.chatType === PRIVATE_CHAT || (update.chatType === SUPERGROUP_CHAT && update.place !== undefined);
+    if (update.senderId !== opts.ownerId || !chatAllowed) {
       opts.log({ actor: ACTOR, kind: 'telegram_rejected', payload: { senderId: update.senderId } });
       return;
     }
+    const group = groupOf(update);
     if (update.callback !== undefined) {
       await handleButton(update, update.callback);
       return;
     }
+    // BULLPEN-122: in the group only text and taps count; a voice note or picture there is left alone.
+    if (group !== undefined && update.text === undefined) return;
     if (update.voiceFileId !== undefined && update.messageId !== undefined) {
       try {
         await opts.onVoice?.({ fileId: update.voiceFileId, messageId: update.messageId });
@@ -424,7 +481,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return;
     }
     try {
-      await opts.onMessage({ text: update.text, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}) });
+      await opts.onMessage({ text: update.text, messageId: update.messageId, ...(update.forwarded === true ? { forwarded: true } : {}), ...(group === undefined ? {} : { group }) });
     } catch (cause) {
       logError(`onMessage failed: ${cause instanceof Error ? cause.message : String(cause)}`);
     }
@@ -475,8 +532,8 @@ export function createTelegram(opts: TelegramOptions): Telegram {
    * BULLPEN-55: a retryable failure is tried again after each of `sendRetryDelaysMs` (longer when a 429 asks for it,
    * up to MAX_RETRY_AFTER_MS). Each retry is logged. Throws the last failure (message only, never the URL).
    */
-  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean, retryDelaysMs: readonly number[]): Promise<number | undefined> {
-    const body: Record<string, unknown> = { chat_id: opts.ownerId, text: chunk, disable_notification: silent };
+  async function sendChunk(chunk: string, silent: boolean, buttons: TelegramButton[] | undefined, noLinkPreview: boolean, retryDelaysMs: readonly number[], target: TelegramTarget | undefined): Promise<number | undefined> {
+    const body: Record<string, unknown> = { ...targetFields(target, opts.ownerId), text: chunk, disable_notification: silent };
     if (noLinkPreview) body['link_preview_options'] = { is_disabled: true };
     if (buttons !== undefined && buttons.length > 0) {
       body['reply_markup'] = inlineKeyboard(buttons);
@@ -506,7 +563,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       const messageIds: number[] = [];
       for (let index = skip; index < chunks.length; index += 1) {
         const chunk = chunks[index] ?? '';
-        const outcome = await attempted(() => sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs));
+        const outcome = await attempted(() => sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs, sendOptions?.target));
         // Bubbles before `index` were delivered: a resend skips them.
         if (!outcome.ok) throw outcome.cause instanceof SendChunkError ? new SendFailure(outcome.cause.message, outcome.cause.retryable, index) : outcome.cause;
         if (outcome.value !== undefined) messageIds.push(outcome.value);
@@ -552,9 +609,9 @@ export function createTelegram(opts: TelegramOptions): Telegram {
         signal: AbortSignal.any([signal, AbortSignal.timeout(TYPING_TIMEOUT_MS)]),
       });
     },
-    async sendPhotos(caption, photos) {
+    async sendPhotos(caption, photos, target) {
       const form = new FormData();
-      form.append('chat_id', String(opts.ownerId));
+      for (const [key, value] of Object.entries(targetFields(target, opts.ownerId))) form.append(key, String(value));
       const media = photos.map((_, index) => ({ type: 'photo', media: `attach://photo${index}`, ...(index === 0 ? { caption } : {}) }));
       form.append('media', JSON.stringify(media));
       photos.forEach((photo, index) => form.append(`photo${index}`, new Blob([Buffer.from(photo)], { type: 'image/png' }), `photo${index}.png`));
@@ -562,6 +619,17 @@ export function createTelegram(opts: TelegramOptions): Telegram {
         await callApi('sendMediaGroup', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
       } catch (cause) {
         throw new Error(describeFailure('sendMediaGroup', cause));
+      }
+    },
+    async createTopic(chatId, name) {
+      try {
+        const payload = await callApi('createForumTopic', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: chatId, name }), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+        const result = isRecord(payload) ? payload['result'] : undefined;
+        const threadId = isRecord(result) ? result['message_thread_id'] : undefined;
+        if (typeof threadId !== 'number') throw new Error('no message_thread_id');
+        return threadId;
+      } catch (cause) {
+        throw new Error(describeFailure('createForumTopic', cause));
       }
     },
     async run(signal) {

@@ -59,11 +59,20 @@ test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton; 
 });
 
 test('a tap from anyone else, or from a group chat, is rejected and never routed', async () => {
-  const t = setup([tap(1, 99, 'ask:7:0'), tap(2, OWNER, 'ask:7:0', 'group')]);
+  // BULLPEN-122: a supergroup tap by another member is rejected too (security).
+  const t = setup([tap(1, 99, 'ask:7:0'), tap(2, OWNER, 'ask:7:0', 'group'), tap(3, 99, 'ask:7:0', 'supergroup')]);
   await t.telegram.pollOnce();
   assert.deepEqual(t.taps, []);
-  assert.deepEqual(t.events.map((e) => e.kind), ['telegram_rejected', 'telegram_rejected']);
+  assert.deepEqual(t.events.map((e) => e.kind), ['telegram_rejected', 'telegram_rejected', 'telegram_rejected']);
   assert.equal(t.calls.length, 1);
+});
+
+test('BULLPEN-122: Kevin\'s tap in a group topic is routed with its place, and its buttons are removed in that chat', async () => {
+  const message = { message_id: 500, chat: { id: -100777, type: 'supergroup' }, is_topic_message: true, message_thread_id: 9 };
+  const t = setup([{ update_id: 1, callback_query: { id: 'cb1', from: { id: OWNER }, data: 'ask:7:0', message } }]);
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.taps, [{ data: 'ask:7:0', messageId: 500, group: { chatId: -100777, threadId: 9 } }]);
+  assert.equal(t.calls.find((call) => call.url.endsWith('/editMessageReplyMarkup'))?.body?.['chat_id'], -100777);
 });
 
 test('send attaches buttons, one per row, to the last bubble only', async () => {

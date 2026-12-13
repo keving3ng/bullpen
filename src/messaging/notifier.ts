@@ -49,7 +49,15 @@ export interface Notice {
   storedText?: string;
   /** Send with Telegram link previews off. */
   noLinkPreview?: boolean;
+  /**
+   * BULLPEN-122: the project (or GENERAL_TOPIC) whose topic in Leon's group gets this notice. Sent to Kevin's private
+   * chat when no group is set up (topicReady). A notice in a topic is never edited.
+   */
+  topic?: string;
 }
+
+/** BULLPEN-122: the group's General topic, for replies to what Kevin wrote there. */
+export const GENERAL_TOPIC = 'general';
 
 /**
  * BULLPEN-100: what `editByRef` did with one message: `edited`; left alone because Kevin answered it (`answered`) or it is
@@ -72,6 +80,8 @@ export interface SendOptions {
   skipChunks?: number;
   /** One try, no backoff (resends of queued notices: the next resend is the retry). */
   noRetry?: boolean;
+  /** BULLPEN-122: the group topic to send to (already checked by topicReady). */
+  topic?: string;
 }
 
 /** Notice kinds whose text Leon writes. Only these get the phone layout. */
@@ -115,6 +125,11 @@ export interface NotifierDeps {
   send: (text: string, opts: SendOptions) => Promise<readonly number[] | void>;
   /** BULLPEN-100: editMessageText with no buttons. Absent: nothing is ever edited. */
   edit?: (messageId: number, text: string, opts: { layout: boolean }) => Promise<void>;
+  /**
+   * BULLPEN-122: true when a notice for this topic can go to Leon's group (the group is set up and the topic exists or
+   * was just created). Absent, false or throwing: the notice goes to Kevin's private chat.
+   */
+  topicReady?: (topic: string) => Promise<boolean>;
 }
 
 /** An exception with the same ref is sent once per this window. */
@@ -138,6 +153,7 @@ interface PendingSend {
   layout: boolean;
   buttons?: NoticeButton[];
   noLinkPreview?: boolean;
+  topic?: string;
   deliveredChunks: number;
 }
 
@@ -193,10 +209,31 @@ function singleMessageId(ids: readonly number[] | void): number | null {
   return ids !== undefined && ids.length === 1 && ids[0] !== undefined ? ids[0] : null;
 }
 
-function record(deps: NotifierDeps, notice: Notice, text: string, outcome: { sent: boolean; held: boolean; messageId?: number | null }): void {
+function record(deps: NotifierDeps, notice: Notice, text: string, outcome: { sent: boolean; held: boolean; messageId?: number | null; topic?: string | undefined }): void {
   deps.db
-    .prepare('INSERT INTO notices (ts, kind, ref, sent, held, text, message_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(deps.now().toISOString(), notice.kind, notice.ref ?? null, outcome.sent ? 1 : 0, outcome.held ? 1 : 0, text, outcome.messageId ?? null);
+    .prepare('INSERT INTO notices (ts, kind, ref, sent, held, text, message_id, topic) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(deps.now().toISOString(), notice.kind, notice.ref ?? null, outcome.sent ? 1 : 0, outcome.held ? 1 : 0, text, outcome.messageId ?? null, outcome.topic ?? null);
+}
+
+/** BULLPEN-122: the topic a notice goes to, or undefined for Kevin's private chat. Never throws. */
+async function resolvedTopic(deps: NotifierDeps, topic: string | undefined): Promise<string | undefined> {
+  if (topic === undefined || deps.topicReady === undefined) return undefined;
+  try {
+    return (await deps.topicReady(topic)) ? topic : undefined;
+  } catch (cause) {
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_topic', topic, message: cause instanceof Error ? cause.message : String(cause) } });
+    return undefined;
+  }
+}
+
+/**
+ * BULLPEN-122: the ask event a group-topic message of Bullpen's asked, when `messageId` is the question sent there
+ * (its notice ref is ask:<id>). Undefined for any other message.
+ */
+export function askOfTopicMessage(db: DatabaseSync, topic: string, messageId: number): number | undefined {
+  const row = db.prepare("SELECT ref FROM notices WHERE topic = ? AND message_id = ? AND sent = 1 AND ref LIKE 'ask:%' ORDER BY id DESC LIMIT 1").get(topic, messageId);
+  const match = /^ask:(\d+)$/.exec(String(row?.['ref'] ?? ''));
+  return match === null ? undefined : Number(match[1]);
 }
 
 function logNotice(deps: NotifierDeps, notice: Notice, result: NotifyResult, silent: boolean): void {
@@ -263,6 +300,8 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
   if (buttons !== undefined) pending.buttons = buttons;
   if (original.noLinkPreview === true) pending.noLinkPreview = true;
+  const topic = await resolvedTopic(deps, original.topic);
+  if (topic !== undefined) pending.topic = topic;
   // A notice whose stored text differs from the sent text (a secret link) can never be resent, so it is never queued.
   const queueable = original.storedText === undefined;
   // Order is kept: while older notices wait for Telegram, a new one waits behind them.
@@ -282,7 +321,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   }
   // A notice whose stored text differs from what Kevin saw (a secret link) is never edited: the edit would show the stored text.
   const messageId = original.storedText === undefined ? singleMessageId(messageIds) : null;
-  record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId });
+  record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic });
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
 }
@@ -293,6 +332,7 @@ function sendOptionsFor(pending: PendingSend, silent: boolean, noRetry = false):
   if (pending.buttons !== undefined) options.buttons = pending.buttons;
   if (pending.noLinkPreview === true) options.noLinkPreview = true;
   if (pending.deliveredChunks > 0) options.skipChunks = pending.deliveredChunks;
+  if (pending.topic !== undefined) options.topic = pending.topic;
   return options;
 }
 
@@ -322,6 +362,7 @@ function parsePending(raw: unknown): PendingSend | undefined {
     };
     if (Array.isArray(record['buttons'])) pending.buttons = record['buttons'] as NoticeButton[];
     if (record['noLinkPreview'] === true) pending.noLinkPreview = true;
+    if (typeof record['topic'] === 'string') pending.topic = record['topic'];
     return pending;
   } catch {
     return undefined;
@@ -378,7 +419,7 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
     const messageIds = sent.messageIds;
     // Delivered: from now on it counts like any sent notice (daily cap, status preface), at its delivery time.
     const messageId = pending.deliveredChunks === 0 ? singleMessageId(messageIds) : null;
-    deps.db.prepare('UPDATE notices SET sent = 1, pending_send = NULL, ts = ?, message_id = ? WHERE id = ?').run(deps.now().toISOString(), messageId, id);
+    deps.db.prepare('UPDATE notices SET sent = 1, pending_send = NULL, ts = ?, message_id = ?, topic = ? WHERE id = ?').run(deps.now().toISOString(), messageId, pending.topic ?? null, id);
     logNotice(deps, notice, 'sent', silent);
   }
   return pendingCount(deps);
@@ -391,7 +432,7 @@ function toNotice(row: Record<string, unknown>): Notice {
 }
 
 function markAnsweredNow(deps: NotifierDeps, messageId: number): void {
-  deps.db.prepare("UPDATE notices SET settled = 'answered' WHERE message_id = ? AND sent = 1").run(messageId);
+  deps.db.prepare("UPDATE notices SET settled = 'answered' WHERE message_id = ? AND sent = 1 AND topic IS NULL").run(messageId);
 }
 
 function settle(deps: NotifierDeps, id: number, settled: 'edited' | 'edit_failed'): void {
@@ -422,7 +463,7 @@ async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update:
 
 async function editByRefNow(deps: NotifierDeps, ref: string, update: (sentText: string) => string): Promise<EditResult[]> {
   const rows = deps.db
-    .prepare("SELECT id, ts, kind, ref, text, message_id, settled FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND (settled IS NULL OR settled = 'answered') ORDER BY id")
+    .prepare("SELECT id, ts, kind, ref, text, message_id, settled FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND topic IS NULL AND (settled IS NULL OR settled = 'answered') ORDER BY id")
     .all(ref);
   const results: EditResult[] = [];
   for (const row of rows) results.push(await editOne(deps, row, update));
@@ -496,7 +537,7 @@ export async function runPendingResend(notifier: Pick<Notifier, 'resendPending'>
  * Sends a Leon turn's reply to Kevin. Only a turn Kevin started on Telegram has a voice: replies of
  * heartbeat, job and system turns are never sent (they speak through notify_kevin or code-sent notices).
  */
-export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string): Promise<void> {
+export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string, topic?: string): Promise<void> {
   if (origin.kind !== 'kevin_telegram') return;
-  await notifier.notify({ kind: 'conversation_reply', text: reply });
+  await notifier.notify({ kind: 'conversation_reply', text: reply, ...(topic === undefined ? {} : { topic }) });
 }

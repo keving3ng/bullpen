@@ -493,6 +493,22 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
 export interface KevinReply {
   text: string;
   askTap?: { eventId: number; optionIndex: number };
+  /** BULLPEN-122: Kevin replied (Telegram reply) to this question in a group topic: his words answer exactly it. */
+  askReply?: { eventId: number };
+}
+
+/**
+ * BULLPEN-122: Kevin's own words in reply to question `eventId` (in a group topic). They answer it like an option would:
+ * a reply that is exactly one of the options is that option; any other reply resolves the blocker unless it reads as
+ * holding off (the same hold words as options), and never closes the ticket unless it is plainly a close option.
+ */
+export function answerFromReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAnswer | undefined {
+  const ask = storedTicketAsk(db, eventId);
+  const words = text.trim();
+  if (ask === undefined || words === '' || !isOpen(db, ask, now)) return undefined;
+  const index = ask.options.findIndex((option) => normalize(option) === normalize(words));
+  if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, ask.resolving.includes(index));
+  return optionAnswer(ask, 'typed', words, !isHoldOption(words));
 }
 
 /**
@@ -503,9 +519,11 @@ export function createTicketAnswerHandler(deps: TicketDecisionDeps): (reply: Kev
   return async (reply, origin) => {
     if (origin.kind !== 'kevin_telegram') return undefined;
     try {
-      const answer = reply.askTap === undefined
-        ? answerFromTyped(deps.db, reply.text, deps.now())
-        : answerFromTap(deps.db, reply.askTap.eventId, reply.askTap.optionIndex, deps.now());
+      const answer = reply.askReply !== undefined
+        ? answerFromReply(deps.db, reply.askReply.eventId, reply.text, deps.now())
+        : reply.askTap === undefined
+          ? answerFromTyped(deps.db, reply.text, deps.now())
+          : answerFromTap(deps.db, reply.askTap.eventId, reply.askTap.optionIndex, deps.now());
       if (answer === undefined) return undefined;
       const note = await applyTicketAnswer(deps, origin, answer);
       // Code-written; the only stored datum in it is the ticket id, checked to be a whole id when the question was asked.

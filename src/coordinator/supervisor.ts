@@ -83,8 +83,9 @@ import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
+import { readChoiceImages } from './choice-images.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
-import type { CoordinatorResult } from './result.js';
+import type { Choice, CoordinatorResult } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
@@ -213,6 +214,8 @@ export interface SupervisorDeps {
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
   /** BULLPEN-85: Bullpen's filing of a coordinator-named doc on main as a proposal (repo-proposal.ts); replaced in tests. */
   fileProposal?: (input: RepoProposalInput) => Promise<RepoProposalOutcome>;
+  /** BULLPEN-122: posts a blocked design ticket's screenshots and question to Kevin (messaging/image-ask.ts). None: never posted. */
+  askWithImages?: (question: ChoiceQuestion) => Promise<string>;
   /** Bullpen's fetch of a guarded project's main into a bundle (guarded-push.ts seedMainBundle); replaced in tests. */
   guardedSeed?: (input: SeedInput) => Promise<SeedBundle>;
   /**
@@ -454,6 +457,16 @@ interface ActiveRun {
   liveBase: string | undefined;
   /** BULLPEN-85: the doc on main the latest attempt's result asked Bullpen to file for Kevin's review. */
   proposal: ProposalRequest | undefined;
+  /** BULLPEN-122: the latest blocked result's design question, its screenshots already read from the worktree. */
+  choice: ChoiceQuestion | undefined;
+}
+
+/** BULLPEN-122: a design question with screenshots, posted to the project's topic once the ticket is blocked. */
+export interface ChoiceQuestion {
+  ticket: string;
+  question: string;
+  options: readonly string[];
+  images: readonly Uint8Array[];
 }
 
 /** BULLPEN-71: a coordinator pass on one model, and whether its block is one a stronger model could fix. */
@@ -1336,6 +1349,7 @@ export class Supervisor {
       costMissing: false,
       liveBase: undefined,
       proposal: undefined,
+      choice: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run off the subscription,
@@ -1547,6 +1561,33 @@ export class Supervisor {
     const checked = live.kind === 'done' ? await this.flagMissingCheck(run, live) : live;
     await this.finish(run, checked);
     this.afterPushDeploy(run, checked);
+    await this.askChoice(run, checked);
+  }
+
+  // ---- BULLPEN-122: a design choice with screenshots, posted to the project's topic ------------------------------
+
+  /** The screenshots, read now while the worktree exists. A refusal is an event; the result itself stands. */
+  private readChoice(run: ActiveRun, choice: Choice): ChoiceQuestion | undefined {
+    if (this.deps.askWithImages === undefined) return undefined;
+    try {
+      return { ticket: run.ticketId, question: choice.question, options: choice.options, images: readChoiceImages(run.paths.worktreeDir, choice.images) };
+    } catch (error) {
+      this.runEvent(run, 'choice_ask', { runId: run.runId, status: 'refused', message: this.deps.redactor.redact(errorMessage(error)) });
+      return undefined;
+    }
+  }
+
+  /** After the ticket is blocked: the question goes to Kevin. Never throws. */
+  private async askChoice(run: ActiveRun, decision: Decision): Promise<void> {
+    const choice = run.choice;
+    run.choice = undefined;
+    if (choice === undefined || decision.kind !== 'blocked' || this.deps.askWithImages === undefined) return;
+    try {
+      const outcome = await this.deps.askWithImages(choice);
+      this.runEvent(run, 'choice_ask', { runId: run.runId, status: 'done', outcome: this.deps.redactor.redact(outcome) });
+    } catch (error) {
+      this.runEvent(run, 'choice_ask', { runId: run.runId, status: 'failed', message: this.deps.redactor.redact(errorMessage(error)) });
+    }
   }
 
   // ---- BULLPEN-85: a finished doc on main, filed for Kevin's review ------------------------------
@@ -2237,6 +2278,7 @@ export class Supervisor {
   private passFromResult(run: ActiveRun): ModelPass {
     const result = readResult(run.paths.resultFile);
     run.proposal = result?.proposal;
+    run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.readChoice(run, result.choice) : undefined;
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
     return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };

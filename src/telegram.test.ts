@@ -76,11 +76,28 @@ test('non-owner message dropped and logged telegram_rejected with sender id only
   assert.deepEqual(t.events[0]?.payload, { senderId: 99 });
 });
 
-test('owner message from a group chat is rejected', async () => {
-  const t = setup(() => updatesResponse([msg(1, OWNER, 'hi', 'group')]));
-  await t.telegram.pollOnce();
-  assert.deepEqual(t.received, []);
-  assert.equal(t.events[0]?.kind, 'telegram_rejected');
+test('BULLPEN-122: in a group only Kevin passes; anyone else, a bot or an anonymous admin there is rejected (security)', async () => {
+  const GROUP = -100777;
+  const inTopic = (updateId: number, from: Record<string, unknown>, chatType = 'supergroup', extra: Record<string, unknown> = {}): unknown => ({
+    update_id: updateId,
+    message: { message_id: updateId + MESSAGE_ID_OFFSET, from, chat: { id: GROUP, type: chatType }, text: 'file this', is_topic_message: true, message_thread_id: 9, reply_to_message: { message_id: 9 }, ...extra },
+  });
+  const cases: [string, unknown, boolean][] = [
+    ['Kevin in a project topic', inTopic(1, { id: OWNER }), true],
+    ['another member', inTopic(2, { id: 99 }), false],
+    ['another bot', inTopic(3, { id: 98, is_bot: true }), false],
+    ['an anonymous admin, sent as the group', inTopic(4, { id: 1087968824, is_bot: true }, 'supergroup', { sender_chat: { id: GROUP } }), false],
+    ['Kevin in a basic group', inTopic(5, { id: OWNER }, 'group'), false],
+  ];
+  for (const [name, update, passes] of cases) {
+    const places: unknown[] = [];
+    const events: NewEvent[] = [];
+    const telegram = createTelegram({ token: 't', ownerId: OWNER, fetch: async () => updatesResponse([update]), onMessage: async (m) => { places.push(m.group); }, log: (e) => events.push(e) });
+    await telegram.pollOnce();
+    // The topic's own first message is no reply Kevin made: replyTo stays unset.
+    assert.deepEqual(places, passes ? [{ chatId: GROUP, threadId: 9 }] : [], name);
+    assert.deepEqual(events.map((e) => e.kind), passes ? [] : ['telegram_rejected'], name);
+  }
 });
 
 test('non-text owner message is skipped without a call', async () => {

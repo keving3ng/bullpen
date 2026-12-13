@@ -51,6 +51,8 @@ interface Capture {
   photoFileId?: string;
   /** Projects offered on the buttons, in button order. */
   offered?: string[];
+  /** BULLPEN-122: written in this project's group topic: the replies go there too. */
+  topic?: string;
 }
 
 export interface CaptureDeps {
@@ -72,6 +74,11 @@ export interface CaptureHandler {
   photo(photo: OwnerPhoto): Promise<void>;
   /** A tap on one of this module's buttons (see isCaptureTap). */
   tap(data: string): Promise<void>;
+  /**
+   * BULLPEN-122: Kevin's message in `project`'s group topic. A clear capture, or a statement of a few words or more, is
+   * filed there; a question or a word or two asks first ("File this in <project>?"). Replies go to that topic.
+   */
+  fileIn(message: OwnerMessage, project: string): Promise<void>;
 }
 
 export function isCaptureTap(data: string): boolean {
@@ -115,6 +122,13 @@ function classify(message: OwnerMessage, projects: readonly ProjectConfig[]): Ca
   return { kind, messageId, own: words, outside: links.join('\n') };
 }
 
+/** BULLPEN-122: a question, a word or two, or a command is not plainly a ticket: Bullpen asks before filing it. */
+const MIN_CLEAR_WORDS = 3;
+function isUnclear(text: string): boolean {
+  const words = text.trim();
+  return words.startsWith('/') || words.endsWith('?') || words.split(/\s+/).filter((word) => word !== '').length < MIN_CLEAR_WORDS;
+}
+
 function titleOf(capture: Capture): string {
   // Kevin's words only: a title is not fenced, so outside content never goes in it.
   const detail = flattenDirectiveText(capture.own, MAX_TITLE_CHARS);
@@ -140,8 +154,8 @@ function imageType(bytes: Uint8Array): { mime: string; extension: string } | und
 }
 
 export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
-  const say = async (text: string, buttons?: NoticeButton[]): Promise<void> => {
-    await deps.notify({ kind: 'command_reply', text, noLinkPreview: true, ...(buttons === undefined ? {} : { buttons }) });
+  const say = async (text: string, buttons?: NoticeButton[], topic?: string): Promise<void> => {
+    await deps.notify({ kind: 'command_reply', text, noLinkPreview: true, ...(buttons === undefined ? {} : { buttons }), ...(topic === undefined ? {} : { topic }) });
   };
 
   const logFailure = (error: unknown): void => {
@@ -156,7 +170,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
 
   /** Creates the one ticket a capture can cause. */
   async function file(id: number, capture: Capture, project: ProjectConfig): Promise<void> {
-    if (deps.isProtected(project)) return say("Captures can't go into a protected project.");
+    if (deps.isProtected(project)) return say("Captures can't go into a protected project.", undefined, capture.topic);
     const ticket = await deps.workbench.createTicket({
       projectId: project.workbenchProject,
       title: titleOf(capture),
@@ -173,7 +187,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = '{}' WHERE id = ?").run(ticket.id, id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);
-    await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${missing}`, [undoButton(id)]);
+    await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${missing}`, [undoButton(id)], capture.topic);
   }
 
   /** Returns what to add to the reply: nothing when the picture is attached. */
@@ -212,7 +226,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     if (row?.['state'] === 'filed') return say("I couldn't do that just now. Tap to try again.", [undoButton(id)]);
     if (row?.['state'] !== 'asking') return;
     const capture = JSON.parse(String(row['payload'])) as Capture;
-    await say("I couldn't file that just now. Tap to try again.", projectButtons(id, capture.offered ?? []));
+    await say("I couldn't file that just now. Tap to try again.", projectButtons(id, capture.offered ?? []), capture.topic);
   }
 
   async function undo(id: number, ticketId: string): Promise<void> {
@@ -242,13 +256,25 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   }
 
   /** A capture never falls through to Leon, so a failure is answered here. */
-  async function guarded(work: () => Promise<void>): Promise<void> {
+  async function guarded(work: () => Promise<void>, topic?: string): Promise<void> {
     try {
       await work();
     } catch (error) {
       logFailure(error);
-      await say("I couldn't do that just now. Please send it again.");
+      await say("I couldn't do that just now. Please send it again.", undefined, topic);
     }
+  }
+
+  /** BULLPEN-122: a message in a project's topic; the project is the topic's, never guessed from the words. */
+  async function takeInTopic(message: OwnerMessage, project: ProjectConfig): Promise<void> {
+    const classified = classify(message, [project]);
+    const raw: Capture = classified ?? { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' };
+    const capture: Capture = { ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name };
+    if (classified === undefined && isUnclear(message.text)) {
+      const id = save({ ...capture, offered: [project.name] });
+      return say(`File this as a ticket in ${project.name}?`, [{ label: `File in ${project.name}`, data: `cap:to:${id}:0` }], project.name);
+    }
+    await file(save(capture), capture, project);
   }
 
   return {
@@ -264,6 +290,11 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       const own = photo.forwarded === true ? '' : caption;
       const outside = photo.forwarded === true ? caption : '';
       await guarded(() => take({ kind: 'screenshot', messageId, own, outside, photoFileId: fileId }));
+    },
+    async fileIn(message, name) {
+      const project = deps.projects.find((candidate) => candidate.name === name);
+      if (project === undefined) return;
+      await guarded(() => takeInTopic(message, project), name);
     },
     async tap(data) {
       try {

@@ -60,6 +60,9 @@ import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
+import { createGroupRouter, createGroupTapHandler, ensureTopic, topicTarget } from './messaging/topics.js';
+import type { TopicDeps } from './messaging/topics.js';
+import { askWithImages } from './messaging/image-ask.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
@@ -431,8 +434,36 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { runId, stage, message } });
     },
   });
+  // BULLPEN-122: Leon's project group: which topic a notice goes to, creating a project's topic on first use.
+  const topicDeps: TopicDeps = {
+    db,
+    redactor,
+    now: () => new Date(),
+    projects: () => config.projects,
+    createTopic: async (chatId, name) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      return late.telegram.createTopic(chatId, name);
+    },
+  };
   const supervisor = new Supervisor({
     liveCheck,
+    // BULLPEN-122: a blocked design ticket's screenshots and question go to the project's topic.
+    askWithImages: (question) => askWithImages({
+      db,
+      redactor,
+      projects: config.projects,
+      workbench: workbenchFor(LEON_AGENT),
+      now: () => new Date(),
+      notify: async (notice) => {
+        if (late.notifier === undefined) throw new Error('the notifier is not started');
+        return late.notifier.notify(notice);
+      },
+      sendPhotos: async (caption, photos, topic) => {
+        if (late.telegram === undefined) throw new Error('telegram is not started');
+        const ready = await ensureTopic(topicDeps, topic);
+        await late.telegram.sendPhotos(caption, photos, ready ? topicTarget(db, topic) : undefined);
+      },
+    }, question),
     prototypeRepoToken: async (name, mintedToken) => {
       const token = await prototypeKeg.repoToken(name, mintedToken);
       redactor.register(token);
@@ -548,8 +579,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (opts.noLinkPreview === true) sendOptions.noLinkPreview = true;
       if (opts.skipChunks !== undefined) sendOptions.skipChunks = opts.skipChunks;
       if (opts.noRetry === true) sendOptions.noRetry = true;
+      const target = topicTarget(db, opts.topic);
+      if (target !== undefined) sendOptions.target = target;
       return late.telegram.send(text, sendOptions);
     },
+    topicReady: (topic) => ensureTopic(topicDeps, topic),
     edit: async (messageId, text, opts) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
       await late.telegram.edit(messageId, text, [], opts.layout);
@@ -840,10 +874,30 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     notify: (notice) => notifier.notify(notice),
   });
+  // BULLPEN-122: Kevin's messages in Leon's project group: a reply to a topic question answers it, other messages in a
+  // project topic file a ticket there, and General is the normal conversation.
+  const routeGroup = createGroupRouter({
+    db,
+    redactor,
+    now,
+    projects: () => config.projects,
+    notify: (notice) => notifier.notify(notice),
+    ticketAnswers,
+    fileInProject: (message, project) => capture.fileIn(message, project),
+    route: routeMessage,
+  });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {
+    if (message.group !== undefined) return routeGroup(message);
     if (config.capture && (await capture.message(message))) return;
     await routeMessage(message);
   };
+  const handleGroupTap = createGroupTapHandler({
+    db,
+    redactor,
+    notify: (notice) => notifier.notify(notice),
+    ticketAnswers,
+    captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
+  });
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
@@ -892,6 +946,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
     // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
+      const group = tap.group;
+      if (group !== undefined) {
+        enqueueCapture('telegram_group_tap', () => handleGroupTap(tap, group));
+        return;
+      }
       // BULLPEN-100: a tapped message is answered: it is never edited after this.
       notifier.markAnswered(tap.messageId);
       const triageTap = parseTriageTap(tap.data);

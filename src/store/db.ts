@@ -253,6 +253,18 @@ CREATE TABLE IF NOT EXISTS prototype_changes (
   name TEXT NOT NULL,
   at TEXT NOT NULL
 );
+-- BULLPEN-122: Leon's project group (a Telegram supergroup with topics), adopted by Kevin's /usegroup typed in it.
+CREATE TABLE IF NOT EXISTS telegram_group (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  chat_id INTEGER NOT NULL,
+  set_at TEXT NOT NULL
+);
+-- BULLPEN-122: one forum topic per project, created on first use (createForumTopic) or bound by Kevin's /topic <project>.
+CREATE TABLE IF NOT EXISTS telegram_topics (
+  project TEXT PRIMARY KEY,
+  thread_id INTEGER NOT NULL UNIQUE,
+  set_at TEXT NOT NULL
+);
 -- BULLPEN-163: the release job's batched self-deploys of main (src/release/store.ts); at most one open at a time.
 CREATE TABLE IF NOT EXISTS self_releases (
   id TEXT PRIMARY KEY,
@@ -323,6 +335,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-146: Kevin's time-boxed five-hour usage target (a fraction) and when it ends (Unix seconds); NULL when none.
   { table: 'pacer_state', column: 'five_hour_target', definition: 'REAL' },
   { table: 'pacer_state', column: 'five_hour_target_until', definition: 'INTEGER' },
+  // BULLPEN-122: the project whose group topic a notice went to (NULL: Kevin's private chat). Its message_id is the group's.
+  { table: 'notices', column: 'topic', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

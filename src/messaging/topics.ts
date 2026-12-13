@@ -1,0 +1,191 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { ProjectConfig } from '../config.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import type { KevinReply } from '../leon/ticket-decisions.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
+import type { GroupPlace, OwnerButtonTap, OwnerMessage, TelegramTarget } from '../telegram.js';
+import { buttonTapText, parseAskTap, recordAskTap } from './ask-buttons.js';
+import { isNoneOfTheseTap } from './image-ask.js';
+import { askOfTopicMessage, GENERAL_TOPIC } from './notifier.js';
+import type { Notice, NotifyResult } from './notifier.js';
+
+/**
+ * BULLPEN-122: Leon's project group. One Telegram supergroup with forum topics, one topic per project plus General,
+ * and Leon as the only bot. Questions and notices about one project go to its topic; everything else stays in Kevin's
+ * private chat.
+ *
+ * - Kevin adopts the group by typing /usegroup in it; Bullpen reads the chat id from that update, so he never pastes ids.
+ * - A project's topic is created on first use (createForumTopic) or bound by Kevin's /topic <project> typed in a topic.
+ * - Only Kevin's own messages and taps pass the Telegram gate (telegram.ts); here, only those in the adopted group count.
+ * - In a project topic, Kevin's reply to a question Bullpen asked there answers it; any other message files a ticket in
+ *   that project (capture.ts), asking first when the intent is unclear. In General he talks to Leon as in his chat.
+ */
+
+const ACTOR = 'bullpen';
+const USE_GROUP_COMMAND = /^\/usegroup(?:@\w+)?$/i;
+const TOPIC_COMMAND = /^\/topic(?:@\w+)?\s+(\S+)$/i;
+/** Telegram's limit on a topic name. */
+const MAX_TOPIC_NAME = 128;
+
+export function groupChatId(db: DatabaseSync): number | undefined {
+  const row = db.prepare('SELECT chat_id FROM telegram_group WHERE id = 1').get();
+  return row === undefined ? undefined : Number(row['chat_id']);
+}
+
+function setGroup(db: DatabaseSync, chatId: number, now: Date): void {
+  db.prepare('INSERT INTO telegram_group (id, chat_id, set_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET chat_id = excluded.chat_id, set_at = excluded.set_at').run(chatId, now.toISOString());
+  // A new group has new topics: the old map pointed into the old group.
+  db.prepare('DELETE FROM telegram_topics').run();
+}
+
+function topicThread(db: DatabaseSync, project: string): number | undefined {
+  const row = db.prepare('SELECT thread_id FROM telegram_topics WHERE project = ?').get(project);
+  return row === undefined ? undefined : Number(row['thread_id']);
+}
+
+function projectOfThread(db: DatabaseSync, threadId: number): string | undefined {
+  const row = db.prepare('SELECT project FROM telegram_topics WHERE thread_id = ?').get(threadId);
+  return row === undefined ? undefined : String(row['project']);
+}
+
+function setTopic(db: DatabaseSync, project: string, threadId: number, now: Date): void {
+  db.prepare('DELETE FROM telegram_topics WHERE thread_id = ? OR project = ?').run(threadId, project);
+  db.prepare('INSERT INTO telegram_topics (project, thread_id, set_at) VALUES (?, ?, ?)').run(project, threadId, now.toISOString());
+}
+
+/** Where a send for `topic` goes: the group topic when it exists, else undefined (Kevin's private chat). */
+export function topicTarget(db: DatabaseSync, topic: string | undefined): TelegramTarget | undefined {
+  const chatId = groupChatId(db);
+  if (topic === undefined || chatId === undefined) return undefined;
+  if (topic === GENERAL_TOPIC) return { chatId };
+  const threadId = topicThread(db, topic);
+  return threadId === undefined ? undefined : { chatId, threadId };
+}
+
+export interface TopicDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  now: () => Date;
+  /** Read at each use: prototypes come and go. */
+  projects: () => readonly ProjectConfig[];
+  createTopic: (chatId: number, name: string) => Promise<number>;
+}
+
+/**
+ * The notifier's topicReady: true when a notice for `topic` can go to the group, creating a managed project's topic on
+ * first use. False with no group, or for a name that is no managed project.
+ */
+export async function ensureTopic(deps: TopicDeps, topic: string): Promise<boolean> {
+  const chatId = groupChatId(deps.db);
+  if (chatId === undefined) return false;
+  if (topic === GENERAL_TOPIC || topicThread(deps.db, topic) !== undefined) return true;
+  if (!deps.projects().some((project) => project.name === topic)) return false;
+  const threadId = await deps.createTopic(chatId, topic.slice(0, MAX_TOPIC_NAME));
+  setTopic(deps.db, topic, threadId, deps.now());
+  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_topic', project: topic, payload: { threadId, how: 'created' } });
+  return true;
+}
+
+/** The project whose topic this group place is in; undefined in General, an unbound topic or another chat. */
+export function projectOfPlace(db: DatabaseSync, place: GroupPlace): string | undefined {
+  if (place.chatId !== groupChatId(db) || place.threadId === undefined) return undefined;
+  return projectOfThread(db, place.threadId);
+}
+
+/** True when the place is in the adopted group. */
+export function inAdoptedGroup(db: DatabaseSync, place: GroupPlace): boolean {
+  return groupChatId(db) === place.chatId;
+}
+
+export interface GroupRouterDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  now: () => Date;
+  projects: () => readonly ProjectConfig[];
+  notify: (notice: Notice) => Promise<NotifyResult>;
+  /** createTicketAnswerHandler: records Kevin's reply to a question on its ticket; undefined when it is not open. */
+  ticketAnswers: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
+  /** Files Kevin's message as a ticket in `project` (asking first when unclear); replies in the project's topic. */
+  fileInProject: (message: OwnerMessage, project: string) => Promise<void>;
+  /** A message in General (or an unbound topic): the normal router, Leon answering in General. */
+  route: (message: OwnerMessage) => Promise<void>;
+}
+
+/** Routes one of Kevin's messages from a supergroup (already past the Telegram owner gate). */
+export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage) => Promise<void> {
+  const say = async (text: string, topic: string): Promise<void> => {
+    await deps.notify({ kind: 'command_reply', text, topic });
+  };
+  return async (message) => {
+    const place = message.group;
+    if (place === undefined) return;
+    const text = message.text.trim();
+    // Typed by Kevin in the group itself: the chat id comes from this update, never from pasted text.
+    if (USE_GROUP_COMMAND.test(text) && message.forwarded !== true) {
+      setGroup(deps.db, place.chatId, deps.now());
+      appendEvent(deps.db, deps.redactor, { actor: 'kevin', kind: 'telegram_group', payload: { chatId: place.chatId } });
+      await say("This is now Leon's project group. Each project gets its own topic the first time I have something for it; to bind a topic by hand, type /topic <project> in it.", GENERAL_TOPIC);
+      return;
+    }
+    if (!inAdoptedGroup(deps.db, place)) {
+      appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_rejected', payload: { stage: 'group_not_adopted', chatId: place.chatId } });
+      return;
+    }
+    const bind = TOPIC_COMMAND.exec(text);
+    if (bind !== null && message.forwarded !== true) {
+      const project = deps.projects().find((candidate) => candidate.name.toLowerCase() === (bind[1] ?? '').toLowerCase());
+      if (place.threadId === undefined) return say('Type /topic <project> inside the topic you want for that project.', GENERAL_TOPIC);
+      if (project === undefined) return say(`I don't manage a project called ${(bind[1] ?? '').slice(0, 40)}.`, GENERAL_TOPIC);
+      setTopic(deps.db, project.name, place.threadId, deps.now());
+      appendEvent(deps.db, deps.redactor, { actor: 'kevin', kind: 'telegram_topic', project: project.name, payload: { threadId: place.threadId, how: 'bound' } });
+      return say(`This topic is now ${project.name}'s.`, project.name);
+    }
+    const project = projectOfPlace(deps.db, place);
+    if (project === undefined) return deps.route(message);
+    const askEventId = place.replyTo === undefined ? undefined : askOfTopicMessage(deps.db, project, place.replyTo);
+    if (askEventId !== undefined) {
+      const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
+      return say(note === undefined ? NOT_OPEN : 'Got it: your answer is on the ticket.', project);
+    }
+    await deps.fileInProject(message, project);
+  };
+}
+
+const NOT_OPEN = 'That question is no longer open, so nothing changed.';
+
+export interface GroupTapDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  notify: (notice: Notice) => Promise<NotifyResult>;
+  /** createTicketAnswerHandler: records Kevin's answer on the ticket; undefined when the question is not open. */
+  ticketAnswers: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
+  /** A capture button (capture.ts): handled there, returns true. False for any other button. */
+  captureTap: (data: string) => Promise<boolean>;
+}
+
+/**
+ * Kevin's tap on a button in the group (already past the owner gate). Only taps in the adopted group count. A tap on a
+ * ticket question is recorded on its ticket in code, with no Leon turn; "None of these" on an image question asks for
+ * his own words as a reply to the question instead.
+ */
+export function createGroupTapHandler(deps: GroupTapDeps): (tap: OwnerButtonTap, place: GroupPlace) => Promise<void> {
+  return async (tap, place) => {
+    if (!inAdoptedGroup(deps.db, place)) return;
+    const topic = projectOfPlace(deps.db, place) ?? GENERAL_TOPIC;
+    if (await deps.captureTap(tap.data)) return;
+    const askTap = parseAskTap(tap.data);
+    if (askTap === undefined) {
+      appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'telegram_group_button', message: 'unknown button' } });
+      return;
+    }
+    if (isNoneOfTheseTap(deps.db, askTap.eventId, askTap.optionIndex)) {
+      await deps.notify({ kind: 'command_reply', text: 'Reply to the question with what you would like instead, and I will put it on the ticket.', topic });
+      return;
+    }
+    if (recordAskTap(deps.db, deps.redactor, tap.data) === 'repeat') return;
+    const text = buttonTapText(deps.db, tap.data) ?? '';
+    const note = await deps.ticketAnswers({ text, askTap }, { kind: 'kevin_telegram', messageId: tap.messageId, text, tapped: true });
+    await deps.notify({ kind: 'command_reply', text: note === undefined ? NOT_OPEN : 'Got it: your choice is on the ticket.', topic });
+  };
+}

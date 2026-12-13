@@ -1,0 +1,136 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { TicketState, WorkbenchTicket } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { createCaptureHandler, isCaptureTap } from '../capture.js';
+import { createTicketAnswerHandler } from '../leon/ticket-decisions.js';
+import { openDatabase } from '../store/db.js';
+import { Redactor } from '../store/redact.js';
+import type { OwnerMessage } from '../telegram.js';
+import { askWithImages } from './image-ask.js';
+import { createNotifier } from './notifier.js';
+import type { SendOptions } from './notifier.js';
+import { createGroupRouter, createGroupTapHandler, ensureTopic, topicTarget } from './topics.js';
+
+const GROUP = -100777;
+const THREAD = 55;
+const NOW = new Date('2026-12-10T10:00:00Z');
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+const PROJECTS = [
+  { name: 'overpour', kind: 'code', workbenchProject: 'overpour', repo: 'https://example.invalid/o.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' }, healthUrl: 'https://example.invalid/' },
+  { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'https://example.invalid/b.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' }, healthUrl: 'https://example.invalid/' },
+] as ProjectConfig[];
+
+function ticket(id: string, projectId: string, status: string): WorkbenchTicket {
+  return { id, projectId, title: 'Header design', description: 'd', acceptance: 'Show Kevin screenshots.', status, version: 3, labels: [], priority: 2, createdBy: 'human' };
+}
+
+/** One project group, adopted by Kevin's /usegroup, with Bullpen's notifier, ticket answers and capture wired as in app.ts. */
+async function setup() {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const now = (): Date => NOW;
+  const sent: { text: string; opts: SendOptions }[] = [];
+  const topicsCreated: [number, string][] = [];
+  const comments: [string, string][] = [];
+  const updates: [string, Record<string, unknown>][] = [];
+  const filed: Record<string, unknown>[] = [];
+  const workbench = {
+    async getTicketState(id: string): Promise<TicketState> {
+      return { ticket: ticket(id, 'overpour', 'blocked'), blocker: { cause: 'user_input', reason: 'Kevin picks a header design', resolutionOwner: 'user' } };
+    },
+    async updateTicket(id: string, _version: number, patch: Record<string, unknown>) { updates.push([id, patch]); return ticket(id, 'overpour', 'ready'); },
+    async comment(id: string, text: string) { comments.push([id, text]); },
+    async createTicket(input: Record<string, unknown>) {
+      filed.push(input);
+      return { ...ticket('OVERPOUR-9', String(input['projectId']), 'needs_spec'), externalSource: true, labels: ['capture'] };
+    },
+    async getTicket(id: string) { return ticket(id, 'overpour', 'needs_spec'); },
+  };
+  const topicDeps = { db, redactor, now, projects: () => PROJECTS, createTopic: async (chatId: number, name: string) => { topicsCreated.push([chatId, name]); return THREAD; } };
+  let messageId = 900;
+  const notifier = createNotifier({
+    db, redactor, tz: 'UTC', now,
+    send: async (text, opts) => { sent.push({ text, opts }); messageId += 1; return [messageId]; },
+    topicReady: (topic) => ensureTopic(topicDeps, topic),
+  });
+  const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: PROJECTS, workbench: workbench as never, now });
+  const capture = createCaptureHandler({
+    isProtected: (project) => project.name === 'bullpen', db, redactor, projects: PROJECTS, workbench: workbench as never,
+    attach: async () => undefined, download: async () => new Uint8Array(), notify: (notice) => notifier.notify(notice),
+  });
+  const route: OwnerMessage[] = [];
+  const routeGroup = createGroupRouter({
+    db, redactor, now, projects: () => PROJECTS, notify: (notice) => notifier.notify(notice), ticketAnswers,
+    fileInProject: (message, project) => capture.fileIn(message, project), route: async (message) => { route.push(message); },
+  });
+  const tapInGroup = createGroupTapHandler({
+    db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
+    captureTap: async (data) => (isCaptureTap(data) ? (await capture.tap(data), true) : false),
+  });
+  await routeGroup({ text: '/usegroup', messageId: 1, group: { chatId: GROUP } });
+  const albums: { photos: number; target: unknown }[] = [];
+  const ask = (): Promise<string> => askWithImages({
+    db, redactor, projects: PROJECTS, workbench, now, notify: (notice) => notifier.notify(notice),
+    sendPhotos: async (_caption, photos, topic) => { await ensureTopic(topicDeps, topic); albums.push({ photos: photos.length, target: topicTarget(db, topic) }); },
+  }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options: ['Design 1', 'Design 2'], images: [PNG, PNG] });
+  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask };
+}
+
+test('BULLPEN-122: a question with images goes to the project topic as an album, then the question with one button per option', async () => {
+  const t = await setup();
+  assert.match(await t.ask(), /asked/);
+  assert.deepEqual(t.topicsCreated, [[GROUP, 'overpour']], 'the topic is created on first use, once');
+  assert.deepEqual(t.albums, [{ photos: 2, target: { chatId: GROUP, threadId: THREAD } }]);
+  const question = t.sent.at(-1);
+  assert.equal(question?.opts.topic, 'overpour');
+  assert.match(question?.text ?? '', /Which header do you like\?/);
+  assert.deepEqual(question?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2', 'None of these']);
+  assert.deepEqual(topicTarget(t.db, 'overpour'), { chatId: GROUP, threadId: THREAD });
+});
+
+test('BULLPEN-122: Kevin\'s button press records his choice on the ticket; a tap in another group does nothing', async () => {
+  const t = await setup();
+  await t.ask();
+  const data = t.sent.at(-1)?.opts.buttons?.[1]?.data ?? '';
+  await t.tapInGroup({ data, messageId: 902 }, { chatId: -100999, threadId: THREAD });
+  assert.deepEqual(t.comments, []);
+  await t.tapInGroup({ data, messageId: 902 }, { chatId: GROUP, threadId: THREAD });
+  assert.equal(t.comments.length, 1);
+  assert.match(t.comments[0]?.[1] ?? '', /answer "Design 2"/);
+  assert.equal(t.updates[0]?.[1]['status'], 'ready');
+  assert.equal(t.sent.at(-1)?.opts.topic, 'overpour');
+});
+
+test('BULLPEN-122: "None of these" asks for Kevin\'s words; his reply to the question lands on the ticket', async () => {
+  const t = await setup();
+  await t.ask();
+  const question = t.sent.at(-1);
+  const none = question?.opts.buttons?.[2]?.data ?? '';
+  await t.tapInGroup({ data: none, messageId: 902 }, { chatId: GROUP, threadId: THREAD });
+  assert.deepEqual(t.comments, [], 'the tap alone records nothing');
+  assert.match(t.sent.at(-1)?.text ?? '', /Reply to the question/);
+  await t.routeGroup({ text: 'A darker header with the logo left', messageId: 77, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  assert.match(t.comments[0]?.[1] ?? '', /answer "A darker header with the logo left"/);
+  assert.deepEqual(t.filed, [], 'a reply to the question is no new ticket');
+});
+
+test('BULLPEN-122: Kevin\'s message in the overpour topic files an overpour ticket; one in a group not adopted is ignored', async () => {
+  const t = await setup();
+  await t.ask();
+  await t.routeGroup({ text: 'The pour timer resets when the screen locks', messageId: 80, group: { chatId: -100999, threadId: THREAD } });
+  assert.deepEqual(t.filed, []);
+  await t.routeGroup({ text: 'The pour timer resets when the screen locks', messageId: 81, group: { chatId: GROUP, threadId: THREAD } });
+  assert.equal(t.filed.length, 1);
+  assert.equal(t.filed[0]?.['projectId'], 'overpour');
+  assert.deepEqual(t.filed[0]?.['source'], { external: true, source: 'bullpen-capture' });
+  assert.match(t.sent.at(-1)?.text ?? '', /Filed OVERPOUR-9 in overpour/);
+  assert.equal(t.sent.at(-1)?.opts.topic, 'overpour');
+  // Unclear intent (a question) asks first, in the topic.
+  await t.routeGroup({ text: 'Is the timer broken?', messageId: 82, group: { chatId: GROUP, threadId: THREAD } });
+  assert.equal(t.filed.length, 1);
+  assert.match(t.sent.at(-1)?.text ?? '', /File this as a ticket in overpour\?/);
+  // General is the normal conversation.
+  await t.routeGroup({ text: 'how is it going', messageId: 83, group: { chatId: GROUP } });
+  assert.equal(t.route.length, 1);
+});

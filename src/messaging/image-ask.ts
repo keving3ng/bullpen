@@ -1,0 +1,64 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { WorkbenchClient } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { askNoticeRef, planTicketAsk } from '../leon/ticket-decisions.js';
+import { appendEvent } from '../store/events.js';
+import type { Redactor } from '../store/redact.js';
+import { askButtons } from './ask-buttons.js';
+import type { Notice, NotifyResult } from './notifier.js';
+
+/**
+ * BULLPEN-122: a question with screenshots. The images go to the ticket's project topic as one album
+ * (sendMediaGroup), then the question with one button per option plus "None of these", whose tap asks Kevin to reply
+ * to the question in his own words. The question is an ordinary ticket ask (ticket-decisions.ts): Kevin's tap or reply
+ * is recorded on the ticket as a comment and, when it resolves the blocker, moves the ticket on, all in code.
+ *
+ * The images were read by Bullpen from the run's own worktree and checked (choice-images.ts); the question and labels
+ * pass the same redaction and plain-words doors as any notice.
+ */
+
+export const NONE_OF_THESE = 'None of these';
+export const MIN_ASK_IMAGES = 2;
+export const MAX_ASK_IMAGES = 10;
+const ACTOR = 'bullpen';
+
+export interface ImageQuestion {
+  ticket: string;
+  question: string;
+  options: readonly string[];
+  images: readonly Uint8Array[];
+}
+
+export interface ImageAskDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  projects: readonly ProjectConfig[];
+  workbench: Pick<WorkbenchClient, 'getTicketState'>;
+  now: () => Date;
+  notify: (notice: Notice) => Promise<NotifyResult>;
+  /** Sends the album to the project's topic (or Kevin's private chat when the group is not set up). */
+  sendPhotos: (caption: string, photos: readonly Uint8Array[], topic: string) => Promise<void>;
+}
+
+/** Asks the question; returns what happened in one line (for the run's events). Throws when Telegram fails. */
+export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): Promise<string> {
+  if (input.images.length < MIN_ASK_IMAGES || input.images.length > MAX_ASK_IMAGES) return `not sent: ${input.images.length} images (${MIN_ASK_IMAGES} to ${MAX_ASK_IMAGES} are sent as an album)`;
+  const options = [...input.options.filter((option) => option.trim().toLowerCase() !== NONE_OF_THESE.toLowerCase()), NONE_OF_THESE];
+  const planned = await planTicketAsk(deps, input.ticket, input.question, options, [NONE_OF_THESE], { kind: 'system' });
+  if (!planned.ok) return planned.reason;
+  const { question, ticket, project } = planned.plan;
+  // Screenshots cannot wait for the morning brief (it carries no pictures): they always go now.
+  const { deferred: _deferred, ...payload } = planned.plan.payload;
+  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, ...payload } });
+  await deps.sendPhotos(`Pictures for the question below (1 to ${input.images.length}).`, input.images, project);
+  await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project });
+  return `asked (ask ${askId}) in ${project}'s topic with ${input.images.length} pictures`;
+}
+
+/** True when the tap is on an image question's "None of these": Kevin then replies with his own words instead. */
+export function isNoneOfTheseTap(db: DatabaseSync, askEventId: number, optionIndex: number): boolean {
+  const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(askEventId);
+  if (row === undefined) return false;
+  const payload = JSON.parse(String(row['payload'])) as { options?: unknown; images?: unknown };
+  return typeof payload.images === 'number' && Array.isArray(payload.options) && payload.options[optionIndex] === NONE_OF_THESE;
+}

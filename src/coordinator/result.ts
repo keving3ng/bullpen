@@ -20,6 +20,14 @@ export const Retro = z.object({
 });
 export type Retro = z.infer<typeof Retro>;
 
+/** BULLPEN-122: see CoordinatorResult.choice. */
+export const Choice = z.object({
+  question: z.string().min(1).max(300),
+  options: z.array(z.string().min(1).max(40)).min(2).max(4),
+  images: z.array(z.string().min(1).max(300)).min(2).max(10),
+});
+export type Choice = z.infer<typeof Choice>;
+
 export const CoordinatorResult = z.object({
   status: z.enum(['done', 'blocked']),
   summary: z.string().min(1),
@@ -54,6 +62,11 @@ export const CoordinatorResult = z.object({
    * A malformed one never invalidates the result.
    */
   proposal: ProposalRequest.optional().catch(undefined),
+  /**
+   * BULLPEN-122: a blocked design ticket's question with screenshots (paths in the run's worktree), which Bullpen reads,
+   * checks and posts to the project's Telegram topic (choice-images.ts, messaging/image-ask.ts). A malformed one is ignored.
+   */
+  choice: Choice.optional().catch(undefined),
   /** BULLPEN-130: what slowed the run and what in the harness was wrong or missing. A malformed one is ignored. */
   retro: Retro.optional().catch(undefined),
 });

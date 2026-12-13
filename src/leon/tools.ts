@@ -156,11 +156,12 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let question = input.question;
       let extra: Record<string, unknown> = {};
       let ticket: string | undefined;
+      let project: string | undefined;
       let deferred = false;
       if (input.ticket !== undefined) {
         const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current());
         if (!planned.ok) return planned.reason;
-        ({ question, ticket, deferred } = planned.plan);
+        ({ question, ticket, project, deferred } = planned.plan);
         extra = planned.plan.payload;
       }
       // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
@@ -175,6 +176,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const notice: Notice = options.length === 0 ? { kind: 'question', text: question } : { kind: 'question', text: question, buttons: askButtons(askId, options) };
       // BULLPEN-100: a ticket question carries its ask's ref, so it is edited in place once the ticket moves on (stale-asks.ts).
       if (ticket !== undefined) notice.ref = askNoticeRef(askId);
+      // BULLPEN-122: a question about one project's ticket goes to that project's topic in Leon's group.
+      if (project !== undefined) notice.topic = project;
       await deps.notify(notice);
       return ticket === undefined ? 'asked' : `asked; Kevin's answer is recorded on ${ticket} and, if it resolves the blocker, moves it to Ready`;
     },
@@ -213,7 +216,10 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (input.cause === 'other' && input.subject === undefined) return 'refused: cause other needs a subject (one word for what it is about), then send it again.';
       const about: NoticeAbout = input.cause === undefined ? { tickets: input.tickets ?? [] } : { cause: input.cause, ...(input.subject === undefined ? {} : { subject: input.subject }) };
       const headings = await headingsFor(deps, input.tickets ?? []);
-      const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }) });
+      // BULLPEN-122: a notice about one project's tickets goes to its topic; a cause or several projects stay in the chat.
+      const projects = [...new Set((input.tickets ?? []).map((id) => deps.projects.find((candidate) => id.trim().toUpperCase().startsWith(`${ticketPrefixOf(candidate)}-`))?.name))];
+      const topic = projects.length === 1 ? projects[0] : undefined;
+      const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }) });
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;

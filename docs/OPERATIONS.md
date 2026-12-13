@@ -1474,6 +1474,49 @@ attached to the ticket. Albums become one capture per picture; files and videos 
 Tess's read-only triage does read capture tickets; she can only ask "Work it?", never mark one a duplicate. Undo cancels the ticket but keeps its attached
 picture (marked external) in Workbench.
 
+## Leon's project group (BULLPEN-122)
+
+One Telegram supergroup with forum topics: one topic per project plus General, and Leon as the only bot. Questions and
+notices about one project go to that project's topic; anything about several projects or the whole system (cause-based
+exceptions, briefs, approvals, self-deploy notices) stays in Kevin's private chat. Without a group everything stays in
+the private chat, as before.
+
+**Setting it up (Kevin, about 2 minutes).** Create a group, turn on Topics, add Leon and make him an admin with
+"Manage topics" (an admin bot also sees plain messages, not only commands), then type `/usegroup` in the group.
+Bullpen reads the chat id from that message itself (no ids or keys are pasted) and answers in General. Typing
+`/usegroup` in another group moves Leon there and clears the old topic map.
+
+**Topic map.** Kept in the database (`telegram_group`, `telegram_topics`). A project's topic is created with
+`createForumTopic`, named after the project, the first time Bullpen has something for it. To use an existing topic
+instead, type `/topic <project>` inside it (the project's Bullpen name, for example `/topic overpour`); that also
+re-binds a project. **Adding a project** needs nothing more: its topic appears with its first question or notice, or
+bind one by hand with `/topic`.
+
+**What goes where.**
+- Leon's `ask_kevin` about a ticket, and `notify_kevin` about tickets of one project, go to that project's topic.
+- A design ticket's screenshots (below) go to its project's topic.
+- Kevin's message in a project topic files a ticket in that project (the capture flow: `needs_spec`, external,
+  with an Undo button; protected projects refuse captures). A question, a word or two, or a command asks first
+  ("File this as a ticket in overpour?"). A Telegram reply to a question Bullpen asked in the topic answers that
+  question instead and is recorded on its ticket.
+- A message in General is a normal conversation with Leon, who answers there.
+
+**Owner gate.** Unchanged: only Kevin's Telegram user id counts, in his private chat or in a supergroup. Other
+members, other bots and anonymous admins (who post as the group) are rejected and logged as `telegram_rejected`.
+Messages and taps in any group other than the adopted one are ignored. Voice notes and pictures in the group are
+ignored (send them in the private chat).
+
+**Screenshot questions (design choices).** A coordinator on a ticket that asks Kevin to choose between designs (work
+type experimental, or acceptance that says to show Kevin screenshots) saves 2 to 10 PNG or JPEG screenshots in its
+worktree and ends with a `blocked` result carrying `choice: {question, options, images}`. Bullpen reads each image
+itself while the worktree exists: the path must stay inside the worktree after symlinks are resolved (and the opened
+file is checked again), the file must be a regular PNG or JPEG by its first bytes, at most 5 MB each. Once the ticket is
+blocked, the images go to the project's topic as one album (`sendMediaGroup`), then the question with one button per
+option and "None of these". A tap is recorded on the ticket in code as a comment (and, when it resolves the blocker,
+the ticket moves to Ready with the decision in its acceptance, as for any ticket question). "None of these" asks Kevin
+to reply to the question in his own words; his reply is recorded the same way. Outcomes are `choice_ask` events. The
+question and labels pass the same redaction and plain-words rules as any notice.
+
 ## Web access
 
 Bullpen's HTTP server (port `8410`) serves a read-only web UI beside `/healthz` and `/readyz`. Since
