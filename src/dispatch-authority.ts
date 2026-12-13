@@ -233,7 +233,7 @@ export function refuseUnclaimableTicket(ticket: WorkbenchTicket, openSubtickets:
 const FINISHED_STATUSES: readonly string[] = ['done', 'cancelled'];
 
 /**
- * BULLPEN-156: unfinished subtickets by upper-case parent id, from the project's open tasks (one listing per project),
+ * BULLPEN-156: unfinished subtickets (at any depth) by upper-case ancestor id, from the project's open tasks (one listing per project),
  * since Workbench refuses to claim a parent before its subtickets are done. Nothing is listed when `known` (the
  * tickets already read) is empty. If the listing fails, only `known` is used: a subticket outside it is missed, the
  * parent's claim fails once, and refuseRepeatClaimFailure then holds the parent.
@@ -246,10 +246,18 @@ export async function openSubticketsOf(workbench: Pick<WorkbenchClient, 'listTas
   } catch {
     // Best effort, as said above.
   }
+  // Workbench checks every descendant, not only direct children, so an open grandchild holds each ancestor
+  // reachable through the listed tasks (BULLPEN-156).
+  const parentOf = new Map(open.map((task) => [task.id.toUpperCase(), task.parentId]));
   const children = new Map<string, string[]>();
   for (const task of open) {
-    if (task.parentId === undefined || FINISHED_STATUSES.includes(task.status)) continue;
-    children.set(task.parentId, [...(children.get(task.parentId) ?? []), task.id.toUpperCase()]);
+    if (FINISHED_STATUSES.includes(task.status)) continue;
+    const id = task.id.toUpperCase();
+    const seen = new Set([id]);
+    for (let ancestor = task.parentId; ancestor !== undefined && !seen.has(ancestor); ancestor = parentOf.get(ancestor)) {
+      seen.add(ancestor);
+      children.set(ancestor, [...(children.get(ancestor) ?? []), id]);
+    }
   }
   return children;
 }
