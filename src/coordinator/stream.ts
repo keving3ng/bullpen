@@ -1,4 +1,5 @@
 import type { NewEvent } from '../store/events.js';
+import type { MessageUsage } from '../usage/token-cost.js';
 
 export type RunOutcome =
   | { kind: 'ok' }
@@ -27,6 +28,8 @@ export interface ParsedLine {
   rateLimitError?: boolean;
   /** True when an assistant or result line reports a billing error (error "billing_error", or the credit-balance text). */
   billingError?: boolean;
+  /** BULLPEN-172: the token usage of an assistant message, for pricing a run that never reports its cost. */
+  assistantUsage?: MessageUsage;
   /** tool_use ids of subagent (Task/Agent) starts on this line. */
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
@@ -111,7 +114,34 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
   parsed.events.push(...bashEvents(command, commands));
 }
 
+function asCount(value: unknown): number {
+  return asNumber(value) ?? 0;
+}
+
+function parseMessageUsage(line: JsonObject): MessageUsage | undefined {
+  const message = line['message'];
+  if (!isObject(message)) return undefined;
+  const messageId = asString(message['id']);
+  const model = asString(message['model']);
+  const usage = message['usage'];
+  if (messageId === undefined || model === undefined || !isObject(usage)) return undefined;
+  const written = isObject(usage['cache_creation']) ? usage['cache_creation'] : {};
+  const write1h = asCount(written['ephemeral_1h_input_tokens']);
+  const writeTotal = asCount(usage['cache_creation_input_tokens']);
+  return {
+    messageId,
+    model,
+    inputTokens: asCount(usage['input_tokens']),
+    outputTokens: asCount(usage['output_tokens']),
+    cacheReadTokens: asCount(usage['cache_read_input_tokens']),
+    cacheWrite5mTokens: Math.max(writeTotal - write1h, 0),
+    cacheWrite1hTokens: write1h,
+  };
+}
+
 function parseAssistant(line: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
+  const usage = parseMessageUsage(line);
+  if (usage !== undefined) parsed.assistantUsage = usage;
   if (line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR) parsed.billingError = true;
   for (const block of contentBlocks(line)) {

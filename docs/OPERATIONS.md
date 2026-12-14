@@ -42,6 +42,7 @@
 | `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. On by default since BULLPEN-163; `off` (exactly): only pages the ticket names |
 | `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). On by default since BULLPEN-163; `off` (exactly): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
 | `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
+| `BULLPEN_API_CREDIT_KEY_ID` | no | BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret). With the `anthropic-admin-key` vault secret it switches on the daily check of the ledger against Anthropic's own token counts for that key (see "API-credit spend accuracy"). Unset: no check |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
 | `PORT` | no | Health server port, default `8410` |
@@ -2101,3 +2102,20 @@ hours per secret, and auto-starts wait only for projects whose runs use a reject
 - The weekly digest gets one line: "Models: fast mode is off everywhere; ask Leon which model each part uses."
 
 There is no Kevin toggle: ask him first if he wants fast mode available.
+
+## API-credit spend accuracy (BULLPEN-172)
+
+A run's charge to the monthly API-credit cap is its `result` line's `total_cost_usd`. A run killed by a restart or
+stopped early has no result line. Before BULLPEN-172 it was charged its whole $10 grant, which counted December's
+spend as $99.99 over 33 runs while the Console showed $29.75: eight such runs were charged $80 for about $3 of usage.
+Now such an attempt is charged the price of its streamed token usage (`src/usage/token-cost.ts`: list prices incl. cache
+reads and 5m/1h cache writes, and a floor of 600 output tokens per message because the stream's own count is a
+placeholder), capped at the grant, with a $0.10 floor when no message arrived. At startup,
+`reconcileUnreportedOverflowCharges` re-prices older such charges from their transcripts (it only lowers a charge and
+marks it `reconciled`).
+
+The estimate is still an estimate (thinking tokens are not visible). **Admin API check (optional):** create an Admin API
+key (Console organization required; individual accounts cannot), store it in the vault as `anthropic-admin-key`, set
+`BULLPEN_API_CREDIT_KEY_ID`, and Bullpen logs `api_spend_reconcile` once a day: its ledger against Anthropic's usage
+report for the key over this month's completed UTC days (an `error` event when they differ by more than 10%). It reports only;
+it never edits the ledger or the cap.

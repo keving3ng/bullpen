@@ -24,6 +24,7 @@ import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-
 import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type { CreateTicketInput, TicketState, WorkbenchAudit, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
@@ -417,12 +418,14 @@ interface ActiveRun {
   overflow: OverflowBilling | undefined;
   /**
    * Off-subscription runs only: spend charged so far over the run's attempts. An attempt is charged its
-   * result line's `total_cost_usd`, or its whole granted budget when it reported none.
+   * result line's `total_cost_usd`, or its estimated token cost when it reported none (BULLPEN-172).
    */
   costUsd: number;
   /** The current attempt's first result line was seen; later result lines in the attempt are ignored for cost. */
   attemptResultSeen: boolean;
   attemptCostUsd: number | undefined;
+  /** BULLPEN-172: token usage of the current attempt's assistant messages, to price an attempt that reports no cost. */
+  attemptUsage: AttemptUsageMeter;
   /** The run's transcript tee, opened at its first line; shared by both attempts so the 5 MiB cap is per run. */
   transcript: TranscriptWriter | undefined;
   /** Set after a transcript write failed (logged once): the tee stops, the run goes on. */
@@ -1332,6 +1335,7 @@ export class Supervisor {
       costUsd: 0,
       attemptResultSeen: false,
       attemptCostUsd: undefined,
+      attemptUsage: new AttemptUsageMeter(),
       transcript: undefined,
       transcriptFailed: false,
       kegToken: credential.token,
@@ -2716,10 +2720,15 @@ export class Supervisor {
     return run.overflow === undefined ? undefined : remainingRunBudgetUsd(run.overflow.budgetUsd, run.costUsd);
   }
 
-  /** Fail closed: an attempt that reported no valid cost is charged everything it was allowed to spend. */
+  /**
+   * An attempt is charged its reported cost. BULLPEN-172: one that reported none (killed by a restart, stopped early)
+   * is charged what its streamed token usage costs, never more than it was granted; with no usage seen at all, a
+   * small floor. Charging the whole grant counted $10 for runs that spent cents (December: $99.99 against $29.75).
+   */
   private chargeAttempt(run: ActiveRun, grantedUsd: number | undefined, started: boolean): void {
     if (grantedUsd === undefined || !started) return;
-    run.costUsd += run.attemptCostUsd ?? grantedUsd;
+    const estimated = Math.min(grantedUsd, run.attemptUsage.estimateUsd() ?? NO_USAGE_FLOOR_USD);
+    run.costUsd += run.attemptCostUsd ?? estimated;
   }
 
   private isOverflowBudgetSpent(run: ActiveRun): boolean {
@@ -2778,6 +2787,7 @@ export class Supervisor {
     const grantedUsd = this.attemptBudgetUsd(run);
     run.attemptResultSeen = false;
     run.attemptCostUsd = undefined;
+    run.attemptUsage = new AttemptUsageMeter();
     const model = this.modelFor(run, ticket);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     const prompt = this.promptFor(run, ticket);
@@ -2886,6 +2896,7 @@ export class Supervisor {
     this.teeTranscript(run, safeLine);
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
+    if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
     if (parsed.result !== undefined && !run.attemptResultSeen) {
       run.attemptResultSeen = true;
       run.attemptCostUsd = parsed.result.costUsd;

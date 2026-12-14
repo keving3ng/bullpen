@@ -6,6 +6,11 @@ export type SecretName =
   | 'github-token'
   /** The plan's Anthropic API credit (BULLPEN-159 tier 2): runs the subscription has no room for; may be absent. */
   | 'anthropic-overflow-key'
+  /**
+   * Anthropic Admin API key (BULLPEN-172, `sk-ant-admin...`): read-only use by the daily spend check against the usage
+   * report. Held by the main process only, NEVER given to a coordinator; may be absent (the check is then off).
+   */
+  | 'anthropic-admin-key'
   /** OpenRouter key (BULLPEN-159 tier 3): last resort behind Kevin's /openrouter switch; may be absent. */
   | 'openrouter-overflow-key'
   /** Throwaway value Bullpen rotates weekly to prove its rotation path works (Task B11). */
