@@ -15,6 +15,7 @@ import { DEFAULT_WEB_CLIENT_NETS, parseClientNets } from './web/client-gate.js';
 const DEFAULT_DATA_DIR = '/data';
 const SCREENSHOTS_ON_VALUE = 'on';
 const LIVE_CHECK_ON_VALUE = 'on';
+const LEON_ADVISOR_ON_VALUE = 'on';
 /** BULLPEN-163: new behaviour ships on; exactly this value turns a default-on flag off. */
 const FLAG_OFF_VALUE = 'off';
 const USAGE_TARGET_ON_VALUE = 'on';
@@ -292,6 +293,11 @@ export interface AppConfig {
   canaryMaxAgeDays: number;
   /** FACTORY_PHASE: `early` (default) audits daily plus a weekly roll-up; `mature` audits weekly. One switch (BULLPEN-130). */
   factoryPhase: FactoryPhase;
+  /**
+   * BULLPEN_LEON_ADVISOR=on (BULLPEN-129 trial): Leon runs on Haiku 5.5 and may consult Opus 5.5 through the SDK's advisor
+   * tool. Off by default (Leon stays on Opus). Refused together with BULLPEN_SHADOW=leon_chat, which would compare Haiku with itself.
+   */
+  leonAdvisor: boolean;
   /** BULLPEN_SHADOW and BULLPEN_SHADOW_DAILY_TOKENS: which live functions a candidate model shadows (BULLPEN-129). Off by default. */
   shadow: ShadowSettings;
   /** BULLPEN_BLOG_SCHEDULE: when the `blog-draft` job runs. Undefined: no blog job (opt-in). */
@@ -347,6 +353,15 @@ export class ConfigError extends Error {
 const requiredString = z.string().min(1);
 
 /** An env var set to the empty string (e.g. `BULLPEN_KEG_CLI_REPO=`) counts as unset. */
+/** BULLPEN-129: the live Haiku-plus-advisor trial; refused with Leon's shadow on, whose candidate would then be the live model. */
+function leonAdvisorOf(flag: string | undefined, shadow: string | undefined): boolean {
+  const on = flag === LEON_ADVISOR_ON_VALUE;
+  if (on && shadowFunctionsOf(shadow).includes('leon_chat')) {
+    throw new ConfigError('BULLPEN_LEON_ADVISOR=on and BULLPEN_SHADOW=leon_chat: Leon would shadow itself; turn one off');
+  }
+  return on;
+}
+
 /** The functions BULLPEN_SHADOW names (comma-separated); an unknown name refuses to start, so a typo cannot silently shadow nothing. */
 function shadowFunctionsOf(text: string | undefined): ShadowFunction[] {
   if (text === undefined) return [];
@@ -444,6 +459,7 @@ const envSchema = z.object({
   BULLPEN_PROTOTYPE_COORD_GID: optionalIdSchema,
   BULLPEN_SCREENSHOTS: z.string().optional(),
   BULLPEN_LIVE_CHECK: z.string().optional(),
+  BULLPEN_LEON_ADVISOR: z.string().optional(),
   BULLPEN_SCREENSHOT_UID: optionalIdSchema,
   BULLPEN_SCREENSHOT_GID: optionalIdSchema,
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
@@ -822,6 +838,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     rotationWrites: values.BULLPEN_ROTATION_WRITES !== ROTATION_WRITES_OFF_VALUE,
     canaryMaxAgeDays: Number(values.BULLPEN_CANARY_MAX_AGE_DAYS),
     factoryPhase: values.FACTORY_PHASE,
+    leonAdvisor: leonAdvisorOf(values.BULLPEN_LEON_ADVISOR, values.BULLPEN_SHADOW),
     shadow: { functions: shadowFunctionsOf(values.BULLPEN_SHADOW), dailyTokenCap: values.BULLPEN_SHADOW_DAILY_TOKENS },
     blogSchedule: values.BULLPEN_BLOG_SCHEDULE,
     blogPublishUrl: values.BULLPEN_BLOG_PUBLISH_URL === undefined ? undefined : new URL(values.BULLPEN_BLOG_PUBLISH_URL).origin,

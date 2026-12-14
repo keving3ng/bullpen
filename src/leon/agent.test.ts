@@ -11,8 +11,8 @@ import { buildLeonTools } from './tools.js';
 import { seedDirectiveZero } from '../directives.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
-import { bindToolsToTurn, createLeon, KEVIN_REPLY_FORMAT_REMINDER, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
-import type { QueryFn } from './agent.js';
+import { bindToolsToTurn, createLeon, KEVIN_REPLY_FORMAT_REMINDER, LEON_ADVISOR_TRIAL, LeonTurnError, pendingAsksPreface, LEON_APOLOGY, LEON_AUTH_REPLY, LEON_MODEL, LEON_TIMEOUT_REPLY, MAIN_CONVERSATION } from './agent.js';
+import type { LeonDeps, QueryFn } from './agent.js';
 import { TurnContext } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
 import type { LiveTurn, Shadow } from '../shadow/runner.js';
@@ -83,14 +83,14 @@ interface Setup {
   turn: TurnContext;
 }
 
-function setup(scripts: Script[], turnTimeoutMs?: number, queryOverride?: QueryFn, shadow?: Shadow): Setup {
+function setup(scripts: Script[], turnTimeoutMs?: number, queryOverride?: QueryFn, shadow?: Shadow, extra: Partial<LeonDeps> = {}): Setup {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   redactor.register(SECRET);
   const fake = fakeQuery(scripts);
   const turn = new TurnContext();
   const base = { query: queryOverride ?? fake.fn, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: (token: string) => ({ ...ENV, CLAUDE_CODE_OAUTH_TOKEN: token }), cwd: '/data', turn };
-  const withShadow = shadow === undefined ? base : { ...base, shadow };
+  const withShadow = shadow === undefined ? { ...base, ...extra } : { ...base, ...extra, shadow };
   const leon = createLeon(turnTimeoutMs === undefined ? withShadow : { ...withShadow, turnTimeoutMs });
   return { db, fake, leon, turn };
 }
@@ -571,4 +571,16 @@ test('BULLPEN-129: a Kevin turn is handed to the shadow after its reply is ready
   assert.equal(seen.length, 1);
   assert.deepEqual([seen[0]?.fn, seen[0]?.reply, seen[0]?.tokens, seen[0]?.tools], ['leon_chat', 'Live reply.', 42, []]);
   assert.match(seen[0]?.prompt ?? '', /status\?$/);
+});
+
+test('BULLPEN-129: the advisor trial runs Leon on Haiku with the Opus advisor and logs each call (off: no advisor, see BULLPEN-145 test)', async () => {
+  const advised = { type: 'assistant', message: { content: [{ type: 'text', text: 'Unsure which ticket to start.' }, { type: 'server_tool_use', name: 'advisor', input: {} }] } } as unknown as SDKMessage;
+  const priced = { ...(successResult('Start POUR-7.', 's-1') as object), total_cost_usd: 0.02, modelUsage: { 'claude-opus-5-5': { inputTokens: 900, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.015 } } } as unknown as SDKMessage;
+  const { db, fake, leon } = setup([[advised, priced]], undefined, undefined, undefined, LEON_ADVISOR_TRIAL);
+  assert.equal(await leon.handle('what next?', kevin('what next?')), 'Start POUR-7.');
+  const options = fake.calls[0];
+  assert.deepEqual([options?.model, options?.effort, options?.settings], ['claude-haiku-5-5', 'high', { fastMode: false, advisorModel: 'claude-opus-5-5' }]);
+  const [event] = listEvents(db, 0, 20).filter((entry) => entry.kind === 'advisor');
+  assert.deepEqual([event?.payload['fn'], event?.payload['tokens'], event?.payload['cost_usd'], event?.payload['turn_cost_usd']], ['leon_chat', 1000, 0.015, 0.02]);
+  assert.deepEqual((event?.payload['calls'] as Array<{ reason: string }>).map((call) => call.reason), ['Unsure which ticket to start.']);
 });

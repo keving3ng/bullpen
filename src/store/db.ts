@@ -345,6 +345,11 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'pacer_state', column: 'five_hour_target_until', definition: 'INTEGER' },
   // BULLPEN-122: the project whose group topic a notice went to (NULL: Kevin's private chat). Its message_id is the group's.
   { table: 'notices', column: 'topic', definition: 'TEXT' },
+  // BULLPEN-129: the candidate's advisor tokens and cost, and each side's list-price turn cost (0 on older rows).
+  { table: 'shadow_turns', column: 'advisor_tokens', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { table: 'shadow_turns', column: 'advisor_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
+  { table: 'shadow_turns', column: 'live_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
+  { table: 'shadow_turns', column: 'shadow_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

@@ -51,7 +51,7 @@ import { createCredentialProbe, githubSecretNames, runCredentialProbe } from './
 import { createHealthServer } from './health.js';
 import { createConnectionGuard } from './web/connection-guard.js';
 import { assertNoCriticalLayoutProblems, logLayoutProblems, prepareDataDirs, warnIfIsolationDisabled } from './isolation.js';
-import { createLeon } from './leon/agent.js';
+import { createLeon, LEON_ADVISOR_TRIAL } from './leon/agent.js';
 import { createTypingIndicator } from './messaging/typing-indicator.js';
 import type { QueryFn } from './leon/agent.js';
 import { prepareLeonEnv } from './leon/env.js';
@@ -655,6 +655,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
   const leon = createLeon({
+    // BULLPEN-129: the Haiku-plus-Opus-advisor trial, only with BULLPEN_LEON_ADVISOR=on.
+    ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
     query,
     turn,

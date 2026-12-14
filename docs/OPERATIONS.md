@@ -1809,6 +1809,7 @@ Sonnet model runs on Opus at medium instead. Leon's `runtime_settings` tool show
 | Audit, blog drafts | Opus 5.5 | medium | reads and judges many runs |
 | Tess (triage) | Haiku 5.5 | medium | a short classification that still moves tickets |
 | Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.5 / Opus 5.5 | high / the SDK's default / medium | the candidate stands in for Leon |
+| Leon with `BULLPEN_LEON_ADVISOR=on` (trial, off) | Haiku 5.5 + Opus 5.5 advisor | high / the SDK's default | the same pair as the shadow candidate, run live |
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
 Anthropic usage window, not a model choice. Token prices still know Sonnet so older run rows can be priced.
@@ -2044,12 +2045,15 @@ An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus)
 | --- | --- |
 | `BULLPEN_SHADOW` | Comma-separated functions to shadow. Only `leon_chat` exists. Unset or empty: shadow mode is off and no `shadow-judge` job exists. An unknown name refuses to start. |
 | `BULLPEN_SHADOW_DAILY_TOKENS` | Input plus output tokens the shadow runs may use per UTC day (default 300000). Past it, turns are not shadowed until the next day. |
+| `BULLPEN_LEON_ADVISOR` | Exactly `on`: Leon's live turns run on Haiku 5.5 with the Opus 5.5 advisor (the shadow candidate's setup) instead of Opus. Off by default; switch it on only with Kevin's go. Refused together with `BULLPEN_SHADOW=leon_chat`. |
 
 - The shadow run starts after the live reply is ready, one at a time, and asks the usage guard at the lowest priority first. A failure is stored as a failed row and dropped.
 - Its tools are stubs: a call the live turn also made with the same input gets the live result, anything else gets "not executed". No live handler is reachable, so Telegram, Workbench writes, Keg and dispatch cannot happen from a shadow run.
-- Turns, both tool-call lists, tokens, latency and advisor calls are stored in `shadow_turns` for 30 days.
+- Turns, both tool-call lists, tokens, latency, each side's list-price cost (the SDK's `total_cost_usd`) and the candidate's advisor calls, tokens and cost (the advisor model's `modelUsage` row) are stored in `shadow_turns` for 30 days.
+- The advisor is the API's native advisor tool (`advisor_20260301`), switched on through the SDK setting `advisorModel`; Haiku 5.5 decides when to consult Opus 5.5. Opus 5.5's advice is encrypted, so it is never stored. Every turn that consulted it (shadow or the live trial) writes one `advisor` event: each call's reason (the executor's text just before it, clipped) and step latency (time since the previous SDK message, an upper bound), and the turn's advisor tokens, advisor cost and whole-turn cost.
+- The eval report is Leon's `report_details` tool with kind `shadow`: the last 30 days' judge verdicts, how often the actions differed, mean cost per turn (live, candidate, advisor share), p50 and p90 latency of each side, and the advisor call rate. The recommendation is in `docs/haiku-advisor-trial.md`.
 - The nightly `shadow-judge` job (04:00) has Opus compare each reply pair blind (A/B order fixed per turn, never labelled live or candidate) and store same, better or worse, whether the actions differed, and a reason. The morning brief's "Learned / changed" line summarises the last day.
-- Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet.
+- Leon is the only function wired so far; triage, audit, blog and botkit bots are not shadowed yet (botkit lives in another repository).
 
 ## Act, then tell (BULLPEN-127)
 

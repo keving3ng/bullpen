@@ -13,12 +13,14 @@ import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL } from './settings.js';
 import type { ShadowFunction, ShadowSettings } from './settings.js';
 import { stubTools } from './tools.js';
 import { isolatedOptions } from '../sdk-query.js';
+import { fastModeOffOptions } from '../runtime-settings.js';
+import { advisorTally, logAdvisorUse } from './advisor.js';
+import type { AdvisorUse } from './advisor.js';
 
 export const SHADOW_TIMEOUT_MS = 5 * 60_000;
 export const SHADOW_MAX_TURNS = 20;
 const SHADOW_ACTOR = 'shadow';
 const SHADOW_MCP_SERVER = 'bullpen';
-const ADVISOR_BLOCK_NAME = 'advisor';
 const TIMEOUT_ERROR = 'shadow run timed out';
 
 /** What the live turn did, handed over after its reply is ready. */
@@ -30,6 +32,8 @@ export interface LiveTurn {
   tools: readonly ToolCall[];
   tokens: number;
   ms: number;
+  /** The live turn's list-price cost as the SDK reported it (0 when it reported none). */
+  costUsd: number;
 }
 
 export interface Shadow {
@@ -57,40 +61,35 @@ export interface ShadowDeps {
 interface ShadowOutcome {
   reply: string;
   tokens: number;
-  advisorCalls: number;
+  advisor: AdvisorUse;
 }
 
 function shadowOptions(deps: ShadowDeps, tools: SdkMcpToolDefinition[], abort: AbortController): Options {
   return isolatedOptions({
     abort, systemPrompt: deps.systemPrompt, model: SHADOW_CANDIDATE_MODEL, maxTurns: SHADOW_MAX_TURNS, serverName: SHADOW_MCP_SERVER,
     tools, toolNames: tools.map((tool) => tool.name), buildServer: deps.buildServer,
-    // The SDK's native advisor tool: the candidate may consult the stronger model.
-    extra: { settings: { advisorModel: SHADOW_ADVISOR_MODEL }, cwd: deps.cwd, env: deps.env() },
+    // The SDK's native advisor tool: the candidate may consult the stronger model. Fast mode stays pinned off.
+    extra: { settings: { ...fastModeOffOptions().settings, advisorModel: SHADOW_ADVISOR_MODEL }, cwd: deps.cwd, env: deps.env() },
   });
 }
 
-function advisorCallsIn(message: SDKMessage): number {
-  if (message.type !== 'assistant') return 0;
-  return message.message.content.filter((block) => 'name' in block && block.name === ADVISOR_BLOCK_NAME).length;
-}
-
-/** What a result message says: the reply when it succeeded, else why it did not (advisorCalls is counted by the caller). */
-function resultOf(message: SDKMessage): { outcome?: ShadowOutcome; failure?: string } | undefined {
+/** What a result message says: the reply when it succeeded, else why it did not (the advisor use is tallied by the caller). */
+function resultOf(message: SDKMessage): { outcome?: Omit<ShadowOutcome, 'advisor'>; failure?: string } | undefined {
   if (message.type !== 'result') return undefined;
   if (message.subtype === 'success' && !message.is_error) {
-    return { outcome: { reply: message.result, tokens: message.usage.input_tokens + message.usage.output_tokens, advisorCalls: 0 } };
+    return { outcome: { reply: message.result, tokens: message.usage.input_tokens + message.usage.output_tokens } };
   }
   return { failure: message.subtype === 'success' ? message.result : message.errors.join('; ') };
 }
 
 /** Runs the candidate to its result; throws the failure text when it did not succeed. */
 async function runCandidate(deps: ShadowDeps, prompt: string, tools: SdkMcpToolDefinition[], abort: AbortController): Promise<ShadowOutcome> {
-  let outcome: ShadowOutcome | undefined;
+  let outcome: Omit<ShadowOutcome, 'advisor'> | undefined;
   let failure: string | undefined;
-  let advisorCalls = 0;
+  const tally = advisorTally(SHADOW_ADVISOR_MODEL);
   try {
     for await (const message of deps.query({ prompt, options: shadowOptions(deps, tools, abort) })) {
-      advisorCalls += advisorCallsIn(message);
+      tally.see(message);
       const result = resultOf(message);
       outcome = result?.outcome ?? outcome;
       failure = result?.failure ?? failure;
@@ -99,7 +98,7 @@ async function runCandidate(deps: ShadowDeps, prompt: string, tools: SdkMcpToolD
     throw new Error(abort.signal.aborted ? TIMEOUT_ERROR : errorMessage(error));
   }
   if (outcome === undefined) throw new Error(failure ?? 'the shadow query ended without a result');
-  return { ...outcome, advisorCalls };
+  return { ...outcome, advisor: tally.use() };
 }
 
 async function shadowTurn(deps: ShadowDeps, turn: LiveTurn): Promise<void> {
@@ -108,13 +107,16 @@ async function shadowTurn(deps: ShadowDeps, turn: LiveTurn): Promise<void> {
   const started = Date.now();
   const base = {
     fn: turn.fn, ts: deps.now().toISOString(), prompt: deps.redactor.redact(turn.prompt), liveReply: deps.redactor.redact(turn.reply),
-    liveTools: [...turn.tools], liveTokens: turn.tokens, liveMs: turn.ms,
+    liveTools: [...turn.tools], liveTokens: turn.tokens, liveMs: turn.ms, liveCostUsd: turn.costUsd,
   };
   try {
     const outcome = await runCandidate(deps, turn.prompt, stubTools(deps.tools, turn.tools, calls), abort);
+    const { advisor } = outcome;
     insertShadowTurn(deps.db, redactedRecord(deps.redactor, {
-      ...base, shadowReply: outcome.reply, shadowTools: calls, shadowTokens: outcome.tokens, shadowMs: Date.now() - started, advisorCalls: outcome.advisorCalls,
+      ...base, shadowReply: outcome.reply, shadowTools: calls, shadowTokens: outcome.tokens, shadowMs: Date.now() - started,
+      advisorCalls: advisor.calls.length, advisorTokens: advisor.tokens, advisorCostUsd: advisor.costUsd, shadowCostUsd: advisor.turnCostUsd,
     }));
+    logAdvisorUse(deps.db, deps.redactor, SHADOW_ACTOR, turn.fn, advisor);
   } finally {
     cancel();
   }
@@ -130,7 +132,7 @@ function recordFailure(deps: ShadowDeps, turn: LiveTurn, error: unknown): void {
   try {
     insertShadowTurn(deps.db, {
       fn: turn.fn, ts: deps.now().toISOString(), prompt: '', liveReply: '', shadowReply: '', liveTools: [], shadowTools: [],
-      liveTokens: turn.tokens, shadowTokens: 0, liveMs: turn.ms, shadowMs: 0, advisorCalls: 0, error: message,
+      liveTokens: turn.tokens, shadowTokens: 0, liveMs: turn.ms, shadowMs: 0, advisorCalls: 0, liveCostUsd: turn.costUsd, error: message,
     });
   } catch (writeError) {
     appendEvent(deps.db, deps.redactor, { actor: SHADOW_ACTOR, kind: 'warn', payload: { stage: 'shadow_record', message: errorMessage(writeError) } });

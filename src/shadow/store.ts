@@ -24,6 +24,12 @@ export interface ShadowTurnRecord {
   liveMs: number;
   shadowMs: number;
   advisorCalls: number;
+  /** Tokens and list-price cost of the advisor model in the candidate turn (0 when it was not consulted). */
+  advisorTokens?: number;
+  advisorCostUsd?: number;
+  /** List-price cost of each side's turn as the SDK reported it; the candidate's includes the advisor. */
+  liveCostUsd?: number;
+  shadowCostUsd?: number;
   /** Why the shadow run failed; its other fields are then empty. */
   error?: string;
 }
@@ -40,12 +46,13 @@ const MS_PER_DAY = 86_400_000;
 export function insertShadowTurn(db: DatabaseSync, record: ShadowTurnRecord): number {
   const result = db
     .prepare(
-      'INSERT INTO shadow_turns (fn, ts, prompt, live_reply, shadow_reply, live_tools, shadow_tools, live_tokens, shadow_tokens, live_ms, shadow_ms, advisor_calls, error) '
-        + 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO shadow_turns (fn, ts, prompt, live_reply, shadow_reply, live_tools, shadow_tools, live_tokens, shadow_tokens, live_ms, shadow_ms, advisor_calls, error, '
+        + 'advisor_tokens, advisor_cost_usd, live_cost_usd, shadow_cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     .run(
       record.fn, record.ts, record.prompt, record.liveReply, record.shadowReply, JSON.stringify(record.liveTools), JSON.stringify(record.shadowTools),
       record.liveTokens, record.shadowTokens, record.liveMs, record.shadowMs, record.advisorCalls, record.error ?? null,
+      record.advisorTokens ?? 0, record.advisorCostUsd ?? 0, record.liveCostUsd ?? 0, record.shadowCostUsd ?? 0,
     );
   return Number(result.lastInsertRowid);
 }
@@ -83,6 +90,10 @@ function toStored(row: Record<string, unknown>): StoredShadowTurn {
     liveMs: Number(row['live_ms']),
     shadowMs: Number(row['shadow_ms']),
     advisorCalls: Number(row['advisor_calls']),
+    advisorTokens: Number(row['advisor_tokens'] ?? 0),
+    advisorCostUsd: Number(row['advisor_cost_usd'] ?? 0),
+    liveCostUsd: Number(row['live_cost_usd'] ?? 0),
+    shadowCostUsd: Number(row['shadow_cost_usd'] ?? 0),
   };
   if (row['error'] !== null) turn.error = String(row['error']);
   if (row['verdict'] !== null) turn.verdict = String(row['verdict']) as ShadowVerdict;

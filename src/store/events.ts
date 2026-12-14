@@ -11,7 +11,9 @@ export type EventKind =
   | 'hold' | 'hold_released' | 'ticket_decision' | 'resource_limit' | 'healing' | 'ticket_start' | 'model_choice' | 'model_retry'
   | 'prototype_reply' | 'proposal' | 'retro' | 'setup_timing' | 'capture'
   // BULLPEN-122: Leon's project group (adopted, a topic created or bound) and a design question with screenshots.
-  | 'telegram_group' | 'telegram_topic' | 'choice_ask';
+  | 'telegram_group' | 'telegram_topic' | 'choice_ask'
+  // BULLPEN-129: one turn's advisor calls (Haiku consulting Opus): reasons, latency, tokens and cost.
+  | 'advisor';
 
 export interface NewEvent {
   actor: string;

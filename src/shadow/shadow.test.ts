@@ -18,17 +18,19 @@ import type { ShadowSettings } from './settings.js';
 import { insertShadowTurn, pruneShadowTurns, shadowTokensToday, unjudgedTurns } from './store.js';
 import type { ShadowTurnRecord } from './store.js';
 import { NOT_EXECUTED_TEXT, stubTools } from './tools.js';
+import { shadowReport } from './report.js';
 
 const NOW = new Date('2026-12-10T15:00:00Z');
 const ON: ShadowSettings = { functions: ['leon_chat'], dailyTokenCap: 1000 };
 const SECRET = 'sk-ant-oat-shadow-secret-value';
 
 function result(text: string, tokens: number): SDKMessage {
-  return { type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: tokens - 10, output_tokens: 10 } } as unknown as SDKMessage;
+  const modelUsage = { 'claude-haiku-5-5': { inputTokens: 400, outputTokens: 50, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.001 }, 'claude-opus-5-5': { inputTokens: 600, outputTokens: 60, cacheReadInputTokens: 30, cacheCreationInputTokens: 10, costUSD: 0.004 } };
+  return { type: 'result', subtype: 'success', is_error: false, result: text, usage: { input_tokens: tokens - 10, output_tokens: 10 }, total_cost_usd: 0.005, modelUsage } as unknown as SDKMessage;
 }
 
 function advisorBlock(): SDKMessage {
-  return { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'advisor', input: {} }, { type: 'text', text: 'hmm' }] } } as unknown as SDKMessage;
+  return { type: 'assistant', message: { content: [{ type: 'text', text: 'Which ticket first?' }, { type: 'server_tool_use', name: 'advisor', input: {} }] } } as unknown as SDKMessage;
 }
 
 let liveSendCount = 0;
@@ -46,7 +48,7 @@ const READ_TOOL: SdkMcpToolDefinition = {
 };
 
 const LIVE: LiveTurn = {
-  fn: 'leon_chat', prompt: `status?\nmy key is ${SECRET}`, reply: 'Two tickets ready.', tokens: 900, ms: 1200,
+  fn: 'leon_chat', prompt: `status?\nmy key is ${SECRET}`, reply: 'Two tickets ready.', tokens: 900, ms: 1200, costUsd: 0.05,
   tools: [{ name: 'list_queue', input: { project: 'pour' }, output: 'live queue: POUR-1' }],
 };
 
@@ -104,12 +106,16 @@ test('BULLPEN-129: the candidate is Haiku with the SDK advisor set to Opus, no r
   await waitForRow(h.db);
   const options = h.seen[0];
   assert.deepEqual([options?.model, options?.effort], ['claude-haiku-5-5', 'high']);
-  assert.deepEqual(options?.settings, { advisorModel: SHADOW_ADVISOR_MODEL });
+  // BULLPEN-129: the advisor setting must not drop the fast-mode pin (BULLPEN-145) that every spawn carries.
+  assert.deepEqual(options?.settings, { fastMode: false, advisorModel: SHADOW_ADVISOR_MODEL });
   assert.equal(options?.resume, undefined);
   assert.equal(options?.persistSession, false);
   assert.deepEqual(options?.tools, []);
   const [turn] = unjudgedTurns(h.db, 5);
   assert.deepEqual([turn?.shadowReply, turn?.liveReply, turn?.shadowTokens, turn?.liveTokens, turn?.advisorCalls], ['Shadow reply.', 'Two tickets ready.', 500, 900, 2]);
+  assert.deepEqual([turn?.advisorTokens, turn?.advisorCostUsd, turn?.shadowCostUsd, turn?.liveCostUsd], [700, 0.004, 0.005, 0.05], 'only the advisor model counts as advisor use');
+  const [event] = listEvents(h.db, 0, 10).filter((entry) => entry.kind === 'advisor');
+  assert.deepEqual((event?.payload['calls'] as Array<{ reason: string }>).map((call) => call.reason), ['Which ticket first?', 'Which ticket first?'], 'each call is logged with its reason');
   assert.doesNotMatch(turn?.prompt ?? '', new RegExp(SECRET), 'secrets are redacted before storing');
   assert.equal(liveSendCount, 0);
   assert.deepEqual(turn?.shadowTools.map((call) => [call.name, call.output]), [['send_message', undefined], ['list_queue', 'live queue: POUR-1']]);
@@ -206,4 +212,18 @@ test('BULLPEN-129: the judge job exists only while shadow mode is on, and the br
   assert.equal(learnedChangedLine(db, NOW), 'Learned / changed: shadow 1 turns (1 judged: 1 better, 0 same, 0 worse, 1 acted differently).');
   syncShadowJudgeJob(db, false);
   assert.deepEqual(listJobs(db, false), []);
+});
+
+test('BULLPEN-129: the eval report compares quality, cost per turn, latency and advisor call rate, leaving failed runs out of the means', () => {
+  const db = openDatabase(':memory:');
+  const verdicts = ['better', 'same', 'worse', 'same'];
+  for (const [index, verdict] of verdicts.entries()) {
+    const id = insertShadowTurn(db, record({ advisorCalls: index === 0 ? 2 : 0, liveCostUsd: 0.1, shadowCostUsd: 0.02, advisorCostUsd: index === 0 ? 0.04 : 0, liveMs: 1000 * (index + 1), shadowMs: 500 }));
+    db.prepare('UPDATE shadow_turns SET verdict = ?, action_diverged = ? WHERE id = ?').run(verdict, index === 2 ? 1 : 0, id);
+  }
+  insertShadowTurn(db, record({ error: 'boom', liveCostUsd: 9 }));
+  const report = shadowReport(db, '2026-12-01T00:00:00.000Z');
+  assert.deepEqual([report.turns, report.failed, report.judged, report.better, report.same, report.worse, report.actedDifferently], [5, 1, 4, 1, 2, 1, 1]);
+  assert.deepEqual([report.advisorTurnRate, report.advisorCallsPerTurn, report.liveCostPerTurn, report.candidateCostPerTurn, report.advisorCostPerTurn], [0.25, 0.5, 0.1, 0.02, 0.01]);
+  assert.deepEqual([report.liveMs, report.candidateMs], [{ p50: 3000, p90: 4000 }, { p50: 500, p90: 500 }]);
 });

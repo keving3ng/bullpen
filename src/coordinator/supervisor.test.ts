@@ -574,6 +574,7 @@ function makeHarness(options: FakeOptions): Harness {
     commandMaxMinutes: 45,
     blogSchedule: undefined,
     factoryPhase: 'early',
+    leonAdvisor: false,
     shadow: { functions: [], dailyTokenCap: 300_000 },
     blogPublishUrl: undefined,
     publicUrl: 'https://bullpen.example.test',

@@ -17,9 +17,16 @@ import { recordLiveCalls } from '../shadow/tools.js';
 import type { ToolCall } from '../shadow/store.js';
 import { noSonnet, OPUS_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
+import { advisorTally, logAdvisorUse } from '../shadow/advisor.js';
+import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL } from '../shadow/settings.js';
 
 /** BULLPEN-173: Opus 5.5 at medium effort. */
 export const LEON_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
+/**
+ * BULLPEN-129 trial, only with BULLPEN_LEON_ADVISOR=on: Haiku 5.5 runs Leon's turn and may consult Opus 5.5 through the
+ * SDK's advisor tool. Off by default: Leon stays on LEON_MODEL until Kevin approves the switch.
+ */
+export const LEON_ADVISOR_TRIAL = { model: SHADOW_CANDIDATE_MODEL, advisorModel: SHADOW_ADVISOR_MODEL } as const;
 export const LEON_MCP_SERVER = 'bullpen';
 export const MAIN_CONVERSATION = 'main';
 export const LEON_APOLOGY = 'Sorry, something went wrong on my side handling that. The details are in the event log.';
@@ -72,6 +79,8 @@ export interface LeonDeps {
   /** Leon's system prompt; absent: LEON_SYSTEM_PROMPT exactly (BULLPEN-127 passes leonSystemPrompt(config.actThenTell)). */
   systemPrompt?: string;
   model?: ModelSetting;
+  /** BULLPEN-129: the advisor model Leon's executor may consult (the SDK's advisor tool); absent: no advisor. */
+  advisorModel?: string;
   pathToClaudeCodeExecutable?: string;
   /** Default LEON_TURN_TIMEOUT_MS. */
   turnTimeoutMs?: number;
@@ -96,7 +105,7 @@ export interface Leon {
 }
 
 type TurnOutcome =
-  | { ok: true; reply: string; sessionId: string; tokens: number }
+  | { ok: true; reply: string; sessionId: string; tokens: number; costUsd: number }
   | { ok: false; error: string; timedOut: boolean };
 
 function isAuthFailure(outcome: TurnOutcome): boolean {
@@ -124,6 +133,13 @@ export function bindToolsToTurn(tools: SdkMcpToolDefinition[], turn: TurnContext
   }));
 }
 
+/** Fast mode pinned off (unless runtime settings are off), plus the advisor model when the trial is on. */
+function leonSettings(deps: LeonDeps): Pick<Options, 'settings'> {
+  const fastOff = fastModeOffOptions();
+  if (deps.advisorModel === undefined) return fastOff;
+  return { settings: { ...fastOff.settings, advisorModel: deps.advisorModel } };
+}
+
 function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: string | undefined, abortController: AbortController, generation: number, liveCalls: ToolCall[]): Options {
   const tools = recordLiveCalls(bindToolsToTurn(deps.tools, deps.turn, generation), liveCalls);
   const options: Options = {
@@ -136,7 +152,7 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
     tools: [],
     permissionMode: 'dontAsk',
     settingSources: [],
-    ...fastModeOffOptions(),
+    ...leonSettings(deps),
     cwd: deps.cwd,
     env,
   };
@@ -148,7 +164,10 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
 function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
   if (message.type !== 'result') return undefined;
   if (message.subtype === 'success' && !message.is_error) {
-    return { ok: true, reply: message.result, sessionId: message.session_id, tokens: message.usage.input_tokens + message.usage.output_tokens };
+    return {
+      ok: true, reply: message.result, sessionId: message.session_id, tokens: message.usage.input_tokens + message.usage.output_tokens,
+      costUsd: message.total_cost_usd ?? 0,
+    };
   }
   const detail = message.subtype === 'success' ? message.result : message.errors.join('; ');
   return { ok: false, error: `${message.subtype}: ${detail}`, timedOut: false };
@@ -162,11 +181,14 @@ function reportRateLimit(deps: LeonDeps, message: SDKMessage): void {
 /** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
 async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number, liveCalls: ToolCall[]): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
+  const tally = deps.advisorModel === undefined ? undefined : advisorTally(deps.advisorModel);
   try {
     for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation, liveCalls) })) {
       reportRateLimit(deps, message);
+      tally?.see(message);
       outcome = outcomeFromResult(message) ?? outcome;
     }
+    if (tally !== undefined) logAdvisorUse(deps.db, deps.redactor, LEON_ACTOR, 'leon_chat', tally.use());
   } catch (error) {
     if (abort.signal.aborted) return { ok: false, error: TIMEOUT_ERROR, timedOut: true };
     return { ok: false, error: errorMessage(error), timedOut: false };
@@ -333,7 +355,7 @@ export function createLeon(deps: LeonDeps): Leon {
     if (origin.kind === 'kevin_telegram') saveConversationSession(deps.db, MAIN_CONVERSATION, outcome.sessionId);
     const reply = deps.redactor.redact(outcome.reply);
     log(LEON_ACTOR, 'message', { text: reply });
-    if (origin.kind === 'kevin_telegram') deps.shadow?.observe({ fn: 'leon_chat', prompt, reply, tools: liveCalls, tokens: outcome.tokens, ms: liveMs });
+    if (origin.kind === 'kevin_telegram') deps.shadow?.observe({ fn: 'leon_chat', prompt, reply, tools: liveCalls, tokens: outcome.tokens, ms: liveMs, costUsd: outcome.costUsd });
     return reply;
   }
 

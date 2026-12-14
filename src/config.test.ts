@@ -108,7 +108,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'credentialProbe', 'dataDir', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
+  'credentialProbe', 'dataDir', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -570,10 +570,12 @@ test('BULLPEN-129: BULLPEN_SHADOW names the shadowed functions, defaults to none
   assert.deepEqual(loadConfig({ ...FULL_ENV }, PROJECTS_JSON).shadow, { functions: [], dailyTokenCap: 300_000 });
   assert.deepEqual(loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat', BULLPEN_SHADOW_DAILY_TOKENS: '5000' }, PROJECTS_JSON).shadow, { functions: ['leon_chat'], dailyTokenCap: 5000 });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat,triage' }, PROJECTS_JSON), /BULLPEN_SHADOW/);
+  // BULLPEN-129: the live advisor trial and Leon's shadow together would compare Haiku with itself.
+  assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_SHADOW: 'leon_chat', BULLPEN_LEON_ADVISOR: 'on' }, PROJECTS_JSON), /BULLPEN_LEON_ADVISOR/);
 });
 
 const ON_ONLY_FLAGS: Array<[string, string]> = [
-  ['BULLPEN_TRUSTED_STARTS', 'trustedStarts'], ['BULLPEN_USAGE_TARGET', 'usageTarget'],
+  ['BULLPEN_TRUSTED_STARTS', 'trustedStarts'], ['BULLPEN_USAGE_TARGET', 'usageTarget'], ['BULLPEN_LEON_ADVISOR', 'leonAdvisor'],
 ];
 
 /** BULLPEN-163: new behaviour ships on; only exactly "off" turns these off. */
