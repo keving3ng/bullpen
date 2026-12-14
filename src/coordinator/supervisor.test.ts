@@ -1,3 +1,4 @@
+import { NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { test } from 'node:test';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -563,6 +564,7 @@ function makeHarness(options: FakeOptions): Harness {
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
     screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, capture: false, credentialProbe: false, setupTiming: options.setupTiming === true, ticketPriority: false, usageTarget: false, usageOverride: false, runtimeSettings: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
+    apiCreditKeyId: undefined,
     failoverCaps: options.failoverCaps ?? { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 0 },
     tz: 'America/Toronto',
     heartbeatMinutes: 30,
@@ -2321,20 +2323,19 @@ test('an overflow retry gets only what is left of the $10 run budget', async () 
   assert.deepEqual(overflowPayloads(h), [{ runId, provider: 'anthropic', costUsd: 10, reserved: true }, { runId, provider: 'anthropic', costUsd: 8 }]);
 });
 
-test('an overflow attempt with no reported cost is charged its whole granted budget (no retry)', async () => {
+test('BULLPEN-172: an overflow attempt with no reported cost is charged its streamed token cost, not its whole $10 grant', async () => {
   const paused = recordingPacer(PAUSED);
-  const ok = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
-  const okGuard = await ok.sup.dispatch(AUTONOMOUS);
-  await ok.sup.whenIdle(okGuard.runId ?? '');
-  assert.deepEqual(overflowPayloads(ok).at(-1), { runId: okGuard.runId, provider: 'anthropic', costUsd: 10 });
+  const killed = makeHarness({ fixture: 'stream-overflow-interrupted-usage.jsonl', pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const killedGuard = await killed.sup.dispatch(AUTONOMOUS);
+  await killed.sup.whenIdle(killedGuard.runId ?? '');
+  const charged = overflowPayloads(killed).at(-1)?.['costUsd'];
+  // 21 recorded Opus 5.5 messages (run 3cf9f065, 2026-12-12): priced at list rates with cache reads, cache writes and the 600-token output floor.
+  assert.equal(typeof charged === 'number' ? Number(charged.toFixed(4)) : charged, 0.6521);
 
-  const failing = makeHarness({ fixture: 'stream-error.jsonl', exit: 1, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
-  const guard = await failing.sup.dispatch(AUTONOMOUS);
-  const runId = guard.runId ?? '';
-  await failing.sup.whenIdle(runId);
-  assert.equal(failing.spawns.length, 1, 'nothing left of the budget: no second attempt');
-  assert.deepEqual(overflowPayloads(failing).at(-1), { runId, provider: 'anthropic', costUsd: 10 });
-  assert.equal(failing.runRow(runId)?.['status'], 'blocked');
+  const silent = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, failoverCaps: API_CREDIT_ONLY });
+  const silentGuard = await silent.sup.dispatch(AUTONOMOUS);
+  await silent.sup.whenIdle(silentGuard.runId ?? '');
+  assert.deepEqual(overflowPayloads(silent).at(-1), { runId: silentGuard.runId, provider: 'anthropic', costUsd: NO_USAGE_FLOOR_USD }, 'no usage seen: the small floor');
 });
 
 test('only the first result line of an attempt is charged', async () => {

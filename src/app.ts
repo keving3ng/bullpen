@@ -89,6 +89,8 @@ import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
 import { getSelfDeploy } from './selfdeploy/submit.js';
+import { runApiSpendCheck } from './usage/api-spend-loop.js';
+import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.js';
 import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
@@ -237,6 +239,17 @@ async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promi
 }
 
 /** Creates the root-only transcripts dir and prunes it (boot). A failure is logged: coordinators then run without a tee. */
+/** BULLPEN-172: re-prices the $10 charges that runs killed without a cost report got before the estimator. Never stops startup. */
+function reconcileOverflowCharges(db: DatabaseSync, redactor: Redactor, dir: string): void {
+  try {
+    const corrected = reconcileUnreportedOverflowCharges(db, redactor, dir, new Date());
+    if (corrected > 0) appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'overflow_reconcile', corrected } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'overflow_reconcile', message } });
+  }
+}
+
 function prepareTranscripts(db: DatabaseSync, redactor: Redactor, dir: string): void {
   try {
     ensureTranscriptsDir(dir);
@@ -297,6 +310,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   logLayoutProblems(db, redactor, layoutProblems);
   const transcriptsDir = transcriptsDirFor(config.dataDir);
   prepareTranscripts(db, redactor, transcriptsDir);
+  reconcileOverflowCharges(db, redactor, transcriptsDir);
   warnIfIsolationDisabled(db, redactor, config.coordUser);
   const secrets = createSecretReader({
     baoAddr: config.baoAddr,
@@ -1095,6 +1109,16 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
   late.healer = healer;
 
+  const readAdminKey = async (): Promise<string | undefined> => {
+    try {
+      return await getSecret('anthropic-admin-key');
+    } catch (error) {
+      if (error instanceof SecretError && error.code === 'vault_secret_missing') return undefined;
+      throw error;
+    }
+  };
+  const spendCheckDeps = { db, redactor, getAdminKey: readAdminKey, apiKeyId: config.apiCreditKeyId, fetch: deps.fetch, now: () => new Date() };
+  let apiSpendCheck: Promise<void> = Promise.resolve();
   const app: App = {
     async start() {
       await supervisor.reconcileOnStartup();
@@ -1111,6 +1135,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       // Prototypes: read Keg's list now and every minute (never holds up /healthz).
       runPrototypeSync(prototypeSync, abort.signal, loopCrash('prototype_sync'));
       if (config.credentialProbe) void runCredentialProbe(credentialProbe, abort.signal, loopCrash('credential_probe'));
+      // BULLPEN-172: daily ledger-vs-Anthropic check, only with the admin key and key id set up.
+      apiSpendCheck = runApiSpendCheck(spendCheckDeps, sleepUnref, abort.signal, loopCrash('api_spend_check'));
       // BULLPEN-70: memory cap and per-command time limit for coordinator commands.
       resourceGuard.start();
       // BULLPEN-73: the self-check, every minute (off with BULLPEN_HEALING=off).
@@ -1127,7 +1153,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, apiSpendCheck]), SHUTDOWN_WAIT_MS);
     // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
     eventStream.close();
     await closeServer(server);
