@@ -994,7 +994,7 @@ the Telegram client.
   Bullpen keeps the latest per ticket with the run that wrote it (table `ticket_summaries`, redacted, cleaned to
   one line without quotes, links, @handles or ticket codes of Bullpen's projects). Self-deploy notices and
   recent_runs use a summary only for the run that wrote it. Templates never call a model; with no summary they quote the
-  Workbench title. Examples (the BULLPEN-71 deploy):
+  Workbench title. Examples (illustrative):
   - `Bullpen update ready, needs your OK.` / `Ticket title (from Workbench, as written there): “…”` / `What the run says it does (its own words, not checked): “Small
     tickets now wait for a quiet hour to run, to stretch the weekly usage budget”` / `Size the run reported (not
     verified): 3 files, +120 -14 lines.` / `Check the change in @KegStampBot and approve or reject it there: …`
@@ -1797,8 +1797,8 @@ is the base URL); unset, nothing is built or sent.
 
 Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.5 at medium effort or on
 Haiku 5.5 at an effort fitted to the task. Each part's setting lives next to its code and goes through `noSonnet`
-(`src/models.ts`), which throws on a Sonnet model, so no part can be set up to run one. Leon's `runtime_settings`
-tool shows the same table.
+(`src/models.ts`), which throws on a Sonnet model, so no part can be set up to run one; a coordinator handed a
+Sonnet model runs on Opus at medium instead. Leon's `runtime_settings` tool shows these rows except the shadow ones.
 
 | Part | Model | Effort | Why |
 | --- | --- | --- | --- |
@@ -1808,7 +1808,7 @@ tool shows the same table.
 | Live check | Opus 5.5 | medium | reviewer of the live site (was Sonnet) |
 | Audit, blog drafts | Opus 5.5 | medium | reads and judges many runs |
 | Tess (triage) | Haiku 5.5 | medium | a short classification that still moves tickets |
-| Shadow candidate / advisor / judge | Haiku 5.5 high / Opus 5.5 / Opus 5.5 medium | | the candidate stands in for Leon |
+| Shadow candidate / advisor / judge | Haiku 5.5 / Opus 5.5 / Opus 5.5 | high / the SDK's default / medium | the candidate stands in for Leon |
 
 The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
 Anthropic usage window, not a model choice. Token prices still know Sonnet so older run rows can be priced.
@@ -1828,7 +1828,7 @@ a usage limit, a stop, a timeout or repeated crashes is not retried.
 
 The run row records `model`, `retry_model` (NULL when not retried) and `cost_usd` (the sum of the attempts' reported
 `total_cost_usd`; NULL when none reported one). Events `model_choice` and `model_retry` carry the reason. The audit's
-run list includes the three columns. To compare models:
+run list includes the three columns. Runs before BULLPEN-173 record Opus as `opus`, later ones as `claude-opus-5-5`. To compare models:
 
 ```sql
 SELECT model, COUNT(*) AS runs, SUM(status = 'blocked') AS blocked, COUNT(retry_model) AS retried,

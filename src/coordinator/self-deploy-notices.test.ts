@@ -13,7 +13,7 @@ import type { AwaitingDeployHost, AwaitingRow } from './awaiting-deploy.js';
 /**
  * BULLPEN-56: one notice when a self-deploy parks for Kevin's approval, one line when it resolves, deduped by id.
  * BULLPEN-80: each says what changed and why (the run's stored summary, else the title) and what Kevin must do,
- * with no ticket code, self-deploy or release id, or commit hash. The examples are the BULLPEN-71 deploy.
+ * with no ticket code, self-deploy or release id, or commit hash. The examples are illustrative.
  */
 
 const SD_ID = 'a'.repeat(32);

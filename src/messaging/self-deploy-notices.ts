@@ -80,7 +80,7 @@ export interface ParkNoticeInput extends TicketAbout {
 }
 
 /**
- * Example (the BULLPEN-71 deploy):
+ * Example (illustrative):
  * Bullpen update ready, needs your OK.
  * Ticket title (from Workbench, as written there): “Run small tickets in quiet hours”
  * What the run says it does (its own words, not checked): “Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget”
