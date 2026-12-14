@@ -266,6 +266,14 @@ CREATE TABLE IF NOT EXISTS telegram_topics (
   set_at TEXT NOT NULL
 );
 -- BULLPEN-163: the release job's batched self-deploys of main (src/release/store.ts); at most one open at a time.
+-- BULLPEN-169: the full detail behind each sent morning brief and weekly digest (src/store/report-details.ts), for Kevin's follow-ups.
+CREATE TABLE IF NOT EXISTS report_details (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  at TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  detail TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS self_releases (
   id TEXT PRIMARY KEY,
   started_at TEXT NOT NULL,

@@ -6,7 +6,7 @@ import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { isPushMuted, listPushMutes, MUTED_PUSH_STAGE, mutedPushCounts } from './store/push-mutes.js';
 import { Redactor } from './store/redact.js';
-import { buildDigest } from './messaging/brief.js';
+import { digestDetail } from './messaging/brief.js';
 
 function setup(): { db: ReturnType<typeof openDatabase>; send(text: string): Promise<string | undefined> } {
   const db = openDatabase(':memory:');
@@ -41,6 +41,6 @@ test('muted pushes are counted per project and shown in the weekly digest', () =
   for (let i = 0; i < 3; i += 1) appendEvent(db, redactor, { actor: 'bullpen', kind: 'warn', project: 'kegclaude', payload: { stage: MUTED_PUSH_STAGE } });
   const since = new Date('2000-01-01T00:00:00Z');
   assert.equal(mutedPushCounts(db, since, new Date('2100-01-01T00:00:00Z')).get('kegclaude'), 3);
-  const text = buildDigest({ db, since, now: new Date('2100-01-01T00:00:00Z'), tz: 'America/Toronto', readings: [], overflowUsd: 0 });
+  const text = digestDetail({ db, since, now: new Date('2100-01-01T00:00:00Z'), tz: 'America/Toronto', readings: [], overflowUsd: 0 });
   assert.match(text, /3 outside pushes to kegclaude, muted\./);
 });

@@ -254,6 +254,7 @@ test('tool list names match exactly', () => {
     'memory_list', 'memory_read', 'memory_write',
     'triage_status', 'pause_triage',
     'hold_ticket', 'release_hold', 'list_holds',
+    'report_details',
   ]);
 });
 

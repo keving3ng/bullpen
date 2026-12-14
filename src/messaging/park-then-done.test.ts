@@ -6,7 +6,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
-import { buildBrief, buildDigest } from './brief.js';
+import { briefDetail, digestDetail } from './brief.js';
 
 /**
  * BULLPEN-51: a self-deploy that parked for Kevin's approval and then succeeded is done. Its park text must
@@ -39,7 +39,7 @@ function dbWithParkedThenDone(): DatabaseSync {
 }
 
 function brief(db: DatabaseSync): string {
-  return buildBrief({ db, since: SINCE, now: NOW, tz: TZ, readings: [], readyCount: undefined, held: [], openQuestions: 0, missingKegTokens: [] });
+  return briefDetail({ db, since: SINCE, now: NOW, tz: TZ, readings: [], readyCount: undefined, held: [], openQuestions: 0, missingKegTokens: [] });
 }
 
 test('a run that parked for approval and then finished done has no park reason in recent_runs', () => {
@@ -60,7 +60,7 @@ test('a run that parked for approval and then finished done is counted done only
   assert.match(text, /^Morning brief: nothing needs you\.$/m);
   assert.match(text, /^- bullpen: 2 tickets finished\.$/m);
   assert.doesNotMatch(text, /approval|keg-stamper|Stuck/);
-  const digest = buildDigest({ db, since: SINCE, now: NOW, tz: TZ, readings: [], overflowUsd: 0 });
+  const digest = digestDetail({ db, since: SINCE, now: NOW, tz: TZ, readings: [], overflowUsd: 0 });
   assert.match(digest, /^Weekly digest: nothing needs you\.$/m);
   assert.match(digest, /^- bullpen: 2 tickets finished\.$/m);
   assert.doesNotMatch(digest, /approval|keg-stamper|Stuck/);

@@ -21,6 +21,8 @@ import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js'
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, Notifier, TicketHeading } from './notifier.js';
+import { recordReport } from '../store/report-details.js';
+import type { ReportKind } from '../store/report-details.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
@@ -29,10 +31,15 @@ import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
 
 /**
- * BULLPEN-50: the morning brief and weekly digest are short and conversational. They open with what needs
- * Kevin (or one line saying nothing does), then say in plain words what got done per project, then what is
- * stuck but not on him, then anything else worth knowing. Ticket codes appear only next to an action Kevin
- * must take; raw blocker and coordinator text is never shown (plain-words.ts sorts it into a phrase).
+ * BULLPEN-169: what Kevin gets each morning and Sunday is the big picture only: a few plain sentences on what
+ * finished and what is stuck or broke, then each thing only he can do on its own line (buildBrief, buildDigest).
+ * A quiet day is one line. No ticket lists, no usage tables, no holds restated every day.
+ *
+ * The full detail (BULLPEN-50's report: what needs Kevin, then what got done per project, then what is stuck,
+ * then anything else worth knowing; briefDetail, digestDetail) is stored with the sent summary
+ * (store/report-details.ts) and given only when Kevin asks Leon for it (report_details). Ticket codes appear only
+ * next to an action Kevin must take; raw blocker and coordinator text is never shown (plain-words.ts sorts it
+ * into a phrase).
  */
 
 /** Ids, project names and code-composed notices are shown on one line, at most this long. */
@@ -498,8 +505,15 @@ function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[],
 
 // ---- the brief ---------------------------------------------------------------------------------
 
-/** The morning brief, built from the event log in code (no model call). */
-export function buildBrief(input: BriefInput): string {
+/** What both the brief's summary and its detail are built from. */
+interface ReportBase {
+  stats: WindowStats;
+  titleOf: TitleOf;
+  parked: ParkedSelfDeploy[];
+  wanted: Need[];
+}
+
+function briefBase(input: BriefInput): ReportBase {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
@@ -512,6 +526,12 @@ export function buildBrief(input: BriefInput): string {
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
     need(missingTokenLine(input.missingKegTokens)),
   ]);
+  return { stats, titleOf, parked, wanted };
+}
+
+/** The morning brief's full detail, built from the event log in code (no model call): sent only on request. */
+export function briefDetail(input: BriefInput): string {
+  const { stats, titleOf, parked, wanted } = briefBase(input);
   const since = dayTime(input.since, input.tz);
   const done = doneSection(`Done since ${since}:`, stats, titleOf);
   const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
@@ -564,13 +584,17 @@ function overflowLine(usd: number): string | undefined {
   return usd > 0 ? bullet(`Runs off the subscription (API credit and OpenRouter) cost $${usd.toFixed(2)}.`) : undefined;
 }
 
-/** The weekly digest, built from the event log in code (no model call), in the brief's style. */
-export function buildDigest(input: DigestInput): string {
+function digestBase(input: DigestInput): ReportBase {
   const stats = gatherStats(input.db, input.since, input.now);
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  const wanted = ticketNeeds(standing, parked, input.resolved, input.now, titleOf);
+  return { stats, titleOf, parked, wanted: ticketNeeds(standing, parked, input.resolved, input.now, titleOf) };
+}
+
+/** The weekly digest's full detail, built from the event log in code (no model call), in the brief's style: sent only on request. */
+export function digestDetail(input: DigestInput): string {
+  const { stats, titleOf, parked, wanted } = digestBase(input);
   const since = dayTime(input.since, input.tz);
   const done = doneSection(`Done this week (since ${since}):`, stats, titleOf);
   const stuck = stuckSection(stats, parkedTickets(parked), titleOf);
@@ -584,6 +608,105 @@ export function buildDigest(input: DigestInput): string {
     ...stuck,
     ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine)]),
   ]).join('\n');
+}
+
+// ---- the big picture (BULLPEN-169) -------------------------------------------------------------
+
+/** Projects named in the summary's "finished" sentence; the rest are counted. */
+const MAX_SUMMARY_PROJECTS = 3;
+const DETAILS_HINT = 'Reply "details" (or ask about any part) for more.';
+const DETAILS_SUFFIX = ' (details in Workbench)';
+
+/** "5 tickets stuck (mostly: waiting on Keg)": every stuck ticket not on Kevin, by its most common reason. */
+function stuckPart(stats: WindowStats, parked: readonly ParkedSelfDeploy[]): string | undefined {
+  const groups = groupBlocked(stats, false, parkedTickets(parked));
+  const count = groups.reduce((sum, group) => sum + group.tickets.length, 0);
+  const top = groups.reduce<BlockedGroup | undefined>((best, group) => (best === undefined || group.tickets.length > best.tickets.length ? group : best), undefined);
+  if (top === undefined) return undefined;
+  const phrase = top.blocker.phrase.endsWith(DETAILS_SUFFIX) ? top.blocker.phrase.slice(0, -DETAILS_SUFFIX.length) : top.blocker.phrase;
+  const reasons = new Set(groups.map((group) => group.blocker.phrase));
+  return `${tickets(count)} stuck (${reasons.size === 1 ? '' : 'mostly: '}${phrase})`;
+}
+
+function finishedCount(stats: WindowStats): { count: number; projects: string[] } {
+  const projects = [...stats.projects].filter(([, data]) => data.done.length > 0);
+  return { count: projects.reduce((sum, [, data]) => sum + data.done.length, 0), projects: projects.map(([project]) => project) };
+}
+
+interface Picture {
+  /** "Morning brief" or "Weekly digest". */
+  name: string;
+  /** "day" or "week", for the quiet line. */
+  period: string;
+  /** "since Mon 08:00" or "this week". */
+  when: string;
+  base: ReportBase;
+  /** What is stuck or broke, each a short phrase; none: nothing did. */
+  trouble: Array<string | undefined>;
+  /** One more plain sentence worth Kevin's attention (the week's backup billing). */
+  extra?: string | undefined;
+}
+
+/**
+ * A few plain sentences: what finished, what is stuck or broke, and each thing only Kevin can do on its own line.
+ * A quiet period (nothing finished, nothing stuck or broken) is one line, plus Kevin's actions if any.
+ */
+function bigPicture(picture: Picture): string {
+  const { count, projects } = finishedCount(picture.base.stats);
+  const trouble = compact(picture.trouble);
+  const quiet = count === 0 && trouble.length === 0 && picture.extra === undefined;
+  const finished = count === 0
+    ? `${picture.name}: nothing finished ${picture.when}.`
+    : `${picture.name}: ${tickets(count)} finished ${picture.when}, in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}.`;
+  const wanted = picture.base.wanted;
+  const items = wanted.reduce((sum, item) => sum + item.items, 0);
+  const needsLine = items === 0 ? (quiet ? undefined : 'Nothing needs you.') : `${items} ${plural(items, 'thing needs', 'things need')} you:`;
+  return compact([
+    quiet ? `${picture.name}. Quiet ${picture.period}: nothing shipped, nothing broke.` : finished,
+    trouble.length === 0 ? undefined : `Trouble: ${namedList(trouble, 0, trouble.length)}.`,
+    picture.extra,
+    needsLine,
+    ...wanted.map((item) => item.line),
+    quiet ? undefined : DETAILS_HINT,
+  ]).join('\n');
+}
+
+function countPart(count: number, one: string, many: string): string | undefined {
+  return count === 0 ? undefined : count === 1 ? one : many;
+}
+
+/** The morning brief Kevin gets: the big picture only (BULLPEN-169). */
+export function buildBrief(input: BriefInput): string {
+  const base = briefBase(input);
+  const alerts = new Set(input.held.map((notice) => notice.text)).size;
+  const triage = latestStuckCount(input.db, input.now);
+  const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input.readings, input.now) !== undefined;
+  return bigPicture({
+    name: 'Morning brief',
+    period: 'day',
+    when: `since ${dayTime(input.since, input.tz)}`,
+    base,
+    trouble: [
+      stuckPart(base.stats, base.parked),
+      countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
+      selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
+      countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
+      usageTight ? 'usage near its limit' : undefined,
+    ],
+  });
+}
+
+/** The weekly digest Kevin gets: the big picture only (BULLPEN-169). */
+export function buildDigest(input: DigestInput): string {
+  const base = digestBase(input);
+  return bigPicture({
+    name: 'Weekly digest',
+    period: 'week',
+    when: 'this week',
+    base,
+    trouble: [stuckPart(base.stats, base.parked), highPeakLine([...base.stats.usageReadings, ...input.readings]) === undefined ? undefined : 'usage peaked near its limit'],
+    extra: input.overflowUsd > 0 ? `Backup billing (API credit and OpenRouter) cost $${input.overflowUsd.toFixed(2)}.` : undefined,
+  });
 }
 
 /**
@@ -773,6 +896,21 @@ function recordTicketRead(reads: TicketReads, kevinBlocks: readonly string[], re
   if (kevinBlocks.includes(id) && ticket.status !== 'blocked') reads.resolved.add(id);
 }
 
+/**
+ * Sends the big-picture summary and, once it went out, stores the full detail with it for Kevin's follow-up
+ * (BULLPEN-169). False when the send failed (logged).
+ */
+async function sendReport(deps: BriefRunnerDeps, kind: ReportKind, summary: string, detail: string, now: Date): Promise<boolean> {
+  try {
+    await deps.notifier.notify({ kind, text: summary });
+  } catch (error) {
+    logSendFailure(deps, `${kind}_send`, error);
+    return false;
+  }
+  recordReport(deps.db, deps.redactor, { kind, at: now.toISOString(), summary, detail });
+  return true;
+}
+
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
@@ -785,7 +923,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
     const held = deps.notifier.takeHeld();
-    const text = buildBrief({
+    const input: BriefInput = {
       db: deps.db,
       since,
       now,
@@ -802,13 +940,8 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
-    });
-    try {
-      await deps.notifier.notify({ kind: 'brief', text });
-    } catch (error) {
-      logSendFailure(deps, 'brief_send', error);
-      return 'error';
-    }
+    };
+    if (!(await sendReport(deps, 'brief', buildBrief(input), briefDetail(input), now))) return 'error';
     held.clear();
     await sendTriageQuestions(deps, since, now);
     await sendTicketDecisions(deps, decisions.picked);
@@ -827,7 +960,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_DIGEST_LOOKBACK_MS);
     const { titles, resolved } = await readTickets(deps, since, now);
-    const text = buildDigest({
+    const input: DigestInput = {
       db: deps.db,
       since,
       now,
@@ -838,13 +971,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       resolved,
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
-    });
-    try {
-      await deps.notifier.notify({ kind: 'digest', text });
-    } catch (error) {
-      logSendFailure(deps, 'digest_send', error);
-      return 'error';
-    }
-    return 'ok';
+    };
+    return (await sendReport(deps, 'digest', buildDigest(input), digestDetail(input), now)) ? 'ok' : 'error';
   };
 }

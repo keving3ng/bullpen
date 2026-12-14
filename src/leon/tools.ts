@@ -25,6 +25,7 @@ import { buildUsageTargetTools } from './tools-usage-target.js';
 import { buildUsageOverrideTools } from './tools-usage-override.js';
 import { buildRuntimeSettingsTools } from './tools-runtime-settings.js';
 import { buildHoldTools } from './tools-holds.js';
+import { buildReportTools } from './tools-reports.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
 import { buildTriageTools } from './tools-triage.js';
@@ -276,6 +277,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildMemoryTools(deps),
     ...buildTriageTools(deps),
     ...buildHoldTools(deps),
+    ...buildReportTools(deps),
     ...(deps.actThenTell === true ? buildActTools(deps) : []),
     ...(deps.usageTarget === true || deps.usageOverride === true ? buildUsageTargetTools(deps) : []),
     ...(deps.usageOverride === true ? buildUsageOverrideTools(deps) : []),
