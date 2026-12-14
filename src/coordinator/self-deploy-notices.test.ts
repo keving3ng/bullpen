@@ -20,7 +20,7 @@ const SD_ID = 'a'.repeat(32);
 const SHA = 'b'.repeat(40);
 const RELEASE = 'fce3759600d64004a5147d6715f8c60d';
 const TICKET = 'BULLPEN-71';
-const WHAT = 'Simple tickets now run on Sonnet instead of Opus';
+const WHAT = 'Small tickets now wait for a quiet hour to run';
 const WHY = 'To stretch the weekly usage budget';
 const NOW = new Date('2026-12-07T15:00:00Z');
 const START = '2026-12-07T14:00:00Z';
@@ -118,7 +118,7 @@ test('a park sends one notice at once: the Workbench title, the run\'s own words
   assert.equal(bodyOf(text), [
     'Bullpen update ready, needs your OK.',
     'Ticket title (from Workbench, as written there): “Immediate one-tap notice”',
-    'What the run says it does (its own words, not checked): “Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”',
+    'What the run says it does (its own words, not checked): “Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget”',
     'Size the run reported (not verified): 3 files, +120 -14 lines.',
     `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: https://t.me/KegStampBot`,
   ].join('\n'));
@@ -141,7 +141,7 @@ test('while it stays pending no second notice goes out, and a second park of the
   assert.equal(s.notified.length, 1, 'the dedupe happens before the notifier is called');
 });
 
-const PHRASE = 'Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget';
+const PHRASE = 'Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget';
 for (const [name, resolved, expected, label] of [
   ['succeeded', view('succeeded', { release_id: RELEASE, watch_result: 'passed' }), `Live now: ${PHRASE}. Nothing for you to do.`, 'live'],
   ['rejected', view('rejected', { error: 'Kevin said no' }), `Not shipped: ${PHRASE}. It was rejected in keg-stamper, so nothing changed.`, 'rejected'],
@@ -186,9 +186,9 @@ test('a self-deploy that never parked resolves without any notice', async () => 
 
 test('with no summary from this run the title names the work; an unreadable title or diff still sends; a failed send is logged', async () => {
   // BULLPEN-80: a summary an earlier run wrote is not this self-deploy's description.
-  const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run simple tickets on Sonnet (BULLPEN-71, after POUR-9)' });
+  const t = setup({ views: [view('pending_approval'), view('rejected')], summary: 'r0', title: 'Run small tickets in quiet hours (BULLPEN-71, after POUR-9)' });
   await t.awaiting.recheck();
-  assert.equal(t.sent[0]?.text.split('\n')[3], 'Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet (after)”');
+  assert.equal(t.sent[0]?.text.split('\n')[3], 'Ticket title (from Workbench, as written there): “Run small tickets in quiet hours (after)”');
   assertNoIds(t.sent[0]?.text ?? '');
   const s = setup({ views: [view('pending_approval'), view('rejected')], summary: false, title: new Error('workbench down') });
   s.db.prepare("UPDATE runs SET self_deploy_diff = 'not json' WHERE id = 'r1'").run();

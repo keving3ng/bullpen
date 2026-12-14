@@ -3,6 +3,8 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from './leon/agent.js';
 import { errorMessage } from './errors.js';
+import { noSonnet } from './models.js';
+import type { ModelSetting } from './models.js';
 
 /**
  * BULLPEN-135: what the triage, blog, audit and shadow queries share. Each is a fresh, unsaved SDK session with no
@@ -17,7 +19,8 @@ export type BuildServer = (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigW
 export interface IsolatedQuery {
   abort: AbortController;
   systemPrompt: string;
-  model: string;
+  /** BULLPEN-173: model and effort together; a Sonnet model throws. */
+  model: ModelSetting;
   maxTurns: number;
   serverName: string;
   tools: SdkMcpToolDefinition[];
@@ -36,11 +39,13 @@ export function defaultServer(serverName: string, tools: SdkMcpToolDefinition[])
 
 /** SDK options for a fresh, unsaved session whose only tools are `query.tools`. */
 export function isolatedOptions(query: IsolatedQuery): Options {
+  const { model, effort } = noSonnet(query.model);
   const buildServer = query.buildServer ?? ((tools: SdkMcpToolDefinition[]) => defaultServer(query.serverName, tools));
   return {
     abortController: query.abort,
     systemPrompt: query.systemPrompt,
-    model: query.model,
+    model,
+    effort,
     maxTurns: query.maxTurns,
     mcpServers: { [query.serverName]: buildServer(query.tools) },
     allowedTools: query.toolNames.map((name) => `mcp__${query.serverName}__${name}`),

@@ -179,7 +179,7 @@ test('BULLPEN-90: a passing check sends Kevin before and after screenshots with 
   assert.equal(outcome.kind, 'pass');
   assert.match(outcome.kind === 'pass' ? outcome.note : '', new RegExp(`commit ${COMMIT} is live and healthy; acceptance met`));
   const options = f.queries[0];
-  assert.equal(options?.model, LIVE_CHECK_MODEL);
+  assert.deepEqual([options?.model, options?.effort], [LIVE_CHECK_MODEL.model, LIVE_CHECK_MODEL.effort]);
   assert.deepEqual(options?.tools, [], 'no built-in tools: no repo, no shell, no writes');
   assert.deepEqual(options?.settingSources, []);
   assert.equal(options?.persistSession, false);

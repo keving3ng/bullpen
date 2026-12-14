@@ -14,7 +14,7 @@ import { plainBlocker } from './plain-words.js';
  * self-deploy or release id, or commit hash: Kevin acts in keg-stamper, never by id.
  *
  * The approval request quotes the run's own words and labels them; the resolution note uses them plainly:
- * "Live now: Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget. Nothing for you to do."
+ * "Live now: Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget. Nothing for you to do."
  */
 
 export const KEG_STAMP_BOT = '@KegStampBot';
@@ -82,8 +82,8 @@ export interface ParkNoticeInput extends TicketAbout {
 /**
  * Example (the BULLPEN-71 deploy):
  * Bullpen update ready, needs your OK.
- * Ticket title (from Workbench, as written there): “Run simple tickets on Sonnet”
- * What the run says it does (its own words, not checked): “Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”
+ * Ticket title (from Workbench, as written there): “Run small tickets in quiet hours”
+ * What the run says it does (its own words, not checked): “Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget”
  * Size the run reported (not verified): 3 files, +120 -14 lines.
  * Check the change in @KegStampBot and approve or reject it there: https://t.me/KegStampBot
  */

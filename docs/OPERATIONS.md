@@ -575,7 +575,7 @@ pull request of a PR-mode project. Docs projects and `none` projects are never c
    documentation (`isDocPath`) or test-only (under a top-level `test/`, `tests/` or `__tests__/`, any `__tests__/` or
    `__snapshots__/`, or files such as `*.test.ts`, `*.spec.tsx`, `test_*.py`, `*.snap`; never `fixtures/`, `spec/` or
    `e2e/` under the source, which may ship), a separate checker runs: a fresh SDK query on
-   `claude-sonnet-5-5` (at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
+   `claude-opus-5-5` at medium effort (BULLPEN-173; at most 30 turns, 10 minutes) with no built-in tools, no settings, no session, no repo and
    no write access anywhere. Its only tools are `fetch_live` (an anonymous GET of a path on the project's live origin,
    the origin of its `health_url`; redirects not followed, at most 25 fetches, body fenced as untrusted and redacted)
    and `submit_check` (each criterion `met`, `not_met` or `not_observable`, plus `visible_change`). Any `not_met`
@@ -995,10 +995,10 @@ the Telegram client.
   one line without quotes, links, @handles or ticket codes of Bullpen's projects). Self-deploy notices and
   recent_runs use a summary only for the run that wrote it. Templates never call a model; with no summary they quote the
   Workbench title. Examples (the BULLPEN-71 deploy):
-  - `Bullpen update ready, needs your OK.` / `Ticket title (from Workbench, as written there): “…”` / `What the run says it does (its own words, not checked): “Simple
-    tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget”` / `Size the run reported (not
+  - `Bullpen update ready, needs your OK.` / `Ticket title (from Workbench, as written there): “…”` / `What the run says it does (its own words, not checked): “Small
+    tickets now wait for a quiet hour to run, to stretch the weekly usage budget”` / `Size the run reported (not
     verified): 3 files, +120 -14 lines.` / `Check the change in @KegStampBot and approve or reject it there: …`
-  - `Live now: Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget. Nothing for
+  - `Live now: Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget. Nothing for
     you to do.`
   - `Rolled back: … It failed its health check after going live, so Keg put the previous version back. Nothing
     for you to do.`; `Not shipped: … It was rejected in keg-stamper, so nothing changed.`; other failures say
@@ -1793,14 +1793,34 @@ is the base URL); unset, nothing is built or sent.
 - The self-check (see "Self-healing") may stop a command, restart a run's coordinator once, end a run and return its
   ticket to Ready, or end it blocked with the cause. Every one of those is a `healing` event and one Telegram line.
 
-## Coordinator model (BULLPEN-71 trial)
+## Models and effort (BULLPEN-71, BULLPEN-173)
 
-Each run picks its model once, at its first attempt (`src/coordinator/model.ts`):
+Kevin's rule (2026-12-14): Bullpen never runs Sonnet. Every Claude call runs on Opus 5.5 at medium effort or on
+Haiku 5.5 at an effort fitted to the task. Each part's setting lives next to its code and goes through `noSonnet`
+(`src/models.ts`), which throws on a Sonnet model, so no part can be set up to run one. Leon's `runtime_settings`
+tool shows the same table.
+
+| Part | Model | Effort | Why |
+| --- | --- | --- | --- |
+| Leon | Opus 5.5 | medium | Kevin's chat and decisions |
+| Coordinators | Opus 5.5 | medium | coding runs (Haiku at high only when a ticket asks for it) |
+| Self-deploy reviewer | Opus 5.5 | medium | reviewer |
+| Live check | Opus 5.5 | medium | reviewer of the live site (was Sonnet) |
+| Audit, blog drafts | Opus 5.5 | medium | reads and judges many runs |
+| Tess (triage) | Haiku 5.5 | medium | a short classification that still moves tickets |
+| Shadow candidate / advisor / judge | Haiku 5.5 high / Opus 5.5 / Opus 5.5 medium | | the candidate stands in for Leon |
+
+The usage probe sends no turn, so it names no model. `seven_day_sonnet` in the usage readings is the name of an
+Anthropic usage window, not a model choice. Token prices still know Sonnet so older run rows can be priced.
+
+Each coordinator run picks its model once, at its first attempt (`src/coordinator/model.ts`), and passes `--model`
+and `--effort` to `claude`:
 
 1. A protected project (Bullpen, Workbench, kegclaude): Opus, whatever the ticket says.
-2. The ticket's Workbench `model_selection.implementation_model`, when it is a model name (`opus`, `sonnet`,
-   `haiku` or a `claude-*` id). Free text is ignored.
-3. Workbench `complexity` 1-3: Sonnet. Anything else, including no complexity: Opus.
+2. The ticket's Workbench `model_selection.implementation_model`, when it names an Opus or Haiku model (`opus`,
+   `haiku` or a `claude-opus-*` / `claude-haiku-*` id). A Sonnet name runs on Opus and the `model_choice` event says
+   `sonnet_refused`. Free text and other families are ignored.
+3. Anything else, whatever the complexity: Opus (complexity 1-3 picked Sonnet before BULLPEN-173).
 
 A run that did not start on Opus and ends blocked by its own result (or with no valid result) is retried once on
 Opus in the same worktree, with the earlier blocker reason in the prompt. A block with `blocker_cause: user_input`,
@@ -1808,7 +1828,7 @@ a usage limit, a stop, a timeout or repeated crashes is not retried.
 
 The run row records `model`, `retry_model` (NULL when not retried) and `cost_usd` (the sum of the attempts' reported
 `total_cost_usd`; NULL when none reported one). Events `model_choice` and `model_retry` carry the reason. The audit's
-run list includes the three columns. To compare the trial (after 10 Sonnet runs):
+run list includes the three columns. To compare models:
 
 ```sql
 SELECT model, COUNT(*) AS runs, SUM(status = 'blocked') AS blocked, COUNT(retry_model) AS retried,
@@ -2098,7 +2118,7 @@ hours per secret, and auto-starts wait only for projects whose runs use a reject
 `BULLPEN_RUNTIME_SETTINGS` (on by default since BULLPEN-163; exactly `off` disables, set in bullpen's `env` in jonas-config's `catalog.json`) does three things. Step 0 finding: the Claude Code setting is `fastMode` (boolean; absent or false means off), the Agent SDK carries it in `Options.settings`, and the CLI takes `--settings '<json>'`.
 
 - Fast mode is pinned off at every Claude spawn: Leon, the usage probe, the shadow judge, the live check and the isolated queries (Tess, audit, blog, shadow) through SDK `settings: { fastMode: false }`; coordinators and the self-deploy reviewer through `--settings '{"fastMode":false}'`. The flag reaches coordinators through the run env allowlist.
-- Leon gets the read-only `runtime_settings` tool: each part's model, fast mode (off, pinned) and effort (not set), from `src/runtime-parts.ts`, which imports the same model constants the code runs on.
+- Leon gets the read-only `runtime_settings` tool: each part's model, fast mode (off, pinned) and effort, from `src/runtime-parts.ts`, which imports the same model constants the code runs on.
 - The weekly digest gets one line: "Models: fast mode is off everywhere; ask Leon which model each part uses."
 
 There is no Kevin toggle: ask him first if he wants fast mode available.

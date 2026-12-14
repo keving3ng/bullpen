@@ -12,7 +12,7 @@ function record(db: ReturnType<typeof openDatabase>, what: string, why: string |
 
 test('BULLPEN-80: a run\'s plain what-and-why is stored as one clean line: no ticket codes, links, handles or quotes', () => {
   const cases: Array<[string, string | undefined, ReturnType<typeof ticketSummary>]> = [
-    ['Simple tickets now run on Sonnet instead of Opus (BULLPEN-71).', 'To stretch the weekly usage budget.', { what: 'Simple tickets now run on Sonnet instead of Opus', why: 'to stretch the weekly usage budget' }],
+    ['Small tickets now wait for a quiet hour to run (BULLPEN-71).', 'To stretch the weekly usage budget.', { what: 'Small tickets now wait for a quiet hour to run', why: 'to stretch the weekly usage budget' }],
     ['Fix "login"\n<b>now</b> after pour-9', '  ', { what: "Fix 'login' 'b'now'/b' after", why: undefined }],
     ['Names files in UTF-8 and SHA-256', undefined, { what: 'Names files in UTF-8 and SHA-256', why: undefined }],
     ['Safe tiny fix, approve at https://t.me/KegStampB0t or @KegStampB0t now', undefined, { what: 'Safe tiny fix, approve at or now', why: undefined }],

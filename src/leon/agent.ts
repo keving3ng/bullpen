@@ -15,8 +15,11 @@ import { SerialQueue, abortAfter } from '../async.js';
 import type { Shadow } from '../shadow/runner.js';
 import { recordLiveCalls } from '../shadow/tools.js';
 import type { ToolCall } from '../shadow/store.js';
+import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import type { ModelSetting } from '../models.js';
 
-export const LEON_MODEL = 'claude-opus-5-5';
+/** BULLPEN-173: Opus 5.5 at medium effort. */
+export const LEON_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const LEON_MCP_SERVER = 'bullpen';
 export const MAIN_CONVERSATION = 'main';
 export const LEON_APOLOGY = 'Sorry, something went wrong on my side handling that. The details are in the event log.';
@@ -68,7 +71,7 @@ export interface LeonDeps {
   cwd: string;
   /** Leon's system prompt; absent: LEON_SYSTEM_PROMPT exactly (BULLPEN-127 passes leonSystemPrompt(config.actThenTell)). */
   systemPrompt?: string;
-  model?: string;
+  model?: ModelSetting;
   pathToClaudeCodeExecutable?: string;
   /** Default LEON_TURN_TIMEOUT_MS. */
   turnTimeoutMs?: number;
@@ -126,7 +129,7 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
   const options: Options = {
     abortController,
     systemPrompt: deps.systemPrompt ?? LEON_SYSTEM_PROMPT,
-    model: deps.model ?? LEON_MODEL,
+    ...noSonnet(deps.model ?? LEON_MODEL),
     // A fresh server instance per turn (an in-process MCP server binds to one transport), with tools bound to this turn.
     mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools }) },
     allowedTools: leonAllowedTools(deps.tools),

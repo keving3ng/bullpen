@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 
 /**
  * BULLPEN-80: one plain-language "what and why" per ticket, so Bullpen's notices about a ticket explain themselves
- * to someone who has forgotten it ("Simple tickets now run on Sonnet instead of Opus", "to stretch the weekly usage
+ * to someone who has forgotten it ("Small tickets now wait for a quiet hour to run", "to stretch the weekly usage
  * budget"). The coordinator writes it once, in its result file's `plain` field, at the end of its run; a later run
  * of the same ticket replaces it. Each summary remembers the run that wrote it, so a notice about one run's
  * self-deploy never shows another run's words. Templates read it here and never call a model.
@@ -115,7 +115,7 @@ export function ticketSummary(db: DatabaseSync, ticket: string, runId?: string):
   return { what: String(row['what']), why: typeof why === 'string' && why !== '' ? why : undefined };
 }
 
-/** "Simple tickets now run on Sonnet instead of Opus, to stretch the weekly usage budget" (no full stop). */
+/** "Small tickets now wait for a quiet hour to run, to stretch the weekly usage budget" (no full stop). */
 export function summaryPhrase(summary: TicketSummary): string {
   return summary.why === undefined ? summary.what : `${summary.what}, ${summary.why}`;
 }

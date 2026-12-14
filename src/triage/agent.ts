@@ -5,6 +5,8 @@ import { SUBMIT_DECISION_SHAPE } from './decision.js';
 import { TRIAGE_SYSTEM_PROMPT } from './prompt.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { abortAfter } from '../async.js';
+import { HAIKU_5_5, noSonnet } from '../models.js';
+import type { ModelSetting } from '../models.js';
 
 /**
  * One triage query per ticket: a fresh, unsaved SDK session on a cheap model whose only tool is
@@ -12,7 +14,8 @@ import { abortAfter } from '../async.js';
  * credentials beyond the OAuth token. What it submits is untrusted and validated by code (decision.ts).
  */
 
-export const TRIAGE_MODEL = 'claude-haiku-5-5';
+/** BULLPEN-173: Haiku 5.5; medium effort, since a triage decision moves a ticket into or out of the Ready queue. */
+export const TRIAGE_MODEL: ModelSetting = noSonnet({ model: HAIKU_5_5, effort: 'medium' });
 export const TRIAGE_MAX_TURNS = 4;
 export const TRIAGE_TIMEOUT_MS = 2 * 60_000;
 export const TRIAGE_MCP_SERVER = 'bullpen-triage';

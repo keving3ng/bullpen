@@ -149,7 +149,7 @@ test('a clean draft is stored, filed as a proposal and announced with the exact 
   assert.equal(listEvents(s.db, 0, 50).filter((event) => event.kind === 'blog_draft').length, 1);
   // Options: a fresh, tool-limited, unsaved session.
   const options = capture.options[0];
-  assert.equal(options?.model, BLOG_MODEL);
+  assert.deepEqual([options?.model, options?.effort], [BLOG_MODEL.model, BLOG_MODEL.effort]);
   assert.deepEqual(options?.allowedTools, EXPECTED_TOOLS.map((name) => `mcp__bullpen-blog__${name}`));
   assert.deepEqual(options?.tools, []);
   assert.deepEqual(options?.settingSources, []);

@@ -13,7 +13,7 @@ import { learnedChangedLine } from '../audit/report.js';
 import { createShadowJudgeRunner, judgePendingTurns, judgePrompt, parseJudgeAnswer, verdictForShadow } from './judge.js';
 import { createShadow } from './runner.js';
 import type { LiveTurn, ShadowDeps } from './runner.js';
-import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL, SHADOW_OFF, SHADOW_RETENTION_DAYS } from './settings.js';
+import { SHADOW_ADVISOR_MODEL, SHADOW_OFF, SHADOW_RETENTION_DAYS } from './settings.js';
 import type { ShadowSettings } from './settings.js';
 import { insertShadowTurn, pruneShadowTurns, shadowTokensToday, unjudgedTurns } from './store.js';
 import type { ShadowTurnRecord } from './store.js';
@@ -103,7 +103,7 @@ test('BULLPEN-129: the candidate is Haiku with the SDK advisor set to Opus, no r
   createShadow(h.deps).observe(LIVE);
   await waitForRow(h.db);
   const options = h.seen[0];
-  assert.equal(options?.model, SHADOW_CANDIDATE_MODEL);
+  assert.deepEqual([options?.model, options?.effort], ['claude-haiku-5-5', 'high']);
   assert.deepEqual(options?.settings, { advisorModel: SHADOW_ADVISOR_MODEL });
   assert.equal(options?.resume, undefined);
   assert.equal(options?.persistSession, false);

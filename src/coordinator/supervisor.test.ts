@@ -867,7 +867,8 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     '--permission-mode',
     'bypassPermissions',
     '--model',
-    'opus',
+    'claude-opus-5-5',
+    '--effort', 'medium', // BULLPEN-173
     '--strict-mcp-config',
     // BULLPEN-163: BULLPEN_RUNTIME_SETTINGS is on by default, so fast mode is pinned off.
     '--settings',
@@ -4186,31 +4187,32 @@ test('BULLPEN-73: a leftover work dir whose work can be saved now is saved and r
 });
 
 // BULLPEN-71: the model trial (model.ts covers the choice table; these cover the run).
+const OPUS = 'claude-opus-5-5';
 const modelArg = (spawn: SpawnRecord | undefined): string | undefined => spawn?.args[(spawn?.args.indexOf('--model') ?? -2) + 1];
-const SONNET_BLOCKED = { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
+const HAIKU_BLOCKED = { status: 'blocked', summary: 'stuck', evidence: {}, blocker_reason: 'tests fail and I cannot see why' };
 
-test('BULLPEN-71: a blocked Sonnet run is retried once on Opus in the same worktree, and the run records both models and the summed reported cost', async () => {
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', ticketFields: { complexity: 2 }, results: [SONNET_BLOCKED, DONE_RESULT] });
+test('BULLPEN-71: a blocked Haiku run is retried once on Opus in the same worktree, and the run records both models and the summed reported cost', async () => {
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [HAIKU_BLOCKED, DONE_RESULT] });
   const runId = await dispatchAndWait(h);
-  assert.deepEqual(h.spawns.map(modelArg), ['sonnet', 'opus']);
+  assert.deepEqual(h.spawns.map(modelArg), ['haiku', OPUS]);
   assert.equal(h.spawns[1]?.cwd, h.spawns[0]?.cwd);
   const retryPrompt = h.spawns[1]?.args[1] ?? '';
   assert.ok(retryPrompt.includes('## Bullpen retried this run on Opus') && retryPrompt.includes('tests fail and I cannot see why'), retryPrompt);
   const row = h.runRow(runId);
-  assert.deepEqual([row?.['status'], row?.['model'], row?.['retry_model'], row?.['cost_usd']], ['done', 'sonnet', 'opus', 5]);
+  assert.deepEqual([row?.['status'], row?.['model'], row?.['retry_model'], row?.['cost_usd']], ['done', 'haiku', OPUS, 5]);
   assert.equal(row?.['cost_complete'], 1, 'BULLPEN-96: every attempt reported');
-  assert.deepEqual(h.events().find((e) => e.kind === 'model_retry')?.payload, { runId, from: 'sonnet', to: 'opus', reason: 'tests fail and I cannot see why' });
+  assert.deepEqual(h.events().find((e) => e.kind === 'model_retry')?.payload, { runId, from: 'haiku', to: OPUS, reason: 'tests fail and I cannot see why' });
 });
 
 test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected project, or a block that asks Kevin for input', async () => {
   const cases: [string, FakeOptions, boolean, string[]][] = [
-    ['no complexity: Opus, blocked, not retried', { ticketFields: {} }, true, ['opus']],
-    ['protected project: Opus even at complexity 1', { ...PROTECTED_RUN, ticketFields: { complexity: 1 } }, false, ['opus']],
-    ['Sonnet blocked on user input: not retried', { ticketFields: { complexity: 1 }, results: [{ ...SONNET_BLOCKED, blocker_cause: 'user_input' }] }, true, ['sonnet']],
-    ['Sonnet done: not retried', { ticketFields: { complexity: 3 }, result: DONE_RESULT }, true, ['sonnet']],
+    ['no ticket model: Opus, blocked, not retried', { ticketFields: {} }, true, [OPUS]],
+    ['protected project: Opus even when the ticket asks for Haiku', { ...PROTECTED_RUN, ticketFields: { implementationModel: 'haiku' } }, false, [OPUS]],
+    ['Haiku blocked on user input: not retried', { ticketFields: { implementationModel: 'haiku' }, results: [{ ...HAIKU_BLOCKED, blocker_cause: 'user_input' }] }, true, ['haiku']],
+    ['Haiku done: not retried', { ticketFields: { implementationModel: 'haiku' }, result: DONE_RESULT }, true, ['haiku']],
   ];
   for (const [name, options, autonomous, models] of cases) {
-    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: SONNET_BLOCKED, ...options });
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: HAIKU_BLOCKED, ...options });
     const runId = await dispatchAndWait(h, autonomous);
     assert.deepEqual(h.spawns.map(modelArg), models, name);
     assert.deepEqual([h.runRow(runId)?.['model'], h.runRow(runId)?.['retry_model'], h.runRow(runId)?.['cost_usd']], [models[0], null, null], name);

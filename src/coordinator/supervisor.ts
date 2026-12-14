@@ -62,7 +62,8 @@ import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js'
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
-import { chooseModel, isOpusModel, OPUS_MODEL } from './model.js';
+import { chooseModel, OPUS_MODEL } from './model.js';
+import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';

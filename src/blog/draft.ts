@@ -18,6 +18,8 @@ import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
 import { abortAfter } from '../async.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
+import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import type { ModelSetting } from '../models.js';
 
 /**
  * Leon's blog drafts (Task B15). A separate SDK query, never Leon's conversation, reads Bullpen's own
@@ -26,7 +28,8 @@ import { consumeQuery, isolatedOptions } from '../sdk-query.js';
  * `/publish <id>` approves, and publishing is code (publish.ts).
  */
 
-export const BLOG_MODEL = 'claude-opus-5-5';
+/** BULLPEN-173: Opus 5.5 at medium effort. */
+export const BLOG_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const BLOG_MAX_TURNS = 30;
 export const BLOG_TIMEOUT_MS = 15 * 60_000;
 export const BLOG_MCP_SERVER = 'bullpen-blog';

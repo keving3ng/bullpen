@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { neutraliseTag } from '../untrusted.js';
+import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import type { ModelSetting } from '../models.js';
 
 /**
  * Runs one fresh `claude -p --output-format json` with `prompt` on stdin and no tools; resolves to its
@@ -34,10 +36,10 @@ export interface KegReview {
 }
 
 /** The diff is cut here so the prompt stays well inside the model's context; the reviewer is told. */
-/** The model the self-deploy reviewer runs on. */
-export const REVIEWER_MODEL = 'opus';
+/** The model the self-deploy reviewer runs on (BULLPEN-173: Opus 5.5 at medium effort). */
+export const REVIEWER_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 /** No tools and no MCP servers: the reviewer reads the prompt and answers, nothing else. */
-const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL];
+const REVIEWER_BASE_ARGS = ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--model', REVIEWER_MODEL.model, '--effort', REVIEWER_MODEL.effort];
 
 /** The reviewer's `claude` arguments; `extra` is the fast-mode pin when BULLPEN_RUNTIME_SETTINGS is on. */
 export function reviewerArgs(extra: readonly string[]): string[] {

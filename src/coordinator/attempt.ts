@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { CoordUser } from '../config.js';
+import { noSonnet } from '../models.js';
+import { coordinatorEffort } from './model.js';
 
 export type ChildProcessLike = Pick<ChildProcess, 'stdout' | 'stderr' | 'kill' | 'on' | 'pid'>;
 export interface SpawnClaudeOptions {
@@ -29,7 +31,9 @@ const MAX_STDERR_CHARS = 2_000;
  * has no long-lived children and the resource guard's time limit can apply to every command it starts.
  */
 export function buildClaudeArgs(prompt: string, model: string, opts?: { maxBudgetUsd?: number; extraArgs?: readonly string[] }): string[] {
-  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', model, '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
+  // BULLPEN-173: never a Sonnet run (noSonnet throws), and the effort always stated.
+  const setting = noSonnet({ model, effort: coordinatorEffort(model) });
+  const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--model', setting.model, '--effort', setting.effort, '--strict-mcp-config', ...(opts?.extraArgs ?? [])];
   if (opts?.maxBudgetUsd === undefined) return args;
   return [...args, '--max-budget-usd', String(opts.maxBudgetUsd)];
 }

@@ -1,12 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { AUDIT_MODEL } from './audit/agent.js';
-import { BLOG_MODEL } from './blog/draft.js';
 import { buildClaudeArgs } from './coordinator/attempt.js';
 import { runChecker } from './coordinator/live-check.js';
-import { LIVE_CHECK_MODEL } from './coordinator/live-check.js';
-import { LEON_MODEL } from './leon/agent.js';
 import { runtimePartsTable } from './runtime-parts.js';
 import { fastModeOffArgs, fastModeOffOptions, RUNTIME_SETTINGS_FLAG } from './runtime-settings.js';
 import { isolatedOptions } from './sdk-query.js';
@@ -16,8 +12,7 @@ import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 import { createUsageProbe } from './usage/probe.js';
 import type { UsageQueryFn } from './usage/probe.js';
-import { REVIEWER_MODEL, reviewerArgs } from './selfdeploy/reviewer.js';
-import { TRIAGE_MODEL } from './triage/agent.js';
+import { reviewerArgs } from './selfdeploy/reviewer.js';
 
 const PIN_JSON = '{"fastMode":false}';
 
@@ -36,7 +31,7 @@ function withFlag<T>(value: string | undefined, body: () => T): T {
 const SPAWN_SITES: [string, () => { args?: string[]; settings?: unknown }][] = [
   ['coordinator claude', () => ({ args: buildClaudeArgs('p', 'opus', { extraArgs: fastModeOffArgs() }) })],
   ['self-deploy reviewer', () => ({ args: reviewerArgs(fastModeOffArgs()) })],
-  ['SDK parts (Tess, audit, blog, shadow)', () => ({ settings: isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: 'm', maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }).settings })],
+  ['SDK parts (Tess, audit, blog, shadow)', () => ({ settings: isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: { model: 'm', effort: 'low' }, maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }).settings })],
 ];
 
 test('BULLPEN-145, BULLPEN-163: every spawn site pins fast mode off unless the flag is exactly "off"', () => {
@@ -55,17 +50,16 @@ test('BULLPEN-145, BULLPEN-163: every spawn site pins fast mode off unless the f
   assert.deepEqual(fastModeOffOptions({ [RUNTIME_SETTINGS_FLAG]: 'on' }), { settings: { fastMode: false } });
 });
 
-test('BULLPEN-145: the runtime table is built from the constants the code runs on, fast mode pinned off everywhere', () => {
+test('BULLPEN-145, BULLPEN-173: the runtime table is built from the constants the code runs on: Opus 5.5 at medium or Haiku 5.5, never Sonnet', () => {
   const table = runtimePartsTable();
-  const models = Object.fromEntries(table.map((row) => [row.part, row.model]));
-  assert.equal(models['Leon'], LEON_MODEL);
-  assert.equal(models['self-deploy reviewer'], REVIEWER_MODEL);
-  assert.equal(models['Tess (triage)'], TRIAGE_MODEL);
-  assert.equal(models['audit'], AUDIT_MODEL);
-  assert.equal(models['blog drafts'], BLOG_MODEL);
-  assert.equal(models['live check'], LIVE_CHECK_MODEL);
-  assert.match(models['coordinators'] ?? '', /^opus \(sonnet for complexity 1-3/);
+  const settings = Object.fromEntries(table.map((row) => [row.part, `${row.model}@${row.effort}`]));
+  const opus = 'claude-opus-5-5@medium'; // BULLPEN-173: the live check was claude-sonnet-5-5
+  const coordinators = 'claude-opus-5-5 (Haiku at high effort when the ticket asks, never Sonnet)@medium';
+  assert.deepEqual(settings, { 'Leon': opus, 'coordinators': coordinators, 'self-deploy reviewer': opus, 'Tess (triage)': 'claude-haiku-5-5@medium', 'audit': opus, 'blog drafts': opus, 'live check': opus });
   assert.deepEqual([...new Set(table.map((row) => row.fastMode))], ['off (pinned)']);
+  assert.ok(reviewerArgs([]).join(' ').includes('--model claude-opus-5-5 --effort medium'));
+  // BULLPEN-173: an SDK part set up with a Sonnet model throws instead of running it.
+  assert.throws(() => isolatedOptions({ abort: new AbortController(), systemPrompt: 's', model: { model: 'claude-sonnet-5-5', effort: 'medium' }, maxTurns: 1, serverName: 'x', tools: [], toolNames: [] }), /Sonnet/);
 });
 
 async function withFlagAsync<T>(value: string | undefined, body: () => Promise<T>): Promise<T> {
@@ -118,7 +112,10 @@ const QUERY_SITES: [string, () => Promise<Options | undefined>][] = [
 
 test('BULLPEN-145, BULLPEN-163: the usage probe, shadow judge and live check pin fast mode off unless the flag is "off"', async () => {
   for (const [site, run] of QUERY_SITES) {
-    assert.deepEqual((await withFlagAsync(undefined, run))?.settings, { fastMode: false }, `${site} default`);
+    const options = await withFlagAsync(undefined, run);
+    assert.deepEqual(options?.settings, { fastMode: false }, `${site} default`);
+    // BULLPEN-173: the shadow judge and the live check (was Sonnet) run Opus 5.5 at medium effort.
+    if (site !== 'usage probe') assert.deepEqual([options?.model, options?.effort], ['claude-opus-5-5', 'medium'], site);
     assert.equal((await withFlagAsync('off', run))?.settings, undefined, `${site} off`);
   }
 });

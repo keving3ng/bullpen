@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from '../leon/agent.js';
-import { runTriageQuery, TRIAGE_MAX_TURNS, TRIAGE_MCP_SERVER, TRIAGE_MODEL } from './agent.js';
+import { runTriageQuery, TRIAGE_MAX_TURNS, TRIAGE_MCP_SERVER } from './agent.js';
 
 type ToolResult = Awaited<ReturnType<SdkMcpToolDefinition['handler']>>;
 
@@ -45,8 +45,7 @@ test('the query is text-only: cheap model, only submit_decision, no built-in too
   const capture = newCapture();
   await runTriageQuery({ query: scriptedQuery(capture, [], SUCCESS), buildServer: capturingServer(capture) }, 'triage POUR-5');
   const options = capture.options[0];
-  assert.equal(options?.model, TRIAGE_MODEL);
-  assert.equal(TRIAGE_MODEL, 'claude-haiku-5-5');
+  assert.deepEqual([options?.model, options?.effort], ['claude-haiku-5-5', 'medium']);
   assert.equal(options?.maxTurns, TRIAGE_MAX_TURNS);
   assert.deepEqual(options?.tools, []);
   assert.deepEqual(options?.allowedTools, ['mcp__bullpen-triage__submit_decision']);

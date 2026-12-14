@@ -20,6 +20,8 @@ import { abortAfter } from '../async.js';
 import { auditScopeFor, SELF_AUDIT_JOB, WEEKLY_AUDIT_SCHEDULE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
+import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import type { ModelSetting } from '../models.js';
 
 /**
  * The weekly self-improvement audit (Task B14). A separate SDK query, never Leon's conversation, reads
@@ -28,7 +30,8 @@ import { consumeQuery, isolatedOptions } from '../sdk-query.js';
  * for Kevin. The audit has no tool that creates a ticket, a directive or a job.
  */
 
-export const AUDIT_MODEL = 'claude-opus-5-5';
+/** BULLPEN-173: Opus 5.5 at medium effort. */
+export const AUDIT_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const AUDIT_MAX_TURNS = 40;
 export const AUDIT_TIMEOUT_MS = 20 * 60_000;
 export const AUDIT_MCP_SERVER = 'bullpen-audit';

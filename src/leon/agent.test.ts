@@ -169,7 +169,7 @@ test('options pass tools: [] and allowedTools = mcp__bullpen__<each>', async () 
   assert.deepEqual(options.allowedTools, ['mcp__bullpen__list_queue']);
   assert.equal(options.permissionMode, 'dontAsk');
   assert.deepEqual(options.settingSources, []);
-  assert.equal(options.model, LEON_MODEL);
+  assert.deepEqual([options.model, options.effort], [LEON_MODEL.model, LEON_MODEL.effort]);
   assert.equal(options.systemPrompt, LEON_SYSTEM_PROMPT);
   assert.equal(options.cwd, '/data');
   assert.deepEqual(options.env, ENV);

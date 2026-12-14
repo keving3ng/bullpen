@@ -14,6 +14,8 @@ import { isDocPath } from './docs-guard.js';
 import { routesFromDiff, routesFromTicketFiles } from './diff-routes.js';
 import { proofCounts } from './live-check-proofs.js';
 import { abortAfter } from '../async.js';
+import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import type { ModelSetting } from '../models.js';
 
 /**
  * BULLPEN-90 (Factory 1): a run that changes a live app is not done on its builder's word. Before a done is
@@ -31,7 +33,8 @@ import { abortAfter } from '../async.js';
  * unless the page looks like a sign-in page or shows a secret (off unless BULLPEN_SCREENSHOTS=on). The Gauntlet reviews code; this checks the result.
  */
 
-export const LIVE_CHECK_MODEL = 'claude-sonnet-5-5';
+/** BULLPEN-173: was Sonnet; the checker is a reviewer, so Opus 5.5 at medium effort. */
+export const LIVE_CHECK_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
 export const LIVE_CHECK_MAX_TURNS = 30;
 export const LIVE_CHECK_TIMEOUT_MS = 10 * 60_000;
 /** Push projects ship when CI or Pages picks main up: GitHub's deployment of the commit is awaited this long. */
@@ -390,7 +393,7 @@ function checkerOptions(deps: CheckerDeps, tools: SdkMcpToolDefinition[], abort:
   return {
     abortController: abort,
     systemPrompt: LIVE_CHECK_SYSTEM_PROMPT,
-    model: LIVE_CHECK_MODEL,
+    ...LIVE_CHECK_MODEL,
     maxTurns: LIVE_CHECK_MAX_TURNS,
     mcpServers: { [MCP_SERVER]: server },
     allowedTools: LIVE_CHECK_TOOL_NAMES.map((name) => `mcp__${MCP_SERVER}__${name}`),

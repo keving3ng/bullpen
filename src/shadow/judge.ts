@@ -82,7 +82,7 @@ function judgeOptions(deps: JudgeDeps, abort: AbortController): Options {
   return {
     abortController: abort,
     systemPrompt: JUDGE_SYSTEM_PROMPT,
-    model: SHADOW_JUDGE_MODEL,
+    ...SHADOW_JUDGE_MODEL,
     maxTurns: 1,
     tools: [],
     permissionMode: 'dontAsk',

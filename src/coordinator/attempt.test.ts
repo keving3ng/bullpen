@@ -44,3 +44,9 @@ test('BULLPEN-70: coordinators start no MCP servers (--strict-mcp-config, no --m
   assert.ok(args.includes('--strict-mcp-config'));
   assert.equal(args.includes('--mcp-config'), false);
 });
+
+test('BULLPEN-173: a coordinator states its effort (medium on Opus, high on Haiku) and is never spawned on Sonnet', () => {
+  const effortOf = (model: string): string | undefined => buildClaudeArgs('do it', model).join(' ').match(/--effort (\w+)/)?.[1];
+  assert.deepEqual(['claude-opus-5-5', 'opus', 'haiku', 'claude-haiku-5-5'].map(effortOf), ['medium', 'medium', 'high', 'high']);
+  for (const model of ['sonnet', 'claude-sonnet-5-5', 'Claude-Sonnet-4']) assert.throws(() => buildClaudeArgs('do it', model), /Sonnet/, model);
+});
