@@ -733,9 +733,19 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       triageBusy: () => triageActivity.isActive(),
     }),
   });
+  // BULLPEN-96: the daily shipped history, private like the rest of the web; never part of the public snapshot. The
+  // city's world feed (below) sends the same history's {project, day} pairs: one source for both.
+  const history = new HistorySource({
+    db,
+    workbench: createWorkbenchHistoryReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
+    timeZone: config.tz,
+    now,
+    onError: (error) => logWebError(db, redactor, 'history', error),
+  });
   // BULLPEN-121: the shipped-change feed for kgeng.dev/world goes out on the same triggers, right after the snapshot.
   const worldPush = config.blogPublishUrl === undefined ? undefined : createWorldFeedPusher({
-    db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, publicProjects: config.publicProjects, tz: config.tz,
+    db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, projects: config.projects, publicProjects: config.publicProjects,
+    history: () => history.current(),
   });
   const officePush: SnapshotPusher | undefined = snapshotPush === undefined ? undefined : async () => {
     await snapshotPush();
@@ -1011,14 +1021,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // The web read API and live event stream (BULLPEN-6): data Bullpen already holds, redacted again before sending.
   const eventStream = new EventStream({ db, redactor });
   const ticketStatuses = createTicketStatusCache((id) => leonWorkbench.getTicketState(id), now, (error) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'web_ticket_status', message: error instanceof Error ? error.message : String(error) } }));
-  // BULLPEN-96: the daily shipped history, private like the rest of the web; never part of the public snapshot.
-  const history = new HistorySource({
-    db,
-    workbench: createWorkbenchHistoryReader({ baseUrl: config.workbenchUrl, agent: LEON_AGENT, fetch: deps.fetch, token: workbenchToken }),
-    timeZone: config.tz,
-    now,
-    onError: (error) => logWebError(db, redactor, 'history', error),
-  });
   const webApi = new ApiRouter({
     db,
     redactor,

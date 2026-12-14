@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderOverview } from './panels/overview.js';
+import { renderScoreboard } from './panels/scoreboard.js';
 import { allElements, asFake, installFakeDocument } from './testing/fake-dom.js';
 
 installFakeDocument();
@@ -36,4 +37,18 @@ test('BULLPEN-125: the agent-facing panels sit behind the details switch, which 
   for (const id of ['recent-panel', 'tabs-area', 'detail']) assert.match(page, new RegExp(`id="${id}"[^>]*class="[^"]*agent-only|class="[^"]*agent-only[^"]*"[^>]*id="${id}"`), id);
   assert.match(page, /id="details-switch"/);
   assert.doesNotMatch(page, /<body[^>]*details-on/);
+});
+
+test('BULLPEN-96: the scoreboard shows the four numbers per week, unknown where the record is missing, a dash for an empty week', () => {
+  const measure = (value: number | string) => ({ value, known: 1 });
+  const text = asFake(renderScoreboard({
+    weeks: [
+      { from: '2026-12-08', to: '2026-12-14', shipped: 3, idea_to_live_hours: measure(30.25), waiting_on_kevin_hours_per_change: measure(72), reworked_share: measure(1 / 3), claude_cost_usd_per_change: measure(2.5) },
+      { from: '2026-12-01', to: '2026-12-07', shipped: 2, idea_to_live_hours: measure('unknown'), waiting_on_kevin_hours_per_change: measure('unknown'), reworked_share: measure('unknown'), claude_cost_usd_per_change: measure('unknown') },
+      { from: '2026-11-24', to: '2026-11-30', shipped: 0, idea_to_live_hours: measure('unknown'), waiting_on_kevin_hours_per_change: measure('unknown'), reworked_share: measure('unknown'), claude_cost_usd_per_change: measure('unknown') },
+    ],
+  })).textContent;
+  for (const words of ['Idea to live', 'Waiting on Kevin', 'Needed rework', 'Claude per change', 'Dec 8 – Dec 14', '30.3 h', '3 d', '33%', '$2.50', 'Nov 24 – Nov 30']) assert.ok(text.includes(words), words);
+  assert.equal(text.split('unknown').length - 1, 4, 'the week with no records says unknown four times; the empty week does not');
+  assert.ok(asFake(renderScoreboard({ weeks: [] })).textContent.includes('Nothing shipped yet.'));
 });

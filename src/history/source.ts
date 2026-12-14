@@ -49,6 +49,13 @@ export class HistorySource {
     return this.feed;
   }
 
+  /** Like `read`, but with no feed yet it waits for the first build (or the next retry it is due); undefined while that fails. */
+  async current(): Promise<HistoryFeed | undefined> {
+    const due = this.building !== undefined || this.deps.now().getTime() >= this.nextBuildMs;
+    if (this.feed === undefined && due) await this.refresh();
+    return this.read();
+  }
+
   /** Rebuilds the feed, or joins the rebuild already running. Never rejects: failures go to `onError`. */
   refresh(): Promise<void> {
     this.building ??= this.build().finally(() => {

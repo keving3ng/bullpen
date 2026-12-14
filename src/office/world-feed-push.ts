@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { HistoryFeed } from '../history/feed.js';
 import { postWorldFeed } from '../clients/output-world.js';
 import { CMS_SECRET_NAME } from '../blog/publish.js';
 import { appendEvent } from '../store/events.js';
@@ -25,6 +26,8 @@ export interface WorldFeedPushDeps extends WorldFeedDeps {
   baseUrl: string;
   fetch: typeof fetch;
   getSecret: (name: typeof CMS_SECRET_NAME) => Promise<string>;
+  /** BULLPEN-96: the shipped history the scoreboard reads; undefined while it cannot be built. */
+  history: () => Promise<HistoryFeed | undefined>;
 }
 
 /** Sends the feed when it changed; resolves when done. Never rejects. */
@@ -72,7 +75,10 @@ export function createWorldFeedPusher(deps: WorldFeedPushDeps): WorldFeedPusher 
   }
 
   async function attempt(): Promise<void> {
-    const feed = buildWorldFeed(deps);
+    // No history means nothing reliable to send; an empty feed would wipe the city.
+    const history = await deps.history();
+    if (history === undefined) return;
+    const feed = buildWorldFeed(history, deps);
     const key = worldFeedKey(feed);
     if (key === lastSentKey) return;
     await send(JSON.stringify(feed), key);

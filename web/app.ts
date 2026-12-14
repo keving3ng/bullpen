@@ -1,4 +1,4 @@
-import { getJson, isLoginRequired } from './api-client.js';
+import { getJson, HttpError, isLoginRequired } from './api-client.js';
 import { el, replaceContent } from './escape.js';
 import { EventLog } from './event-log.js';
 import { toWebEvents } from './events.js';
@@ -15,6 +15,7 @@ import { renderJobs } from './panels/jobs.js';
 import { renderOverview } from './panels/overview.js';
 import { renderQueue } from './panels/queue.js';
 import { RECENT_EVENTS_SHOWN, renderRecentEvents } from './panels/recent-events.js';
+import { renderScoreboard } from './panels/scoreboard.js';
 import { renderServices } from './panels/services.js';
 import { TabView } from './panels/tabs.js';
 import type { TabSpec } from './panels/tabs.js';
@@ -28,6 +29,10 @@ const CHAT_PATH = '/api/chat';
 const OVERVIEW_PATH = '/api/overview';
 /** The front page is re-read this often. */
 const OVERVIEW_REFRESH_MS = 10_000;
+/** BULLPEN-96: the weekly numbers; the server rebuilds them hourly, so a 10-minute re-read is plenty. */
+const SCOREBOARD_PATH = '/api/history';
+const SCOREBOARD_REFRESH_MS = 10 * 60_000;
+const HTTP_UNAVAILABLE = 503;
 const DETAILS_CLASS = 'details-on';
 /** /api/chat refused for want of a session: the rest of the page is open, the chat is not (BULLPEN-89). */
 const SIGNED_OUT = Symbol('signed out');
@@ -61,6 +66,7 @@ interface PageElements {
   detailClose: HTMLElement;
   office: HTMLElement;
   overview: HTMLElement;
+  scoreboard: HTMLElement;
   detailsSwitch: HTMLElement;
 }
 
@@ -83,8 +89,16 @@ function findElements(): PageElements {
     detailClose: byId('detail-close'),
     office: byId('office'),
     overview: byId('overview'),
+    scoreboard: byId('scoreboard'),
     detailsSwitch: byId('details-switch'),
   };
+}
+
+/** Why the scoreboard is not shown, in plain words. */
+function scoreboardProblem(error: unknown): string {
+  if (isLoginRequired(error)) return 'Open the page from your Telegram /web link to see the scoreboard.';
+  if (error instanceof HttpError && error.status === HTTP_UNAVAILABLE) return 'Still counting; check back in a minute.';
+  return `Could not load the scoreboard: ${String(error)}`;
 }
 
 /** The events in a batch the log has not seen yet, each id once: the office reduces every event exactly once. */
@@ -139,10 +153,22 @@ class BullpenApp {
     }
   }
 
+  private async refreshScoreboard(): Promise<void> {
+    let content: HTMLElement;
+    try {
+      content = renderScoreboard(await getJson(SCOREBOARD_PATH));
+    } catch (error) {
+      content = el('p', { className: 'empty', text: scoreboardProblem(error) });
+    }
+    replaceContent(this.page.scoreboard, [content]);
+  }
+
   async start(): Promise<void> {
     this.tabs.start();
     void this.refreshOverview();
     window.setInterval(() => void this.refreshOverview(), OVERVIEW_REFRESH_MS);
+    void this.refreshScoreboard();
+    window.setInterval(() => void this.refreshScoreboard(), SCOREBOARD_REFRESH_MS);
     await this.loadHistory();
     this.stream.start();
   }

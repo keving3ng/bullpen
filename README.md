@@ -30,7 +30,9 @@ than install it. Licensed under the MIT license (see `LICENSE`).
   [Web access](docs/OPERATIONS.md#web-access).
 - **Shipped history (private):** `GET /api/history` on the web (same network gate): shipped changes by day and
   four numbers for the last 4 weeks, ids and numbers only, `unknown` where the record cannot say. It answers
-  503 until the first build; it rebuilds hourly when read. Definitions are in `src/history/`.
+  503 until the first build; it rebuilds hourly when read. Definitions are in `src/history/`. The web page shows
+  the four numbers as a scoreboard to a signed-in viewer, and the kgeng.dev/world feed sends the same history's
+  `{project, day}` pairs, so the city and the scoreboard count the same changes.
 - **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
   [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).
 - **Triage:** Tess writes the missing spec for `needs_spec` tickets. See
