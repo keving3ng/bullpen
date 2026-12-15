@@ -554,10 +554,9 @@ export class ReleaseJob {
     // BULLPEN-163 (review): final only when the change itself was refused (tests failed or the reviewer blocked it).
     // Clone, npm ci, Keg unreachable or busy, a reviewer outage: passing trouble, tried again after the back-off.
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
-      // BULLPEN-185: this commit is never retried, so what the reviewer found must outlive the run.
+      // BULLPEN-185: this commit is never retried, so what the reviewer found goes on its release_failed event.
       const findings = reviewerFindings(output);
-      if (findings !== undefined) this.event('error', { stage: 'release_findings', release: row.id, findings });
-      await this.end(row, 'failed', `the change was refused: ${said}`);
+      await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings });
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -700,14 +699,20 @@ export class ReleaseJob {
     await this.end(row, 'deferred', reason, { retryAfter: new Date(retryAtMs).toISOString(), countsTowardCap: counts });
   }
 
-  private async end(row: ReleaseRow, state: EndedReleaseState, reason: string, deferral?: { retryAfter: string; countsTowardCap: boolean }): Promise<void> {
+  private async end(
+    row: ReleaseRow,
+    state: EndedReleaseState,
+    reason: string,
+    deferral?: { retryAfter: string; countsTowardCap: boolean },
+    detail: { findings?: string } = {},
+  ): Promise<void> {
     endRelease(this.deps.db, row.id, {
       state,
       reason,
       at: this.deps.now().toISOString(),
       ...deferral,
     });
-    this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets });
+    this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets, ...detail });
     if (state === 'failed') await this.noticeFailed(row.head, row.tickets, reason);
   }
 
