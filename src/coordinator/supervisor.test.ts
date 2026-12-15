@@ -237,6 +237,8 @@ interface FakeOptions {
   results?: unknown[];
   /** BULLPEN-85: what the fake proposal filer answers (default: filed as doc-1); an Error rejects. */
   proposalOutcome?: RepoProposalOutcome | Error;
+  /** BULLPEN-186: runs while the fake filer works (a slow step after the coordinator). */
+  duringProposal?: () => Promise<void>;
 }
 
 interface MintCall {
@@ -714,6 +716,7 @@ function makeHarness(options: FakeOptions): Harness {
   const proposalCalls: Harness['proposalCalls'] = [];
   const fileProposal = async (input: RepoProposalInput): Promise<RepoProposalOutcome> => {
     proposalCalls.push({ ...input, order: guardedInputs.length });
+    await options.duringProposal?.();
     const answer = options.proposalOutcome ?? { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40) };
     if (answer instanceof Error) throw answer;
     if (answer.kind === 'filed') await input.workbench.createDocument({ projectId: input.projectId, kind: 'proposal', title: input.request.title, content: 'doc' });
@@ -1255,6 +1258,30 @@ test('finalize waits for an in-flight heartbeat before writing to Workbench', as
   assert.equal(methods.lastIndexOf('heartbeat'), methods.indexOf('heartbeat'), 'heartbeat kept running');
   assert.ok(lastBeatDone < methods.indexOf('updateTicket'), 'updateTicket ran while a heartbeat was in flight');
 });
+
+for (const { name, leaseError, status } of [
+  { name: 'keeps the claim alive', leaseError: undefined, status: 'done' },
+  { name: 'that loses the lease ends the run as lost_claim', leaseError: 409, status: 'lost_claim' },
+]) {
+  test(`BULLPEN-186: a slow step after the coordinator ${name}`, async () => {
+    const options: FakeOptions = { fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, heartbeatMs: 20 };
+    const h = makeHarness(options);
+    const landed = (): number => h.wbCalls.filter((call) => call.method === 'heartbeat_done').length;
+    let renewed = false;
+    options.duringProposal = async () => {
+      if (leaseError !== undefined) options.heartbeatError = leaseError;
+      const before = landed();
+      await waitFor(() => landed() > before);
+      renewed = true;
+    };
+    const runId = await dispatchAndWait(h);
+    assert.ok(renewed, 'no heartbeat during the slow step');
+    assert.equal(h.runRow(runId)?.['status'], status);
+    assert.equal(writes(h.wbCalls).length > 0, status === 'done', 'only a run that still holds its claim writes the ticket');
+    const methods = h.wbCalls.map((call) => call.method);
+    if (status === 'done') assert.ok(methods.lastIndexOf('heartbeat_done') < methods.indexOf('updateTicket'), 'a heartbeat ran during the final write');
+  });
+}
 
 test('Workbench finalize text is redacted', async () => {
   const secret = SECRETS['github-token'] ?? '';

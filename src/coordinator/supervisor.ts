@@ -1563,9 +1563,23 @@ export class Supervisor {
     this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: START_TEXT_CHANGED_OUTCOME });
   }
 
+  /** BULLPEN-186: the claim is renewed until the final Workbench write, so a slow push, deploy or check cannot outlive it. */
   private async workClaimed(run: ActiveRun): Promise<void> {
     const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
     heartbeat.unref();
+    try {
+      const decision = await this.coordinateUntilDeadline(run);
+      await this.deliverRun(run, decision, async () => {
+        clearInterval(heartbeat);
+        return this.claimLost(run);
+      });
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  /** The coordinator's decision; the run's deadline covers only the coordinator, never Bullpen's own steps after it. */
+  private async coordinateUntilDeadline(run: ActiveRun): Promise<Decision> {
     const reason = `timed out after ${formatDuration(this.maxRunMs)}`;
     const deadline = setTimeout(() => this.terminate(run, { kind: 'timed_out', reason }), this.maxRunMs);
     deadline.unref();
@@ -1576,32 +1590,42 @@ export class Supervisor {
       // R11: setup failures (secrets, token file, git, spawn) block the ticket. Redact: the reason goes to Workbench.
       decision = run.termination ?? this.setupFailure(run, error);
     } finally {
-      clearInterval(heartbeat);
       clearTimeout(deadline);
     }
-    // I-10: a heartbeat still in flight could bump the version or report a lost lease; let it land first.
-    await run.heartbeatInFlight;
     // B: a lost lease overrides any earlier termination (e.g. a 409 landing after stop()).
-    if (run.leaseLost) decision = { kind: 'lost_claim' };
+    return (await this.claimLost(run)) ? { kind: 'lost_claim' } : decision;
+  }
+
+  /** I-10: a heartbeat still in flight could bump the version or report a lost lease; it lands before the answer. */
+  private async claimLost(run: ActiveRun): Promise<boolean> {
+    await run.heartbeatInFlight;
+    return run.leaseLost;
+  }
+
+  /** The steps after the coordinator. `endHeartbeat` runs before each final ticket write and says whether the claim was lost. */
+  private async deliverRun(run: ActiveRun, coordinated: Decision, endHeartbeat: () => Promise<boolean>): Promise<void> {
     // BULLPEN-85: the coordinator pushed its doc itself; a denied_paths project's is on main only after the guarded push.
-    if (!hasGuardedPush(run.project)) decision = await this.fileRequestedProposal(run, decision);
+    const decision = hasGuardedPush(run.project) ? coordinated : await this.fileRequestedProposal(run, coordinated);
     const end = await this.selfDeployRunEnd(run, decision);
     if (end.kind === 'await') {
-      await this.handToAwaiting(run, end.record, end.step);
+      if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
+      else await this.handToAwaiting(run, end.record, end.step);
       return;
     }
     // BULLPEN-62: a denied_paths project's coordinator cannot push; Bullpen checks and pushes its done work here.
     const pushed = hasGuardedPush(run.project) && end.decision.kind === 'done' ? await this.pushGuarded(run, end.decision) : end.decision;
     const delivered = hasGuardedPush(run.project) ? await this.fileRequestedProposal(run, pushed) : pushed;
     if (deliveryModeOf(run.project) === 'pr' && delivered.kind === 'done') {
-      await this.deliverPullRequest(run, delivered);
+      if (await endHeartbeat()) await this.finish(run, { kind: 'lost_claim' });
+      else await this.deliverPullRequest(run, delivered);
       return;
     }
     const live = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
     const checked = live.kind === 'done' ? await this.flagMissingCheck(run, live) : live;
-    await this.finish(run, checked);
-    this.afterPushDeploy(run, checked);
-    await this.askChoice(run, checked);
+    const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
+    await this.finish(run, final);
+    this.afterPushDeploy(run, final);
+    await this.askChoice(run, final);
   }
 
   // ---- BULLPEN-122: a design choice with screenshots, posted to the project's topic ------------------------------
@@ -1794,31 +1818,22 @@ export class Supervisor {
     }
   }
 
-  /** The live run's check, with its claim kept alive; a lease lost meanwhile wins over the outcome. */
+  /** The live run's check; workClaimed keeps its claim alive meanwhile. */
   private async checkLiveRun(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
-    const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
-    heartbeat.unref();
-    let checked: Decision;
-    try {
-      const changedPaths = await this.liveChangedPaths(run.project, run.liveBase, decision.result.evidence.commit);
-      const tokens = async (): Promise<string[]> => [run.kegToken, ...(await this.minterTokenIfAny())].filter((token) => token !== '');
-      checked = await this.applyLiveCheck({ project: run.project.name, ticket: run.ticketId, runId: run.runId }, decision, async (gate) => gate.verify({
-        runId: run.runId,
-        project: run.project,
-        ticket: this.checkTicketOf(run.ticketId, run.ticket),
-        commit: decision.result.evidence.commit,
-        changedPaths,
-        onMain: changedPaths !== undefined || (await this.commitOnMain(run.project, decision.result.evidence.commit)),
-        kegTokens: tokens,
-        releaseVerified: this.isSelfDeployProject(run.project.name),
-        runStartedAtMs: this.runStartedAtMs(run.runId),
-        plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
-      }));
-    } finally {
-      clearInterval(heartbeat);
-    }
-    await run.heartbeatInFlight;
-    return run.leaseLost ? { kind: 'lost_claim' } : checked;
+    const changedPaths = await this.liveChangedPaths(run.project, run.liveBase, decision.result.evidence.commit);
+    const tokens = async (): Promise<string[]> => [run.kegToken, ...(await this.minterTokenIfAny())].filter((token) => token !== '');
+    return this.applyLiveCheck({ project: run.project.name, ticket: run.ticketId, runId: run.runId }, decision, async (gate) => gate.verify({
+      runId: run.runId,
+      project: run.project,
+      ticket: this.checkTicketOf(run.ticketId, run.ticket),
+      commit: decision.result.evidence.commit,
+      changedPaths,
+      onMain: changedPaths !== undefined || (await this.commitOnMain(run.project, decision.result.evidence.commit)),
+      kegTokens: tokens,
+      releaseVerified: this.isSelfDeployProject(run.project.name),
+      runStartedAtMs: this.runStartedAtMs(run.runId),
+      plainLine: this.plainLineFor(run.ticketId, run.runId, run.ticket?.title),
+    }));
   }
 
   /** The check of a done decided after the run (a merged PR, a self-deploy Keg finished later); the ticket is read afresh. */

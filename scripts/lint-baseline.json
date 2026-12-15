@@ -6,7 +6,7 @@
       "src/coordinator/awaiting-deploy.ts": 2,
       "src/coordinator/pr-watch.ts": 1,
       "src/coordinator/resource-guard.ts": 2,
-      "src/coordinator/supervisor.ts": 5,
+      "src/coordinator/supervisor.ts": 4,
       "src/healing/healer.ts": 1,
       "src/messaging/notifier.ts": 1,
       "src/messaging/stale-asks.ts": 1,
