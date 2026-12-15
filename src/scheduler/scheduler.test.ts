@@ -173,6 +173,22 @@ test('run loop ticks and stops on abort', async () => {
   assert.deepEqual(calls, ['morning-brief']);
 });
 
+test('BULLPEN-184: the run loop survives ticks whose failure cannot be written to the database', async (t) => {
+  const printed = t.mock.method(console, 'error', () => undefined);
+  const db = openDatabase(':memory:');
+  const scheduler = new Scheduler({
+    db, redactor: new Redactor(), tz: TZ, now: at('2026-12-02T13:01:00Z'), tickMs: 5, runners: {},
+  });
+  db.close();
+  const controller = new AbortController();
+  const done = scheduler.run(controller.signal);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  controller.abort();
+  await done;
+  assert.ok(printed.mock.callCount() >= 2, 'every failed tick is printed and the next one still runs');
+  assert.match(String(printed.mock.calls[0]?.arguments[0]), /scheduler tick failed: .*not open/);
+});
+
 test('lastTickAt is undefined before the first tick and set when a tick starts', async () => {
   let release: () => void = () => undefined;
   const { db, scheduler } = setup('2026-12-02T13:01:00Z', () => new Promise<JobRunStatus>((resolve) => {

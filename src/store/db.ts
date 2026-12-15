@@ -6,6 +6,8 @@ const MEMORY_DB = ':memory:';
 export const DB_FILE_NAME = 'bullpen.db';
 /** Root-only: coordinators (uid coord) must not read or write Bullpen's database. */
 const DB_FILE_MODE = 0o600;
+/** BULLPEN-184: how long a statement waits for another connection's lock. It blocks the event loop, so it stays short. */
+const LOCK_WAIT_MS = 5000;
 const DB_SIDE_FILE_SUFFIXES = ['', '-wal', '-shm'];
 
 const SCHEMA = `
@@ -376,6 +378,7 @@ function restrictDbFiles(path: string): void {
 
 export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
+  db.exec(`PRAGMA busy_timeout = ${LOCK_WAIT_MS}`);
   if (path !== MEMORY_DB) restrictDbFiles(path);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec(SCHEMA);

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getDirective } from '../directives.js';
+import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import { listJobs, markFired } from '../store/jobs.js';
 import type { Job, JobKind, JobRunStatus } from '../store/jobs.js';
@@ -172,13 +173,19 @@ export class Scheduler {
     });
   }
 
+  /** BULLPEN-184: the failing tick's own database may be unwritable; a throw here would end the process. */
   private logTickFailure(error: unknown): void {
-    const message = error instanceof Error ? error.message : String(error);
-    appendEvent(this.deps.db, this.deps.redactor, {
-      actor: SCHEDULER_ACTOR,
-      kind: 'error',
-      payload: { stage: 'scheduler_tick', message },
-    });
+    const message = errorMessage(error);
+    try {
+      appendEvent(this.deps.db, this.deps.redactor, {
+        actor: SCHEDULER_ACTOR,
+        kind: 'error',
+        payload: { stage: 'scheduler_tick', message },
+      });
+    } catch (writeError) {
+      const unwritten = this.deps.redactor.redact(errorMessage(writeError));
+      console.error(`bullpen: scheduler tick failed: ${this.deps.redactor.redact(message)} (event not written: ${unwritten})`);
+    }
   }
 
   private sleep(signal: AbortSignal): Promise<void> {

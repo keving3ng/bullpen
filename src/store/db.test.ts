@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Worker } from 'node:worker_threads';
 import { openDatabase } from './db.js';
 
 test('openDatabase twice on same file is idempotent', () => {
@@ -21,6 +23,31 @@ test('openDatabase twice on same file is idempotent', () => {
       assert.ok(tables.includes(name), `missing table ${name}`);
     }
     second.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Takes the write lock from a second connection, says so, and lets go 300 ms later. */
+const HOLD_WRITE_LOCK = `
+const { parentPort, workerData } = require('node:worker_threads');
+const db = new (require('node:sqlite').DatabaseSync)(workerData);
+db.exec('BEGIN IMMEDIATE');
+parentPort.postMessage('locked');
+setTimeout(() => { db.exec('COMMIT'); db.close(); }, 300);`;
+
+test('BULLPEN-184: a write waits for another connection to let go of the lock instead of failing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
+  try {
+    const path = join(dir, 'bullpen.db');
+    const db = openDatabase(path);
+    const holder = new Worker(HOLD_WRITE_LOCK, { eval: true, workerData: path });
+    const released = once(holder, 'exit');
+    await once(holder, 'message');
+    db.exec("INSERT INTO conversations (id) VALUES ('c')");
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM conversations').get()?.['total'], 1);
+    await released;
+    db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
