@@ -15,7 +15,9 @@ export type EventKind =
   // BULLPEN-129: one turn's advisor calls (Haiku consulting Opus): reasons, latency, tokens and cost.
   | 'advisor'
   // BULLPEN-179: the message router's choice for one of Kevin's messages to a prototype bot or a project topic.
-  | 'route';
+  | 'route'
+  // BULLPEN-161: one finished SDK query's tokens, list-price cost and time (src/usage/model-calls.ts).
+  | 'model_call';
 
 export interface NewEvent {
   actor: string;

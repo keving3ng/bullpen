@@ -19,6 +19,7 @@ import { insertShadowTurn, pruneShadowTurns, shadowTokensToday, unjudgedTurns } 
 import type { ShadowTurnRecord } from './store.js';
 import { NOT_EXECUTED_TEXT, stubTools } from './tools.js';
 import { shadowReport } from './report.js';
+import { meteredQuery, modelCallReport } from '../usage/model-calls.js';
 
 const NOW = new Date('2026-12-10T15:00:00Z');
 const ON: ShadowSettings = { functions: ['leon_chat'], dailyTokenCap: 1000 };
@@ -226,4 +227,24 @@ test('BULLPEN-129: the eval report compares quality, cost per turn, latency and 
   assert.deepEqual([report.turns, report.failed, report.judged, report.better, report.same, report.worse, report.actedDifferently], [5, 1, 4, 1, 2, 1, 1]);
   assert.deepEqual([report.advisorTurnRate, report.advisorCallsPerTurn, report.liveCostPerTurn, report.candidateCostPerTurn, report.advisorCostPerTurn], [0.25, 0.5, 0.1, 0.02, 0.01]);
   assert.deepEqual([report.liveMs, report.candidateMs], [{ p50: 3000, p90: 4000 }, { p50: 500, p90: 500 }]);
+});
+
+test('BULLPEN-161: a metered query passes every message through, logs one model_call per result, and the report sums each workload', async () => {
+  const db = openDatabase(':memory:');
+  const failed = { type: 'result', subtype: 'error_max_turns', is_error: true, errors: [], total_cost_usd: 0.002, modelUsage: {} } as unknown as SDKMessage;
+  const replies = [[result('first', 100)], [result('second', 100)], [failed]];
+  const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> { yield* replies.shift() ?? []; })();
+  const judge = meteredQuery(query, db, new Redactor(), 'shadow_judge');
+  const seen: SDKMessage[] = [];
+  for (let i = 0; i < 3; i += 1) for await (const message of judge({ prompt: 'secret prompt', options: {} })) seen.push(message);
+  assert.equal(seen.length, 3);
+  const logged = listEvents(db, 0, 10).filter((event) => event.kind === 'model_call');
+  assert.deepEqual(logged.map((event) => event.payload['ok']), [true, true, false]);
+  assert.deepEqual(logged[0]?.payload['models'], ['claude-haiku-5-5', 'claude-opus-5-5'], 'an advisor model counts with its executor');
+  assert.doesNotMatch(JSON.stringify(logged), /secret prompt|first/, 'numbers only, never the prompt or the reply');
+  const [row] = modelCallReport(db, new Date(Date.now() + 1000), 30);
+  assert.deepEqual(
+    [row?.workload, row?.calls, row?.inputTokens.p50, row?.outputTokens.p50, row?.costPerCallUsd, row?.monthlyUsd],
+    ['shadow_judge', 3, 1040, 110, 0.004, 0.01],
+  );
 });

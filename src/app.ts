@@ -102,6 +102,8 @@ import type { NewEvent } from './store/events.js';
 import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncShadowJudgeJob } from './store/jobs.js';
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
+import { meteredQuery } from './usage/model-calls.js';
+import type { ModelWorkload } from './usage/model-calls.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
@@ -270,6 +272,8 @@ interface AuditQueryDeps {
   buildEnv: (oauthToken: string) => Record<string, string>;
   cwd: string;
   pacer: Pick<Pacer, 'observe'>;
+  /** BULLPEN-161: each finished query is logged as a `model_call` of this workload. */
+  meter: { db: DatabaseSync; redactor: Redactor; workload: ModelWorkload };
 }
 
 /**
@@ -277,13 +281,13 @@ interface AuditQueryDeps {
  * overflow key), cwd the data dir. Its usage readings feed the pacer like Leon's.
  */
 function auditQuery(deps: AuditQueryDeps): QueryFn {
-  return (params) => (async function* () {
+  return meteredQuery((params) => (async function* () {
     const env = deps.buildEnv(await deps.getSecret('claude-oauth-token'));
     for await (const message of query({ ...params, options: { ...params.options, env, cwd: deps.cwd } })) {
       if (message.type === 'rate_limit_event') deps.pacer.observe(readingsFromRateLimitInfo(message.rate_limit_info, 'leon', new Date().toISOString()));
       yield message;
     }
-  })();
+  })(), deps.meter.db, deps.meter.redactor, deps.meter.workload);
 }
 
 interface LateBindings {
@@ -415,7 +419,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // the live site; Keg's release record; before and after screenshots for Kevin).
   const kegReleases = createKegRequester(config.kegUrl, KEG_MINTER_AGENT, deps.fetch);
   const liveCheck = new LiveCheckGate({
-    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer }),
+    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'live_check' } }),
     fetch: deps.fetch,
     redact: (text) => redactor.redact(text),
     dataDir: config.dataDir,
@@ -673,7 +677,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-129: the Haiku-plus-Opus-advisor trial, only with BULLPEN_LEON_ADVISOR=on.
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
-    query,
+    query: meteredQuery(query, db, redactor, 'leon_chat'),
     turn,
     db,
     redactor,
@@ -797,7 +801,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     activeRuns: () => supervisor.activeRuns().length,
     phase: config.factoryPhase,
     audit: (scope, usage) => runAudit({
-      query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
+      query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'audit' } }),
       db,
       redactor,
       workbench: workbenchFor(AUDIT_AGENT),
@@ -811,7 +815,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
-    judge: () => judgePendingTurns({ query, db, redactor, cwd: config.dataDir, env: () => startupEnv }),
+    judge: () => judgePendingTurns({ query: meteredQuery(query, db, redactor, 'shadow_judge'), db, redactor, cwd: config.dataDir, env: () => startupEnv }),
   });
   // Leon's blog (opt-in): a separate read-only drafting query; nothing is published without Kevin's /publish.
   const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {
@@ -821,7 +825,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       pacer,
       activeRuns: () => supervisor.activeRuns().length,
       draft: () => runBlogDraft({
-        query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
+        query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'blog' } }),
         db,
         redactor,
         workbench: workbenchFor(BLOG_AGENT),
@@ -849,7 +853,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
-      decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }) }, prompt),
+      decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'triage' } }) }, prompt),
       repoDocs: createRepoDocsReader({
         exec: createCoordExec(config.coordUser),
         dataDir: config.dataDir,
@@ -923,7 +927,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     now,
-    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'router' } }),
     admit: async () => (await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.activeRuns().length, skipConcurrency: true })).allow,
   });
   const factsDeps = {

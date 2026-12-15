@@ -2171,3 +2171,15 @@ key (Console organization required; individual accounts cannot), store it in the
 `BULLPEN_API_CREDIT_KEY_ID`, and Bullpen logs `api_spend_reconcile` once a day: its ledger against Anthropic's usage
 report for the key over this month's completed UTC days (an `error` event when they differ by more than 10%). It reports only;
 it never edits the ledger or the cap.
+
+## Model-call meter (BULLPEN-161)
+
+Every finished SDK query of Tess's triage, the self-audit, the blog drafter, the live check, the message router, the
+shadow judge and Leon's own turns logs one `model_call` event (`src/usage/model-calls.ts`): `workload`, `models`,
+`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cost_usd` (the result line's
+`total_cost_usd`, list price, also on the subscription), `ms` and `ok`. Numbers only: no prompt or reply text. A
+failure to write the event never fails the query. Ask Leon for the model calls report (`report_details` kind
+`model_calls`): per workload over the last 30 days, calls a day, median and 90th-percentile tokens, cost per call and
+a month's cost at that rate. It feeds the proposal in `docs/api-credit-routing.md`; nothing changes which credential a
+call uses. Not metered: coordinator runs (they have `runs.cost_usd`), the self-deploy reviewer (runs in the
+coordinator's worktree), the shadow candidate (`shadow_turns`) and botkit (another repository).
