@@ -243,6 +243,11 @@ export function unblockRefusal(state: TicketState, projects: readonly ProjectCon
   return undefined;
 }
 
+/** unblockRefusal plus the Workbench/kegclaude guard: why Kevin's answer may not move this ticket to Ready, or undefined. */
+export function releaseRefusal(state: TicketState, projects: readonly ProjectConfig[]): string | undefined {
+  return unblockRefusal(state, projects) ?? protectedUnblockRefusal(state.ticket, projects);
+}
+
 function clip(text: string): string {
   return text.length > MAX_FOLDED_QUESTION ? `${text.slice(0, MAX_FOLDED_QUESTION - 1)}…` : text;
 }
@@ -294,10 +299,8 @@ export function sameBlocker(state: TicketState, storedReason: string | undefined
 
 /** Why this answer must not unblock the ticket (beyond the general guard), or undefined. */
 function answerRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
-  const general = unblockRefusal(state, deps.projects);
-  if (general !== undefined) return general;
-  const guarded = protectedUnblockRefusal(state.ticket, deps.projects);
-  if (guarded !== undefined) return guarded;
+  const refused = releaseRefusal(state, deps.projects);
+  if (refused !== undefined) return refused;
   if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) {
     return 'its blocker changed since the question was asked';
   }

@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { KegError } from '../clients/keg.js';
 import type { KegClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { CreateTicketInput, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type { CreateTicketInput, TicketBlocker, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
@@ -75,6 +75,7 @@ interface Harness {
   /** [id, body] of each Workbench comment. */
   comments: string[][];
   setTicketLabels(labels: string[]): void;
+  setBlocker(blocker: TicketBlocker | undefined): void;
 }
 
 const USAGE_STATUS: UsageStatus = {
@@ -112,6 +113,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketCreator = 'human';
   let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'> = {};
   let ticketLabels: string[] = [];
+  let blocker: TicketBlocker | undefined;
   const comments: string[][] = [];
   let updateFails = false;
   let sendFails = false;
@@ -140,7 +142,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     listProjects: notUsed,
     listTasks: notUsed,
     listComments: notUsed,
-    getTicketState: notUsed,
+    getTicketState: async (id) => ({ ticket: await workbench.getTicket(id), blocker }),
   };
   const keg: KegClient = { serviceStatus: async (service) => ({ service, healthy: true, detail: {} }) };
   const deps: LeonToolDeps = {
@@ -181,6 +183,9 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     deps, db, tools: buildLeonTools(deps), created, targets, dispatched, sent, notices, updated, comments, turn,
     setTicketLabels: (labels) => {
       ticketLabels = labels;
+    },
+    setBlocker: (value) => {
+      blocker = value;
     },
     setSendFails: (fails) => {
       sendFails = fails;
@@ -246,7 +251,7 @@ function events(db: DatabaseSync): StoredEvent[] {
 test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
-    'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket',
+    'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'notify_kevin', 'usage_status', 'self_deploy_status',
@@ -1438,6 +1443,49 @@ test('comment_ticket lets Leon comment on a human-step or human-only ticket, wit
     assert.deepEqual(h.dispatched, []);
     assert.deepEqual(h.updated, []);
   }
+});
+
+// BULLPEN-143: Kevin's typed plain-chat answer returns a blocked ticket to Ready, under the unblock guards.
+test('BULLPEN-143: release_blocked_ticket moves a blocked ticket to Ready on Kevin\'s typed words, else refuses with the reason', async () => {
+  const typed: TurnOrigin = { kind: 'kevin_telegram', messageId: 1, text: 'POUR-1: accept it as is' };
+  const setup = (origin: TurnOrigin, status = 'blocked', owner = 'agent', labels: string[] = []): Harness => {
+    const h = harness();
+    h.turn.begin(origin);
+    h.setTicketStatus(status);
+    h.setTicketLabels(labels);
+    h.setBlocker({ cause: 'needs_review', reason: 'doc ready for review', resolutionOwner: owner });
+    return h;
+  };
+  for (const owner of ['agent', 'user']) {
+    const ok = setup(typed, 'blocked', owner);
+    const result = await call(ok, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: 'accept it as is' });
+    assert.match(result.text, /^Bullpen \(code\): POUR-1 moved to Ready with the blocker cleared/, owner);
+    assert.deepEqual(ok.updated, [['POUR-1', 1, { status: 'ready', blocker: null }]], owner);
+    assert.match(ok.comments[0]?.[1] ?? '', /^Kevin's words \(Telegram, [0-9-]+\): "accept it as is"\./, owner);
+    assert.equal(events(ok.db).find((event) => event.kind === 'ticket_decision')?.ticket, 'POUR-1', owner);
+  }
+  const cases: [string, Harness, string, RegExp][] = [
+    ['voice', setup({ ...typed, voice: true }), 'accept it as is', /only Kevin's own typed message/],
+    ['tap', setup({ ...typed, tapped: true }), 'accept it as is', /only Kevin's own typed message/],
+    ['system', setup({ kind: 'system' }), 'accept it as is', /only Kevin's own typed message/],
+    ['words not his', setup(typed), 'ship it now', /quoted exactly from Kevin's message/],
+    ['human-only', setup(typed, 'blocked', 'agent', ['human-only']), 'accept it as is', /labelled human-step or human-only/],
+    ['not blocked', setup(typed, 'ready'), 'accept it as is', /the ticket is not blocked/],
+    ['other owner', setup(typed, 'blocked', 'workbench'), 'accept it as is', /not for the agent or Kevin to resolve/],
+  ];
+  for (const [name, h, words, reason] of cases) {
+    const result = await call(h, 'release_blocked_ticket', { id: 'POUR-1', kevins_words: words });
+    assert.match(result.text, /^refused: /, name);
+    assert.match(result.text, reason, name);
+    assert.deepEqual([h.updated, h.comments], [[], []], name);
+  }
+  const guarded = harness(PROTECTED_MANAGED);
+  guarded.turn.begin(typed);
+  guarded.setTicketProject('bench');
+  guarded.setTicketStatus('blocked');
+  guarded.setBlocker({ cause: 'x', reason: 'y', resolutionOwner: 'user' });
+  assert.match((await call(guarded, 'release_blocked_ticket', { id: 'BENCH-1', kevins_words: 'accept it as is' })).text, /protected project workbench/);
+  assert.deepEqual(guarded.updated, []);
 });
 
 test('comment_ticket refuses tickets outside the managed projects', async () => {

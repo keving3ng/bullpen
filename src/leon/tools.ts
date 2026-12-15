@@ -28,6 +28,7 @@ import { buildHoldTools } from './tools-holds.js';
 import { buildReportTools } from './tools-reports.js';
 import { buildMemoryTools } from './tools-memory.js';
 import { buildTicketTools } from './tools-tickets.js';
+import { buildReleaseBlockedTool } from './tools-release-blocked.js';
 import { buildTriageTools } from './tools-triage.js';
 import { buildSelfDeployStatusTool } from './tools-self-deploy.js';
 
@@ -266,6 +267,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
 export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   return [
     ...buildTicketTools(deps),
+    buildReleaseBlockedTool(deps),
     ...buildRunTools(deps),
     ...buildDirectiveTools(deps),
     buildServiceStatusTool(deps),
