@@ -929,8 +929,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
     }),
   };
-  const factsFor = async (name: string): Promise<string[]> => {
-    const project = config.projects.find((candidate) => candidate.name === name || candidate.prototype === name);
+  // A topic names its project; a prototype bot names its prototype (never matched against project names).
+  const factsFor = async (match: (project: ProjectConfig) => boolean): Promise<string[]> => {
+    const project = config.projects.find(match);
     return project === undefined ? [] : routerFacts(factsDeps, project);
   };
   // BULLPEN-122: Kevin's messages in Leon's project group: a reply to a topic question answers it, other messages in a
@@ -943,7 +944,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
     // Filing from a topic is a capture: with captures off, there is none (the message is a normal conversation).
-    ...(config.capture ? { fileInProject: createTopicRouting({ db, redactor, now, route: routeToAction, facts: factsFor, capture, notify: (notice) => notifier.notify(notice) }) } : {}),
+    ...(config.capture ? { fileInProject: createTopicRouting({ db, redactor, now, route: routeToAction, facts: (name) => factsFor((project) => project.name === name), capture, notify: (notice) => notifier.notify(notice) }) } : {}),
     route: routeMessage,
   });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {
@@ -1097,7 +1098,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     now: () => new Date(),
     ownerId: config.telegramOwnerId,
     route: routeToAction,
-    facts: (prototype: { name: string }) => factsFor(prototype.name),
+    facts: (prototype: { name: string }) => factsFor((project) => project.prototype === prototype.name),
   };
   const server = createHealthServer({
     botkit: {

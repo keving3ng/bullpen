@@ -83,11 +83,9 @@ async function fileChange(deps: PrototypeReplyDeps, prototype: Prototype, change
 
 /** Kevin's words for the ticket: his message, plus his last few before it, so "make that bigger" still reads. */
 function changeText(deps: PrototypeReplyDeps, place: string, text: string): string {
-  const earlier = deps.db.prepare("SELECT text FROM router_turns WHERE place = ? AND who = 'kevin' ORDER BY id DESC LIMIT 4").all(place)
+  const earlier = deps.db.prepare("SELECT text FROM router_turns WHERE place = ? AND who = 'kevin' ORDER BY id DESC LIMIT 3").all(place)
     .map((row) => String(row['text'])).reverse();
-  // The newest remembered turn is this message itself.
-  const before = earlier.slice(0, -1);
-  return before.length === 0 ? text : `${text}\n\nEarlier: ${before.join(' / ')}`;
+  return earlier.length === 0 ? text : `${text}\n\nEarlier: ${earlier.join(' / ')}`;
 }
 
 type Answer = { text: string; buttons?: typeof CONFIRM_BUTTONS } | undefined;
@@ -111,17 +109,14 @@ async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply
   const pending = pendingChange(deps.db, place, deps.now());
   const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
   if (pending !== undefined && yesNo !== undefined) {
+    // Filed before the question is cleared: if filing fails, botkit's retry of the same yes files it then.
+    if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);
-    if (yesNo === 'no') return { text: 'OK, nothing filed.' };
-    await fileChange(deps, prototype, pending);
-    return { text: 'Filed it. I will message you when that change is live.' };
+    return { text: yesNo === 'no' ? 'OK, nothing filed.' : 'Filed it. I will message you when that change is live.' };
   }
   const decision = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts: await deps.facts(prototype), text: reply.text });
-  rememberTurn(deps, place, 'kevin', reply.text, deps.now());
   // The title is Kevin's own words: it is not fenced, and the model has read untrusted facts.
   const change = { title: titleFromText(reply.text), text: changeText(deps, place, reply.text), key: `prototype-reply-${reply.id}` };
-  // Any message other than a yes or no moves the conversation on: an older question no longer waits for a yes.
-  clearPendingChange(deps.db, place);
   let answer: Answer;
   if (decision.action === 'file') {
     await fileChange(deps, prototype, change);
@@ -133,6 +128,10 @@ async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply
   } else {
     answer = { text: decision.reply };
   }
+  // Any message other than a yes or no moves the conversation on: an older question no longer waits for a yes.
+  if (decision.action !== 'confirm') clearPendingChange(deps.db, place);
+  // Remembered only once the action has worked, so a retried reply adds no duplicate turns.
+  rememberTurn(deps, place, 'kevin', reply.text, deps.now());
   rememberTurn(deps, place, 'bot', answer.text, deps.now());
   return answer;
 }
@@ -154,8 +153,9 @@ async function handleOnce(deps: PrototypeReplyDeps, reply: PrototypeReply): Prom
   if (isReplyHandled(deps.db, reply.id)) return { kind: 'done' };
   // BULLPEN-179: botkit limits each bot to Kevin; when it names the sender, Bullpen checks too, before anything else.
   if (reply.from !== undefined && reply.from !== deps.ownerId) {
+    // Ignored, not refused: a refusal makes botkit tell the sender it could not pass the message on.
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'telegram_rejected', payload: { stage: 'prototype_reply_sender', prototype: reply.prototype } });
-    return { kind: 'refused', reason: 'not from Kevin' };
+    return { kind: 'done' };
   }
   const prototype = findPrototype(deps.db, reply.prototype);
   if (prototype === undefined || prototype.state !== 'active') return { kind: 'refused', reason: 'no active prototype by that name' };

@@ -1519,8 +1519,10 @@ priority 1 (not the daytime one-coordinator limit, since no run starts); a refus
 gives a confirm question instead, so nothing is filed without the model or Kevin's yes. Every choice is a `route`
 event. For a prototype bot, keep, drop and thanks are still handled in code; a confirm is queued with `buttons`
 (`[{label, reply}]`) in botkit's outbox (botkit sends a tap back as a reply whose text is `reply`) and a typed yes or
-no works the same (table `router_pending`, one per bot, forgotten after a day). A reply may name its sender in
-`from`; anyone but `TELEGRAM_OWNER_ID` is refused (`telegram_rejected`, stage `prototype_reply_sender`). A ticket's title is always Kevin's own
+no works the same (table `router_pending`, one per bot, forgotten after a day, and cleared only once the yes has
+filed it). A reply may name its sender in
+`from`; a reply from anyone but `TELEGRAM_OWNER_ID` is ignored with no answer (`telegram_rejected`, stage
+`prototype_reply_sender`). A reply without `from` still relies on botkit's own Kevin-only filter. A ticket's title is always Kevin's own
 words, never the model's (it has read untrusted facts and a title is not fenced). Any message that is not a yes or no
 clears a waiting confirm. In a topic, a router or reply failure is logged (`topic_route`) and the message takes the
 capture path as before.

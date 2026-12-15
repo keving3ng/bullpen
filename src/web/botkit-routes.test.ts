@@ -40,6 +40,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
   savePrototype(db, { name: 'old-one', workbenchProject: 'oldone', state: 'dropped' }, NOW);
   const filed: CreateTicketInput[] = [];
   const kept: string[] = [];
+  const fail = { next: false };
   const dropped: string[] = [];
   const redactor = new Redactor();
   const router = scriptedRouter(db, redactor, decisions, admit);
@@ -60,6 +61,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
         now: () => NOW,
         workbench: {
           createTicket: async (input) => {
+            if (fail.next) { fail.next = false; throw new Error('workbench down'); }
             filed.push(input);
             return { id: `GUT-${filed.length}` } as WorkbenchTicket;
           },
@@ -83,7 +85,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
   const outbox = async () => ((await call('outbox')).body['prototypes'] as { name: string; messages: { id: string; text: string; buttons?: { reply: string }[] }[] }[])[0]?.messages ?? [];
-  return { db, filed, kept, dropped, call, outbox, seen: router.seen, close: () => server.close() };
+  return { db, filed, kept, dropped, call, outbox, fail, seen: router.seen, close: () => server.close() };
 }
 
 test('botkit endpoints refuse a wrong secret, and every secret while none is stored', async () => {
@@ -176,18 +178,26 @@ test('BULLPEN-179: an unclear message asks with buttons and files only on Kevin\
     app.close();
   }
   // Reviewer: a message that moves on clears the question, so a later bare yes files nothing old.
-  const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?' }, { action: 'answer', reply: 'It is live.' }, { action: 'answer', reply: 'Yes to what?' }]);
+  const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?' }, { action: 'answer', reply: 'It is live.' }, { action: 'answer', reply: 'Yes to what?' }, { action: 'confirm', reply: 'Dark mode?' }]);
   for (const [index, text] of ['dark?', 'is it live', 'yes'].entries()) await app.call('replies', { id: `5:${index}`, prototype: 'gut-check', text });
   assert.equal(app.filed.length, 0);
+  // Reviewer: a yes whose filing fails keeps the question, so botkit's retry of that same yes files it.
+  await app.call('replies', { id: '5:3', prototype: 'gut-check', text: 'dark?' });
+  app.fail.next = true;
+  assert.equal((await app.call('replies', { id: '5:4', prototype: 'gut-check', text: 'yes' })).status, 503);
+  await app.call('replies', { id: '5:4', prototype: 'gut-check', text: 'yes' });
+  assert.deepEqual([app.filed.map((ticket) => ticket.title), app.seen.length], [['dark?'], 4]);
   app.close();
 });
 
-test('BULLPEN-179: a message from anyone but Kevin is refused before any routing or filing', async () => {
+test('BULLPEN-179: a message from anyone but Kevin is ignored before any routing, filing or reply', async () => {
   const app = await setup();
+  await app.call('bot', { prototype: 'gut-check', status: 'connected' });
   for (const from of [99, '99']) {
-    assert.equal((await app.call('replies', { id: `6:${from}`, prototype: 'gut-check', text: 'make the cook mode font bigger', from })).status, 422);
+    assert.equal((await app.call('replies', { id: `6:${from}`, prototype: 'gut-check', text: 'make the cook mode font bigger', from })).status, 200);
   }
-  assert.deepEqual([app.filed.length, app.seen.length], [0, 0]);
+  assert.deepEqual([app.filed.length, app.seen.length, (await app.outbox()).length], [0, 0, 0]);
+  assert.equal((await app.call('replies', { id: '6:big', prototype: 'gut-check', text: 'hi', from: '1234567890123456' })).status, 400, 'an id past 15 digits is malformed');
   assert.equal((await app.call('replies', { id: '6:k', prototype: 'gut-check', text: 'make the cook mode font bigger', from: String(KEVIN) })).status, 200);
   assert.equal(app.filed.length, 1);
   app.close();
