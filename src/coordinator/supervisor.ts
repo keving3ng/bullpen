@@ -342,6 +342,10 @@ function decisionReason(decision: Decision): string | undefined {
 const DOCS_MAIN_REF = 'refs/heads/main';
 /** Prefix of the temporary bare repository a docs-only check fetches into. */
 const DOCS_CHECK_DIR_PREFIX = 'bullpen-docs-check-';
+/** BULLPEN-187: the fresh repo Bullpen reads main's ticket commits into before a retried attempt. */
+const PRIOR_EFFECTS_DIR_PREFIX = 'bullpen-prior-effects-';
+/** BULLPEN-187: each source read before a retry gets this long; a slow one is reported unknown, never waited on. */
+const PRIOR_EFFECTS_TIMEOUT_MS = 60_000;
 const LEASE_SECONDS = 1800;
 const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
@@ -481,6 +485,8 @@ interface ActiveRun {
   attemptsStarted: number;
   /** BULLPEN-187: the project's deploy command, as Bullpen saw the coordinator run it in this run's stream. */
   deployCommandsSeen: number;
+  /** BULLPEN-187: a started attempt's output ended without a result line, so a deploy it ran may not have been seen. */
+  outputCutShort: boolean;
 }
 
 /** BULLPEN-122: a design question with screenshots, posted to the project's topic once the ticket is blocked. */
@@ -1403,6 +1409,7 @@ export class Supervisor {
       choice: undefined,
       attemptsStarted: 0,
       deployCommandsSeen: 0,
+      outputCutShort: false,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run off the subscription,
@@ -2879,6 +2886,7 @@ export class Supervisor {
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
+    run.outputCutShort ||= started && !run.attemptResultSeen;
     this.recordReportedCost(run);
     if (started) this.recordCostCompleteness(run);
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
@@ -2947,8 +2955,8 @@ export class Supervisor {
   private async priorEffectsNoteFor(run: ActiveRun): Promise<string> {
     const branch = prBranchFor(run.ticketId);
     const [commits, pulls, deploys] = await Promise.all([
-      readFact(async () => this.ticketCommitsOnMain(run)),
-      readFact(async () => this.openPullsFor(run, branch)),
+      readFact(async () => this.ticketCommitsOnMain(run), PRIOR_EFFECTS_TIMEOUT_MS),
+      readFact(async () => this.openPullsFor(run, branch), PRIOR_EFFECTS_TIMEOUT_MS),
       this.deploysFact(run),
     ]);
     for (const [source, fact] of [['commits', commits], ['pulls', pulls], ['deploys', deploys]] as const) {
@@ -2960,7 +2968,7 @@ export class Supervisor {
   /** Main's commits since the run began whose message names the ticket, fetched by Bullpen into a fresh repo. */
   private async ticketCommitsOnMain(run: ActiveRun): Promise<string[]> {
     if (run.project.prototype !== undefined) throw new Error("Bullpen does not read a prototype's repository");
-    const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
+    const checkDir = mkdtempSync(join(tmpdir(), PRIOR_EFFECTS_DIR_PREFIX));
     try {
       return await this.ticketCommitsIn(run, checkDir);
     } finally {
@@ -2973,7 +2981,7 @@ export class Supervisor {
     const steps: string[][] = [
       ['init', '--quiet', '--bare', checkDir],
       ['-C', checkDir, 'fetch', '--quiet', '--no-tags', run.project.repo, DOCS_MAIN_REF],
-      ['-C', checkDir, 'log', '--format=%H', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`, '-n', '20', 'FETCH_HEAD'],
+      ['-C', checkDir, 'log', '--format=%H%x1f%B%x1e', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`, '-n', '20', 'FETCH_HEAD'],
     ];
     let stdout = '';
     for (const args of steps) {
@@ -2981,7 +2989,11 @@ export class Supervisor {
       if (result.code !== 0) throw new Error(`git ${args[0] === 'init' ? 'init' : args[2]} of main failed (exit ${result.code})`);
       stdout = result.stdout;
     }
-    return stdout.split('\n').map((sha) => sha.trim()).filter((sha) => /^[0-9a-f]{40}$/.test(sha));
+    // --grep is a substring match: keep only messages naming the ticket as a whole id (POUR-7, not POUR-70).
+    const named = new RegExp(`(^|[^A-Za-z0-9_-])${run.ticketId}($|[^A-Za-z0-9_-])`);
+    return stdout.split('\x1e').map((entry) => entry.trim().split('\x1f'))
+      .filter(([sha, message]) => /^[0-9a-f]{40}$/.test(sha ?? '') && named.test(message ?? ''))
+      .map(([sha]) => sha ?? '');
   }
 
   private async openPullsFor(run: ActiveRun, branch: string): Promise<string[]> {
@@ -2996,6 +3008,7 @@ export class Supervisor {
     if (run.project.deploy.kind !== 'keg') return { known: true, items: [] };
     if (!this.isSelfDeployProject(run.project.name)) {
       const seen = run.deployCommandsSeen;
+      if (run.outputCutShort) return { known: false, why: `an earlier attempt's output ended early, so a deploy it ran may not have been seen (deploy command seen ${seen} times)` };
       return { known: true, items: seen === 0 ? [] : [`the deploy command ran ${seen} time${seen === 1 ? '' : 's'} (seen in the run's output)`] };
     }
     return readFact(async () => {
@@ -3006,7 +3019,7 @@ export class Supervisor {
       return rows
         .filter((row) => row.ticket === run.ticketId)
         .map((row) => `self-deploy ${row.id} (${row.state}${row.commitSha === null ? '' : `, commit ${row.commitSha}`})`);
-    });
+    }, PRIOR_EFFECTS_TIMEOUT_MS);
   }
 
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */

@@ -4,6 +4,8 @@
  * pull request a second time. A source Bullpen could not read is named unknown, never "none".
  */
 
+import { withTimeout } from '../async.js';
+
 /** One source: what it showed, or why it could not be read. Items are Bullpen-built text (ids, URLs), never coordinator prose. */
 export type EffectFact = { known: true; items: readonly string[] } | { known: false; why: string };
 
@@ -40,10 +42,10 @@ export function priorEffectsNote(effects: PriorEffects, ticketId: string, branch
   ].join('\n');
 }
 
-/** Never throws: a failed read is an unknown fact. */
-export async function readFact(read: () => Promise<readonly string[]>): Promise<EffectFact> {
+/** Never throws: a failed read, or one still unanswered after `timeoutMs`, is an unknown fact. */
+export async function readFact(read: () => Promise<readonly string[]>, timeoutMs: number): Promise<EffectFact> {
   try {
-    return { known: true, items: await read() };
+    return { known: true, items: await withTimeout(read(), timeoutMs, 'the read') };
   } catch (error) {
     return { known: false, why: error instanceof Error ? error.message : String(error) };
   }

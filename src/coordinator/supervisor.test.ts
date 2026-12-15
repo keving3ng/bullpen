@@ -1120,11 +1120,12 @@ test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request an
   const cases: [string, FakeOptions, RegExp[]][] = [
     ['error retry, self-deploy project: commit, PR and self-deploy named', {
       fixture: 'stream-error.jsonl', exit: 1, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'],
-      gitResult: ticketLog({ code: 0, stdout: `${pushed}\n` }), openPulls: [pull], selfDeployList: [selfDeploy, { ...selfDeploy, id: 'sd-other', ticket: 'POUR-8' }],
-    }, [new RegExp(`main naming ${TICKET_ID} since this run began: ${pushed}`), new RegExp(`from bullpen/${TICKET_ID}: ${pull}`), /asked for: self-deploy sd-187 \(pending_approval, commit c{40}\)$/m]],
+      gitResult: ticketLog({ code: 0, stdout: `${pushed}\x1fFix ${TICKET_ID}: timer\x1e\n${'d'.repeat(40)}\x1fBULLPEN-187: POUR-70 is another ticket\x1e\n` }), openPulls: [pull], selfDeployList: [selfDeploy, { ...selfDeploy, id: 'sd-other', ticket: 'POUR-8' }],
+    }, [new RegExp(`main naming ${TICKET_ID} since this run began: ${pushed}\n`), new RegExp(`from bullpen/${TICKET_ID}: ${pull}`), /asked for: self-deploy sd-187 \(pending_approval, commit c{40}\)$/m]],
     ['Opus retry, other Keg project: the deploy command Bullpen saw', {
       fixture: 'stream-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [HAIKU_BLOCKED, DONE_RESULT], openPulls: [],
     }, [/since this run began: none/, /bullpen\/POUR-7: none/, /asked for: the deploy command ran 1 time /]],
+    ['output cut short before a result: deploys unknown', { fixture: 'stream-overflow-interrupted-usage.jsonl', exit: 1, openPulls: [] }, [/asked for: unknown \(.*output ended early/]],
     ['every source fails: unknown, never none', {
       fixture: 'stream-error.jsonl', exit: 1, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'],
       gitResult: ticketLog({ code: 128, stdout: '' }), openPulls: new Error('GitHub HTTP 502 for /repos/keving3ng/overpour/pulls'), selfDeployList: new Error('keg unavailable'),
