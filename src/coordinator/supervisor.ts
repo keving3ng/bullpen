@@ -346,6 +346,7 @@ const DOCS_CHECK_DIR_PREFIX = 'bullpen-docs-check-';
 const PRIOR_EFFECTS_DIR_PREFIX = 'bullpen-prior-effects-';
 /** BULLPEN-187: each source read before a retry gets this long; a slow one is reported unknown, never waited on. */
 const PRIOR_EFFECTS_TIMEOUT_MS = 60_000;
+const MAX_PRIOR_COMMITS = 20;
 const LEASE_SECONDS = 1800;
 const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
@@ -2955,7 +2956,7 @@ export class Supervisor {
   private async priorEffectsNoteFor(run: ActiveRun): Promise<string> {
     const branch = prBranchFor(run.ticketId);
     const [commits, pulls, deploys] = await Promise.all([
-      readFact(async () => this.ticketCommitsOnMain(run), PRIOR_EFFECTS_TIMEOUT_MS),
+      readFact(async () => this.pushedCommits(run, branch), PRIOR_EFFECTS_TIMEOUT_MS),
       readFact(async () => this.openPullsFor(run, branch), PRIOR_EFFECTS_TIMEOUT_MS),
       this.deploysFact(run),
     ]);
@@ -2963,6 +2964,16 @@ export class Supervisor {
       if (!fact.known) this.runEvent(run, 'warn', { runId: run.runId, stage: 'prior_effects', source, message: fact.why });
     }
     return this.deps.redactor.redact(priorEffectsNote({ commits, pulls, deploys }, run.ticketId, branch));
+  }
+
+  /** Main's commits since the run began naming the ticket, then the ticket branch's head on the remote if it is there. */
+  private async pushedCommits(run: ActiveRun, branch: string): Promise<string[]> {
+    const onMain = await this.ticketCommitsOnMain(run);
+    const gitEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), this.deps.config.dataDir);
+    const listing = await this.trustedGit(['ls-remote', run.project.repo, `refs/heads/${branch}`], this.deps.config.dataDir, gitEnv);
+    if (listing.code !== 0) throw new Error(`git ls-remote of ${branch} failed (exit ${listing.code})`);
+    const head = parseLsRemote(listing.stdout).get(`refs/heads/${branch}`);
+    return head === undefined ? onMain : [...onMain, `branch ${branch} on the remote at ${head} (it may predate this run)`];
   }
 
   /** Main's commits since the run began whose message names the ticket, fetched by Bullpen into a fresh repo. */
@@ -2977,11 +2988,14 @@ export class Supervisor {
   }
 
   private async ticketCommitsIn(run: ActiveRun, checkDir: string): Promise<string[]> {
-    const gitEnv = { ...buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), checkDir), GIT_NO_REPLACE_OBJECTS: '1' };
+    // The git runner kills a command after its own timeout and a stalled transfer ends itself, so a read readFact
+    // stopped waiting for does not run on for long (its temp repo is removed when it ends).
+    const gitEnv = { ...buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), checkDir), GIT_NO_REPLACE_OBJECTS: '1', GIT_HTTP_LOW_SPEED_LIMIT: '1000', GIT_HTTP_LOW_SPEED_TIME: '30' };
     const steps: string[][] = [
       ['init', '--quiet', '--bare', checkDir],
       ['-C', checkDir, 'fetch', '--quiet', '--no-tags', run.project.repo, DOCS_MAIN_REF],
-      ['-C', checkDir, 'log', '--format=%H%x1f%B%x1e', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`, '-n', '20', 'FETCH_HEAD'],
+      // No -n: the whole-id filter below runs on every match since the run began (a run is at most a few hours).
+      ['-C', checkDir, 'log', '--format=%H%x1f%B%x1e', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`, 'FETCH_HEAD'],
     ];
     let stdout = '';
     for (const args of steps) {
@@ -2991,9 +3005,10 @@ export class Supervisor {
     }
     // --grep is a substring match: keep only messages naming the ticket as a whole id (POUR-7, not POUR-70).
     const named = new RegExp(`(^|[^A-Za-z0-9_-])${run.ticketId}($|[^A-Za-z0-9_-])`);
-    return stdout.split('\x1e').map((entry) => entry.trim().split('\x1f'))
+    const shas = stdout.split('\x1e').map((entry) => entry.trim().split('\x1f'))
       .filter(([sha, message]) => /^[0-9a-f]{40}$/.test(sha ?? '') && named.test(message ?? ''))
       .map(([sha]) => sha ?? '');
+    return shas.length <= MAX_PRIOR_COMMITS ? shas : [...shas.slice(0, MAX_PRIOR_COMMITS), `and ${shas.length - MAX_PRIOR_COMMITS} more`];
   }
 
   private async openPullsFor(run: ActiveRun, branch: string): Promise<string[]> {
@@ -3007,9 +3022,11 @@ export class Supervisor {
   private async deploysFact(run: ActiveRun): Promise<EffectFact> {
     if (run.project.deploy.kind !== 'keg') return { known: true, items: [] };
     if (!this.isSelfDeployProject(run.project.name)) {
+      // Bullpen cannot list another project's Keg jobs: only a deploy command it saw run is a known fact.
       const seen = run.deployCommandsSeen;
       if (run.outputCutShort) return { known: false, why: `an earlier attempt's output ended early, so a deploy it ran may not have been seen (deploy command seen ${seen} times)` };
-      return { known: true, items: seen === 0 ? [] : [`the deploy command ran ${seen} time${seen === 1 ? '' : 's'} (seen in the run's output)`] };
+      if (seen === 0) return { known: false, why: "Bullpen cannot list this project's Keg jobs and saw no deploy command in the run's output" };
+      return { known: true, items: [`the deploy command ran ${seen} time${seen === 1 ? '' : 's'} (seen in the run's output)`] };
     }
     return readFact(async () => {
       const list = this.deps.kegSelfDeploys?.listSelfDeploys;
