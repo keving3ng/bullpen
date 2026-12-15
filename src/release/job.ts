@@ -79,6 +79,9 @@ const WATCH_PASSED = 'passed';
 const RELEASE_ID_BYTES = 8;
 const MAX_ACCEPTANCE_CHARS = 4000;
 const RELEASE_AGENT = 'bullpen-release';
+const MAX_FINDINGS_CHARS = 4000;
+/** How `npm run self-deploy` prints a finding (`printFindings`, src/selfdeploy/run.ts). */
+const FINDING_LINE = /^reviewer [a-z]+: /m;
 
 /** Keg as the release job reads and uses it; every call but the self-deploy itself uses the minter token. */
 export interface ReleaseKeg {
@@ -156,6 +159,12 @@ function reviewerCredentialOf(auth: ClaudeAuth): {
 
 function lastLine(text: string): string {
   return text.trim().split('\n').at(-1) ?? '';
+}
+
+/** The reviewer's findings from self-deploy's (already redacted) output, bounded; undefined when it printed none. */
+function reviewerFindings(output: string): string | undefined {
+  const start = output.search(FINDING_LINE);
+  return start === -1 ? undefined : output.slice(start, start + MAX_FINDINGS_CHARS).trim();
 }
 
 export class ReleaseJob {
@@ -473,10 +482,14 @@ export class ReleaseJob {
       await this.end(row, 'abandoned', stopped);
       return;
     }
-    const said = lastLine(this.deps.redactor.redact(outcome.output));
+    const output = this.deps.redactor.redact(outcome.output);
+    const said = lastLine(output);
     // BULLPEN-163 (review): final only when the change itself was refused (tests failed or the reviewer blocked it).
     // Clone, npm ci, Keg unreachable or busy, a reviewer outage: passing trouble, tried again after the back-off.
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
+      // BULLPEN-185: this commit is never retried, so what the reviewer found must outlive the run.
+      const findings = reviewerFindings(output);
+      if (findings !== undefined) this.event('error', { stage: 'release_findings', release: row.id, findings });
       await this.end(row, 'failed', `the change was refused: ${said}`);
       return;
     }

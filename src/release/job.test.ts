@@ -388,6 +388,16 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
   }
 });
 
+test('BULLPEN-185: a release the reviewer blocked records what it found, bounded', async () => {
+  const output = `ok 1 - a test\nreviewer important: the quote check passes on one word\nreviewer minor: ${'x'.repeat(9000)}\nself-deploy failed: the reviewer blocked the change`;
+  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output } });
+  await h.beats(1);
+  const recorded = listEvents(h.db, 0, 50).find((event) => event.payload['stage'] === 'release_findings');
+  const findings = String(recorded?.payload['findings']);
+  assert.match(findings, /^reviewer important: the quote check passes on one word\nreviewer minor: x/);
+  assert.ok(findings.length <= 4000);
+});
+
 test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; a freeze waits 6 h; Keg-busy never counts', async () => {
   const cases: Array<[string, ReleaseRunOutcome, number, number]> = [
     ['reviewer outage every time', { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' }, MAX_DEFERRED_TRIES, 1],
