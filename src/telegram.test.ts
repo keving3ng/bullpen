@@ -267,3 +267,20 @@ test('BULLPEN-90: sendPhotos posts one album to the owner chat, caption on the f
   assert.ok(form.get('photo1') instanceof Blob);
   await assert.rejects(t.telegram.sendPhotos('x', [new Uint8Array([1])]), (e: Error) => e.message === 'sendMediaGroup failed: HTTP 500' && !e.message.includes('SECRET'));
 });
+
+test('BULLPEN-124: setProfilePhoto uploads a static setMyProfilePhoto, setChatPhoto the group photo; failures name the status only', async () => {
+  const ok = (): Response => new Response(JSON.stringify({ ok: true, result: true }));
+  const t = setup((_c, i) => (i < 2 ? ok() : new Response('no', { status: 400 })));
+  await t.telegram.setProfilePhoto(new Uint8Array([0x89, 0x50]));
+  assert.match(t.calls[0]?.url ?? '', /\/setMyProfilePhoto$/);
+  const profile = t.calls[0]?.init?.body as FormData;
+  assert.deepEqual(JSON.parse(String(profile.get('photo'))), { type: 'static', photo: 'attach://portrait' });
+  assert.equal((profile.get('portrait') as Blob).type, 'image/png');
+  await t.telegram.setChatPhoto(-100777, new Uint8Array([0xff, 0xd8]));
+  assert.match(t.calls[1]?.url ?? '', /\/setChatPhoto$/);
+  const chat = t.calls[1]?.init?.body as FormData;
+  assert.equal(chat.get('chat_id'), '-100777');
+  assert.equal((chat.get('photo') as Blob).type, 'image/jpeg');
+  await assert.rejects(t.telegram.setProfilePhoto(new Uint8Array([1])), (e: Error) => e.message === 'setMyProfilePhoto failed: HTTP 400' && !e.message.includes('SECRET'));
+  await assert.rejects(t.telegram.setChatPhoto(1, new Uint8Array([1])), (e: Error) => e.message === 'setChatPhoto failed: HTTP 400' && !e.message.includes('SECRET'));
+});

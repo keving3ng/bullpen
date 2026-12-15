@@ -120,6 +120,10 @@ export interface Telegram {
   sendPhotos(caption: string, photos: readonly Uint8Array[], target?: TelegramTarget): Promise<void>;
   /** BULLPEN-122: createForumTopic in a supergroup; returns the new topic's message_thread_id. Throws (status only) on failure. */
   createTopic(chatId: number, name: string): Promise<number>;
+  /** BULLPEN-124: setMyProfilePhoto (Bot API 9.4): the bot's own profile picture. Throws (status only) on failure. */
+  setProfilePhoto(photo: Uint8Array): Promise<void>;
+  /** BULLPEN-124: setChatPhoto on a group (the bot must be an admin there). Throws (status only) on failure. */
+  setChatPhoto(chatId: number, photo: Uint8Array): Promise<void>;
   run(signal: AbortSignal): Promise<void>;
   lastPollOkAt(): number | undefined;
 }
@@ -206,6 +210,15 @@ function parsePhoto(sizes: unknown, caption: unknown): { fileId: string | undefi
   const fits = sizes.filter(isRecord).filter((size) => typeof size['file_size'] !== 'number' || size['file_size'] <= MAX_PHOTO_BYTES);
   const fileId = fits.at(-1)?.['file_id'];
   return { fileId: typeof fileId === 'string' ? fileId : undefined, caption: typeof caption === 'string' ? caption : '' };
+}
+
+/** BULLPEN-122: design screenshots may be JPEG; the type is read from the bytes. */
+function isJpeg(photo: Uint8Array): boolean {
+  return photo[0] === 0xff && photo[1] === 0xd8;
+}
+
+function imageBlob(photo: Uint8Array): Blob {
+  return new Blob([Buffer.from(photo)], { type: isJpeg(photo) ? 'image/jpeg' : 'image/png' });
 }
 
 function parseUpdate(raw: unknown): TelegramUpdate | undefined {
@@ -638,9 +651,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       const media = photos.map((_, index) => ({ type: 'photo', media: `attach://photo${index}`, ...(index === 0 ? { caption } : {}) }));
       form.append('media', JSON.stringify(media));
       photos.forEach((photo, index) => {
-        // BULLPEN-122: design screenshots may be JPEG; the type is read from the bytes.
-        const jpeg = photo[0] === 0xff && photo[1] === 0xd8;
-        form.append(`photo${index}`, new Blob([Buffer.from(photo)], { type: jpeg ? 'image/jpeg' : 'image/png' }), `photo${index}.${jpeg ? 'jpg' : 'png'}`);
+        form.append(`photo${index}`, imageBlob(photo), `photo${index}.${isJpeg(photo) ? 'jpg' : 'png'}`);
       });
       try {
         await callApi('sendMediaGroup', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
@@ -657,6 +668,26 @@ export function createTelegram(opts: TelegramOptions): Telegram {
         return threadId;
       } catch (cause) {
         throw new Error(describeFailure('createForumTopic', cause));
+      }
+    },
+    async setProfilePhoto(photo) {
+      const form = new FormData();
+      form.append('photo', JSON.stringify({ type: 'static', photo: 'attach://portrait' }));
+      form.append('portrait', imageBlob(photo), `portrait.${isJpeg(photo) ? 'jpg' : 'png'}`);
+      try {
+        await callApi('setMyProfilePhoto', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
+      } catch (cause) {
+        throw new Error(describeFailure('setMyProfilePhoto', cause));
+      }
+    },
+    async setChatPhoto(chatId, photo) {
+      const form = new FormData();
+      form.append('chat_id', String(chatId));
+      form.append('photo', imageBlob(photo), `photo.${isJpeg(photo) ? 'jpg' : 'png'}`);
+      try {
+        await callApi('setChatPhoto', '', { method: 'POST', body: form, signal: AbortSignal.timeout(SEND_TIMEOUT_MS * 4) });
+      } catch (cause) {
+        throw new Error(describeFailure('setChatPhoto', cause));
       }
     },
     async run(signal) {

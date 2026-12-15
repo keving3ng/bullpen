@@ -60,6 +60,8 @@ import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
+import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
+import type { BotPhotoDeps } from './messaging/bot-photo.js';
 import { createGroupRouter, createGroupTapHandler, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
 import type { TopicDeps } from './messaging/topics.js';
 import { askWithImages } from './messaging/image-ask.js';
@@ -958,6 +960,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }
     });
   };
+  const botPhotoDeps: BotPhotoDeps = {
+    db,
+    downloadFile: async (fileId, maxBytes) => telegram.downloadFile(fileId, maxBytes),
+    setProfilePhoto: async (photo) => telegram.setProfilePhoto(photo),
+    setChatPhoto: async (chatId, photo) => telegram.setChatPhoto(chatId, photo),
+    reply: async (text) => { await notifier.notify({ kind: 'command_reply', text }); },
+  };
   const telegram = createTelegram({
     token: telegramToken,
     ownerId: config.telegramOwnerId,
@@ -974,7 +983,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         }
       });
     },
-    onPhoto: async (photo) => enqueueCapture('capture_photo', () => capture.photo(photo)),
+    onPhoto: async (photo) => {
+      // BULLPEN-124: a photo captioned /botphoto or /groupphoto sets Leon's or the group's picture; any other is a capture.
+      if (isBotPhotoCommand(photo)) enqueueCapture('bot_photo', () => setPhotoFromCommand(botPhotoDeps, photo));
+      else enqueueCapture('capture_photo', () => capture.photo(photo));
+    },
     // A tap on an ask_kevin option becomes Kevin's answer to that question (never an owner command). A tap on
     // Bullpen's own Approve button is Kevin's /approve <id>.
     onButton: async (tap) => {
