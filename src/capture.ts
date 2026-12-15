@@ -53,6 +53,17 @@ interface Capture {
   offered?: string[];
   /** BULLPEN-122: written in this project's group topic: the replies go there too. */
   topic?: string;
+  /** BULLPEN-179: the message router's title for the change, and its one-line summary for the reply. */
+  title?: string;
+  summary?: string;
+}
+
+/** BULLPEN-179: the message router's choice for a topic message: file it now, or ask Kevin first. */
+export interface RoutedChange {
+  action: 'file' | 'confirm';
+  title: string;
+  /** file: one plain line on what will change; confirm: the question. */
+  reply: string;
 }
 
 export interface CaptureDeps {
@@ -77,8 +88,9 @@ export interface CaptureHandler {
   /**
    * BULLPEN-122: Kevin's message in `project`'s group topic. A clear capture, or a statement of a few words or more, is
    * filed there; a question or a word or two asks first ("File this in <project>?"). Replies go to that topic.
+   * BULLPEN-179: with `routed`, the message router has chosen instead (file now, or ask its question first).
    */
-  fileIn(message: OwnerMessage, project: string): Promise<void>;
+  fileIn(message: OwnerMessage, project: string, routed?: RoutedChange): Promise<void>;
 }
 
 export function isCaptureTap(data: string): boolean {
@@ -137,7 +149,7 @@ function topicOf(row: Record<string, unknown>): string | undefined {
 
 function titleOf(capture: Capture): string {
   // Kevin's words only: a title is not fenced, so outside content never goes in it.
-  const detail = flattenDirectiveText(capture.own, MAX_TITLE_CHARS);
+  const detail = flattenDirectiveText(capture.title ?? capture.own, MAX_TITLE_CHARS);
   return detail === '' ? `Captured ${capture.kind}` : `Captured ${capture.kind}: ${detail}`;
 }
 
@@ -194,7 +206,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
     deps.db.prepare("UPDATE captures SET state = 'filed', ticket = ?, payload = ? WHERE id = ?").run(ticket.id, JSON.stringify(capture.topic === undefined ? {} : { topic: capture.topic }), id);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'capture', project: project.name, ticket: ticket.id, payload: { kind: capture.kind } });
     const missing = capture.photoFileId === undefined ? '' : await attachPicture(capture.photoFileId, project.workbenchProject, ticket.id);
-    await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${missing}`, [undoButton(id)], capture.topic);
+    const what = capture.summary === undefined ? '' : ` ${capture.summary}`;
+    await say(`Filed ${ticket.id} in ${project.name} from your ${capture.kind}.${what}${missing}`, [undoButton(id)], capture.topic);
   }
 
   /** Returns what to add to the reply: nothing when the picture is attached. */
@@ -273,16 +286,22 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   }
 
   /** BULLPEN-122: a message in a project's topic; the project is the topic's, never guessed from the words. */
-  async function takeInTopic(message: OwnerMessage, project: ProjectConfig): Promise<void> {
+  async function takeInTopic(message: OwnerMessage, project: ProjectConfig, routed: RoutedChange | undefined): Promise<void> {
     const classified = classify(message, [project]);
     // Someone else's words (forwarded) are never Kevin's own: classify fences them as outside content.
     const raw: Capture = classified ?? (message.forwarded === true
       ? { kind: 'forwarded message', messageId: message.messageId, own: '', outside: message.text }
       : { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' });
-    const capture: Capture = { ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name };
-    if (classified === undefined && isUnclear(message.text)) {
+    const capture: Capture = {
+      ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name,
+      ...(routed === undefined ? {} : { title: deps.redactor.redact(routed.title) }),
+      ...(routed?.action === 'file' ? { summary: deps.redactor.redact(routed.reply) } : {}),
+    };
+    const ask = routed === undefined ? classified === undefined && isUnclear(message.text) : routed.action === 'confirm';
+    if (ask) {
       const id = save({ ...capture, offered: [project.name] });
-      return say(`File this as a ticket in ${project.name}?`, [{ label: `File in ${project.name}`, data: `cap:to:${id}:0` }], project.name);
+      const question = routed === undefined ? `File this as a ticket in ${project.name}?` : deps.redactor.redact(routed.reply);
+      return say(question, [{ label: `File in ${project.name}`, data: `cap:to:${id}:0` }], project.name);
     }
     await file(save(capture), capture, project);
   }
@@ -301,10 +320,10 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       const outside = photo.forwarded === true ? caption : '';
       await guarded(() => take({ kind: 'screenshot', messageId, own, outside, photoFileId: fileId }));
     },
-    async fileIn(message, name) {
+    async fileIn(message, name, routed) {
       const project = deps.projects.find((candidate) => candidate.name === name);
       if (project === undefined) return;
-      await guarded(() => takeInTopic(message, project), name);
+      await guarded(() => takeInTopic(message, project, routed), name);
     },
     async tap(data) {
       try {

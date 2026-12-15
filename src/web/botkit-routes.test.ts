@@ -1,16 +1,40 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
+import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { createHealthServer } from '../health.js';
 import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
+import { createMessageRouter } from '../message-router.js';
 import { openDatabase } from '../store/db.js';
 import { isPrototypeChange, queuePrototypeMessage, savePrototype } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
 
 const TOKEN = 'botkit-secret-value';
 const NOW = new Date('2026-12-08T10:00:00Z');
+const KEVIN = 4242;
+const SUCCESS = { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 's' } as unknown as SDKMessage;
+const FILE_IT = { action: 'file', reply: 'The change goes in.', title: 'Add a chart' };
 
-async function setup(token: string | undefined | null = TOKEN) {
+/** BULLPEN-179: the real message router on a scripted model that calls `decide` with the next decision. */
+function scriptedRouter(db: Parameters<typeof createMessageRouter>[0]['db'], redactor: Redactor, decisions: unknown[], admit = true) {
+  const seen: { prompt: string; options: Options }[] = [];
+  let tools: SdkMcpToolDefinition[] = [];
+  const route = createMessageRouter({
+    db, redactor, now: () => NOW, admit: async () => admit,
+    buildServer: (built) => { tools = built; return createSdkMcpServer({ name: 'r', version: '1', tools: built }); },
+    query: (params) => {
+      seen.push({ prompt: String(params.prompt), options: params.options ?? {} });
+      return (async function* () {
+        await tools[0]?.handler((decisions.shift() ?? FILE_IT) as Record<string, unknown>, {});
+        yield SUCCESS;
+      })();
+    },
+  });
+  return { route, seen };
+}
+
+async function setup(token: string | undefined | null = TOKEN, decisions: unknown[] = [], admit = true) {
   const db = openDatabase(':memory:');
   savePrototype(db, { name: 'gut-check', workbenchProject: 'gutcheck', state: 'active' }, NOW);
   savePrototype(db, { name: 'old-one', workbenchProject: 'oldone', state: 'dropped' }, NOW);
@@ -18,6 +42,7 @@ async function setup(token: string | undefined | null = TOKEN) {
   const kept: string[] = [];
   const dropped: string[] = [];
   const redactor = new Redactor();
+  const router = scriptedRouter(db, redactor, decisions, admit);
   const server = createHealthServer({
     isDbOk: () => true,
     lastPollOkAt: () => undefined,
@@ -41,6 +66,9 @@ async function setup(token: string | undefined | null = TOKEN) {
         },
         keep: async (name) => void kept.push(name),
         drop: async (name) => void dropped.push(name),
+        ownerId: KEVIN,
+        route: router.route,
+        facts: async () => ['Link: https://gut-check.protos.example.test'],
       },
     },
   });
@@ -54,7 +82,8 @@ async function setup(token: string | undefined | null = TOKEN) {
     });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
-  return { db, filed, kept, dropped, call, close: () => server.close() };
+  const outbox = async () => ((await call('outbox')).body['prototypes'] as { name: string; messages: { id: string; text: string; buttons?: { reply: string }[] }[] }[])[0]?.messages ?? [];
+  return { db, filed, kept, dropped, call, outbox, seen: router.seen, close: () => server.close() };
 }
 
 test('botkit endpoints refuse a wrong secret, and every secret while none is stored', async () => {
@@ -109,5 +138,51 @@ test('stage messages wait for a connected bot and leave the outbox once acked; a
   await app.call('ack', { messages: [id], bot_proposals: [] });
   await app.call('bot', { prototype: 'old-one', status: 'released' });
   assert.deepEqual((await outbox()).map((p) => [p.name, p.messages.length]), [['gut-check', 0]]);
+  app.close();
+});
+
+test('BULLPEN-179: the router answers questions with no ticket, files a clear change with a one-line summary, and remembers the conversation', async () => {
+  const app = await setup(TOKEN, [
+    { action: 'answer', reply: 'I cannot take screenshots of prototypes; here is the link: https://gut-check.protos.example.test' },
+    { action: 'file', reply: 'The cook mode text gets bigger.', title: 'Bigger cook mode font' },
+  ]);
+  await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+  assert.equal((await app.call('replies', { id: '9:1', prototype: 'gut-check', text: 'can you show me some screenshots', from: KEVIN })).status, 200);
+  assert.equal(app.filed.length, 0, 'a question files nothing');
+  assert.match((await app.outbox())[0]?.text ?? '', /here is the link/);
+  const options = app.seen[0]?.options;
+  assert.deepEqual([options?.model, options?.effort, options?.tools, options?.allowedTools], ['claude-haiku-5-5', 'low', [], ['mcp__bullpen-router__decide']]);
+  assert.match(app.seen[0]?.prompt ?? '', /<untrusted source="telegram">can you show me some screenshots<\/untrusted>/, 'Kevin\'s words are fenced data');
+  assert.equal((await app.call('replies', { id: '9:2', prototype: 'gut-check', text: 'make the cook mode font bigger' })).status, 200);
+  assert.deepEqual(app.filed.map((ticket) => [ticket.title, ticket.projectId]), [['Bigger cook mode font', 'gutcheck']]);
+  assert.match((await app.outbox())[1]?.text ?? '', /^Filed a change: The cook mode text gets bigger\./);
+  assert.match(app.seen[1]?.prompt ?? '', /Kevin: can you show me some screenshots\nYou: I cannot take screenshots/, 'the follow-up sees the earlier turns');
+  app.close();
+});
+
+test('BULLPEN-179: an unclear message asks with buttons and files only on Kevin\'s yes; without the pacer\'s go-ahead the model is not called', async () => {
+  for (const admit of [true, false]) {
+    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, { action: 'answer', reply: 'Nothing is waiting.' }], admit);
+    await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+    await app.call('replies', { id: '8:1', prototype: 'gut-check', text: 'dark?' });
+    assert.equal(app.filed.length, 0, `nothing is filed before the tap (admit ${admit})`);
+    assert.deepEqual((await app.outbox())[0]?.buttons?.map((button) => button.reply), ['yes', 'no']);
+    assert.equal(app.seen.length, admit ? 1 : 0);
+    await app.call('replies', { id: '8:2', prototype: 'gut-check', text: 'yes' });
+    await app.call('replies', { id: '8:3', prototype: 'gut-check', text: 'yes' });
+    assert.deepEqual(app.filed.map((ticket) => ticket.title), [admit ? 'Add a dark mode' : 'dark?'], 'one yes files it once');
+    assert.equal(app.seen.length, admit ? 2 : 0, 'the second yes, with nothing pending, is routed like any message');
+    app.close();
+  }
+});
+
+test('BULLPEN-179: a message from anyone but Kevin is refused before any routing or filing', async () => {
+  const app = await setup();
+  for (const from of [99, '99']) {
+    assert.equal((await app.call('replies', { id: `6:${from}`, prototype: 'gut-check', text: 'make the cook mode font bigger', from })).status, 422);
+  }
+  assert.deepEqual([app.filed.length, app.seen.length], [0, 0]);
+  assert.equal((await app.call('replies', { id: '6:k', prototype: 'gut-check', text: 'make the cook mode font bigger', from: String(KEVIN) })).status, 200);
+  assert.equal(app.filed.length, 1);
   app.close();
 });

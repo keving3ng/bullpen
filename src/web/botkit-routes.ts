@@ -1,6 +1,8 @@
 /**
  * The internal endpoints botkit calls for prototype bots (/internal/botkit/*). One bearer secret, accepted here and
- * nowhere else; without it every request is refused. Nothing here reaches Leon or a model.
+ * nowhere else; without it every request is refused. Nothing here reaches Leon. A reply reaches only the message
+ * router's small model (BULLPEN-179), which can answer, file a change in that prototype, or ask Kevin to confirm one.
+ * An outbox message may carry `buttons` ({label, reply}): botkit sends a tap back as a reply whose text is `reply`.
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -30,7 +32,13 @@ const HTTP_UNAVAILABLE = 503;
 const nameSchema = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 const ackSchema = z.object({ messages: z.array(z.string().regex(/^\d{1,15}$/)).max(500).default([]) });
 const botSchema = z.object({ prototype: nameSchema, status: z.enum(['connected', 'released']) });
-const replySchema = z.object({ id: z.string().min(1).max(100), prototype: nameSchema, text: z.string().max(4000) });
+// BULLPEN-179: `from` is the sender's Telegram user id, when botkit sends it (a number or a digit string).
+const replySchema = z.object({
+  id: z.string().min(1).max(100),
+  prototype: nameSchema,
+  text: z.string().max(4000),
+  from: z.union([z.number().int(), z.string().regex(/^-?\d{1,20}$/).transform(Number)]).optional(),
+});
 
 export interface BotkitRouteDeps {
   db: DatabaseSync;

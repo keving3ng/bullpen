@@ -1,5 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { CaptureHandler } from '../capture.js';
 import type { ProjectConfig } from '../config.js';
+import { rememberTurn } from '../message-router.js';
+import type { Route } from '../message-router.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { KevinReply } from '../leon/ticket-decisions.js';
@@ -19,8 +22,9 @@ import type { Notice, NotifyResult } from './notifier.js';
  * - Kevin adopts the group by typing /usegroup in it; Bullpen reads the chat id from that update, so he never pastes ids.
  * - A project's topic is created on first use (createForumTopic) or bound by Kevin's /topic <project> typed in a topic.
  * - Only Kevin's own messages and taps pass the Telegram gate (telegram.ts); here, only those in the adopted group count.
- * - In a project topic, Kevin's reply to a question Bullpen asked there answers it; any other message files a ticket in
- *   that project (capture.ts), asking first when the intent is unclear. In General he talks to Leon as in his chat.
+ * - In a project topic, Kevin's reply to a question Bullpen asked there answers it; for any other message the message
+ *   router (BULLPEN-179) answers, gives the status, files a ticket in that project (capture.ts) or asks first. In
+ *   General he talks to Leon as in his chat.
  */
 
 const ACTOR = 'bullpen';
@@ -201,6 +205,36 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
 }
 
 const NOT_OPEN = 'That question is no longer open, so nothing changed.';
+
+export interface TopicRoutingDeps {
+  db: DatabaseSync;
+  redactor: Redactor;
+  now: () => Date;
+  route: Route;
+  /** What the router may answer from for this project (router-facts.ts). */
+  facts: (project: string) => Promise<string[]>;
+  capture: Pick<CaptureHandler, 'fileIn'>;
+  notify: (notice: Notice) => Promise<NotifyResult>;
+}
+
+/**
+ * BULLPEN-179: the group router's fileInProject. The message router reads Kevin's own words and answers in the topic,
+ * or hands a change to capture (filed now, or asked about first, with the Undo and File buttons as before). Someone
+ * else's words (forwarded) are not his request: they are filed as a capture as before, never routed.
+ */
+export function createTopicRouting(deps: TopicRoutingDeps): (message: OwnerMessage, project: string) => Promise<void> {
+  return async (message, project) => {
+    if (message.forwarded === true) return deps.capture.fileIn(message, project);
+    const place = `topic:${project}`;
+    const decision = await deps.route({ place, project, facts: await deps.facts(project), text: message.text });
+    rememberTurn(deps, place, 'kevin', message.text, deps.now());
+    rememberTurn(deps, place, 'bot', decision.reply, deps.now());
+    if (decision.action === 'file' || decision.action === 'confirm') {
+      return deps.capture.fileIn(message, project, { action: decision.action, title: decision.title, reply: decision.reply });
+    }
+    await deps.notify({ kind: 'command_reply', text: decision.reply, topic: project, noLinkPreview: true });
+  };
+}
 
 export interface GroupTapDeps {
   db: DatabaseSync;

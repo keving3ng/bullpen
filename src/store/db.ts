@@ -255,6 +255,22 @@ CREATE TABLE IF NOT EXISTS prototype_changes (
   name TEXT NOT NULL,
   at TEXT NOT NULL
 );
+-- BULLPEN-179: the message router's short memory per place (a prototype's bot or a project topic), and the one
+-- change each place is waiting for Kevin to confirm (src/message-router.ts).
+CREATE TABLE IF NOT EXISTS router_turns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  place TEXT NOT NULL,
+  who TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS router_pending (
+  place TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL,
+  key TEXT NOT NULL,
+  at TEXT NOT NULL
+);
 -- BULLPEN-122: Leon's project group (a Telegram supergroup with topics), adopted by Kevin's /usegroup typed in it.
 CREATE TABLE IF NOT EXISTS telegram_group (
   id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -297,6 +313,8 @@ CREATE TABLE IF NOT EXISTS self_releases (
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+  // BULLPEN-179: buttons botkit shows under a prototype bot message (JSON [{label, reply}]); NULL for none.
+  { table: 'prototype_messages', column: 'buttons', definition: 'TEXT' },
   // BULLPEN-61: 1 once GitHub confirmed the watched PR's branch, base and auto-merge (until then each check requires them).
   { table: 'pr_watches', column: 'verified', definition: 'INTEGER NOT NULL DEFAULT 0' },
   // Audit trail of a direct directive: the Telegram message (id, redacted text) of the turn that created it.

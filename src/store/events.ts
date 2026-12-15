@@ -13,7 +13,9 @@ export type EventKind =
   // BULLPEN-122: Leon's project group (adopted, a topic created or bound) and a design question with screenshots.
   | 'telegram_group' | 'telegram_topic' | 'choice_ask'
   // BULLPEN-129: one turn's advisor calls (Haiku consulting Opus): reasons, latency, tokens and cost.
-  | 'advisor';
+  | 'advisor'
+  // BULLPEN-179: the message router's choice for one of Kevin's messages to a prototype bot or a project topic.
+  | 'route';
 
 export interface NewEvent {
   actor: string;

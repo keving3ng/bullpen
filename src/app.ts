@@ -62,7 +62,7 @@ import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
 import type { BotPhotoDeps } from './messaging/bot-photo.js';
-import { createGroupRouter, createGroupTapHandler, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
+import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
 import type { TopicDeps } from './messaging/topics.js';
 import { askWithImages } from './messaging/image-ask.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
@@ -112,6 +112,8 @@ import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
 import { runTriageQuery } from './triage/agent.js';
 import { createRepoDocsReader } from './triage/repo-docs.js';
+import { createMessageRouter, ROUTER_PRIORITY } from './message-router.js';
+import { routerFacts } from './router-facts.js';
 import { createTriageRunner, runTriage, TRIAGE_PRIORITY } from './triage/runner.js';
 import { createTriageTapHandler } from './triage/tap.js';
 import { healthUrlStatus } from './clients/health-url.js';
@@ -907,8 +909,32 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     notify: (notice) => notifier.notify(notice),
   });
+  // BULLPEN-179: one small model routes each message Kevin sends a prototype's bot or a project topic: answer, status,
+  // file a change or confirm first. Paced like Kevin's own work (not the daytime one-coordinator limit: no run starts).
+  const routeToAction = createMessageRouter({
+    db,
+    redactor,
+    now,
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer }),
+    admit: async () => (await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.activeRuns().length, skipConcurrency: true })).allow,
+  });
+  const factsDeps = {
+    db,
+    workbench: leonWorkbench,
+    prototype: async (name: string) => (await prototypeKeg.list()).items.find((item) => item.name === name),
+    repoDocs: createRepoDocsReader({
+      exec: createCoordExec(config.coordUser),
+      dataDir: config.dataDir,
+      projects: config.projects,
+      isRepoBusy: (name) => supervisor.activeRuns().some((run) => run.project === name),
+    }),
+  };
+  const factsFor = async (name: string): Promise<string[]> => {
+    const project = config.projects.find((candidate) => candidate.name === name || candidate.prototype === name);
+    return project === undefined ? [] : routerFacts(factsDeps, project);
+  };
   // BULLPEN-122: Kevin's messages in Leon's project group: a reply to a topic question answers it, other messages in a
-  // project topic file a ticket there, and General is the normal conversation.
+  // project topic go to the message router (BULLPEN-179), and General is the normal conversation.
   const routeGroup = createGroupRouter({
     db,
     redactor,
@@ -917,7 +943,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     notify: (notice) => notifier.notify(notice),
     ticketAnswers,
     // Filing from a topic is a capture: with captures off, there is none (the message is a normal conversation).
-    ...(config.capture ? { fileInProject: (message: OwnerMessage, project: string) => capture.fileIn(message, project) } : {}),
+    ...(config.capture ? { fileInProject: createTopicRouting({ db, redactor, now, route: routeToAction, facts: factsFor, capture, notify: (notice) => notifier.notify(notice) }) } : {}),
     route: routeMessage,
   });
   const routeInbound = async (message: OwnerMessage): Promise<void> => {
@@ -1069,6 +1095,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (index !== -1) config.projects.splice(index, 1);
     },
     now: () => new Date(),
+    ownerId: config.telegramOwnerId,
+    route: routeToAction,
+    facts: (prototype: { name: string }) => factsFor(prototype.name),
   };
   const server = createHealthServer({
     botkit: {

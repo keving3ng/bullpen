@@ -11,9 +11,16 @@ export interface Prototype {
   botStatus: PrototypeBotStatus;
 }
 
+/** BULLPEN-179: a button botkit shows under a message; a tap comes back to Bullpen as a reply whose text is `reply`. */
+export interface PrototypeButton {
+  label: string;
+  reply: string;
+}
+
 export interface PrototypeMessage {
   id: string;
   text: string;
+  buttons?: PrototypeButton[];
 }
 
 function toPrototype(row: Record<string, unknown>): Prototype {
@@ -49,15 +56,20 @@ export function setPrototypeBotStatus(db: DatabaseSync, name: string, status: Pr
   db.prepare('UPDATE prototypes SET bot_status = ? WHERE name = ?').run(status, name);
 }
 
-export function queuePrototypeMessage(db: DatabaseSync, name: string, text: string, now: Date): void {
-  db.prepare('INSERT INTO prototype_messages (name, text, created_at) VALUES (?, ?, ?)').run(name, text, now.toISOString());
+export function queuePrototypeMessage(db: DatabaseSync, name: string, text: string, now: Date, buttons?: readonly PrototypeButton[]): void {
+  db.prepare('INSERT INTO prototype_messages (name, text, created_at, buttons) VALUES (?, ?, ?, ?)')
+    .run(name, text, now.toISOString(), buttons === undefined ? null : JSON.stringify(buttons));
 }
 
 /** Messages botkit has not confirmed delivering, oldest first. */
 export function listUnackedMessages(db: DatabaseSync, name: string, limit: number): PrototypeMessage[] {
-  return db.prepare('SELECT id, text FROM prototype_messages WHERE name = ? AND acked_at IS NULL ORDER BY id LIMIT ?')
+  return db.prepare('SELECT id, text, buttons FROM prototype_messages WHERE name = ? AND acked_at IS NULL ORDER BY id LIMIT ?')
     .all(name, limit)
-    .map((row) => ({ id: String(row['id']), text: String(row['text']) }));
+    .map((row) => ({
+      id: String(row['id']),
+      text: String(row['text']),
+      ...(typeof row['buttons'] === 'string' ? { buttons: JSON.parse(row['buttons']) as PrototypeButton[] } : {}),
+    }));
 }
 
 export function ackPrototypeMessages(db: DatabaseSync, ids: readonly string[], now: Date): void {

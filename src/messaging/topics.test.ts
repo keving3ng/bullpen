@@ -10,7 +10,8 @@ import type { OwnerMessage } from '../telegram.js';
 import { askWithImages } from './image-ask.js';
 import { createNotifier } from './notifier.js';
 import type { Notice, NotifyResult, SendOptions } from './notifier.js';
-import { createGroupRouter, createGroupTapHandler, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './topics.js';
+import type { RouteDecision, RouteInput } from '../message-router.js';
+import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './topics.js';
 import { SendFailure } from './send-failure.js';
 
 const GROUP = -100777;
@@ -72,9 +73,16 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     attach: async () => undefined, download: async () => new Uint8Array(), notify: (notice) => notifier.notify(notice),
   });
   const route: OwnerMessage[] = [];
+  // BULLPEN-179: the message router, scripted: each call takes the next decision (default: file the words as they are).
+  const decisions: RouteDecision[] = [];
+  const routed: RouteInput[] = [];
+  const topicRouting = createTopicRouting({
+    db, redactor, now, capture, notify: (notice) => notifier.notify(notice), facts: async () => ['Link: https://overpour.example.invalid'],
+    route: async (input) => { routed.push(input); return decisions.shift() ?? { action: 'file', reply: 'The timer is fixed.', title: input.text }; },
+  });
   const routeGroup = createGroupRouter({
     db, redactor, now, projects: () => PROJECTS, notify: (notice) => notifier.notify(notice), ticketAnswers,
-    ...(captureOn ? { fileInProject: (message: OwnerMessage, project: string) => capture.fileIn(message, project) } : {}), route: async (message) => { route.push(message); },
+    ...(captureOn ? { fileInProject: topicRouting } : {}), route: async (message) => { route.push(message); },
   });
   const tapInGroup = createGroupTapHandler({
     db, redactor, notify: (notice) => notifier.notify(notice), ticketAnswers,
@@ -86,7 +94,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
     db, redactor, projects: PROJECTS, workbench, now, notify,
     sendPhotos: (_caption, photos, topic) => sendToTopic(topicDeps, topic, async (target) => { albums.push({ photos: photos.length, target }); }),
   }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options: ['Design 1', 'Design 2'], images: [PNG, PNG] });
-  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask };
+  return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed };
 }
 
 test('BULLPEN-122: a question with images goes to the project topic as an album, then the question with one button per option', async () => {
@@ -127,23 +135,32 @@ test('BULLPEN-122: "None of these" asks for Kevin\'s words; his reply to the que
   assert.deepEqual(t.filed, [], 'a reply to the question is no new ticket');
 });
 
-test('BULLPEN-122: Kevin\'s message in the overpour topic files an overpour ticket; one in a group not adopted is ignored', async () => {
+test('BULLPEN-122/179: in the overpour topic the router answers, files an overpour ticket or asks first; a group not adopted is ignored', async () => {
   const t = await setup();
   await t.ask();
   await t.routeGroup({ text: 'The pour timer resets when the screen locks', messageId: 80, group: { chatId: -100999, threadId: THREAD } });
-  assert.deepEqual(t.filed, []);
+  assert.deepEqual([t.filed, t.routed], [[], []]);
   await t.routeGroup({ text: 'The pour timer resets when the screen locks', messageId: 81, group: { chatId: GROUP, threadId: THREAD } });
   assert.equal(t.filed.length, 1);
   assert.equal(t.filed[0]?.['projectId'], 'overpour');
   assert.deepEqual(t.filed[0]?.['source'], { external: true, source: 'bullpen-capture' });
-  assert.match(t.sent.at(-1)?.text ?? '', /Filed OVERPOUR-9 in overpour/);
+  assert.match(t.sent.at(-1)?.text ?? '', /Filed OVERPOUR-9 in overpour from your note\. The timer is fixed\./);
   assert.equal(t.sent.at(-1)?.opts.topic, 'overpour');
-  // Unclear intent (a question) asks first, in the topic.
-  await t.routeGroup({ text: 'Is the timer broken?', messageId: 82, group: { chatId: GROUP, threadId: THREAD } });
+  assert.deepEqual([t.routed[0]?.place, t.routed[0]?.project], ['topic:overpour', 'overpour'], 'the project comes from the topic');
+  // A question is answered in the topic, with no ticket.
+  t.decisions.push({ action: 'answer', reply: 'It is live at https://overpour.example.invalid', title: '' });
+  await t.routeGroup({ text: 'is it live?', messageId: 82, group: { chatId: GROUP, threadId: THREAD } });
   assert.equal(t.filed.length, 1);
-  assert.match(t.sent.at(-1)?.text ?? '', /File this as a ticket in overpour\?/);
+  assert.deepEqual([t.sent.at(-1)?.text, t.sent.at(-1)?.opts.topic], ['It is live at https://overpour.example.invalid', 'overpour']);
+  // Unclear intent asks the router's question first, in the topic, and files nothing until the tap.
+  t.decisions.push({ action: 'confirm', reply: 'Make the timer survive a locked screen?', title: 'Timer survives a locked screen' });
+  await t.routeGroup({ text: 'the timer thing', messageId: 83, group: { chatId: GROUP, threadId: THREAD } });
+  assert.equal(t.filed.length, 1);
+  assert.match(t.sent.at(-1)?.text ?? '', /Make the timer survive a locked screen\?/);
+  await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[0]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
+  assert.equal(t.filed[1]?.['title'], 'Captured note: Timer survives a locked screen');
   // General is the normal conversation.
-  await t.routeGroup({ text: 'how is it going', messageId: 83, group: { chatId: GROUP } });
+  await t.routeGroup({ text: 'how is it going', messageId: 84, group: { chatId: GROUP } });
   assert.equal(t.route.length, 1);
 });
 

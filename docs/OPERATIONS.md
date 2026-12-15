@@ -1498,12 +1498,29 @@ project creates a new one.
 **What goes where.**
 - Leon's `ask_kevin` about a ticket, and `notify_kevin` about tickets of one project, go to that project's topic.
 - A design ticket's screenshots (below) go to its project's topic.
-- Kevin's message in a project topic files a ticket in that project (the capture flow: `needs_spec`, external,
-  with an Undo button; protected projects refuse captures). A question, a word or two, or a command asks first
-  ("File this as a ticket in overpour?"). A Telegram reply to a question Bullpen asked in the topic answers that
-  question instead and is recorded on its ticket.
+- Kevin's message in a project topic goes to the message router (below): it answers in the topic, gives the
+  status, files a ticket in that project (the capture flow: `needs_spec`, external, with an Undo button; protected
+  projects refuse captures), or asks its one-line question first with a "File in <project>" button. A forwarded
+  message is filed as a capture without routing. A Telegram reply to a question Bullpen asked in the topic answers
+  that question instead and is recorded on its ticket.
 - A message in General (or a topic not bound to a project) is a normal conversation with Leon; he answers in Kevin's
   private chat, never in the group, since the group may have other members.
+
+**Message router (BULLPEN-179).** Each message Kevin sends a prototype's own bot (through botkit) or a project topic
+is read by one small model, Haiku 5.5 at low effort (`src/message-router.ts`), which picks exactly one action:
+`answer` (a question about the app), `status` (what is happening), `file` (a clear change: filed at once, with a
+one-line summary of what will change) or `confirm` (unclear: a one-line question, nothing filed until Kevin says
+yes). It answers only from facts Bullpen gathers (`src/router-facts.ts`): the link and health, a prototype's brief,
+the project's open tickets, its last five runs, and the start of the README for Kevin's own projects. It cannot
+take screenshots: prototype sites are never opened in a browser, and it says so. Its only tool is `decide`; the
+project comes from the bot or topic, never from the text; the facts, the last eight turns of the conversation (six
+hours, table `router_turns`) and the message are fenced as untrusted data. Each call asks the usage pacer first at
+priority 1 (not the daytime one-coordinator limit, since no run starts); a refusal, a failure or a timeout (60 s)
+gives a confirm question instead, so nothing is filed without the model or Kevin's yes. Every choice is a `route`
+event. For a prototype bot, keep, drop and thanks are still handled in code; a confirm is queued with `buttons`
+(`[{label, reply}]`) in botkit's outbox (botkit sends a tap back as a reply whose text is `reply`) and a typed yes or
+no works the same (table `router_pending`, one per bot, forgotten after a day). A reply may name its sender in
+`from`; anyone but `TELEGRAM_OWNER_ID` is refused (`telegram_rejected`, stage `prototype_reply_sender`).
 
 **Owner gate.** Unchanged: only Kevin's Telegram user id counts, in his private chat or in a supergroup. Other
 members, other bots and anonymous admins (who post as the group) are rejected and logged as `telegram_rejected`.
