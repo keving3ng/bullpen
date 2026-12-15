@@ -510,6 +510,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // A bullpen run whose container was replaced by its own self-deploy is finished from Keg's record.
     kegSelfDeploys: {
       getSelfDeploy: (id, minterToken) => getSelfDeploy({ kegUrl: config.kegUrl, agent: KEG_MINTER_AGENT, token: minterToken }, id, deps.fetch),
+      // BULLPEN-187: a retried coordinator is told which self-deploys its run already asked for.
+      listSelfDeploys: (sinceIso, minterToken) => kegMinter.listSelfDeploys(sinceIso, minterToken),
     },
     // Fire-and-forget: the supervisor never waits on a heartbeat (which may itself be in a Leon turn).
     onRunEnd: (run) => {

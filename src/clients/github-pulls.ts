@@ -54,6 +54,8 @@ export interface GitHubPullReader {
    * answer or the chain is longer than MAX_MAIN_WALK without reaching `base`.
    */
   directMainCommits(slug: RepoSlug, base: string, head: string, token: string): Promise<string[]>;
+  /** BULLPEN-187: the URLs of the open pull requests from `head` (a branch of the same repository). */
+  openPullUrls(slug: RepoSlug, head: string, token: string): Promise<string[]>;
 }
 
 /** The most first-parent commits walked between main's two heads. */
@@ -232,6 +234,11 @@ export function createGitHubPullReader(options: GitHubPullReaderOptions): GitHub
         sha = firstParentOf(await get(path, token));
       }
       return direct;
+    },
+    async openPullUrls(slug, head, token) {
+      const listed = await get(`/repos/${slugText(slug)}/pulls?state=open&head=${encodeURIComponent(`${slug.owner}:${head}`)}`, token);
+      if (!Array.isArray(listed)) throw new Error('GitHub pull list is not a list');
+      return listed.map((pull) => pullUrlOf({ slug, number: openedPullFromJson(pull).number }));
     },
   };
 }

@@ -44,6 +44,8 @@ import { createNotifier } from '../messaging/notifier.js';
 import type { Notice, Notifier } from '../messaging/notifier.js';
 import { KegError } from '../clients/keg.js';
 import type { KegMintRequest } from '../clients/keg.js';
+import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
+import { PRIOR_EFFECTS_HEADING } from './prior-effects.js';
 import { kegCredentialTtlSeconds, MAX_KEG_CREDENTIAL_TTL_SECONDS, Supervisor } from './supervisor.js';
 import type { ChildProcessLike, PushDeployDone, RunSummary, SupervisorDeps } from './supervisor.js';
 import type { LiveCheckInput, LiveCheckOutcome } from './live-check.js';
@@ -138,6 +140,8 @@ interface FakeOptions {
   overpourGithubTokenSecret?: GithubTokenSecretName;
   /** GitHub's view of pull requests (BULLPEN-61); each read takes the next view (the last repeats). */
   pullViews?: (PullView | Error)[];
+  /** BULLPEN-187: the open pull requests GitHub lists for the ticket's branch; an Error rejects. */
+  openPulls?: string[] | Error;
   pullChecks?: ChecksView;
   /** What directMainCommits answers when main moved during a PR-mode run (default: none direct). */
   directMainCommits?: string[] | Error;
@@ -218,6 +222,8 @@ interface FakeOptions {
   mintError?: Error;
   /** Keg's successive views of a self-deploy (an Error rejects that read); the last one repeats. */
   selfDeployViews?: (SelfDeployStatus | Error)[];
+  /** BULLPEN-187: Keg's self-deploy list; an Error rejects. */
+  selfDeployList?: KegSelfDeployRow[] | Error;
   /** Holds every self-deploy read until it resolves (shutdown tests). */
   selfDeployGate?: Promise<void>;
   /** Written to $BULLPEN_SELF_DEPLOY_FILE before the fake coordinator starts, as `npm run self-deploy` would. */
@@ -548,6 +554,11 @@ function filesUnder(dir: string): Record<string, string> {
   return files;
 }
 
+const orThrow = <T>(answer: T | Error): T => {
+  if (answer instanceof Error) throw answer;
+  return answer;
+};
+
 function makeHarness(options: FakeOptions): Harness {
   const dataDir = mkdtempSync(join(tmpdir(), 'bullpen-sup-'));
   const db = openDatabase(':memory:');
@@ -667,6 +678,7 @@ function makeHarness(options: FakeOptions): Harness {
       if (view instanceof Error) throw view;
       return view;
     },
+    listSelfDeploys: async (): Promise<KegSelfDeployRow[]> => orThrow(options.selfDeployList ?? []),
   };
   const pullReads: { url: string; token: string }[] = [];
   const githubPulls: GitHubPullReader = {
@@ -684,6 +696,7 @@ function makeHarness(options: FakeOptions): Harness {
       if (answer instanceof Error) throw answer;
       return answer;
     },
+    openPullUrls: async () => orThrow(options.openPulls ?? []),
   };
   const guardedInputs: GuardedPushInput[] = [];
   const guardedPush = async (input: GuardedPushInput): Promise<GuardedPushOutcome> => {
@@ -786,8 +799,8 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.notify === undefined ? {} : { notify: options.notify }),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
-    ...(options.selfDeployViews === undefined ? {} : { kegSelfDeploys }),
-    ...(options.pullViews === undefined ? {} : { githubPulls }),
+    ...(options.selfDeployViews === undefined && options.selfDeployList === undefined ? {} : { kegSelfDeploys }),
+    ...(options.pullViews === undefined && options.openPulls === undefined ? {} : { githubPulls }),
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
     ...(options.recheckGithubCredentials === undefined ? {} : { recheckGithubCredentials: options.recheckGithubCredentials }),
   });
@@ -1086,7 +1099,7 @@ test('limit fixture → released, usage_pause with resetsAt', async () => {
 });
 
 test('error outcome retries once in the same worktree, then blocked', async () => {
-  const h = makeHarness({ fixture: 'stream-error.jsonl', exit: 1 });
+  const h = makeHarness({ fixture: 'stream-error.jsonl', exit: 1, openPulls: [] });
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 2);
   assert.equal(h.spawns[0]?.cwd, h.spawns[1]?.cwd);
@@ -1095,6 +1108,37 @@ test('error outcome retries once in the same worktree, then blocked', async () =
   assert.equal(patch['status'], 'blocked');
   assert.match(String((patch['blocker'] as Record<string, unknown>)['reason']), /Reached max turns/);
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
+  // BULLPEN-187: nothing was pushed, opened or deployed, and every source could be read: the retry's prompt is unchanged.
+  assert.ok(h.spawns[1]?.args[1] === h.spawns[0]?.args[1], 'the retry prompt is the first prompt');
+});
+
+test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request and Keg deploy the first attempt made, or says a source is unknown', async () => {
+  const pushed = 'c'.repeat(40);
+  const ticketLog = (answer: { code: number; stdout: string }) => (args: string[]) => (args.some((arg) => arg.startsWith('--grep=')) ? answer : undefined);
+  const selfDeploy: KegSelfDeployRow = { id: 'sd-187', state: 'pending_approval', ticket: TICKET_ID, commitSha: pushed, createdAtMs: 0, releaseId: null, watchResult: null, classification: null, approved: false, files: null, lines: null };
+  const pull = 'https://github.com/keving3ng/overpour/pull/7';
+  const cases: [string, FakeOptions, RegExp[]][] = [
+    ['error retry, self-deploy project: commit, PR and self-deploy named', {
+      fixture: 'stream-error.jsonl', exit: 1, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'],
+      gitResult: ticketLog({ code: 0, stdout: `${pushed}\n` }), openPulls: [pull], selfDeployList: [selfDeploy, { ...selfDeploy, id: 'sd-other', ticket: 'POUR-8' }],
+    }, [new RegExp(`main naming ${TICKET_ID} since this run began: ${pushed}`), new RegExp(`from bullpen/${TICKET_ID}: ${pull}`), /asked for: self-deploy sd-187 \(pending_approval, commit c{40}\)$/m]],
+    ['Opus retry, other Keg project: the deploy command Bullpen saw', {
+      fixture: 'stream-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [HAIKU_BLOCKED, DONE_RESULT], openPulls: [],
+    }, [/since this run began: none/, /bullpen\/POUR-7: none/, /asked for: the deploy command ran 1 time /]],
+    ['every source fails: unknown, never none', {
+      fixture: 'stream-error.jsonl', exit: 1, overpourDeploy: SELF_DEPLOY_PROJECT_DEPLOY, missingSecrets: ['keg-token-bullpen'],
+      gitResult: ticketLog({ code: 128, stdout: '' }), openPulls: new Error('GitHub HTTP 502 for /repos/keving3ng/overpour/pulls'), selfDeployList: new Error('keg unavailable'),
+    }, [/since this run began: unknown \(.*git log of main failed/, /bullpen\/POUR-7: unknown \(.*GitHub HTTP 502/, /asked for: unknown \(.*keg unavailable/]],
+  ];
+  for (const [name, options, expected] of cases) {
+    const h = makeHarness(options);
+    await dispatchAndWait(h);
+    assert.equal(h.spawns.length, 2, name);
+    assert.ok(!(h.spawns[0]?.args[1] ?? '').includes(PRIOR_EFFECTS_HEADING), `the first attempt has nothing to be told: ${name}`);
+    const retry = h.spawns[1]?.args[1] ?? '';
+    assert.ok(retry.includes(PRIOR_EFFECTS_HEADING), `${name}: ${retry}`);
+    for (const pattern of expected) assert.match(retry, pattern, name);
+  }
 });
 
 test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench writes', async () => {

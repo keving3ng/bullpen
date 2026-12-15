@@ -15,6 +15,7 @@ import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
 import { isProjectPausedError, WorkbenchError } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
+import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { copyCoordFile, guardedPush, seedMainBundle } from './guarded-push.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import { createGitRunner } from './git.js';
@@ -38,6 +39,8 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../memory/areas.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { priorEffectsNote, readFact } from './prior-effects.js';
+import type { EffectFact } from './prior-effects.js';
 import { isSubscriptionUsageRefusal, tierVerdict } from '../usage/failover.js';
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
@@ -191,7 +194,11 @@ export interface SupervisorDeps {
    * with the container during its own deploy can be finished from Keg's record. None: such runs are
    * treated as plain interrupted runs.
    */
-  kegSelfDeploys?: { getSelfDeploy(id: string, minterToken: string): Promise<SelfDeployStatus> };
+  kegSelfDeploys?: {
+    getSelfDeploy(id: string, minterToken: string): Promise<SelfDeployStatus>;
+    /** BULLPEN-187: Keg's self-deploys created at or after `sinceIso`, read before a retried coordinator starts. */
+    listSelfDeploys?(sinceIso: string, minterToken: string): Promise<KegSelfDeployRow[]>;
+  };
   /**
    * Called (fire-and-forget) after a `done` run on a `push` project with a health_url, with the commit the
    * coordinator reported (Task B5: the push-deploy health check). Never awaited; a throw is logged.
@@ -470,6 +477,10 @@ interface ActiveRun {
   proposal: ProposalRequest | undefined;
   /** BULLPEN-122: the latest blocked result's design question, its screenshots already read from the worktree. */
   choice: ChoiceQuestion | undefined;
+  /** BULLPEN-187: coordinator attempts started so far; from the second on, the prompt names what earlier ones did. */
+  attemptsStarted: number;
+  /** BULLPEN-187: the project's deploy command, as Bullpen saw the coordinator run it in this run's stream. */
+  deployCommandsSeen: number;
 }
 
 /** BULLPEN-122: a design question with screenshots, posted to the project's topic once the ticket is blocked. */
@@ -1390,6 +1401,8 @@ export class Supervisor {
       liveBase: undefined,
       proposal: undefined,
       choice: undefined,
+      attemptsStarted: 0,
+      deployCommandsSeen: 0,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run off the subscription,
@@ -2841,7 +2854,9 @@ export class Supervisor {
     run.attemptUsage = new AttemptUsageMeter();
     const model = this.modelFor(run, ticket);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
-    const prompt = this.promptFor(run, ticket);
+    // BULLPEN-187: read before the prompt is built, so a retry is told what the earlier attempts already did.
+    const priorNote = run.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
+    const prompt = this.promptFor(run, ticket, priorNote);
     // BULLPEN-145: with BULLPEN_RUNTIME_SETTINGS=on, fast mode is pinned off for the run.
     const extraArgs = fastModeOffArgs();
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
@@ -2853,6 +2868,7 @@ export class Supervisor {
     run.child = child;
     // A child with a pid was started: it may have spent, whatever happens after.
     const started = child.pid !== undefined;
+    if (started) run.attemptsStarted += 1;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
     // BULLPEN-96: incomplete until the attempt reports, so a crash or restart in between leaves it so.
     if (started) this.deps.db.prepare('UPDATE runs SET cost_complete = 0 WHERE id = ?').run(run.runId);
@@ -2923,11 +2939,81 @@ export class Supervisor {
     this.deps.db.prepare('UPDATE runs SET cost_complete = ? WHERE id = ?').run(run.costMissing ? 0 : 1, run.runId);
   }
 
+  /**
+   * BULLPEN-187: before a retried attempt, what the earlier ones did outside the worktree: commits on main naming the
+   * ticket since the run began, open pull requests from the ticket's branch, and the Keg deploys the run asked for.
+   * Read by Bullpen itself (never from the worktree); a source it cannot read is reported unknown. Never throws.
+   */
+  private async priorEffectsNoteFor(run: ActiveRun): Promise<string> {
+    const branch = prBranchFor(run.ticketId);
+    const [commits, pulls, deploys] = await Promise.all([
+      readFact(async () => this.ticketCommitsOnMain(run)),
+      readFact(async () => this.openPullsFor(run, branch)),
+      this.deploysFact(run),
+    ]);
+    for (const [source, fact] of [['commits', commits], ['pulls', pulls], ['deploys', deploys]] as const) {
+      if (!fact.known) this.runEvent(run, 'warn', { runId: run.runId, stage: 'prior_effects', source, message: fact.why });
+    }
+    return this.deps.redactor.redact(priorEffectsNote({ commits, pulls, deploys }, run.ticketId, branch));
+  }
+
+  /** Main's commits since the run began whose message names the ticket, fetched by Bullpen into a fresh repo. */
+  private async ticketCommitsOnMain(run: ActiveRun): Promise<string[]> {
+    if (run.project.prototype !== undefined) throw new Error("Bullpen does not read a prototype's repository");
+    const checkDir = mkdtempSync(join(tmpdir(), DOCS_CHECK_DIR_PREFIX));
+    try {
+      return await this.ticketCommitsIn(run, checkDir);
+    } finally {
+      rmSync(checkDir, { recursive: true, force: true });
+    }
+  }
+
+  private async ticketCommitsIn(run: ActiveRun, checkDir: string): Promise<string[]> {
+    const gitEnv = { ...buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(run.project)), checkDir), GIT_NO_REPLACE_OBJECTS: '1' };
+    const steps: string[][] = [
+      ['init', '--quiet', '--bare', checkDir],
+      ['-C', checkDir, 'fetch', '--quiet', '--no-tags', run.project.repo, DOCS_MAIN_REF],
+      ['-C', checkDir, 'log', '--format=%H', '--fixed-strings', `--grep=${run.ticketId}`, `--since=${run.startedAt}`, '-n', '20', 'FETCH_HEAD'],
+    ];
+    let stdout = '';
+    for (const args of steps) {
+      const result = await this.trustedGit(args, this.deps.config.dataDir, gitEnv);
+      if (result.code !== 0) throw new Error(`git ${args[0] === 'init' ? 'init' : args[2]} of main failed (exit ${result.code})`);
+      stdout = result.stdout;
+    }
+    return stdout.split('\n').map((sha) => sha.trim()).filter((sha) => /^[0-9a-f]{40}$/.test(sha));
+  }
+
+  private async openPullsFor(run: ActiveRun, branch: string): Promise<string[]> {
+    const slug = repoSlugOf(run.project.repo);
+    if (run.project.prototype !== undefined || slug === undefined) throw new Error('the repository is not one Bullpen reads on GitHub');
+    if (this.deps.githubPulls === undefined) throw new Error('no GitHub reader is configured');
+    return this.deps.githubPulls.openPullUrls(slug, branch, await this.secret(githubTokenSecretOf(run.project)));
+  }
+
+  /** The self-deploy project: Keg's own list. Another Keg project: how often Bullpen saw its deploy command run. */
+  private async deploysFact(run: ActiveRun): Promise<EffectFact> {
+    if (run.project.deploy.kind !== 'keg') return { known: true, items: [] };
+    if (!this.isSelfDeployProject(run.project.name)) {
+      const seen = run.deployCommandsSeen;
+      return { known: true, items: seen === 0 ? [] : [`the deploy command ran ${seen} time${seen === 1 ? '' : 's'} (seen in the run's output)`] };
+    }
+    return readFact(async () => {
+      const list = this.deps.kegSelfDeploys?.listSelfDeploys;
+      const [minterToken] = await this.minterTokenIfAny();
+      if (list === undefined || minterToken === undefined) throw new Error("Bullpen cannot read Keg's self-deploy list");
+      const rows = await list(run.startedAt, minterToken);
+      return rows
+        .filter((row) => row.ticket === run.ticketId)
+        .map((row) => `self-deploy ${row.id} (${row.state}${row.commitSha === null ? '' : `, commit ${row.commitSha}`})`);
+    });
+  }
+
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */
-  private promptFor(run: ActiveRun, ticket: WorkbenchTicket): string {
+  private promptFor(run: ActiveRun, ticket: WorkbenchTicket, priorNote: string): string {
     // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + deadlockNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + deadlockNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.
@@ -2954,6 +3040,7 @@ export class Supervisor {
     }
     for (const event of [...parsed.events, ...inferred]) {
       if (event.kind === 'usage') this.observeUsage(run, event.payload);
+      if (event.kind === 'deploy') run.deployCommandsSeen += 1;
       this.event(event.kind, {
         actor: run.agent,
         project: run.project.name,
