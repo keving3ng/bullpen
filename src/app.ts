@@ -459,6 +459,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       return late.telegram.createTopic(chatId, name);
     },
   };
+  // BULLPEN-153: /readyz always reports the credential's state; the probe itself runs only with BULLPEN_CREDENTIAL_PROBE=on.
+  const credentialProbe = createCredentialProbe({ db, redactor, check: (token) => probeGithubToken(deps.fetch, token), getSecret, projects: () => config.projects, now: () => new Date() });
   const supervisor = new Supervisor({
     liveCheck,
     // BULLPEN-122: a blocked design ticket's screenshots and question go to the project's topic.
@@ -547,6 +549,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     // BULLPEN-73: memory pressure, a full disk or an unreachable service holds every dispatch until it clears.
     dispatchHold: () => late.healer?.holdReason(),
+    // BULLPEN-151: Kevin's own start during a GitHub credential pause re-probes first (only with the probe on).
+    ...(config.credentialProbe ? { recheckGithubCredentials: () => credentialProbe.probeAll() } : {}),
     // BULLPEN-56: the one-tap notice when a self-deploy parks for Kevin's keg-stamper approval, and its resolution line.
     notify: async (notice) => {
       if (late.notifier === undefined) throw new Error('notifier is not started');
@@ -1053,8 +1057,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     now: () => new Date(),
   };
-  // BULLPEN-153: /readyz always reports the credential's state; the probe itself runs only with BULLPEN_CREDENTIAL_PROBE=on.
-  const credentialProbe = createCredentialProbe({ db, redactor, check: (token) => probeGithubToken(deps.fetch, token), getSecret, projects: () => config.projects, now: () => new Date() });
   const server = createHealthServer({
     botkit: {
       db,

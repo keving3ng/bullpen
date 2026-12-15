@@ -2109,6 +2109,12 @@ project's token (a prototype: its Keg-minted repo token), the Keg CLI clone `git
 `github_auth` warn and error events carry it in `secret` (`kv/projects/bullpen/<name>`), Leon's notice is sent once per 6
 hours per secret, and auto-starts wait only for projects whose runs use a rejected secret.
 
+BULLPEN-151: every start waits during the pause, not only auto-starts: Leon's and Kevin's dispatches (override_usage
+included) are refused as `github_auth_paused` (a `refused` event whose `detail` names the secret) instead of claiming,
+failing setup in seconds and going back to Ready as `requeued`. Kevin's own start first re-probes every credential
+(probe on), so a token he just replaced does not keep it waiting. These instant requeues were what BULLPEN-151 saw on
+2026-12-10: the pause (BULLPEN-133) held only the heartbeat, and requeues recorded no reason before BULLPEN-152.
+
 ### Easier usage overrides (BULLPEN-149)
 
 `BULLPEN_USAGE_OVERRIDE` (on by default since BULLPEN-163; exactly `off` disables, set in bullpen's `env` in jonas-config's `catalog.json`) adds three ways for Kevin to override the daytime usage limit without typing ticket codes. Every one comes from Kevin's own action, decided in code from the turn or the Telegram callback, never from tool input:

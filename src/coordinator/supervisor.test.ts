@@ -19,7 +19,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import type { StoredEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
-import { githubAuthPaused, recordGithubAuthFailure } from './credential-pause.js';
+import { githubAuthPaused, recordGithubAuthAccepted, recordGithubAuthFailure } from './credential-pause.js';
 import { MISSING_CHECK_NOTE } from './check-loop.js';
 import { createDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import type { FailoverCaps } from '../usage/failover.js';
@@ -230,6 +230,7 @@ interface FakeOptions {
   duringMint?: (db: DatabaseSync) => void;
   /** BULLPEN-73: the self-check's dispatch hold. */
   dispatchHold?: () => string | undefined;
+  recheckGithubCredentials?: () => Promise<void>;
   /** BULLPEN-71: fields merged into every ticket Workbench returns (complexity, implementationModel). */
   ticketFields?: Partial<WorkbenchTicket>;
   /** BULLPEN-71: the result each successive coordinator spawn writes (the last repeats); overrides `result`. */
@@ -785,6 +786,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.selfDeployViews === undefined ? {} : { kegSelfDeploys }),
     ...(options.pullViews === undefined ? {} : { githubPulls }),
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
+    ...(options.recheckGithubCredentials === undefined ? {} : { recheckGithubCredentials: options.recheckGithubCredentials }),
   });
   return {
     proposalCalls,
@@ -1648,28 +1650,21 @@ test('BULLPEN-63: a vault failure reading github-keg-cli-token fails the setup i
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
 });
 
-test('a jonas-config setup failure blocks the ticket as setup_failed without spawning', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true });
+test('BULLPEN-133: a jonas-config setup failure blocks as setup_failed without spawning, keeping its own reason when the cleanup after it also fails', async () => {
+  const gitResult = (args: string[]): { code: number; stdout: string } | undefined => (args[0] === 'worktree' && args[1] === 'remove' ? { code: 128, stdout: '' } : undefined);
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true, gitResult });
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 0);
-  assert.equal(h.runRow(runId)?.['outcome'], 'setup_failed');
-  assert.equal(h.runRow(runId)?.['status'], 'blocked');
-});
-
-test('BULLPEN-133: a setup failure keeps its own reason when the cleanup after it also fails', async () => {
-  const h = makeHarness({
-    fixture: 'stream-ok.jsonl', result: DONE_RESULT, failToolClone: true,
-    gitResult: (args) => (args[0] === 'worktree' && args[1] === 'remove' ? { code: 128, stdout: '' } : undefined),
-  });
-  const runId = await dispatchAndWait(h);
+  assert.deepEqual([h.runRow(runId)?.['outcome'], h.runRow(runId)?.['status']], ['setup_failed', 'blocked']);
   const reason = listRecentRuns(h.db, { limit: 5 }).find((run) => run.runId === runId)?.reason ?? '';
   assert.doesNotMatch(reason, /worktree removal/);
   assert.match(reason, /clone|jonas-config|git/i);
 });
 
-test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready, tells Leon once naming the secret, and pauses auto-starts', async () => {
+test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready, tells Leon once naming the secret, and pauses every start', async () => {
   const authFailure = 'git fetch of main failed (exit 128): remote: Invalid username or token. Password authentication is not supported';
-  const first = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onGit: async (args) => { if (args[0] === 'fetch' || args[0] === 'clone') throw new Error(authFailure); } });
+  let accepted = false;
+  const first = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onGit: async (args) => { if (args[0] === 'fetch' || args[0] === 'clone') throw new Error(authFailure); }, recheckGithubCredentials: async () => { if (accepted) recordGithubAuthAccepted(first.db, new Redactor()); } });
   const runId = await dispatchAndWait(first);
   assert.equal(first.spawns.length, 0);
   assert.notEqual(first.runRow(runId)?.['status'], 'blocked');
@@ -1683,7 +1678,15 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
   assert.match(String(errors[0]?.payload['message']), /kv\/projects\/bullpen\/github-token/);
   recordGithubAuthFailure(first.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token' });
   assert.equal(first.events().filter((e) => e.kind === 'error' && e.payload['stage'] === 'github_auth').length, 1, 'one exception only');
-  assert.equal(githubAuthPaused(first.db, new Date()), true);
+  // BULLPEN-151: every start waits (Leon's, Kevin's with override_usage), refused before the claim instead of bouncing in seconds.
+  const kevin = { project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
+  for (const input of [{ ...kevin, autonomous: true }, kevin]) assert.deepEqual(await first.sup.dispatch(input), { ok: false, reason: 'github_auth_paused' }, `autonomous ${String(input.autonomous)}`);
+  assert.equal(first.wbCalls.filter((c) => c.method === 'claim').length, 1, 'no claim after the rejection');
+  assert.match(String(first.events().find((e) => e.kind === 'refused')?.payload['detail']), /kv\/projects\/bullpen\/github-token/);
+  accepted = true;
+  const started = await first.sup.dispatch(kevin);
+  assert.equal(started.ok, true, 'Kevin\'s start re-probes and goes ahead once the token is replaced');
+  await first.sup.whenIdle(started.runId ?? '');
 });
 
 test('BULLPEN-162: a GitHub auth failure at setup names the secret the failing fetch used, in the event, the reason and Leon\'s notice', async () => {
