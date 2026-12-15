@@ -12,7 +12,7 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, ReleaseJob } from './job.js';
+import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
 import type { ReleaseJobDeps } from './job.js';
 import { releaseTitle } from './plan.js';
 import type { ReleaseRunOutcome } from './workspace.js';
@@ -195,7 +195,6 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
     ['Keg has a self-deploy in flight', { kegRows: [row('building', START.getTime() - 60_000)] }, 0],
     ['Keg has a self-deploy in flight from days ago (review finding 6)', { kegRows: [row('pending_approval', START.getTime() - 3 * DAY_MS)] }, 0],
     ['Keg would refuse for its rate limit', { kegRows: FULL_DAY }, 0],
-    ['a bullpen run is active', { activeRuns: [run('BULLPEN-1', 'bullpen')] }, 0],
     ['no Claude credential may start now', { auth: undefined }, 0],
     ['autonomy paused (/revoke 0 or the Workbench project paused)', { autonomy: [false] }, 0],
   ];
@@ -204,6 +203,29 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
     await h.beats(1);
     assert.equal(h.runs.length, expected, name);
   }
+});
+
+test('BULLPEN-191: a release waits for any project\'s runs, holding automatic starts; it starts once they end, or at the limit naming them', async () => {
+  for (const [project, ends] of [['bullpen', true], ['overpour', false]] as const) {
+    const active = [{ ...run('T-1', project), runId: 'run-7' }];
+    const h = setup({ activeRuns: active });
+    await h.beats(1);
+    h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS - 60_000);
+    await h.beats(1);
+    assert.equal(h.runs.length, 0, `no release while a ${project} run is active`);
+    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, project);
+    assert.deepEqual(h.stages().filter((stage) => stage === 'release_waiting'), ['release_waiting'], 'the wait is recorded once');
+    if (ends) active.length = 0;
+    else h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
+    await h.beats(1);
+    assert.equal(h.runs.length, 1, project);
+    assert.equal(h.job.holdReason(), undefined, 'the hold lifts when the release is done');
+    const limit = listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_wait_limit');
+    assert.deepEqual(limit?.payload['interrupts'], ends ? undefined : [{ runId: 'run-7', project, ticket: 'T-1' }]);
+  }
+  const nothingToShip = setup({ base: HEAD, activeRuns: [run('T-1', 'overpour')] });
+  await nothingToShip.beats(1);
+  assert.equal(nothingToShip.job.holdReason(), undefined, 'no ready release, no hold');
 });
 
 test('BULLPEN-166: a release asks the pacer without the weekly pace, and each pacer denial is logged with its reason', async () => {

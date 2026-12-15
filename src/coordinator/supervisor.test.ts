@@ -236,6 +236,8 @@ interface FakeOptions {
   duringMint?: (db: DatabaseSync) => void;
   /** BULLPEN-73: the self-check's dispatch hold. */
   dispatchHold?: () => string | undefined;
+  /** BULLPEN-191: the release job's hold on automatic starts. */
+  releaseHold?: () => string | undefined;
   recheckGithubCredentials?: () => Promise<void>;
   /** BULLPEN-71: fields merged into every ticket Workbench returns (complexity, implementationModel). */
   ticketFields?: Partial<WorkbenchTicket>;
@@ -802,6 +804,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.selfDeployViews === undefined && options.selfDeployList === undefined ? {} : { kegSelfDeploys }),
     ...(options.pullViews === undefined && options.openPulls === undefined ? {} : { githubPulls }),
     ...(options.dispatchHold === undefined ? {} : { dispatchHold: options.dispatchHold }),
+    ...(options.releaseHold === undefined ? {} : { releaseHold: options.releaseHold }),
     ...(options.recheckGithubCredentials === undefined ? {} : { recheckGithubCredentials: options.recheckGithubCredentials }),
   });
   return {
@@ -4150,6 +4153,16 @@ test('BULLPEN-73: a self-check hold refuses every dispatch before anything is re
   hold = undefined;
   await dispatchAndWait(h);
   assert.equal(h.spawns.length, 1);
+});
+
+test('BULLPEN-191: while a release waits, automatic starts are refused with the reason recorded; Kevin\'s own start still goes', async () => {
+  const hold = 'a Bullpen release of aaaaaaaaaaaa waits for the active runs to end';
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, releaseHold: () => hold });
+  assert.deepEqual(await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true }), { ok: false, reason: 'release_waiting' });
+  const event = h.events().find((candidate) => candidate.kind === 'refused');
+  assert.deepEqual([event?.payload['reason'], event?.payload['detail'], h.spawns.length], ['release_waiting', hold, 0]);
+  await dispatchAndWait(h, false);
+  assert.equal(h.spawns.length, 1, "Kevin's own start is not held");
 });
 
 test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch before the worktree of a run that did not finish done is removed', async () => {

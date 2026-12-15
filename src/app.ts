@@ -82,6 +82,7 @@ import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
+import type { ReleaseJob } from './release/job.js';
 import { checkPushDeploy } from './scheduler/push-health.js';
 import type { ProbeOutcome } from './scheduler/push-health.js';
 import type { HeartbeatRunners } from './scheduler/heartbeat.js';
@@ -293,6 +294,8 @@ interface LateBindings {
   officePush: SnapshotPusher | undefined;
   /** BULLPEN-73: the self-check, whose dispatch hold the supervisor reads at every dispatch. */
   healer: Healer | undefined;
+  /** BULLPEN-191: the release job, whose hold the supervisor reads at every autonomous dispatch. */
+  releaseJob: ReleaseJob | undefined;
 }
 
 /** Builds every long-lived component. Throws (before touching the network except the vault) on bad config or secrets. */
@@ -397,7 +400,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // Push-deploy health watches (B5): tracked so shutdown ends them before the DB closes.
   const pushWatchAbort = new AbortController();
   const pushWatches = new Set<Promise<void>>();
-  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined };
+  const late: LateBindings = { telegram: undefined, notifier: undefined, heartbeat: undefined, officePush: undefined, healer: undefined, releaseJob: undefined };
   const prototypeKeg = createKegPrototypesClient({
     baseUrl: config.kegUrl,
     agent: KEG_MINTER_AGENT,
@@ -555,6 +558,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     },
     // BULLPEN-73: memory pressure, a full disk or an unreachable service holds every dispatch until it clears.
     dispatchHold: () => late.healer?.holdReason(),
+    // BULLPEN-191: while a release waits for the active runs to end (or runs), automatic starts are held.
+    releaseHold: () => late.releaseJob?.holdReason(),
     // BULLPEN-151: Kevin's own start during a GitHub credential pause re-probes first (only with the probe on).
     ...(config.credentialProbe ? { recheckGithubCredentials: () => credentialProbe.probeAll() } : {}),
     // BULLPEN-56: the one-tap notice when a self-deploy parks for Kevin's keg-stamper approval, and its resolution line.
@@ -699,6 +704,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     isTrustedAnchor: async (ticket) => refuseUntrustedSelfTicket(ticket, SELF_PROJECT, config.projects, config.selfTrustedCreators, await authCutover()) === undefined, readMinterToken, fetch: deps.fetch,
     trustedGit: createGitRunner(), workbench: workbenchFor(RELEASE_AGENT), notify: (notice) => notifier.notify(notice),
   });
+  late.releaseJob = releaseJob;
   // One instance: heartbeat, overnight kickoff and the run-end hook serialise on it.
   const heartbeat = createHeartbeatRunners({
     db,
