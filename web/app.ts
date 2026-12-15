@@ -4,7 +4,7 @@ import { EventLog } from './event-log.js';
 import { toWebEvents } from './events.js';
 import type { WebEvent } from './events.js';
 import { OfficeView } from './office/office-view.js';
-import { isRecord, numberField } from './read.js';
+import { booleanField, isRecord, numberField } from './read.js';
 import { ChatPanel } from './panels/chat.js';
 import { renderCoordinatorDetail, DETAIL_EVENT_COUNT } from './panels/coordinator-detail.js';
 import { renderCoordinators } from './panels/coordinators.js';
@@ -34,6 +34,13 @@ const SCOREBOARD_PATH = '/api/history';
 const SCOREBOARD_REFRESH_MS = 10 * 60_000;
 const HTTP_UNAVAILABLE = 503;
 const DETAILS_CLASS = 'details-on';
+/**
+ * BULLPEN-158: index.html starts the body with this class, which keeps the sections under the overview invisible
+ * until the overview, scoreboard and history have first loaded. They then appear in their final place instead of
+ * being pushed down as the overview above them fills in (the layout shift the audit measured).
+ */
+const LOADING_CLASS = 'page-loading';
+const SIGNED_OUT_SCOREBOARD = 'Open the page from your Telegram /web link to see the scoreboard.';
 /** /api/chat refused for want of a session: the rest of the page is open, the chat is not (BULLPEN-89). */
 const SIGNED_OUT = Symbol('signed out');
 
@@ -96,7 +103,7 @@ function findElements(): PageElements {
 
 /** Why the scoreboard is not shown, in plain words. */
 function scoreboardProblem(error: unknown): string {
-  if (isLoginRequired(error)) return 'Open the page from your Telegram /web link to see the scoreboard.';
+  if (isLoginRequired(error)) return SIGNED_OUT_SCOREBOARD;
   if (error instanceof HttpError && error.status === HTTP_UNAVAILABLE) return 'Still counting; check back in a minute.';
   return `Could not load the scoreboard: ${String(error)}`;
 }
@@ -123,6 +130,9 @@ class BullpenApp {
   /** A hello arrived during a catch-up: run one more pass when it finishes. */
   private catchUpAgain = false;
   private historyRetryMs = HISTORY_RETRY_INITIAL_MS;
+  /** From the latest overview: false means no chat session, so the chat and scoreboard are not asked for (no 401 in the console). */
+  private signedIn: boolean | undefined;
+  private tabsStarted = false;
 
   constructor(private readonly page: PageElements) {
     this.chat = new ChatPanel(page.chat);
@@ -141,13 +151,20 @@ class BullpenApp {
   private toggleDetails(): void {
     const on = !document.body.classList.contains(DETAILS_CLASS);
     document.body.classList.toggle(DETAILS_CLASS, on);
+    if (on && !this.tabsStarted) {
+      // The tabs are read only once someone looks at them, not on every load.
+      this.tabsStarted = true;
+      this.tabs.start();
+    }
     this.page.detailsSwitch.setAttribute('aria-pressed', String(on));
     this.page.detailsSwitch.textContent = on ? 'Details: on' : 'Details: off';
   }
 
   private async refreshOverview(): Promise<void> {
     try {
-      replaceContent(this.page.overview, [renderOverview(await getJson(OVERVIEW_PATH))]);
+      const overview = await getJson(OVERVIEW_PATH);
+      this.signedIn = isRecord(overview) ? booleanField(overview, 'signed_in') : undefined;
+      replaceContent(this.page.overview, [renderOverview(overview)]);
     } catch (error) {
       replaceContent(this.page.overview, [el('p', { className: 'error-text', text: `Could not load today's summary: ${String(error)}` })]);
     }
@@ -155,6 +172,10 @@ class BullpenApp {
 
   private async refreshScoreboard(): Promise<void> {
     let content: HTMLElement;
+    if (this.signedIn === false) {
+      replaceContent(this.page.scoreboard, [el('p', { className: 'empty', text: SIGNED_OUT_SCOREBOARD })]);
+      return;
+    }
     try {
       content = renderScoreboard(await getJson(SCOREBOARD_PATH));
     } catch (error) {
@@ -163,14 +184,23 @@ class BullpenApp {
     replaceContent(this.page.scoreboard, [content]);
   }
 
+  /** The first load: the overview first says whether there is a session, then the rest; the page shows once all have answered. */
   async start(): Promise<void> {
-    this.tabs.start();
-    void this.refreshOverview();
+    const overview = this.refreshOverview();
+    const scoreboard = overview.then(() => this.refreshScoreboard());
+    const events = getJson(INITIAL_EVENTS_PATH);
+    events.catch(() => undefined); // handled in loadHistory; this only keeps an early failure from being "unhandled"
+    await Promise.all([scoreboard, this.loadHistory(events, overview)]);
+    document.body.classList.remove(LOADING_CLASS);
     window.setInterval(() => void this.refreshOverview(), OVERVIEW_REFRESH_MS);
-    void this.refreshScoreboard();
     window.setInterval(() => void this.refreshScoreboard(), SCOREBOARD_REFRESH_MS);
-    await this.loadHistory();
     this.stream.start();
+  }
+
+  /** The chat history, or SIGNED_OUT without asking when the overview said there is no session. */
+  private async loadChat(): Promise<unknown> {
+    if (this.signedIn === false) return SIGNED_OUT;
+    return getJson(CHAT_PATH).catch(signedOutChat);
   }
 
   private tabSpecs(): TabSpec[] {
@@ -185,9 +215,10 @@ class BullpenApp {
     ];
   }
 
-  private async loadHistory(): Promise<void> {
+  /** `firstEvents` is the first load's request, already on its way; a retry asks again. `overviewRead` settles once the overview has answered. */
+  private async loadHistory(firstEvents?: Promise<unknown>, overviewRead?: Promise<void>): Promise<void> {
     try {
-      const [events, chat] = await Promise.all([getJson(INITIAL_EVENTS_PATH), getJson(CHAT_PATH).catch(signedOutChat)]);
+      const [events, chat] = await Promise.all([firstEvents ?? getJson(INITIAL_EVENTS_PATH), (overviewRead ?? Promise.resolve()).then(() => this.loadChat())]);
       if (chat === SIGNED_OUT) this.chat.showSignedOut();
       else this.chat.setHistory(isRecord(chat) ? toWebEvents(chat['events']) : []);
       this.ingest(isRecord(events) ? toWebEvents(events['events']) : []);

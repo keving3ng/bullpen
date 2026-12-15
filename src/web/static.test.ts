@@ -200,10 +200,11 @@ test('npm run build produces dist/web/index.html that loads only whitelisted ass
   const html = site.index?.toString('utf8');
   assert.ok(html !== undefined, 'dist/web/index.html is missing: run npm run build');
   const assetRefs = [...html.matchAll(/(?:src|href)="\/assets\/([^"]+)"/g)].map((match) => match[1] ?? '');
-  assert.equal(assetRefs.length, 2);
+  assert.equal(assetRefs.length, 3);
   for (const name of assetRefs) assert.ok(site.assets.has(name), `index.html references ${name}, which is not in dist/web/assets`);
   assert.ok(assetRefs.some((name) => name.endsWith('.js')));
   assert.ok(assetRefs.some((name) => name.endsWith('.css')));
+  assert.ok(assetRefs.some((name) => name.endsWith('.svg')), 'BULLPEN-158: an icon, so no load logs a /favicon.ico 404');
   assert.doesNotMatch(html, /%[A-Z_]+%/);
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
   assert.doesNotMatch(html, /<style/i);

@@ -105,6 +105,8 @@ test('BULLPEN-89 (directive #23): the chat stays behind a login; the open page g
     assert.deepEqual(refused.body, { error: 'login_required' });
     const forged = await fetch(`${h.base}/api/chat`, { headers: { cookie: `bullpen_session=${'a'.repeat(64)}` } });
     assert.equal(forged.status, 401, 'a forged session is no session');
+    // BULLPEN-158: the overview tells the page whether to ask for the chat at all, so a signed-out load logs no 401.
+    for (const signedIn of [false, true]) assert.equal(((await getJson(h, '/api/overview', signedIn)).body as Record<string, unknown>)['signed_in'], signedIn);
     for (const path of ['/api/events', '/api/events?after=0']) {
       const open = JSON.stringify((await getJson(h, path)).body);
       assert.doesNotMatch(open, /kevin-words|leon-words|leon-question|system-turn|kevin-answer/, path);

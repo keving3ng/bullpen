@@ -1,5 +1,5 @@
 /**
- * The office as text, for a browser without WebGL: who is in the room and what each one is doing. Every value
+ * The office as text (the default view, and the fallback for a browser without WebGL): who is in the room and what each one is doing. Every value
  * goes on the page as text through escape.ts.
  */
 import { el } from '../escape.js';
@@ -38,9 +38,9 @@ function queueText(state: OfficeState): string {
   return `Ready queue: ${state.queue}.`;
 }
 
-/** The summary block, freshly built: a lead line, the queue and the usage pause, then one line per agent. */
+/** The summary block, freshly built: the queue and the usage pause, then one line per agent. */
 export function renderOfficeSummary(state: OfficeState, nowMs: number): HTMLElement {
   const lines = state.agents.map((agent) => el('li', { text: describeAgent(agent, state, nowMs) }));
   const facts = [queueText(state), isPaused(state, nowMs) ? 'Usage pause: the office is dimmed.' : ''].filter((text) => text !== '').join(' ');
-  return el('div', { className: 'office-summary' }, [el('p', { text: NO_WEBGL_TEXT }), el('p', { text: facts }), el('ul', {}, lines)]);
+  return el('div', { className: 'office-summary' }, [el('p', { text: facts }), el('ul', {}, lines)]);
 }

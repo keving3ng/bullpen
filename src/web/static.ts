@@ -33,6 +33,8 @@ export const ASSET_CACHE_CONTROL = 'private, max-age=31536000, immutable';
 const ASSET_CONTENT_TYPES = new Map<string, string>([
   ['.js', 'text/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
+  // BULLPEN-158: the page's icon, so a load does not log a /favicon.ico 404.
+  ['.svg', 'image/svg+xml'],
 ]);
 const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
 const PLAIN_CONTENT_TYPE = 'text/plain; charset=utf-8';
@@ -72,7 +74,7 @@ function readAssets(assetsDir: string): Map<string, StaticFile> {
 }
 
 /**
- * Loads the site from `dir` (index.html and the .js/.css files directly in assets/). The asset whitelist is
+ * Loads the site from `dir` (index.html and the .js/.css/.svg files directly in assets/). The asset whitelist is
  * exactly the names present now, so a request can only ever name one of those files: no path is resolved.
  */
 export function loadStaticSite(dir: string, publicUrl: string): StaticSite {

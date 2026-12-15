@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Bullpen</title>
+  <link rel="icon" type="image/svg+xml" href="%FAVICON%">
   <link rel="stylesheet" href="%STYLES_CSS%">
   <script type="module" src="%APP_JS%"></script>
 </head>
-<body>
+<body class="page-loading">
   <div id="banner" class="banner" role="alert" hidden></div>
   <header class="topbar">
     <h1>Bullpen</h1>
@@ -20,11 +21,11 @@
   <section id="overview" class="overview-area" aria-label="Today at a glance">
     <p class="empty">Loading…</p>
   </section>
-  <section class="overview-area" aria-labelledby="scoreboard-title">
+  <section class="overview-area after-overview" aria-labelledby="scoreboard-title">
     <h2 id="scoreboard-title">Scoreboard <span class="muted">(last 4 weeks)</span></h2>
     <div id="scoreboard"><p class="empty">Loading…</p></div>
   </section>
-  <main class="layout">
+  <main class="layout after-overview">
     <section id="office" class="office" aria-label="Office">
       <p class="office-placeholder">Loading the office…</p>
     </section>

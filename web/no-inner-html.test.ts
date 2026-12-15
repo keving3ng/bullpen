@@ -27,7 +27,7 @@ const CODE_SINKS: RegExp[] = [
   /\blocation\s*=(?!=)/,
   /\beval\(/,
   /\bnew\s+Function\b/,
-  /\bimport\(/,
+  /\bimport\((?!'\.\.?\/[\w./-]+\.js'\))/, // BULLPEN-158: only a fixed relative chunk (the 3D office) may load at run time, never a value
   /createElement\(['"](script|a|iframe|object|embed)['"]/,
   /\bel\(['"](script|a|iframe|object|embed)['"]/,
 ];
@@ -59,7 +59,7 @@ test('ui escapes untrusted text: no web source assigns a URL, evals or creates s
 });
 
 test('the code-sink patterns catch what they are meant to', () => {
-  const samples = ['a.href = u', 'x.src=u', 'f.formAction = u', 'location = u', 'eval(s)', 'new Function(s)', 'import(u)', "createElement('script')", "el('a', {})"];
+  const samples = ['a.href = u', 'x.src=u', 'f.formAction = u', 'location = u', 'eval(s)', 'new Function(s)', 'import(u)', "import('./x.js' + u)", 'import(`./${u}.js`)', "createElement('script')", "el('a', {})"];
   for (const sample of samples) assert.ok(CODE_SINKS.some((sink) => sink.test(sample)), sample);
-  for (const safe of ["location.protocol === 'https:'", 'a.src === b', "el('div')"]) assert.equal(CODE_SINKS.some((sink) => sink.test(safe)), false, safe);
+  for (const safe of ["location.protocol === 'https:'", 'a.src === b', "el('div')", "import('./live-office.js')"]) assert.equal(CODE_SINKS.some((sink) => sink.test(safe)), false, safe);
 });

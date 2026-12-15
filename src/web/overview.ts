@@ -37,6 +37,8 @@ export interface OverviewView {
   waiting: NoteItem[];
   stuck: NoteItem[];
   pacer: string;
+  /** BULLPEN-158: whether this viewer has a chat session, so the page asks for the chat only when it can have it. */
+  signed_in: boolean;
 }
 
 export interface OverviewDeps {
@@ -146,5 +148,5 @@ export function overviewView(deps: OverviewDeps, viewer: Viewer): OverviewView {
   const problems = openProblems(deps, viewer);
   const waiting = problems.filter((run) => needsKevin(deps.db, run.runId)).map((run) => noteFor(run, deps));
   const stuck = problems.filter((run) => !needsKevin(deps.db, run.runId)).map((run) => noteFor(run, deps));
-  return { now: running(deps, viewer), done: doneToday(deps, viewer), waiting, stuck, pacer: pacerLine(deps.usage(), deps.tz) };
+  return { now: running(deps, viewer), done: doneToday(deps, viewer), waiting, stuck, pacer: pacerLine(deps.usage(), deps.tz), signed_in: viewer.chat };
 }
