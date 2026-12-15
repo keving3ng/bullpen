@@ -226,13 +226,24 @@ export function createTopicRouting(deps: TopicRoutingDeps): (message: OwnerMessa
   return async (message, project) => {
     if (message.forwarded === true) return deps.capture.fileIn(message, project);
     const place = `topic:${project}`;
-    const decision = await deps.route({ place, project, facts: await deps.facts(project), text: message.text });
-    rememberTurn(deps, place, 'kevin', message.text, deps.now());
-    rememberTurn(deps, place, 'bot', decision.reply, deps.now());
-    if (decision.action === 'file' || decision.action === 'confirm') {
-      return deps.capture.fileIn(message, project, { action: decision.action, title: decision.title, reply: decision.reply });
+    let decision: Awaited<ReturnType<Route>>;
+    try {
+      decision = await deps.route({ place, project, facts: await deps.facts(project), text: message.text });
+      rememberTurn(deps, place, 'kevin', message.text, deps.now());
+      rememberTurn(deps, place, 'bot', decision.reply, deps.now());
+    } catch (error) {
+      // Kevin always gets an answer: without the router, the message takes the capture path as before BULLPEN-179.
+      appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'topic_route', message: error instanceof Error ? error.message : String(error) } });
+      return deps.capture.fileIn(message, project);
     }
-    await deps.notify({ kind: 'command_reply', text: decision.reply, topic: project, noLinkPreview: true });
+    if (decision.action === 'file' || decision.action === 'confirm') {
+      return deps.capture.fileIn(message, project, { action: decision.action, reply: decision.reply });
+    }
+    try {
+      await deps.notify({ kind: 'command_reply', text: decision.reply, topic: project, noLinkPreview: true });
+    } catch (error) {
+      appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'error', payload: { stage: 'topic_route_reply', message: error instanceof Error ? error.message : String(error) } });
+    }
   };
 }
 

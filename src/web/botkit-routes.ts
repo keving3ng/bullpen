@@ -37,7 +37,7 @@ const replySchema = z.object({
   id: z.string().min(1).max(100),
   prototype: nameSchema,
   text: z.string().max(4000),
-  from: z.union([z.number().int(), z.string().regex(/^-?\d{1,20}$/).transform(Number)]).optional(),
+  from: z.union([z.number().int().refine(Number.isSafeInteger), z.string().regex(/^-?\d{1,15}$/).transform(Number)]).optional(),
 });
 
 export interface BotkitRouteDeps {

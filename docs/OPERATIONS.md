@@ -1520,7 +1520,10 @@ gives a confirm question instead, so nothing is filed without the model or Kevin
 event. For a prototype bot, keep, drop and thanks are still handled in code; a confirm is queued with `buttons`
 (`[{label, reply}]`) in botkit's outbox (botkit sends a tap back as a reply whose text is `reply`) and a typed yes or
 no works the same (table `router_pending`, one per bot, forgotten after a day). A reply may name its sender in
-`from`; anyone but `TELEGRAM_OWNER_ID` is refused (`telegram_rejected`, stage `prototype_reply_sender`).
+`from`; anyone but `TELEGRAM_OWNER_ID` is refused (`telegram_rejected`, stage `prototype_reply_sender`). A ticket's title is always Kevin's own
+words, never the model's (it has read untrusted facts and a title is not fenced). Any message that is not a yes or no
+clears a waiting confirm. In a topic, a router or reply failure is logged (`topic_route`) and the message takes the
+capture path as before.
 
 **Owner gate.** Unchanged: only Kevin's Telegram user id counts, in his private chat or in a supergroup. Other
 members, other bots and anonymous admins (who post as the group) are rejected and logged as `telegram_rejected`.

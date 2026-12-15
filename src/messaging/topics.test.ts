@@ -78,7 +78,12 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const routed: RouteInput[] = [];
   const topicRouting = createTopicRouting({
     db, redactor, now, capture, notify: (notice) => notifier.notify(notice), facts: async () => ['Link: https://overpour.example.invalid'],
-    route: async (input) => { routed.push(input); return decisions.shift() ?? { action: 'file', reply: 'The timer is fixed.', title: input.text }; },
+    route: async (input) => {
+      routed.push(input);
+      const next = decisions.shift();
+      if (next?.reply === 'THROW') throw new Error('router down');
+      return next ?? { action: 'file', reply: 'The timer is fixed.', title: input.text };
+    },
   });
   const routeGroup = createGroupRouter({
     db, redactor, now, projects: () => PROJECTS, notify: (notice) => notifier.notify(notice), ticketAnswers,
@@ -158,7 +163,11 @@ test('BULLPEN-122/179: in the overpour topic the router answers, files an overpo
   assert.equal(t.filed.length, 1);
   assert.match(t.sent.at(-1)?.text ?? '', /Make the timer survive a locked screen\?/);
   await t.tapInGroup({ data: t.sent.at(-1)?.opts.buttons?.[0]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
-  assert.equal(t.filed[1]?.['title'], 'Captured note: Timer survives a locked screen');
+  assert.equal(t.filed[1]?.['title'], 'Captured note: the timer thing', 'the title is Kevin\'s words, never the model\'s');
+  // Reviewer: when routing fails, the message still takes the capture path and Kevin gets a reply.
+  t.decisions.push({ action: 'answer', reply: 'THROW', title: '' });
+  await t.routeGroup({ text: 'The pour button sticks on Android phones', messageId: 85, group: { chatId: GROUP, threadId: THREAD } });
+  assert.equal(t.filed.length, 3);
   // General is the normal conversation.
   await t.routeGroup({ text: 'how is it going', messageId: 84, group: { chatId: GROUP } });
   assert.equal(t.route.length, 1);

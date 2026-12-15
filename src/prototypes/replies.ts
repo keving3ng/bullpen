@@ -7,7 +7,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
-import { clearPendingChange, confirmAnswer, pendingChange, rememberTurn, savePendingChange } from '../message-router.js';
+import { clearPendingChange, confirmAnswer, pendingChange, rememberTurn, savePendingChange, titleFromText } from '../message-router.js';
 import type { Route } from '../message-router.js';
 import { findPrototype, isReplyHandled, queuePrototypeMessage, recordPrototypeChange, recordReplyHandled } from '../store/prototypes.js';
 import type { Prototype } from '../store/prototypes.js';
@@ -114,11 +114,14 @@ async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply
     clearPendingChange(deps.db, place);
     if (yesNo === 'no') return { text: 'OK, nothing filed.' };
     await fileChange(deps, prototype, pending);
-    return { text: `Filed: ${pending.title}. I will message you when that change is live.` };
+    return { text: 'Filed it. I will message you when that change is live.' };
   }
   const decision = await deps.route({ place, project: `${prototype.name} (a prototype)`, facts: await deps.facts(prototype), text: reply.text });
   rememberTurn(deps, place, 'kevin', reply.text, deps.now());
-  const change = { title: decision.title, text: changeText(deps, place, reply.text), key: `prototype-reply-${reply.id}` };
+  // The title is Kevin's own words: it is not fenced, and the model has read untrusted facts.
+  const change = { title: titleFromText(reply.text), text: changeText(deps, place, reply.text), key: `prototype-reply-${reply.id}` };
+  // Any message other than a yes or no moves the conversation on: an older question no longer waits for a yes.
+  clearPendingChange(deps.db, place);
   let answer: Answer;
   if (decision.action === 'file') {
     await fileChange(deps, prototype, change);

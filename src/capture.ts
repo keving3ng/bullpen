@@ -53,15 +53,13 @@ interface Capture {
   offered?: string[];
   /** BULLPEN-122: written in this project's group topic: the replies go there too. */
   topic?: string;
-  /** BULLPEN-179: the message router's title for the change, and its one-line summary for the reply. */
-  title?: string;
+  /** BULLPEN-179: the message router's one-line summary, for the reply to Kevin only (never on the ticket). */
   summary?: string;
 }
 
 /** BULLPEN-179: the message router's choice for a topic message: file it now, or ask Kevin first. */
 export interface RoutedChange {
   action: 'file' | 'confirm';
-  title: string;
   /** file: one plain line on what will change; confirm: the question. */
   reply: string;
 }
@@ -149,7 +147,7 @@ function topicOf(row: Record<string, unknown>): string | undefined {
 
 function titleOf(capture: Capture): string {
   // Kevin's words only: a title is not fenced, so outside content never goes in it.
-  const detail = flattenDirectiveText(capture.title ?? capture.own, MAX_TITLE_CHARS);
+  const detail = flattenDirectiveText(capture.own, MAX_TITLE_CHARS);
   return detail === '' ? `Captured ${capture.kind}` : `Captured ${capture.kind}: ${detail}`;
 }
 
@@ -294,7 +292,6 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       : { kind: 'note', messageId: message.messageId, own: message.text.trim(), outside: '' });
     const capture: Capture = {
       ...raw, key: `capture-${randomUUID()}`, own: deps.redactor.redact(raw.own), outside: deps.redactor.redact(raw.outside), topic: project.name,
-      ...(routed === undefined ? {} : { title: deps.redactor.redact(routed.title) }),
       ...(routed?.action === 'file' ? { summary: deps.redactor.redact(routed.reply) } : {}),
     };
     const ask = routed === undefined ? classified === undefined && isUnclear(message.text) : routed.action === 'confirm';
