@@ -63,6 +63,8 @@ interface Setup {
   unknown?: string[];
   /** Workbench reads fail with a 503 while this is true. */
   workbenchDown?: { down: boolean };
+  /** remoteMain (ls-remote of main) throws while this is true. */
+  remoteFails?: { fail: boolean };
   /** mainBundle (Bullpen's fetch of main) throws while this is true. */
   fetchFails?: { fail: boolean };
   /** Keg's mint answers 5xx this many times first. */
@@ -109,7 +111,10 @@ function setup(options: Setup = {}) {
     db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', autonomyPollMs: 5,
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
-      remoteMain: async () => clock.head,
+      remoteMain: async () => {
+        if (options.remoteFails?.fail === true) throw new Error('git ls-remote failed');
+        return clock.head;
+      },
       mainBundle: async () => {
         if (options.fetchFails?.fail === true) throw new Error('git fetch failed: could not resolve github.com');
         return { dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head };
@@ -226,6 +231,24 @@ test('BULLPEN-191: a release waits for any project\'s runs, holding automatic st
   const nothingToShip = setup({ base: HEAD, activeRuns: [run('T-1', 'overpour')] });
   await nothingToShip.beats(1);
   assert.equal(nothingToShip.job.holdReason(), undefined, 'no ready release, no hold');
+});
+
+test('BULLPEN-191 (review): a passing error keeps the wait; past the limit the event is logged once and the hold lifts', async () => {
+  const remoteFails = { fail: true };
+  const h = setup({ activeRuns: [run('T-1', 'overpour')], auth: undefined, remoteFails: { fail: false } });
+  const failing = setup({ activeRuns: [run('T-1', 'overpour')], remoteFails });
+  await failing.beats(1);
+  remoteFails.fail = false;
+  await failing.beats(1);
+  remoteFails.fail = true;
+  await failing.beats(1);
+  assert.match(failing.job.holdReason() ?? '', /waits/, 'a failed look at main keeps the hold');
+  assert.deepEqual(failing.stages().filter((stage) => stage === 'release_waiting'), ['release_waiting'], 'and the wait clock');
+  await h.beats(1);
+  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
+  await h.beats(2);
+  assert.deepEqual(h.stages().filter((stage) => stage === 'release_wait_limit'), ['release_wait_limit'], 'no credential: logged once');
+  assert.equal(h.job.holdReason(), undefined, 'the hold ends at the limit');
 });
 
 test('BULLPEN-166: a release asks the pacer without the weekly pace, and each pacer denial is logged with its reason', async () => {

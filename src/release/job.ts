@@ -183,7 +183,7 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   /** BULLPEN-191: when a ready release began waiting for active runs to end (ms), and for which head. */
-  private waiting: { sinceMs: number; head: string } | undefined;
+  private waiting: { sinceMs: number; head: string; limitLogged?: true } | undefined;
   private readonly abort = new AbortController();
 
   constructor(private readonly deps: ReleaseJobDeps) {}
@@ -212,7 +212,8 @@ export class ReleaseJob {
    */
   holdReason(): string | undefined {
     if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
-    if (this.waiting !== undefined) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    // Bounded like the wait: past the limit a release that still cannot start (Keg down, no credential) holds nothing.
+    if (this.waiting !== undefined && this.deps.now().getTime() - this.waiting.sinceMs < RELEASE_WAIT_LIMIT_MS) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     return undefined;
   }
 
@@ -225,10 +226,8 @@ export class ReleaseJob {
 
   private async maybeStart(): Promise<void> {
     // BULLPEN-191: the hold lasts only while a release is ready and waits on runs; any other reason not to start lifts it.
-    const ready = await this.readyToStart().catch((error: unknown) => {
-      this.waiting = undefined;
-      throw error;
-    });
+    // A passing error (Git, Keg unreachable) keeps the wait and its clock, so runs cannot slip in mid-drain.
+    const ready = await this.readyToStart();
     if (ready === undefined || !this.runsAllowStart(ready.head)) {
       if (ready === undefined) this.waiting = undefined;
       return;
@@ -265,7 +264,9 @@ export class ReleaseJob {
     }
     this.waiting.head = head;
     if (nowMs - this.waiting.sinceMs < RELEASE_WAIT_LIMIT_MS) return false;
-    this.event('deploy', { stage: 'release_wait_limit', head, waitedMs: nowMs - this.waiting.sinceMs, interrupts: active.map(runRef) });
+    // Once per wait: a denied credential keeps the wait, and the next beats must not repeat the event.
+    if (this.waiting.limitLogged !== true) this.event('deploy', { stage: 'release_wait_limit', head, waitedMs: nowMs - this.waiting.sinceMs, interrupts: active.map(runRef) });
+    this.waiting.limitLogged = true;
     return true;
   }
 
