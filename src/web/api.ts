@@ -12,6 +12,7 @@ import type { Job } from '../store/jobs.js';
 import type { StoredEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
+import type { TierSpend } from '../usage/failover.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { sendClientJson } from './client-json.js';
 import { queueView, servicesView } from './heartbeat-view.js';
@@ -46,7 +47,8 @@ export interface ApiDeps {
   redactor: Redactor;
   now(): Date;
   activeRuns(): RunSummary[];
-  usage(): UsageStatus;
+  /** BULLPEN-171: `apiCredit` is the API credit's current monthly window, its spend in it and its cap. */
+  usage(): UsageStatus & { apiCredit?: TierSpend };
   /** Health keys of the configured services (`healthServiceKey` per project), in config order. */
   serviceKeys: string[];
   /** The time zone times are shown in on the front page (Toronto). */

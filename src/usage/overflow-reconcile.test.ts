@@ -25,8 +25,8 @@ function seed(): { db: ReturnType<typeof openDatabase>; dir: string } {
 
 test('BULLPEN-172: a run charged its whole $10 grant is re-priced from its transcript, once', () => {
   const { db, dir } = seed();
-  assert.equal(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic'), 10);
+  assert.equal(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic', 1), 10);
   assert.equal(reconcileUnreportedOverflowCharges(db, new Redactor(), dir, NOW), 1);
-  assert.equal(Number(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic').toFixed(4)), 0.6521);
+  assert.equal(Number(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic', 1).toFixed(4)), 0.6521);
   assert.equal(reconcileUnreportedOverflowCharges(db, new Redactor(), dir, NOW), 0, 'a second pass changes nothing');
 });

@@ -192,10 +192,12 @@ test('BULLPEN_ROTATION_WRITES is on by default; only 0 turns it off', () => {
 });
 
 test('BULLPEN-159: the failover caps default to $100 (API credit) and $25 (OpenRouter); 0 turns a tier off; negative fails', () => {
-  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).failoverCaps, { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25 });
-  const set = loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_MONTHLY_USD: '0', BULLPEN_OPENROUTER_MONTHLY_USD: '12.5' }, PROJECTS_JSON);
-  assert.deepEqual(set.failoverCaps, { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 12.5 });
+  assert.deepEqual(loadConfig(FULL_ENV, PROJECTS_JSON).failoverCaps, { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25, apiCreditResetDay: 1 });
+  const set = loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_MONTHLY_USD: '0', BULLPEN_OPENROUTER_MONTHLY_USD: '12.5', BULLPEN_API_CREDIT_RESET_DAY: '18' }, PROJECTS_JSON);
+  assert.deepEqual(set.failoverCaps, { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 12.5, apiCreditResetDay: 18 });
   assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_OPENROUTER_MONTHLY_USD: '-1' }, PROJECTS_JSON), /BULLPEN_OPENROUTER_MONTHLY_USD/);
+  // BULLPEN-171: the reset day is a day every month has.
+  for (const bad of ['0', '29', '31', '1.5', 'x']) assert.throws(() => loadConfig({ ...FULL_ENV, BULLPEN_API_CREDIT_RESET_DAY: bad }, PROJECTS_JSON), /BULLPEN_API_CREDIT_RESET_DAY/, bad);
 });
 
 test('BULLPEN_CANARY_MAX_AGE_DAYS defaults to 7 and accepts a positive number', () => {

@@ -262,7 +262,8 @@ export interface AppConfig {
   usageOverride: boolean;
   /**
    * BULLPEN-159: monthly caps of the off-subscription tiers: BULLPEN_API_CREDIT_MONTHLY_USD (default 100) and
-   * BULLPEN_OPENROUTER_MONTHLY_USD (default 25). 0 turns a tier off.
+   * BULLPEN_OPENROUTER_MONTHLY_USD (default 25). 0 turns a tier off. BULLPEN-171: BULLPEN_API_CREDIT_RESET_DAY (1-28,
+   * default 1) is the local day the API credit renews; its cap and "credit used up" switch run from that day.
    */
   failoverCaps: FailoverCaps;
   /** BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret); with the `anthropic-admin-key` secret it switches on the daily check of the ledger against Anthropic's count. */
@@ -479,6 +480,7 @@ const envSchema = z.object({
   BULLPEN_RUNTIME_SETTINGS: z.string().optional(),
   BULLPEN_API_CREDIT_MONTHLY_USD: z.preprocess(emptyToUndefined, z.coerce.number().finite().min(0).default(DEFAULT_API_CREDIT_MONTHLY_USD)),
   BULLPEN_OPENROUTER_MONTHLY_USD: z.preprocess(emptyToUndefined, z.coerce.number().finite().min(0).default(DEFAULT_OPENROUTER_MONTHLY_USD)),
+  BULLPEN_API_CREDIT_RESET_DAY: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(28).default(1)),
   BULLPEN_API_CREDIT_KEY_ID: z.string().optional(),
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
@@ -829,7 +831,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     usageOverride: defaultOn(values.BULLPEN_USAGE_OVERRIDE),
     runtimeSettings: defaultOn(values.BULLPEN_RUNTIME_SETTINGS),
     apiCreditKeyId: values.BULLPEN_API_CREDIT_KEY_ID === undefined || values.BULLPEN_API_CREDIT_KEY_ID.trim() === '' ? undefined : values.BULLPEN_API_CREDIT_KEY_ID.trim(),
-    failoverCaps: { apiCreditMonthlyUsd: values.BULLPEN_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: values.BULLPEN_OPENROUTER_MONTHLY_USD },
+    failoverCaps: { apiCreditMonthlyUsd: values.BULLPEN_API_CREDIT_MONTHLY_USD, openrouterMonthlyUsd: values.BULLPEN_OPENROUTER_MONTHLY_USD, apiCreditResetDay: values.BULLPEN_API_CREDIT_RESET_DAY },
     trustedStarts: values.BULLPEN_TRUSTED_STARTS === TRUSTED_STARTS_ON_VALUE,
     liveCheckProjects: defaultOn(values.BULLPEN_LIVE_CHECK_PROJECTS),
     allowUnisolated: values.BULLPEN_ALLOW_UNISOLATED === ALLOW_UNISOLATED_VALUE,

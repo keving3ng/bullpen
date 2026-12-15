@@ -42,6 +42,7 @@
 | `BULLPEN_SCREENSHOT_DIFF_ROUTES` | no | `on` (BULLPEN-148), with screenshots on: the live check also photographs the pages a change's files map to (kgeng.dev `src/pages/*`, vivisualizer `web/src/pages/*`; detail and CMS pages excluded), after the pages the ticket names, at most two in all, under the same guards. Before the run (BULLPEN-154), the pages of any page files the ticket text names (e.g. `web/src/pages/settings.tsx`) are photographed too, within the same cap of two, so those get a before and after pair. A diff page the ticket did not name has no before screenshot and is skipped with a log line. On by default since BULLPEN-163; `off` (exactly): only pages the ticket names |
 | `BULLPEN_LIVE_CHECK_PROJECTS` | no | `on` (BULLPEN-147), with `BULLPEN_LIVE_CHECK=on`: the live check applies only to enrolled projects and counts only the proof sources each names in `live_check_proofs` (`release`, `health`, `screenshots`, `health_reasons`, `ui_smoke`; the project's `live_check_proofs` in projects.json wins, else the built-in enrolment, which is vivisualizer with all five). On by default since BULLPEN-163; `off` (exactly): every Keg or push project is checked with `release`, `health` and `screenshots`, as before, plus `health_reasons` and `ui_smoke` only where its enrolment names them (see "Independent live check", step 2). No effect while `BULLPEN_LIVE_CHECK` is off |
 | `BULLPEN_API_CREDIT_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to the plan's Anthropic API credit (tier 2), default `100`; `0` turns that tier off; a negative or non-numeric value is a config error. See "Usage failover chain" |
+| `BULLPEN_API_CREDIT_RESET_DAY` | no | BULLPEN-171: the local day of the month (`1`-`28`, default `1`) the plan's API credit renews. The API-credit cap and its "credit used up" mark count from that day to the day before it next month, in `BULLPEN_TZ` (default: the calendar month). Kevin's credit arrives on the 18th, so production sets `18`. OpenRouter always uses the calendar month. Anything else is a config error |
 | `BULLPEN_API_CREDIT_KEY_ID` | no | BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret). With the `anthropic-admin-key` vault secret it switches on the daily check of the ledger against Anthropic's own token counts for that key (see "API-credit spend accuracy"). Unset: no check |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
@@ -906,7 +907,9 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   and never logged.
 - **Budgets.** Each run off the subscription gets `claude -p --max-budget-usd` of $10, or what is left of its
   provider's monthly cap when that is less. A retry gets only what the earlier attempts left. Spend is counted per
-  provider per local month (`BULLPEN_TZ`): each run logs an `overflow_run` reservation
+  provider per local month (`BULLPEN_TZ`); for the API credit the month runs from `BULLPEN_API_CREDIT_RESET_DAY`
+  (BULLPEN-171), and the usage page (`/api/usage`, `apiCredit`) and the `Backup billing` line show that window and
+  its spend. Each run logs an `overflow_run` reservation
   `{ runId, provider, costUsd: <budget>, reserved: true }` at its start and its final `{ runId, provider, costUsd }`
   at its end; spend counts the final cost if logged, else the reservation. `overflow_run` events without a
   `provider` (before BULLPEN-159) count as `anthropic`. An attempt that reports no valid `total_cost_usd` is
@@ -915,7 +918,7 @@ When the subscription has no room for a start, Bullpen falls over in this order:
 - **Credit used up.** When a run on either key reports a billing error (`error: billing_error`, or "credit balance
   is too low"), the attempt is not retried; the ticket is released back to Ready (no `usage_pause`); one `error` event
   (`stage: 'credit_exhausted'`, with `provider`) is logged; and that tier stays closed for the rest of the local
-  month, until Kevin's next `/apicredit` or `/openrouter` command. The subscription is not paused for it. The next
+  month (for the API credit, until its reset day), until Kevin's next `/apicredit` or `/openrouter` command. The subscription is not paused for it. The next
   start then falls over to the next tier, or waits. There is no switch of tiers in the middle of a run.
   A subscription run reads a billing error exactly as before (an error, or a usage limit when one was reported).
 - **Rate limits off the subscription.** A rate limit on an API-credit or OpenRouter run requeues the ticket; it

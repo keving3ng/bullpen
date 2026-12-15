@@ -68,7 +68,7 @@ import { askWithImages } from './messaging/image-ask.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
-import { failoverStatusLine } from './usage/failover.js';
+import { failoverStatusLine, tierSpend } from './usage/failover.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
 import { buildOfficeSnapshot } from './office/snapshot-build.js';
 import { createSnapshotPusher, pushAfterJob } from './office/snapshot-push.js';
@@ -1084,7 +1084,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     now,
     activeRuns: () => supervisor.activeRuns(),
-    usage: () => pacer.status(),
+    usage: () => ({ ...pacer.status(), apiCredit: tierSpend(db, config.failoverCaps, 'anthropic', now(), config.tz) }),
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,

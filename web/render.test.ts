@@ -55,6 +55,12 @@ test('ui escapes untrusted text in every tab', () => {
   for (const [label, root] of rendered) assertShownAsText(root, label);
 });
 
+test('BULLPEN-171: the usage tab shows the API credit spend over its window', () => {
+  const apiCredit = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
+  const node = asFake(renderUsage({ band: 'daytime', windows: [], apiCredit }));
+  assert.ok(node.textContent.includes('API credit: $12.50 of $100.00, 2026-12-18 to 2027-01-17'), node.textContent);
+});
+
 test('untrusted directives are marked visibly; trusted ones are not', () => {
   const marked = asFake(renderDirectives([{ id: 4, kind: 'standing', text: 'proposal', createdAt: TS, active: false, urgent: false, untrusted: true }]));
   assert.ok(marked.textContent.includes(UNTRUSTED_LABEL));

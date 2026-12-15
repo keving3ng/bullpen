@@ -5,6 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
+import { creditWindow } from './credit-window.js';
+import { failoverStatusLine, tierVerdict } from './failover.js';
+import type { FailoverCaps } from './failover.js';
+import { markCreditExhausted } from './failover-switches.js';
 import { overflowCapLoggedThisMonth, overflowSpentThisMonth, remainingRunBudgetUsd, runBudgetUsd } from './overflow.js';
 
 const TORONTO = 'America/Toronto';
@@ -26,20 +30,20 @@ test('monthly overflow spend uses the BULLPEN_TZ local month and counts each pro
   insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'd', provider: 'anthropic', costUsd: 1 });
   insertEvent(db, TORONTO_DECEMBER, 'overflow_run', { runId: 'e', provider: 'openrouter', costUsd: 4 });
   insertEvent(db, TORONTO_DECEMBER, 'error', { stage: 'overflow_cap', costUsd: 100 });
-  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic'), 6);
-  assert.equal(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic'), 13);
-  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'openrouter'), 4);
+  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'anthropic', 1), 6);
+  assert.equal(overflowSpentThisMonth(db, NOW, 'UTC', 'anthropic', 1), 13);
+  assert.equal(overflowSpentThisMonth(db, NOW, TORONTO, 'openrouter', 1), 4);
 });
 
 test('the overflow_cap event is found only in its BULLPEN_TZ local month', () => {
   const db = openDatabase(':memory:');
   insertEvent(db, TORONTO_NOVEMBER, 'error', { stage: 'overflow_cap' });
   insertEvent(db, TORONTO_DECEMBER, 'error', { stage: 'overflow_key' });
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic'), false);
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, 'UTC', 'anthropic'), true);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic', 1), false);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, 'UTC', 'anthropic', 1), true);
   insertEvent(db, TORONTO_DECEMBER, 'error', { stage: 'overflow_cap' });
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic'), true);
-  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'openrouter'), false);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'anthropic', 1), true);
+  assert.equal(overflowCapLoggedThisMonth(db, NOW, TORONTO, 'openrouter', 1), false);
 });
 
 test('a run budget is min($10, what is left of the month); a retry gets what is left of it, in whole cents', () => {
@@ -59,9 +63,55 @@ test('a reservation without a final cost counts $10 after reopening the DB; a fi
     insertEvent(before, TORONTO_DECEMBER, 'overflow_run', { runId: 'finished', costUsd: 3 });
     before.close();
     const after = openDatabase(path);
-    assert.equal(overflowSpentThisMonth(after, NOW, TORONTO, 'anthropic'), 13);
+    assert.equal(overflowSpentThisMonth(after, NOW, TORONTO, 'anthropic', 1), 13);
     after.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('BULLPEN-171: the credit window runs from the reset day to the day before it next month, in BULLPEN_TZ', () => {
+  const cases: Array<[string, string, number, string, string]> = [
+    // Around the reset day (Toronto is UTC-5 in winter): Dec 17 23:59 local is still the old window.
+    ['2026-12-18T04:59:00Z', TORONTO, 18, '2026-11-18', '2026-12-17'],
+    ['2026-12-18T05:00:00Z', TORONTO, 18, '2026-12-18', '2027-01-17'],
+    // Same instant in UTC is already Dec 18.
+    ['2026-12-18T04:59:00Z', 'UTC', 18, '2026-12-18', '2027-01-17'],
+    // Month lengths: a window that holds a short or long month.
+    ['2027-02-10T12:00:00Z', TORONTO, 18, '2027-01-18', '2027-02-17'],
+    ['2027-03-05T12:00:00Z', TORONTO, 28, '2027-02-28', '2027-03-27'],
+    ['2028-02-29T12:00:00Z', TORONTO, 1, '2028-02-01', '2028-02-29'],
+    ['2027-02-28T12:00:00Z', TORONTO, 1, '2027-02-01', '2027-02-28'],
+    ['2026-12-31T12:00:00Z', TORONTO, 1, '2026-12-01', '2026-12-31'],
+    // Across the year: Jan 5 belongs to the window that started Dec 18.
+    ['2027-01-05T12:00:00Z', TORONTO, 18, '2026-12-18', '2027-01-17'],
+  ];
+  for (const [at, tz, resetDay, from, to] of cases) {
+    const window = creditWindow(new Date(at), tz, resetDay);
+    assert.deepEqual({ from: window.from, to: window.to }, { from, to }, `${at} ${tz} day ${resetDay}`);
+  }
+  // Reset day 1 keeps the calendar-month key stored before BULLPEN-171.
+  assert.equal(creditWindow(new Date('2026-12-15T12:00:00Z'), TORONTO, 1).key, '2026-12');
+});
+
+test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the reset day, not the 1st', () => {
+  const caps: FailoverCaps = { apiCreditMonthlyUsd: 100, openrouterMonthlyUsd: 25, apiCreditResetDay: 18 };
+  const db = openDatabase(':memory:');
+  // Nov 20 and Dec 13 spend fill the Nov 18 - Dec 17 window.
+  insertEvent(db, '2026-11-20T15:00:00Z', 'overflow_run', { runId: 'a', costUsd: 40 });
+  insertEvent(db, '2026-12-13T15:00:00Z', 'overflow_run', { runId: 'b', costUsd: 60 });
+  const verdict = (at: string): ReturnType<typeof tierVerdict> => tierVerdict({ db, caps, provider: 'anthropic', now: new Date(at), tz: TORONTO });
+  assert.deepEqual(verdict('2026-12-18T04:59:00Z'), { open: false, closed: 'cap_reached', spentUsd: 100, capUsd: 100 }, 'Dec 17, 23:59 local');
+  assert.deepEqual(verdict('2026-12-18T05:00:00Z'), { open: true, budgetUsd: 10 }, 'Dec 18, 00:00 local');
+  // OpenRouter keeps the calendar month.
+  assert.equal(tierVerdict({ db, caps, provider: 'openrouter', now: new Date('2026-12-15T12:00:00Z'), tz: TORONTO }).open, true);
+
+  markCreditExhausted(db, 'anthropic', new Date('2027-01-02T12:00:00Z'), TORONTO, 18);
+  assert.deepEqual(verdict('2027-01-18T04:59:00Z'), { open: false, closed: 'credit_exhausted', spentUsd: 0, capUsd: 100 }, 'Jan 17 local');
+  assert.equal(verdict('2027-01-18T05:00:00Z').open, true, 'Jan 18 local');
+
+  assert.equal(
+    failoverStatusLine(db, caps, new Date('2026-12-15T12:00:00Z'), TORONTO),
+    'Backup billing: API credit on, $100.00 of $100.00 since Nov 18 (renews Dec 18); OpenRouter on, $0.00 of $25.00 this month.',
+  );
 });

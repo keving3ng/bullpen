@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { localParts } from '../scheduler/schedule.js';
+import { sameCreditWindow } from './credit-window.js';
 
 /** Per-run spend limit for an overflow (off-subscription) run, passed to `claude -p --max-budget-usd`. */
 export const OVERFLOW_RUN_BUDGET_USD = 10;
-/** `stage` of the `error` event logged the first time the cap refuses in a local month. */
+/** `stage` of the `error` event logged the first time the cap refuses in a credit window. */
 export const OVERFLOW_CAP_STAGE = 'overflow_cap';
-/** Only events this recent can fall in the current local month (a month is at most 31 days, plus TZ slack). */
+/** Only events this recent can fall in the current credit window (at most 31 days, plus TZ slack). */
 const MONTH_LOOKBACK_MS = 32 * 24 * 60 * 60 * 1000;
 const CENTS_PER_DOLLAR = 100;
 
@@ -25,12 +25,6 @@ interface OverflowCharge {
   reserved: boolean;
 }
 
-function sameLocalMonth(a: Date, b: Date, tz: string): boolean {
-  const left = localParts(a, tz);
-  const right = localParts(b, tz);
-  return left.year === right.year && left.month === right.month;
-}
-
 function recentRows(db: DatabaseSync, kind: string, now: Date): EventRow[] {
   const since = new Date(now.getTime() - MONTH_LOOKBACK_MS).toISOString();
   return db.prepare('SELECT id, ts, payload FROM events WHERE kind = ? AND ts >= ? ORDER BY id').all(kind, since) as unknown as EventRow[];
@@ -40,10 +34,10 @@ function asRecord(payload: unknown): Record<string, unknown> {
   return typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
 }
 
-/** Payloads of `kind` events from `now`'s local month. */
-function payloadsThisMonth(db: DatabaseSync, kind: string, now: Date, tz: string): unknown[] {
+/** Payloads of `kind` events from `now`'s credit window (src/usage/credit-window.ts). */
+function payloadsThisWindow(db: DatabaseSync, kind: string, now: Date, tz: string, resetDay: number): unknown[] {
   return recentRows(db, kind, now)
-    .filter((row) => sameLocalMonth(new Date(row.ts), now, tz))
+    .filter((row) => sameCreditWindow(new Date(row.ts), now, tz, resetDay))
     .map((row) => JSON.parse(row.payload) as unknown);
 }
 
@@ -72,12 +66,13 @@ function chargePerRun(rows: EventRow[], provider?: OverflowProvider): OverflowCh
 }
 
 /**
- * One provider's overflow spend in `now`'s local month (BULLPEN_TZ): per run, the final `overflow_run` cost, or
- * the reservation logged at run start when the run has not (or never) logged its final cost.
+ * One provider's overflow spend in `now`'s monthly credit window (BULLPEN_TZ, from `resetDay`; BULLPEN-171): per
+ * run, the final `overflow_run` cost, or the reservation logged at run start when the run has not (or never) logged
+ * its final cost.
  */
-export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider): number {
+export function overflowSpentThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider, resetDay: number): number {
   return chargePerRun(recentRows(db, 'overflow_run', now), provider)
-    .filter((charge) => sameLocalMonth(charge.ts, now, tz))
+    .filter((charge) => sameCreditWindow(charge.ts, now, tz, resetDay))
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
 
@@ -88,9 +83,9 @@ export function overflowSpentSince(db: DatabaseSync, since: Date, now: Date): nu
     .reduce<number>((sum, charge) => sum + charge.costUsd, 0);
 }
 
-/** True once an `overflow_cap` error event for `provider` has been logged in `now`'s local month. */
-export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider): boolean {
-  return payloadsThisMonth(db, 'error', now, tz).some((payload) => {
+/** True once an `overflow_cap` error event for `provider` has been logged in `now`'s credit window. */
+export function overflowCapLoggedThisMonth(db: DatabaseSync, now: Date, tz: string, provider: OverflowProvider, resetDay: number): boolean {
+  return payloadsThisWindow(db, 'error', now, tz, resetDay).some((payload) => {
     const record = asRecord(payload);
     return record['stage'] === OVERFLOW_CAP_STAGE && providerOf(record) === provider;
   });

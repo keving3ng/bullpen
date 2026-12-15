@@ -41,7 +41,7 @@ import { isMemoryProjectName, projectAreaOf, pruneArea, sharedAreaOf } from '../
 import { fenceUntrusted } from '../untrusted.js';
 import { priorEffectsNote, readFact } from './prior-effects.js';
 import type { EffectFact } from './prior-effects.js';
-import { isSubscriptionUsageRefusal, tierVerdict } from '../usage/failover.js';
+import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/failover.js';
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
@@ -1099,8 +1099,9 @@ export class Supervisor {
   private creditExhausted(run: ActiveRun, provider: OverflowProvider, message: string): Decision {
     const now = this.deps.now();
     // One event per provider per month, even when two runs on the same key hit it.
-    if (!isCreditExhausted(this.deps.db, provider, now, this.deps.config.tz)) {
-      markCreditExhausted(this.deps.db, provider, now, this.deps.config.tz);
+    const resetDay = resetDayOf(this.deps.config.failoverCaps, provider);
+    if (!isCreditExhausted(this.deps.db, provider, now, this.deps.config.tz, resetDay)) {
+      markCreditExhausted(this.deps.db, provider, now, this.deps.config.tz, resetDay);
       this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
     }
     // Requeued, not limit_hit: the subscription's usage is not involved, so no usage_pause event (it would tighten the stale-usage rule).
@@ -1122,7 +1123,7 @@ export class Supervisor {
   /** One `overflow_cap` error per provider per local month; the app turns it into a notice for Kevin. */
   private logOverflowCapOnce(input: DispatchRequest, info: OverflowCapInfo): void {
     const now = this.deps.now();
-    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz, info.provider)) return;
+    if (overflowCapLoggedThisMonth(this.deps.db, now, this.deps.config.tz, info.provider, resetDayOf(this.deps.config.failoverCaps, info.provider))) return;
     const payload = { stage: OVERFLOW_CAP_STAGE, message: `monthly ${info.provider} cap reached`, ...info };
     const fields = { project: input.project, ticket: input.ticket, payload };
     this.event('error', input.directiveId === undefined ? fields : { ...fields, directive: input.directiveId });
