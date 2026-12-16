@@ -32,6 +32,8 @@ export interface SelfDeployRecord {
   diff?: SelfDeployDiffStat;
   /** BULLPEN-208: the release's plain notes as sent to Keg (release job only); each sentence is checked again before use. */
   notes?: ReleaseNotes;
+  /** BULLPEN-209: every file the reviewer read the whole diff of; absent in a record from before it was kept. */
+  reviewedFiles?: string[];
 }
 
 /** `git diff --shortstat` counts. Only numbers: the notice text never carries coordinator-written strings from here. */
@@ -50,7 +52,9 @@ const RecordFile = z.object({
   commit_sha: z.string().regex(COMMIT_SHA_PATTERN),
   diff: z.unknown().optional(),
   notes: z.unknown().optional(),
+  reviewed_files: z.unknown().optional(),
 });
+const ReviewedFilesSchema = z.array(z.string().max(4096)).max(100_000);
 
 const NotesSchema = z.object({ changes: z.array(z.string().max(400)).min(1).max(60), together: z.string().max(400).optional() });
 
@@ -68,6 +72,8 @@ export function readSelfDeployRecord(path: string, ticket: string): SelfDeployRe
   const diff = parseDiffStat(parsed.data.diff);
   if (diff !== undefined) record.diff = diff;
   const notes = NotesSchema.safeParse(parsed.data.notes);
+  const reviewedFiles = ReviewedFilesSchema.safeParse(parsed.data.reviewed_files);
+  if (reviewedFiles.success) record.reviewedFiles = reviewedFiles.data;
   if (notes.success) record.notes = notes.data.together === undefined ? { changes: notes.data.changes } : { changes: notes.data.changes, together: notes.data.together };
   return record;
 }

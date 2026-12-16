@@ -18,6 +18,7 @@ const ENV = {
   BULLPEN_TICKET_TITLE: 'Fix the brief',
   BULLPEN_TICKET_ACCEPTANCE: 'Brief lists self-deploys',
 };
+const DEFAULT_DIFF = 'diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n';
 const PASSING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [] }) });
 
 interface FakeOptions {
@@ -79,7 +80,8 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'status') return options.status ?? '';
     if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? HEAD : options.mainSha ?? HEAD;
     if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
-    if (args[0] === 'diff') return options.diff ?? '+const x = 1;';
+    if (args[0] === 'diff' && args[1] === '--name-only') return [...(options.diff ?? DEFAULT_DIFF).matchAll(/^diff --git a\/\S+ b\/(\S+)$/gm)].map((match) => match[1]).join('\n');
+    if (args[0] === 'diff') return options.diff ?? DEFAULT_DIFF;
     if (args[0] === 'log') return options.log ?? '';
     return '';
   };
@@ -199,7 +201,7 @@ test('tests and reviewer run at the same time', { timeout: 5_000 }, async () => 
   assert.ok(reviewStarted);
 });
 
-test('a test failure or a reviewer block exits non-zero without submitting; BULLPEN-163: 5 for the change, 1 for a reviewer outage', async () => {
+test('a test failure or a reviewer block exits non-zero without submitting; BULLPEN-163: 5 for the change, 1 for a review not run', async () => {
   const failing = makeFake({ testsPass: false });
   assert.equal(await runSelfDeploy(failing.deps), EXIT_CHANGE_REFUSED);
   assert.equal(failing.posts.length, 0);
@@ -212,7 +214,13 @@ test('a test failure or a reviewer block exits non-zero without submitting; BULL
   outage.deps.claude = async () => { throw new Error('API 529 overloaded'); };
   assert.equal(await runSelfDeploy(outage.deps), EXIT_FAIL);
   assert.equal(outage.posts.length, 0);
-  assert.match(outage.printed.join('\n'), /the reviewer could not run/);
+  assert.match(outage.printed.join('\n'), /\(not_run\): part 1 of 1: reviewer could not run: API 529/);
+  // BULLPEN-209: a file git says changed but the reviewer never read is a review not run, never a pass.
+  const missed = makeFake();
+  const missedGit = missed.deps.git;
+  missed.deps.git = async (args) => (args[1] === '--name-only' ? 'src/x.ts\nweb/index.html' : missedGit(args));
+  assert.deepEqual([await runSelfDeploy(missed.deps), missed.posts.length], [EXIT_FAIL, 0]);
+  assert.match(missed.printed.join('\n'), /not_run\): 1 of 2 files reviewed/);
 });
 
 const reviewOf = (severity: string, text: string): string => JSON.stringify({ result: JSON.stringify({ findings: [{ severity, text }] }) });
@@ -312,7 +320,7 @@ test('the self_deploy_id is recorded for the supervisor right after the 202, bef
   const fake = makeFake();
   assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
   assert.deepEqual(fake.writes.map((w) => ({ path: w.path, record: JSON.parse(w.content), atPoll: w.atPoll })), [
-    { path: '/run/self-deploy.json', record: { self_deploy_id: DEPLOY_ID, ticket: 'BULLPEN-31', commit_sha: HEAD }, atPoll: 0 },
+    { path: '/run/self-deploy.json', record: { self_deploy_id: DEPLOY_ID, ticket: 'BULLPEN-31', commit_sha: HEAD, reviewed_files: ['src/x.ts'] }, atPoll: 0 },
   ]);
   const failing = makeFake();
   failing.deps.writeTextFile = async () => { throw new Error('EACCES'); };

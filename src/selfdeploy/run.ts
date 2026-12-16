@@ -336,11 +336,46 @@ function objectionsOverrulable(deps: SelfDeployDeps): boolean {
   return deps.env[OBJECTED_FLAG_ENV]?.trim().toLowerCase() === OBJECTED_FLAG_ON;
 }
 
-async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewTicket, tickets: readonly string[]): Promise<ReviewVerdict> {
-  const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude)]);
+/**
+ * BULLPEN-209: each changed file with the ticket of the oldest commit in `base..HEAD` that touched it and names one, so
+ * a large diff is split by ticket first. Empty when the log cannot be read: the diff is then split by file only.
+ */
+async function fileTicketsOf(deps: SelfDeployDeps, base: string, ticketId: string): Promise<Map<string, string>> {
+  const prefix = TICKET_PREFIX.exec(ticketId)?.[1] ?? ticketId;
+  const fileTickets = new Map<string, string>();
+  let log: string;
+  try {
+    log = await deps.git(['log', '--reverse', '--no-renames', '--name-only', `--format=${RECORD_SEPARATOR_FORMAT}%s`, `${base}..HEAD`]);
+  } catch {
+    return fileTickets;
+  }
+  for (const record of log.split(RECORD_SEPARATOR)) {
+    const [subject = '', ...paths] = record.split('\n');
+    const ticket = ticketsNamedBy(subject, prefix)[0];
+    const fresh = paths.map((path) => path.trim()).filter((path) => path !== '' && !fileTickets.has(path));
+    if (ticket !== undefined) fresh.forEach((path) => fileTickets.set(path, ticket));
+  }
+  return fileTickets;
+}
+
+/**
+ * BULLPEN-209: the reviewer answered for every file the diff changes, counted against git's own list; a review that
+ * missed any is not a review (exit 1: the release job tries again, then holds the release for an agent, never Kevin).
+ */
+async function requireWholeReview(deps: SelfDeployDeps, base: string, review: ReviewVerdict): Promise<void> {
+  if (review.verdict === 'not_run') throw new Refusal(`the reviewer did not review the whole change (not_run): ${review.notRun ?? ''}`);
+  const changed = (await deps.git(['diff', '--name-only', `${base}..HEAD`])).split('\n').filter((line) => line.trim() !== '').length;
+  const reviewed = review.reviewedFiles?.length ?? 0;
+  if (reviewed !== changed) throw new Refusal(`the reviewer did not review the whole change (not_run): ${reviewed} of ${changed} files reviewed`);
+  deps.print(`self-deploy: the reviewer read all ${changed} changed files`);
+}
+
+async function testAndReview(deps: SelfDeployDeps, diff: string, base: string, ticket: ReviewTicket, tickets: readonly string[]): Promise<ReviewVerdict> {
+  const fileTickets = await fileTicketsOf(deps, base, ticket.id);
+  const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude, fileTickets)]);
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
-  if (review.unavailable === true) throw new Refusal(`the reviewer could not run: ${review.findings[0]?.text ?? ''}`);
+  await requireWholeReview(deps, base, review);
   if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) {
     // BULLPEN-201: the release job holds only these tickets' changes and ships the rest.
     const blamed = blockedTickets(review, tickets);
@@ -389,12 +424,13 @@ async function diffStatOrUndefined(git: GitRunner, base: string): Promise<DiffSt
  * Keg's deploy replaces the container this script runs in, so the supervisor may finish the run.
  * A failed write is reported but does not stop the wait: Keg already has the self-deploy.
  */
-async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, diff: DiffStat | undefined, notes: ReleaseNotes | undefined): Promise<void> {
+async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, review: { diff: DiffStat | undefined; reviewedFiles: string[] }, notes: ReleaseNotes | undefined): Promise<void> {
   if (settings.recordFile === undefined) {
     deps.print('self-deploy: BULLPEN_SELF_DEPLOY_FILE is not set; not recording the self_deploy_id');
     return;
   }
-  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), ...(notes === undefined ? {} : { notes }) };
+  const { diff, reviewedFiles } = review;
+  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), reviewed_files: reviewedFiles, ...(notes === undefined ? {} : { notes }) };
   try {
     await deps.writeTextFile(settings.recordFile, `${JSON.stringify(record)}\n`);
   } catch (error) {
@@ -423,7 +459,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const range = releaseCommits(settings.ticket.id, await requireScopedRelease(deps, settings, live, base));
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
-  const verdict = await testAndReview(deps, diff, { ...settings.ticket, commits: range.lines }, range.tickets);
+  const verdict = await testAndReview(deps, diff, base, { ...settings.ticket, commits: range.lines }, range.tickets);
   const needsKevin = needsKevinReasons(diff, verdict);
   if (needsKevin.length > 0) deps.print(`self-deploy: needs Kevin's approval (${needsKevin.join('; ')}); Keg holds it for his tap`);
   const kegReview = toKegReview(verdict, objectionsOverrulable(deps), needsKevin);
@@ -435,7 +471,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...(attempt === undefined ? {} : { attempt }) };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
-  await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat, notes);
+  await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [] }, notes);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

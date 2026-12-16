@@ -30,6 +30,8 @@ export interface ReleaseRow {
   credentialId: string | undefined;
   /** BULLPEN-208: the plain notes Keg was sent, once it accepted the release; undefined before or when none were written. */
   notes: ReleaseNotes | undefined;
+  /** BULLPEN-209: the files the reviewer read whole, once Keg accepted the release; undefined before or when not recorded. */
+  reviewedFiles: string[] | undefined;
 }
 
 export interface NewRelease {
@@ -74,6 +76,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     selfDeployId: optionalText(raw['self_deploy_id']),
     credentialId: optionalText(raw['credential_id']),
     notes: notesOf(raw['notes']),
+    reviewedFiles: raw['reviewed_files'] === null || raw['reviewed_files'] === undefined ? undefined : idList(raw['reviewed_files']),
   };
 }
 
@@ -122,8 +125,13 @@ export function setCredentialId(db: DatabaseSync, id: string, credentialId: stri
   db.prepare('UPDATE self_releases SET credential_id = ? WHERE id = ?').run(credentialId, id);
 }
 
-export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string, notes?: ReleaseNotes): void {
-  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ?, notes = ? WHERE id = ?").run(selfDeployId, notes === undefined ? null : JSON.stringify(notes), id);
+export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string, notes?: ReleaseNotes, reviewedFiles?: readonly string[]): void {
+  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ?, notes = ?, reviewed_files = ? WHERE id = ?").run(
+    selfDeployId,
+    notes === undefined ? null : JSON.stringify(notes),
+    reviewedFiles === undefined ? null : JSON.stringify(reviewedFiles),
+    id,
+  );
 }
 
 export function endRelease(

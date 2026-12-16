@@ -769,11 +769,13 @@ export class ReleaseJob {
   private adoptRecord(row: ReleaseRow): string | undefined {
     const record = this.deps.readRecord(releasePaths(this.deps.dataDir, row.id).recordFile, row.anchor);
     if (record === undefined || record.commitSha !== row.head) return undefined;
-    markSubmitted(this.deps.db, row.id, record.selfDeployId, checkedNotes(record.notes));
+    markSubmitted(this.deps.db, row.id, record.selfDeployId, checkedNotes(record.notes), record.reviewedFiles);
     this.event('deploy', {
       stage: 'release_submitted',
       release: row.id,
       selfDeployId: record.selfDeployId,
+      // BULLPEN-209: how many files the reviewer read whole (the list is on the release row).
+      ...(record.reviewedFiles === undefined ? {} : { reviewedFiles: record.reviewedFiles.length }),
     });
     return record.selfDeployId;
   }

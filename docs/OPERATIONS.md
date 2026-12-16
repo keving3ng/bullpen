@@ -316,8 +316,14 @@ Flow for a bullpen ticket:
      empty temp directory, with only PATH, a temp HOME and config dir, and the Claude credential in
      its env, given only the diff and the ticket text, fenced as untrusted) at the same time. Claude Code does not pass its own
      auth env vars to the tool subprocesses that run this script, so the reviewer's credential comes from
-     `$BULLPEN_REVIEWER_AUTH_FILE` (see Reviewer credential below) unless the process env already has one. A test failure, any critical or important finding, or unparseable
-     reviewer output exits 1 without calling Keg;
+     `$BULLPEN_REVIEWER_AUTH_FILE` (see Reviewer credential below) unless the process env already has one. A test failure or any critical or important finding exits 5 without calling Keg.
+     BULLPEN-209: the reviewer reads the whole diff. A diff over 150,000 characters is split into parts that fit (a
+     ticket's files together when they fit, else file by file, a huge file at hunks), each part is reviewed with the list
+     of every changed file, and the findings are joined. When any part could not run or its answer did not parse, the
+     review is `not_run` (never `pass` or `minor_only`), and so is a review whose file count differs from
+     `git diff --name-only`: it exits 1 without calling Keg, so the release job tries again and then fails the release
+     with its tickets still blocked for an agent; Kevin is not asked. The self-deploy record (`reviewed_files`) and the
+     release row (`self_releases.reviewed_files`) list the files reviewed;
    - otherwise sends `POST /api/services/bullpen/self-deploys` with `commit_sha`,
      `workbench_task_id` (`$WORKBENCH_TASK_ID`), `idempotency_key` (`<ticket>-<sha>`), `title`
      (`$BULLPEN_TICKET_TITLE`, else the ticket id), `reviewer_verdict` (`pass`, or `minor_only` when
@@ -357,8 +363,8 @@ Other projects get neither the file nor the variable.
    With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off; it stays off after BULLPEN-163 because it lets a
    change the reviewer blocked reach Keg, loosening a gate, and only Kevin should turn it on), a reviewer block with no `critical`
    finding is still submitted to Keg, as `reviewer_verdict: "objected"` with the findings in
-   `reviewer_summary`; Kevin's Approve in keg-stamper overrules it. A `critical` finding (including
-   "reviewer could not run or parse") and failing tests still refuse and submit nothing.
+   `reviewer_summary`; Kevin's Approve in keg-stamper overrules it. A `critical` finding, a review
+   that is `not_run` and failing tests still refuse and submit nothing.
 
 3. Keg builds the commit from a GitHub tarball (the Dockerfile runs the tests), classifies the diff,
    and either deploys it (routine) or holds it as `pending_approval` for Kevin's tap on keg-stamper.
