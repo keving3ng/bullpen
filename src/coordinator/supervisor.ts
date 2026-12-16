@@ -73,6 +73,7 @@ import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
+import { useCodeRunGrant } from '../store/code-run-grants.js';
 import type { RawChange } from './docs-guard.js';
 import {
   COORD_DIR_MODE, coordinatorAgent, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, prototypeReposDirFor, reposDirOf, seedBundleFor, toolSeedBundleFor, KEG_TOKEN_FILE_MODE, kegTokenFileFor, reposDirFor,
@@ -479,6 +480,8 @@ interface ActiveRun {
   docsRefsBefore: Map<string, string> | undefined;
   /** Docs projects only: a note naming what changed between the project's last docs check and this run's start. */
   docsGap: string | undefined;
+  /** BULLPEN-175: the paths Kevin's single-use code-run grant lets this docs run change; undefined without one. */
+  codeRunPaths?: string[];
   /** BULLPEN-73: epoch ms of the latest stream line (the run start before the first), for the self-check's stall test. */
   lastOutputAtMs: number;
   /** BULLPEN-73: set while the self-check's one restart is pending: the attempt's exit starts a fresh attempt. */
@@ -2351,6 +2354,7 @@ export class Supervisor {
   private async runCoordinator(run: ActiveRun): Promise<Decision> {
     if (deliveryModeOf(run.project) === 'pr') return this.runPrModeCoordinator(run);
     if (run.project.kind !== 'docs') return this.runCoordinatorAttempts(run);
+    this.takeCodeRunGrant(run);
     await this.recordDocsBase(run);
     let decision: Decision;
     try {
@@ -2369,6 +2373,18 @@ export class Supervisor {
     // heartbeat's docs gap check (checkDocsGaps) or the project's next docs run, whichever comes first.
     await this.killCoordProcessesIfOnlyRun(run.runId);
     return this.withDocsGap(run, await this.checkDocsOnly(run, decision));
+  }
+
+  /**
+   * BULLPEN-175: a docs run of a ticket Kevin granted one code run uses the grant up here, before the coordinator starts,
+   * and only for the ticket text the grant covers. Later runs of the ticket are documentation only again.
+   */
+  private takeCodeRunGrant(run: ActiveRun): void {
+    if (run.ticket === undefined) return;
+    const paths = useCodeRunGrant(this.deps.db, run.ticketId, ticketFingerprint(run.ticket), run.runId, this.deps.now());
+    if (paths === undefined) return;
+    run.codeRunPaths = paths;
+    this.runEvent(run, 'warn', { stage: 'code_run_grant', runId: run.runId, paths: paths.slice(0, MAX_NAMED_PATHS) });
   }
 
   /**
@@ -2570,7 +2586,7 @@ export class Supervisor {
     const before = run.docsRefsBefore ?? new Map<string, string>();
     const otherRefs = changedOtherRefs(before, after, DOCS_MAIN_REF);
     const changes = await this.changesOnMain(run.project, before.get(DOCS_MAIN_REF), after.get(DOCS_MAIN_REF));
-    const offending = nonDocChanges(changes);
+    const offending = nonDocChanges(changes, run.codeRunPaths);
     if (offending.length > 0 || otherRefs.length > 0) {
       this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
       return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
@@ -3195,7 +3211,7 @@ export class Supervisor {
     // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + depsNote + deadlockNote + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck, run.codeRunPaths) + depsNote + deadlockNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.

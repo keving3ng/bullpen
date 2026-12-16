@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { changedOtherRefs, docsGapNote, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, parseLsRemote } from './docs-guard.js';
+import { changedOtherRefs, docsGapNote, namedPaths, nonDocChanges, parseRawDiff, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, isDocPath, MAX_NAMED_PATHS, parseLsRemote } from './docs-guard.js';
 
 test('isDocPath: documentation extensions anywhere, images only under docs/', () => {
   for (const path of ['README.md', 'notes/work-queue.md', 'research/HDMI.MD', 'a/b/c.mdx', 'guide.rst', 'x.adoc', 'notes.txt', 'docs/diagram.png', 'docs/notes-on-claude.md']) {
@@ -55,6 +55,18 @@ test('parseRawDiff and nonDocChanges: non-doc paths, and doc paths that are not 
   assert.deepEqual(changes[1], { path: 'notes/new file é.md', oldMode: '000000', newMode: '100644' });
   assert.deepEqual(nonDocChanges(changes), ['link.md (mode 120000)', 'run.md (mode 100755)', 'vendor.md (mode 160000)', 'src/a.py']);
   assert.deepEqual(parseRawDiff(''), []);
+  // BULLPEN-175: a code-run grant covers its named files and directories (an executable too), never a symlink or instruction file.
+  const granted = parseRawDiff(raw + [`:000000 100755 ${sha} ${sha} A\0src/b.sh\0`, `:000000 120000 ${sha} ${sha} A\0src/c\0`, `:000000 100644 ${sha} ${sha} A\0src/CLAUDE.md\0`, `:000000 100644 ${sha} ${sha} A\0srcx/d.py\0`].join(''));
+  assert.deepEqual(nonDocChanges(granted, ['src/', 'run.md']), ['link.md (mode 120000)', 'vendor.md (mode 160000)', 'src/c', 'src/CLAUDE.md', 'srcx/d.py']);
+});
+
+test('BULLPEN-175: namedPaths takes repo-relative paths from backticks or plain path tokens, never URLs, prose or escapes', () => {
+  const cases: Array<[string, string[]]> = [
+    ['Replace `hooks/guard.sh` with hooks/guard.py, tested in tests/.', ['hooks/guard.sh', 'hooks/guard.py', 'tests/']],
+    ['Edit `.claude/hooks/check.py` and `guard.py`', ['.claude/hooks/check.py', 'guard.py']],
+    ['See https://x.test/a.py, and/or /etc/passwd, ../up/x.py, `../x`, `a/./b`, e.g. kgeng.dev', []],
+  ];
+  for (const [text, expected] of cases) assert.deepEqual(namedPaths(text), expected, text);
 });
 
 test('parseRawDiff reads git log --raw -z --format= output, skipping the separators between commits', () => {

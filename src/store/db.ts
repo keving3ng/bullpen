@@ -134,6 +134,17 @@ CREATE TABLE IF NOT EXISTS docs_check_base (
   refs TEXT NOT NULL,
   at TEXT NOT NULL
 );
+-- BULLPEN-175: Kevin's one-off code run for one ticket of a protected docs project (src/store/code-run-grants.ts).
+CREATE TABLE IF NOT EXISTS code_run_grants (
+  ticket TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  paths TEXT NOT NULL,
+  ask_event_id INTEGER NOT NULL,
+  granted_at TEXT NOT NULL,
+  used_by_run TEXT,
+  used_at TEXT
+);
 -- BULLPEN-61: open pull requests of PR-mode projects, watched until GitHub merges or closes them (src/coordinator/pr-watch.ts).
 CREATE TABLE IF NOT EXISTS pr_watches (
   run_id TEXT PRIMARY KEY,
