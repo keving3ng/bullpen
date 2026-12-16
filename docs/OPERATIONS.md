@@ -2235,7 +2235,17 @@ Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window
 
 ### Setup timing (BULLPEN-94)
 
-`BULLPEN_SETUP_TIMING` (on by default since BULLPEN-163; exactly `off` disables) makes each run log a `setup_timing` event: `prepareMs` (Bullpen's own workspace setup: secrets, fetch, worktree, run dir) and `sinceDispatchMs` (dispatch to coordinator start). Compare per project with `SELECT project, avg(json_extract(payload,'$.prepareMs')) FROM events WHERE kind='setup_timing' GROUP BY project`. Dependency installs run inside the coordinator and are not measured here. This is step one of Factory 7: no cache exists yet, so nothing can be poisoned.
+`BULLPEN_SETUP_TIMING` (on by default since BULLPEN-163; exactly `off` disables) makes each run log a `setup_timing` event: `prepareMs` (Bullpen's own workspace setup: secrets, fetch, worktree, run dir) and `sinceDispatchMs` (dispatch to coordinator start). Compare per project with `SELECT project, avg(json_extract(payload,'$.prepareMs')) FROM events WHERE kind='setup_timing' GROUP BY project`. The event also carries `depsMs` and `deps`, how the run's `node_modules` was readied (below): compare a project's cold install with its copy by `SELECT project, json_extract(payload,'$.deps') AS deps, count(*), avg(json_extract(payload,'$.depsMs')) FROM events WHERE kind='setup_timing' GROUP BY 1, 2`.
+
+### Ready-made dependencies (BULLPEN-94, Factory 7)
+
+`BULLPEN_DEP_CACHE` (on by default; exactly `off` disables) with `BULLPEN_DEPS_UID/GID` set (the image sets 1005, user `coorddeps`) gives each plain coord run whose worktree has a root `package-lock.json` and no `node_modules` a ready `node_modules` before the coordinator starts, and its prompt says so. Measured 2026-12-16 with the real module and npm (three runs each, `npm ls --all` clean after each): bullpen's lockfile (305 packages, 966 MB) went from a cold `npm ci` of 19.7-32.7 s to 1.3-1.7 s for a copy plus `npm rebuild`; the prototype template's (4 packages) from 0.85 s to 0.015 s. Building a snapshot costs about one cold install, once per lockfile.
+
+- One snapshot per project and lockfile under `${data}/dep-cache/<project>/<sha256>/node_modules`, built on the first run that needs it (`deps: built`), then copied (`deps: hit`).
+- Built by `coorddeps` with `npm ci --ignore-scripts` from a copy of the lockfile, so no package code runs; only lockfiles whose every package comes from `registry.npmjs.org` with a sha512 integrity are used (`deps: refused` otherwise, e.g. git or file dependencies, workspaces, private registries), so a snapshot holds exactly what its lockfile pins. Then chowned to root and made read-only to everyone else before it moves into place.
+- No run can write to a snapshot or a build dir, and no download cache is shared: each build has its own, removed with it. Each run gets its own full copy (no hard links or symlinks) and runs install scripts only in that copy (`npm rebuild`), as `npm ci` would have.
+- Guarded and prototype runs never use it. A failed build, copy or rebuild (`deps: failed`, `depsReason`) removes the run's copy and the coordinator installs as before.
+- Disk (Jonas's Docker space, INFRA-78): the two most recently used snapshots per project are kept (bullpen's is about 1 GB) and nothing else. To reclaim space, delete `${data}/dep-cache`; it is rebuilt on demand.
 
 ## GitHub credential probe (BULLPEN-153)
 

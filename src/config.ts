@@ -227,6 +227,13 @@ export interface AppConfig {
    */
   screenshotUser: CoordUser | undefined;
   /**
+   * BULLPEN-94: the uid/gid that builds the ready-made dependency snapshots (BULLPEN_DEPS_UID/GID), shared with no
+   * coordinator or the browser. Undefined: no snapshot is built or used; coordinators install as before.
+   */
+  depsUser: CoordUser | undefined;
+  /** BULLPEN_DEP_CACHE (BULLPEN-94, on by default): with depsUser set, coord runs start with node_modules copied from a read-only snapshot per project and lockfile. `off`: none. */
+  depCache: boolean;
+  /**
    * BULLPEN_SCREENSHOTS=on. Off by default; Kevin turns it on. Directive #27: the browser runs only as
    * `screenshotUser`, and its own requests reach only the photographed origin (live-screenshot.ts); code that
    * escapes it still shares the container's network.
@@ -465,6 +472,9 @@ const envSchema = z.object({
   BULLPEN_LEON_ADVISOR: z.string().optional(),
   BULLPEN_SCREENSHOT_UID: optionalIdSchema,
   BULLPEN_SCREENSHOT_GID: optionalIdSchema,
+  BULLPEN_DEPS_UID: optionalIdSchema,
+  BULLPEN_DEPS_GID: optionalIdSchema,
+  BULLPEN_DEP_CACHE: z.string().optional(),
   BULLPEN_ALLOW_UNISOLATED: z.string().optional(),
   BULLPEN_TZ: z.preprocess(emptyToUndefined, z.string().refine(isValidTimeZone, 'must be a valid IANA time zone').default(DEFAULT_TZ)),
   BULLPEN_HEARTBEAT_MINUTES: z.preprocess(
@@ -735,17 +745,18 @@ function parsePrototypeCoordUser(
   return user;
 }
 
-/** BULLPEN-90: the browser's user shares no uid or gid with any coordinator user. */
-function parseScreenshotUser(
+/** BULLPEN-90 (the browser) and BULLPEN-94 (dependency builds): a user that shares no uid or gid with `others`. */
+function parseSeparateUser(
+  prefix: 'BULLPEN_SCREENSHOT' | 'BULLPEN_DEPS',
   uid: string | undefined,
   gid: string | undefined,
-  coordinators: ReadonlyArray<CoordUser | undefined>,
+  others: ReadonlyArray<CoordUser | undefined>,
   problems: string[],
 ): CoordUser | undefined {
-  const user = parseCoordUser(uid, gid, problems, 'BULLPEN_SCREENSHOT');
+  const user = parseCoordUser(uid, gid, problems, prefix);
   if (user === undefined) return undefined;
-  if (coordinators.some((other) => other !== undefined && (other.uid === user.uid || other.gid === user.gid))) {
-    problems.push('BULLPEN_SCREENSHOT_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)');
+  if (others.some((other) => other !== undefined && (other.uid === user.uid || other.gid === user.gid))) {
+    problems.push(`${prefix}_UID/GID must differ from every coordinator uid and gid (coord, guarded and prototype)${prefix === 'BULLPEN_DEPS' ? ' and the screenshot user' : ''}`);
     return undefined;
   }
   return user;
@@ -801,7 +812,10 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     ? parsePrototypeCoordUser(envResult.data.BULLPEN_PROTOTYPE_COORD_UID, envResult.data.BULLPEN_PROTOTYPE_COORD_GID, [coordUser, guardedCoordUser], problems)
     : undefined;
   const screenshotUser = envResult.success
-    ? parseScreenshotUser(envResult.data.BULLPEN_SCREENSHOT_UID, envResult.data.BULLPEN_SCREENSHOT_GID, [coordUser, guardedCoordUser, prototypeCoordUser], problems)
+    ? parseSeparateUser('BULLPEN_SCREENSHOT', envResult.data.BULLPEN_SCREENSHOT_UID, envResult.data.BULLPEN_SCREENSHOT_GID, [coordUser, guardedCoordUser, prototypeCoordUser], problems)
+    : undefined;
+  const depsUser = envResult.success
+    ? parseSeparateUser('BULLPEN_DEPS', envResult.data.BULLPEN_DEPS_UID, envResult.data.BULLPEN_DEPS_GID, [coordUser, guardedCoordUser, prototypeCoordUser, screenshotUser], problems)
     : undefined;
 
   if (!envResult.success || problems.length > 0) {
@@ -822,6 +836,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     guardedCoordUser,
     prototypeCoordUser,
     screenshotUser,
+    depsUser,
+    depCache: defaultOn(values.BULLPEN_DEP_CACHE),
     screenshots: values.BULLPEN_SCREENSHOTS === SCREENSHOTS_ON_VALUE,
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,

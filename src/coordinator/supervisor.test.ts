@@ -215,6 +215,8 @@ interface FakeOptions {
   /** BULLPEN_LIVE_CHECK at its default (off); the other tests run with it on. */
   liveCheckOff?: boolean;
   setupTiming?: boolean;
+  /** BULLPEN-94: the dependency readier (also turns BULLPEN_DEP_CACHE on); default none. */
+  depsReadier?: SupervisorDeps['depsReadier'];
   /** Builds the pacer from the harness db (default: no pacer). */
   pacer?: (db: DatabaseSync) => NonNullable<SupervisorDeps['pacer']>;
   onRunEnd?: (run: RunSummary) => void;
@@ -584,7 +586,7 @@ function makeHarness(options: FakeOptions): Harness {
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
-    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, capture: false, decisionQueue: false, credentialProbe: false, setupTiming: options.setupTiming === true, ticketPriority: false, usageTarget: false, usageOverride: false, runtimeSettings: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
+    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, capture: false, decisionQueue: false, credentialProbe: false, setupTiming: options.setupTiming === true, depsUser: undefined, depCache: options.depsReadier !== undefined, ticketPriority: false, usageTarget: false, usageOverride: false, runtimeSettings: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
     apiCreditKeyId: undefined,
     failoverCaps: options.failoverCaps ?? { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 0 },
     tz: 'America/Toronto',
@@ -811,6 +813,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.onPushDeployDone === undefined ? {} : { onPushDeployDone: options.onPushDeployDone }),
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
     ...(options.notify === undefined ? {} : { notify: options.notify }),
+    ...(options.depsReadier === undefined ? {} : { depsReadier: options.depsReadier }),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
     ...(options.selfDeployViews === undefined && options.selfDeployList === undefined ? {} : { kegSelfDeploys }),
@@ -4383,14 +4386,32 @@ test('BULLPEN-182: a done result\'s before and after pictures are uploaded and s
   }
 });
 
-test('BULLPEN-94: a run records its workspace setup time only with BULLPEN_SETUP_TIMING on', async () => {
+test('BULLPEN-94: a run records its setup and dependency times only with BULLPEN_SETUP_TIMING on', async () => {
   for (const [setupTiming, expected] of [[true, 1], [false, 0]] as const) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, setupTiming });
     await dispatchAndWait(h);
     const timings = h.events().filter((e) => e.kind === 'setup_timing');
     assert.equal(timings.length, expected, `setupTiming ${setupTiming}`);
-    if (expected === 1) assert.deepEqual(Object.keys(timings[0]?.payload ?? {}).sort(), ['prepareMs', 'runId', 'sinceDispatchMs']);
+    if (expected === 1) assert.deepEqual(timings[0]?.payload['deps'], 'off');
+    if (expected === 1) assert.deepEqual(Object.keys(timings[0]?.payload ?? {}).sort(), ['deps', 'depsMs', 'prepareMs', 'runId', 'sinceDispatchMs']);
   }
+});
+
+test('BULLPEN-94: a coord run starts with its ready dependencies named in the prompt; a guarded run never uses the snapshots', async () => {
+  const calls: Array<Parameters<NonNullable<SupervisorDeps['depsReadier']>>[0]> = [];
+  const depsReadier: SupervisorDeps['depsReadier'] = async (input) => {
+    calls.push(input);
+    return { outcome: 'hit' };
+  };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, setupTiming: true, depsReadier });
+  await dispatchAndWait(h);
+  assert.equal(calls[0]?.worktreeDir, h.spawns[0]?.cwd);
+  assert.match(h.spawns[0]?.args.join(' ') ?? '', /## Dependencies\n- Bullpen installed this project's npm dependencies/);
+  assert.equal(h.events().find((e) => e.kind === 'setup_timing')?.payload['deps'], 'hit');
+  const guarded = deniedHarness({ depsReadier });
+  await dispatchAndWait(guarded);
+  assert.equal(calls.length, 1, 'the guarded run never asked');
+  assert.doesNotMatch(guarded.spawns[0]?.args.join(' ') ?? '', /## Dependencies/);
 });
 
 test('BULLPEN-115: a blocked run whose reason came back files one check ticket for the project, needing a spec', async () => {

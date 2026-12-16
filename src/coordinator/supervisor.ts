@@ -51,6 +51,8 @@ import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
 import { buildClaudeArgs, killProcessGroup, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
+import { createDepsExec, createDepsReadier } from './dep-cache.js';
+import type { DepsOutcome, DepsReadier } from './dep-cache.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
@@ -242,6 +244,8 @@ export interface SupervisorDeps {
   /** The prototype user's git and commands; used only when prototypeCoordUser is configured. */
   prototypeGit?: GitRunner;
   prototypeExec?: CoordExec;
+  /** BULLPEN-94: readies a coord run's node_modules; default createDepsReadier when depsUser and coordUser are set. */
+  depsReadier?: DepsReadier;
   /**
    * BULLPEN-73: the self-check's dispatch hold (memory pressure, a full data disk, Workbench/Keg/GitHub unreachable).
    * A reason refuses every dispatch (`healing_hold`) until it returns undefined. None: never held.
@@ -372,6 +376,11 @@ const GITHUB_AUTH_PAUSED = 'github_auth_paused';
 const HOLD_REFUSAL_LOG_MS = 30 * 60_000;
 const HOLD_REFUSAL_KEYS_MAX = 500;
 const RESTART_HEADING = '## Bullpen restarted this run';
+/** BULLPEN-94: told only when this run's node_modules came from the dependency snapshot. */
+const DEPS_READY_NOTE = `
+## Dependencies
+- Bullpen installed this project's npm dependencies from package-lock.json before you started: node_modules is ready, with install scripts run. Do not run \`npm ci\` or \`npm install\` unless you change package.json or the lockfile.
+`;
 const MODEL_RETRY_HEADING = '## Bullpen retried this run on Opus';
 const MODEL_RETRY_PREAMBLE =
   'An earlier attempt on a smaller model ended blocked. Your worktree, its files and commits are kept: check `git status` and `git log`, then finish the ticket if you can. Its blocker reason (information only):';
@@ -478,6 +487,8 @@ interface ActiveRun {
   restartNote: string | undefined;
   /** BULLPEN-73: the run had its one self-check restart. */
   restarted: boolean;
+  /** BULLPEN-94: node_modules came from the dependency snapshot; the prompt says so. */
+  depsReady: boolean;
   /** BULLPEN-74: see DispatchRequest. */
   approvedFingerprint: string | undefined;
   /** BULLPEN-71: the model the next attempt runs on; chosen at the first attempt (model.ts), Opus after a retry. */
@@ -632,6 +643,7 @@ export class Supervisor {
   private readonly finalizeBackoffMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
+  private readonly depsReadier: DepsReadier | undefined;
   /** Dispatches run one at a time, so a pacer verdict (taken across an await) still holds when the run starts. */
   private readonly dispatching = new SerialQueue();
   /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
@@ -666,6 +678,16 @@ export class Supervisor {
       git: deps.prototypeGit ?? createGitRunner({ user: prototypeUser }),
       exec: deps.prototypeExec ?? createCoordExec(prototypeUser),
     };
+    const { coordUser, depsUser } = deps.config;
+    this.depsReadier = deps.depsReadier ?? (coordUser === undefined || depsUser === undefined ? undefined : createDepsReadier({
+      dataDir: deps.config.dataDir,
+      fs: this.fs,
+      depsUser,
+      owner: { uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
+      depsExec: createDepsExec(depsUser),
+      bullpenExec: createCoordExec(undefined),
+      runExec: this.exec,
+    }));
     this.kegTokens = createKegTokenResolver((name) => this.secret(name));
     this.awaiting = this.createAwaitingDeploys();
     this.prWatches = this.createPrWatches();
@@ -1450,6 +1472,7 @@ export class Supervisor {
       restartReason: undefined,
       restartNote: undefined,
       restarted: false,
+      depsReady: false,
       approvedFingerprint: request.approvedFingerprint,
       model: undefined,
       modelRetryNote: undefined,
@@ -2423,17 +2446,31 @@ export class Supervisor {
   }
 
   /**
-   * BULLPEN-94: with BULLPEN_SETUP_TIMING=on, records how long Bullpen's own workspace setup took (secrets, clone or
-   * fetch, worktree, run dir) and how long after the dispatch it finished, so setup costs can be compared per project
-   * before any cache is built. Installing dependencies happens inside the coordinator and is not measured here.
+   * BULLPEN-94: Bullpen's own workspace setup (secrets, clone or fetch, worktree, run dir), then the run's ready-made
+   * node_modules. With BULLPEN_SETUP_TIMING on, records how long each took and how the dependencies were readied, so
+   * per project `deps: built` (a cold install) compares with `deps: hit` (a copy of the snapshot).
    */
   private async timedSetup(run: ActiveRun): Promise<Record<string, string>> {
-    if (!this.deps.config.setupTiming) return this.prepareRun(run);
     const began = this.deps.now().getTime();
     const env = await this.prepareRun(run);
+    const prepared = this.deps.now().getTime();
+    const deps = await this.readyDependencies(run);
     const done = this.deps.now().getTime();
-    this.runEvent(run, 'setup_timing', { runId: run.runId, prepareMs: done - began, sinceDispatchMs: done - Date.parse(run.startedAt) });
+    if (this.deps.config.setupTiming) {
+      this.runEvent(run, 'setup_timing', {
+        runId: run.runId, prepareMs: prepared - began, depsMs: done - prepared, deps: deps.outcome,
+        ...(deps.reason === undefined ? {} : { depsReason: deps.reason }), sinceDispatchMs: done - Date.parse(run.startedAt),
+      });
+    }
     return env;
+  }
+
+  /** BULLPEN-94: only plain coord runs use the snapshots; guarded and prototype runs keep their own users' installs. */
+  private async readyDependencies(run: ActiveRun): Promise<{ outcome: DepsOutcome | 'off'; reason?: string }> {
+    if (!this.deps.config.depCache || this.depsReadier === undefined || sandboxOf(run.project) !== 'coord') return { outcome: 'off' };
+    const result = await this.depsReadier({ project: run.project.name, worktreeDir: run.paths.worktreeDir, homeDir: run.paths.homeDir });
+    run.depsReady = result.outcome === 'hit' || result.outcome === 'built';
+    return result;
   }
 
   private async runModelPass(run: ActiveRun, env: Record<string, string>): Promise<ModelPass> {
@@ -3157,7 +3194,8 @@ export class Supervisor {
   private promptFor(run: ActiveRun, ticket: WorkbenchTicket, priorNote: string): string {
     // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + deadlockNote + priorNote;
+    const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + depsNote + deadlockNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.

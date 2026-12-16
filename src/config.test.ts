@@ -108,7 +108,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'credentialProbe', 'dataDir', 'decisionQueue', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
+  'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -460,16 +460,20 @@ test('BULLPEN_GUARDED_COORD_UID/GID: set together, never root, never sharing the
   }
 });
 
-test('BULLPEN-90 (directive #27): BULLPEN_SCREENSHOT_UID/GID is the browser user, never root and sharing no id with a coordinator', () => {
+test('BULLPEN-90 (directive #27), BULLPEN-94: the browser and dependency-build users are never root and share no id with a coordinator', () => {
   const users = { ...COORD_ENV, BULLPEN_GUARDED_COORD_UID: '1002', BULLPEN_GUARDED_COORD_GID: '1002', BULLPEN_PROTOTYPE_COORD_UID: '1003', BULLPEN_PROTOTYPE_COORD_GID: '1003' };
   assert.deepEqual(loadConfig({ ...users, BULLPEN_SCREENSHOT_UID: '1004', BULLPEN_SCREENSHOT_GID: '1004' }, PROJECTS_JSON).screenshotUser, { uid: 1004, gid: 1004 });
   assert.equal(loadConfig(users, PROJECTS_JSON).screenshotUser, undefined);
+  assert.deepEqual(loadConfig({ ...users, BULLPEN_DEPS_UID: '1005', BULLPEN_DEPS_GID: '1005' }, PROJECTS_JSON).depsUser, { uid: 1005, gid: 1005 });
   const cases: Array<[Record<string, string>, RegExp]> = [
     [{ ...users, BULLPEN_SCREENSHOT_UID: '1004' }, /BULLPEN_SCREENSHOT_UID and BULLPEN_SCREENSHOT_GID must be set together/],
     [{ ...users, BULLPEN_SCREENSHOT_UID: '0', BULLPEN_SCREENSHOT_GID: '1004' }, /BULLPEN_SCREENSHOT_UID/],
     [{ ...users, BULLPEN_SCREENSHOT_UID: '1001', BULLPEN_SCREENSHOT_GID: '1004' }, /BULLPEN_SCREENSHOT_UID\/GID must differ/],
     [{ ...users, BULLPEN_SCREENSHOT_UID: '1004', BULLPEN_SCREENSHOT_GID: '1002' }, /BULLPEN_SCREENSHOT_UID\/GID must differ/],
     [{ ...users, BULLPEN_SCREENSHOT_UID: '1003', BULLPEN_SCREENSHOT_GID: '1004' }, /BULLPEN_SCREENSHOT_UID\/GID must differ/],
+    [{ ...users, BULLPEN_DEPS_UID: '0', BULLPEN_DEPS_GID: '1005' }, /BULLPEN_DEPS_UID/],
+    [{ ...users, BULLPEN_DEPS_UID: '1005', BULLPEN_DEPS_GID: '1001' }, /BULLPEN_DEPS_UID\/GID must differ/],
+    [{ ...users, BULLPEN_SCREENSHOT_UID: '1004', BULLPEN_SCREENSHOT_GID: '1004', BULLPEN_DEPS_UID: '1004', BULLPEN_DEPS_GID: '1005' }, /BULLPEN_DEPS_UID\/GID must differ/],
   ];
   for (const [env, message] of cases) {
     assert.throws(() => loadConfig(env, PROJECTS_JSON), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(env));
@@ -585,6 +589,7 @@ const DEFAULT_ON_FLAGS: Array<[string, string]> = [
   ['BULLPEN_ACT_THEN_TELL', 'actThenTell'], ['BULLPEN_LIVE_CHECK_PROJECTS', 'liveCheckProjects'], ['BULLPEN_SCREENSHOT_DIFF_ROUTES', 'screenshotDiffRoutes'],
   ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'], ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'], ['BULLPEN_CAPTURE', 'capture'], ['BULLPEN_DECISION_QUEUE', 'decisionQueue'],
   ['BULLPEN_CREDENTIAL_PROBE', 'credentialProbe'], ['BULLPEN_SETUP_TIMING', 'setupTiming'], ['BULLPEN_TICKET_PRIORITY', 'ticketPriority'],
+  ['BULLPEN_DEP_CACHE', 'depCache'],
 ];
 
 test('BULLPEN-126, 146: each default-off flag is on only when exactly "on"; BULLPEN-163: the others are on unless exactly "off"', () => {
