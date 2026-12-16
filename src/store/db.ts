@@ -208,6 +208,13 @@ CREATE TABLE IF NOT EXISTS shadow_turns (
   action_diverged INTEGER,
   reason TEXT
 );
+-- BULLPEN-129: the running cost and model usage of a resumable SDK session after its last turn (src/usage/turn-cost.ts).
+CREATE TABLE IF NOT EXISTS session_totals (
+  session_id TEXT PRIMARY KEY,
+  total_cost_usd REAL NOT NULL,
+  model_usage TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 -- BULLPEN-125: the plain note a run writes for Kevin when it finishes a ticket (src/store/writeups.ts).
 CREATE TABLE IF NOT EXISTS run_writeups (
   run_id TEXT PRIMARY KEY,
@@ -371,6 +378,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'shadow_turns', column: 'advisor_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
   { table: 'shadow_turns', column: 'live_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
   { table: 'shadow_turns', column: 'shadow_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
+  // BULLPEN-129: the live turn's own cost, NULL when unknown. live_cost_usd held the whole session's sum and is no longer used.
+  { table: 'shadow_turns', column: 'live_turn_cost_usd', definition: 'REAL' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

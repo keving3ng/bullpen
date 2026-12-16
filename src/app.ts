@@ -104,6 +104,7 @@ import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
 import type { ModelWorkload } from './usage/model-calls.js';
+import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
@@ -677,7 +678,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-129: the Haiku-plus-Opus-advisor trial, only with BULLPEN_LEON_ADVISOR=on.
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
-    query: meteredQuery(query, db, redactor, 'leon_chat'),
+    query: meteredQuery(perTurnTotals(query, db), db, redactor, 'leon_chat'),
     turn,
     db,
     redactor,

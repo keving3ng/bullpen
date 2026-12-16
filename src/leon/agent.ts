@@ -105,7 +105,7 @@ export interface Leon {
 }
 
 type TurnOutcome =
-  | { ok: true; reply: string; sessionId: string; tokens: number; costUsd: number }
+  | { ok: true; reply: string; sessionId: string; tokens: number; costUsd?: number }
   | { ok: false; error: string; timedOut: boolean };
 
 function isAuthFailure(outcome: TurnOutcome): boolean {
@@ -166,7 +166,7 @@ function outcomeFromResult(message: SDKMessage): TurnOutcome | undefined {
   if (message.subtype === 'success' && !message.is_error) {
     return {
       ok: true, reply: message.result, sessionId: message.session_id, tokens: message.usage.input_tokens + message.usage.output_tokens,
-      costUsd: message.total_cost_usd ?? 0,
+      costUsd: message.total_cost_usd,
     };
   }
   const detail = message.subtype === 'success' ? message.result : message.errors.join('; ');

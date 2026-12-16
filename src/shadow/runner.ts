@@ -32,8 +32,8 @@ export interface LiveTurn {
   tools: readonly ToolCall[];
   tokens: number;
   ms: number;
-  /** The live turn's list-price cost as the SDK reported it (0 when it reported none). */
-  costUsd: number;
+  /** The live turn's own list-price cost; undefined when it is not known. */
+  costUsd?: number;
 }
 
 export interface Shadow {

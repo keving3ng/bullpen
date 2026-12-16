@@ -20,6 +20,7 @@ import type { ShadowTurnRecord } from './store.js';
 import { NOT_EXECUTED_TEXT, stubTools } from './tools.js';
 import { shadowReport } from './report.js';
 import { meteredQuery, modelCallReport } from '../usage/model-calls.js';
+import { perTurnTotals } from '../usage/turn-cost.js';
 
 const NOW = new Date('2026-12-10T15:00:00Z');
 const ON: ShadowSettings = { functions: ['leon_chat'], dailyTokenCap: 1000 };
@@ -223,9 +224,11 @@ test('BULLPEN-129: the eval report compares quality, cost per turn, latency and 
     db.prepare('UPDATE shadow_turns SET verdict = ?, action_diverged = ? WHERE id = ?').run(verdict, index === 2 ? 1 : 0, id);
   }
   insertShadowTurn(db, record({ error: 'boom', liveCostUsd: 9 }));
+  insertShadowTurn(db, record({ shadowCostUsd: 9, advisorCostUsd: 9, liveMs: 3000, shadowMs: 500 }));
   const report = shadowReport(db, '2026-12-01T00:00:00.000Z');
-  assert.deepEqual([report.turns, report.failed, report.judged, report.better, report.same, report.worse, report.actedDifferently], [5, 1, 4, 1, 2, 1, 1]);
-  assert.deepEqual([report.advisorTurnRate, report.advisorCallsPerTurn, report.liveCostPerTurn, report.candidateCostPerTurn, report.advisorCostPerTurn], [0.25, 0.5, 0.1, 0.02, 0.01]);
+  assert.deepEqual([report.turns, report.failed, report.judged, report.better, report.same, report.worse, report.actedDifferently], [6, 1, 4, 1, 2, 1, 1]);
+  assert.deepEqual([report.advisorTurnRate, report.advisorCallsPerTurn], [0.2, 0.4]);
+  assert.deepEqual([report.pricedTurns, report.liveCostPerTurn, report.candidateCostPerTurn, report.advisorCostPerTurn], [4, 0.1, 0.02, 0.01], 'a turn of unknown live cost counts on neither side');
   assert.deepEqual([report.liveMs, report.candidateMs], [{ p50: 3000, p90: 4000 }, { p50: 500, p90: 500 }]);
 });
 
@@ -247,4 +250,22 @@ test('BULLPEN-161: a metered query passes every message through, logs one model_
     [row?.workload, row?.calls, row?.inputTokens.p50, row?.outputTokens.p50, row?.costPerCallUsd, row?.monthlyUsd],
     ['shadow_judge', 3, 1040, 110, 0.004, 0.01],
   );
+});
+
+test('BULLPEN-129: a resumed session records each turn at its own cost, and a turn without a starting point at none', async () => {
+  const db = openDatabase(':memory:');
+  const usage = (inputTokens: number): object => ({ 'claude-opus-5-5': { inputTokens, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, webSearchRequests: 0, costUSD: 0 } });
+  const sums: Array<[number, number] | undefined> = [[1, 100], [1.5, 160], undefined, [4, 400], [4.25, 410], [0, 0], [5, 500]];
+  const query: QueryFn = () => (async function* (): AsyncGenerator<SDKMessage> {
+    const sum = sums.shift();
+    if (sum !== undefined) yield { ...result('ok', 20), session_id: 's1', total_cost_usd: sum[0], modelUsage: usage(sum[1]) } as unknown as SDKMessage;
+  })();
+  const leon = meteredQuery(perTurnTotals(query, db), db, new Redactor(), 'leon_chat');
+  const costs: unknown[] = [];
+  for (const resume of [undefined, 's1', 's1', 's1', 's1', 's1', 's1']) {
+    for await (const message of leon({ prompt: 'hi', options: resume === undefined ? {} : { resume } })) costs.push(message.type === 'result' ? message.total_cost_usd : 'other');
+  }
+  assert.deepEqual(costs, [1, 0.5, undefined, 0.25, undefined, undefined], 'unknown after a turn without a result, and after a sum that fell to zero');
+  const logged = listEvents(db, 0, 10).filter((event) => event.kind === 'model_call');
+  assert.deepEqual(logged.map((event) => [event.payload['cost_usd'], event.payload['input_tokens']]), [[1, 100], [0.5, 60], [0.25, 10]]);
 });

@@ -5,7 +5,8 @@
  *
  * Only numbers are logged (tokens, list-price dollars, time); never a prompt or a reply. `cost_usd` is the result
  * line's `total_cost_usd`: the SDK prices every query at API list prices, also on the subscription, so it is what
- * the same call would have cost on the API credit.
+ * the same call would have cost on the API credit. A result whose own cost is unknown (a resumed Leon session without
+ * a starting point, src/usage/turn-cost.ts) is not logged: a zero would pull the averages down.
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -36,9 +37,9 @@ function finite(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-/** The `model_call` payload of one result message; undefined for any other message. */
+/** The `model_call` payload of one result message; undefined for any other message and for a result of unknown cost. */
 function modelCallOf(workload: ModelWorkload, message: SDKMessage, ms: number): ModelCallPayload | undefined {
-  if (message.type !== 'result') return undefined;
+  if (message.type !== 'result' || message.total_cost_usd === undefined) return undefined;
   const totals = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 };
   for (const usage of Object.values(message.modelUsage ?? {})) {
     totals.input_tokens += finite(usage.inputTokens);
