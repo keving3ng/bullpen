@@ -340,7 +340,8 @@ CREATE TABLE IF NOT EXISTS self_releases (
   credential_id TEXT,
   retry_after TEXT,
   reason TEXT,
-  ended_at TEXT
+  ended_at TEXT,
+  notes TEXT
 );
 -- BULLPEN-201: Keg's bullpen self-deploys as Bullpen saw them, for the approval rate (Kevin's taps per release, 30 days).
 -- asked_kevin is sticky: a self-deploy Keg held for his tap counts as asked even once it ends superseded.
@@ -415,6 +416,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'shadow_turns', column: 'shadow_cost_usd', definition: 'REAL NOT NULL DEFAULT 0' },
   // BULLPEN-129: the live turn's own cost, NULL when unknown. live_cost_usd held the whole session's sum and is no longer used.
   { table: 'shadow_turns', column: 'live_turn_cost_usd', definition: 'REAL' },
+  // BULLPEN-208: the release's plain notes (JSON {changes, together}) as sent to Keg, for the approval and live notices.
+  { table: 'self_releases', column: 'notes', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

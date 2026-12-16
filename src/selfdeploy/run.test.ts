@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
+import { MAX_REWRITES, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE, writeReleaseNotes } from './plain-notes.js';
 
 const TOKEN = 'minted-keg-token-value';
 const HEAD = 'a'.repeat(40);
@@ -35,6 +36,8 @@ interface FakeOptions {
   polls?: unknown[];
   /** Output of `git diff base..HEAD` (the reviewed diff). */
   diff?: string;
+  /** BULLPEN-208: the plain-notes writer's successive answers (claude JSON envelopes); the last one repeats. */
+  writer?: string[];
 }
 
 const POLL_INTERVAL_MS = 20_000;
@@ -103,7 +106,12 @@ function makeFake(options: FakeOptions = {}): Fake {
   const deps: SelfDeployDeps = {
     git,
     runTests: async () => { order.push('tests'); return options.testsPass ?? true; },
-    claude: async (prompt) => { order.push('review'); reviewerPrompts.push(prompt); return options.review ?? PASSING_REVIEW; },
+    claude: async (prompt) => {
+      if (prompt.startsWith('You write release notes')) return options.writer?.shift() ?? options.writer?.at(-1) ?? PASSING_REVIEW;
+      order.push('review');
+      reviewerPrompts.push(prompt);
+      return options.review ?? PASSING_REVIEW;
+    },
     fetch: fakeFetch,
     env: ENV,
     readTextFile: async (path) => {
@@ -479,4 +487,77 @@ test('BULLPEN-109: only same-project ticket ids in a commit subject count, so SH
     ['BULLPEN-310 is not BULLPEN-31 by prefix', ['BULLPEN-310', 'BULLPEN-31']],
   ];
   for (const [subject, expected] of cases) assert.deepEqual(ticketsNamedBy(subject, 'BULLPEN'), expected, subject);
+});
+
+test('BULLPEN-208: a release of five tickets sends Keg five plain sentences and one reason they go together, with no ticket code, path, hash or review note', async () => {
+  const minor = 'src/release/job.ts: the helper name fileMinorFindings is vague (a1b2c3d4e5)';
+  const tickets = [
+    { id: 'BULLPEN-31', title: 'Fix the brief', what: 'The morning brief now lists releases', why: 'so Kevin sees what shipped', commits: ['BULLPEN-31: brief'] },
+    { id: 'BULLPEN-32', title: 'Faster page', what: 'Sped up renderPage in src/web/page.ts', commits: ['BULLPEN-32: perf'] },
+    { id: 'BULLPEN-33', title: 'Retry Telegram', commits: ['BULLPEN-33: retry'] },
+    { id: 'BULLPEN-34', commits: ['BULLPEN-34: untrusted'] },
+    { id: 'BULLPEN-35', title: 'Tidy logs', what: 'Behind the scenes: tidier logs', why: 'to make faults easier to find', commits: [] },
+  ];
+  const written = (changes: Array<[string, string]>): string => JSON.stringify({ result: JSON.stringify({ changes: changes.map(([ticket, sentence]) => ({ ticket, sentence })), together: 'All five make Bullpen calmer to watch' }) });
+  const fake = makeFake({
+    diff: 'diff --git a/src/release/job.ts b/src/release/job.ts\n+const x = 1;',
+    review: JSON.stringify({ result: JSON.stringify({ findings: [{ severity: 'minor', text: minor }] }) }),
+    writer: [
+      written([['BULLPEN-32', 'The web page opens faster, because loading it did less work'], ['BULLPEN-33', 'Fixed sendChunk for BULLPEN-33'], ['BULLPEN-34', 'Behind the scenes: a small cleanup']]),
+      written([['BULLPEN-33', 'Messages to Kevin are retried when Telegram hiccups, so none are lost']]),
+    ],
+  });
+  fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-32,BULLPEN-33,BULLPEN-34,BULLPEN-35', [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets }) };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
+  const body = JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>;
+  const changes = body['changes'] as string[];
+  assert.deepEqual(changes, [
+    'The morning brief now lists releases, so Kevin sees what shipped',
+    'The web page opens faster, because loading it did less work',
+    'Messages to Kevin are retried when Telegram hiccups, so none are lost',
+    'Behind the scenes: a small cleanup',
+    'Behind the scenes: tidier logs, to make faults easier to find',
+  ]);
+  assert.equal(body['why_together'], 'All five make Bullpen calmer to watch');
+  assert.equal(body['reviewer_verdict'], 'objected', 'the high-risk list still asks for Kevin\'s tap');
+  const kevinReads = [body['title'], body['reviewer_summary'], body['why_together'], ...changes].map(String);
+  for (const text of kevinReads) {
+    assert.doesNotMatch(text, /BULLPEN-|src\/|\.ts\b|a1b2c3d4e5|helper name|fileMinorFindings|Ship /, text);
+    assert.equal(plainProblem(text.split('. ')[0] ?? ''), undefined, text);
+  }
+  assert.match(String(body['reviewer_summary']), /^Needs your tap: it changes security core\. All five make Bullpen calmer to watch\./);
+  // The finding stays in the output for the release job, which files it (never Kevin's text), and the notes are recorded.
+  assert.ok(fake.printed.includes(`reviewer minor: ${minor}`));
+  assert.deepEqual((JSON.parse(fake.writes[0]?.content ?? '{}') as { notes?: unknown }).notes, { changes, together: 'All five make Bullpen calmer to watch' });
+});
+
+test('BULLPEN-208: a sentence with a path, file name, hash, ticket code or code identifier is not plain; everyday words are', () => {
+  const cases: Array<[string, string | undefined]> = [
+    ['Messages to Kevin are retried when Telegram hiccups, so none are lost', undefined],
+    ['Behind the scenes: tidier logs, to make faults easier to find', undefined],
+    ['The page works on his iPhone and on GitHub, and/or by API, 24/7', undefined],
+    ['Fixed the release for BULLPEN-191', 'it contains a ticket code'],
+    ['Changed src/release/job.ts', 'it contains a file name'],
+    ['The job now reads /data/bullpen', 'it contains a path'],
+    ['Changed the release/job flow', 'it contains a path'],
+    ['Reverted 5ae316c9 on main', 'it contains a commit hash'],
+    ['Renamed releaseTitle so it reads better', 'it contains a code identifier'],
+    ['The reviewer_summary field is plain now', 'it contains a code identifier'],
+    ['Calls `notify` once', 'it contains code formatting'],
+    ['', 'it is empty'],
+  ];
+  for (const [text, expected] of cases) assert.equal(plainProblem(text), expected, text);
+});
+
+test('BULLPEN-208: a sentence the writer cannot make plain is replaced by a fixed one after the rewrites, never sent; a failed writer is a failed pass', async () => {
+  let calls = 0;
+  const notPlain = JSON.stringify({ result: JSON.stringify({ changes: [{ ticket: 'BULLPEN-1', sentence: 'Fixed parseThing in src/a.ts' }] }) });
+  const claude = async (): Promise<string> => {
+    calls += 1;
+    if (calls === 1) throw new Error('claude exited with 1');
+    return notPlain;
+  };
+  const notes = await writeReleaseNotes([{ id: 'BULLPEN-1', title: 'Parse fix', commits: [] }], claude);
+  assert.deepEqual(notes, { changes: [UNWRITTEN_SENTENCE] });
+  assert.equal(calls, MAX_REWRITES + 1);
 });

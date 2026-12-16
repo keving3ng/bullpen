@@ -4,6 +4,7 @@
  * submitted it, and the next beat finishes it from Keg's record. The table is created in src/store/db.ts.
  */
 import type { DatabaseSync } from 'node:sqlite';
+import type { ReleaseNotes } from '../selfdeploy/plain-notes.js';
 
 /** `preparing`: workspace, tests and reviewer, before Keg answered. `submitted`: Keg accepted it (self_deploy_id set). */
 export type OpenReleaseState = 'preparing' | 'submitted';
@@ -27,6 +28,8 @@ export interface ReleaseRow {
   state: OpenReleaseState | EndedReleaseState;
   selfDeployId: string | undefined;
   credentialId: string | undefined;
+  /** BULLPEN-208: the plain notes Keg was sent, once it accepted the release; undefined before or when none were written. */
+  notes: ReleaseNotes | undefined;
 }
 
 export interface NewRelease {
@@ -48,6 +51,15 @@ function idList(raw: unknown): string[] {
   return Array.isArray(parsed) ? parsed.map(String) : [];
 }
 
+function notesOf(raw: unknown): ReleaseNotes | undefined {
+  if (typeof raw !== 'string' || raw === '') return undefined;
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const { changes, together } = parsed as Record<string, unknown>;
+  if (!Array.isArray(changes)) return undefined;
+  return { changes: changes.map(String), ...(typeof together === 'string' ? { together } : {}) };
+}
+
 function rowOf(raw: Record<string, unknown>): ReleaseRow {
   return {
     id: String(raw['id']),
@@ -61,6 +73,7 @@ function rowOf(raw: Record<string, unknown>): ReleaseRow {
     state: String(raw['state']) as ReleaseRow['state'],
     selfDeployId: optionalText(raw['self_deploy_id']),
     credentialId: optionalText(raw['credential_id']),
+    notes: notesOf(raw['notes']),
   };
 }
 
@@ -109,8 +122,8 @@ export function setCredentialId(db: DatabaseSync, id: string, credentialId: stri
   db.prepare('UPDATE self_releases SET credential_id = ? WHERE id = ?').run(credentialId, id);
 }
 
-export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string): void {
-  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ? WHERE id = ?").run(selfDeployId, id);
+export function markSubmitted(db: DatabaseSync, id: string, selfDeployId: string, notes?: ReleaseNotes): void {
+  db.prepare("UPDATE self_releases SET state = 'submitted', self_deploy_id = ?, notes = ? WHERE id = ?").run(selfDeployId, notes === undefined ? null : JSON.stringify(notes), id);
 }
 
 export function endRelease(

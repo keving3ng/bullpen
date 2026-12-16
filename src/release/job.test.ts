@@ -15,6 +15,8 @@ import { Redactor } from '../store/redact.js';
 import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
 import type { ReleaseJobDeps } from './job.js';
 import { releaseTitle } from './plan.js';
+import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
+import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { ReleaseRunOutcome } from './workspace.js';
 
 /** BULLPEN-163: the release job ships unreleased merges to main through Keg's gated self-deploy, batched. */
@@ -75,6 +77,8 @@ interface Setup {
   pacerDenial?: 'weekly_reserve' | 'usage_paused';
   /** BULLPEN-201: revertMain (holding a ticket's change out of main) fails. */
   revertFails?: boolean;
+  /** BULLPEN-208: the plain notes `npm run self-deploy` recorded with Keg's 202. */
+  notes?: { changes: string[]; together?: string };
   /** Called as the release reads its credential, fetches main and runs its commands. */
   during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
 }
@@ -109,6 +113,7 @@ function setup(options: Setup = {}) {
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const filed: Array<Parameters<ReleaseJobDeps['workbench']['createTicket']>[0]> = [];
   const failures = { ...options.updateFailures };
   const pacerAsks: Array<{ skipWeeklyPace?: boolean; skipConcurrency?: boolean }> = [];
   const minted: string[] = [];
@@ -177,7 +182,12 @@ function setup(options: Setup = {}) {
         tickets[id] = { status: String(patch['status']) };
         return ticket(id, tickets[id]);
       },
+      createTicket: async (input) => {
+        filed.push(input);
+        return ticket(`BULLPEN-${900 + filed.length}`, { status: input.status });
+      },
     },
+    workbenchProject: 'bullpen',
     autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
@@ -191,7 +201,7 @@ function setup(options: Setup = {}) {
       }
       return options.outcome ?? OK_RUN;
     },
-    readRecord: () => (accepted ? { selfDeployId: SD_ID, commitSha: clock.head } : undefined),
+    readRecord: () => (accepted ? { selfDeployId: SD_ID, commitSha: clock.head, ...(options.notes === undefined ? {} : { notes: options.notes }) } : undefined),
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
     notify: (notice) => notifier.notify(notice),
@@ -205,7 +215,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, job, clock, runs, reverts, updates, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, job, clock, runs, reverts, updates, filed, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -334,6 +344,7 @@ test('BULLPEN-163 (review 4): an untrusted ticket in the release names it to Keg
   assert.equal(env['BULLPEN_SELF_DEPLOY_ALSO'], 'BULLPEN-94,BULLPEN-127');
   const acceptance = env['BULLPEN_TICKET_ACCEPTANCE'] ?? '';
   assert.ok(!acceptance.includes(injected), acceptance);
+  assert.ok(!(env[RELEASE_PLAIN_ENV] ?? '').includes(injected), 'BULLPEN-208: nor to the plain-notes writer');
   assert.match(acceptance, /- BULLPEN-95 \(not a trusted ticket: its text is not shown\)/);
   assert.equal(h.sent.length, 1);
   assert.match(h.sent[0] ?? '', /needs your tap because BULLPEN-95 was not filed by a trusted creator/);
@@ -620,4 +631,24 @@ test('BULLPEN-163: the release title names every ticket within Keg\'s 120 charac
   const many = Array.from({ length: 40 }, (_, index) => `BULLPEN-${1000 + index}`);
   assert.ok(releaseTitle(many).length <= 120);
   assert.match(releaseTitle(many), /\+more$/);
+});
+
+test('BULLPEN-208: minor findings become tickets linked to their cause and never reach Kevin, who reads the same plain sentences before and after', async () => {
+  const notes = { changes: ['The brief lists releases, so Kevin sees what shipped', 'Renamed releaseTitle', 'Behind the scenes: tidier logs'], together: 'All three make releases easier to follow' };
+  const output = 'reviewer minor [BULLPEN-95]: the helper name is vague in src/x.ts\nreviewer minor: an unused import\n{"state":"succeeded"}';
+  const plainLines = ['All three make releases easier to follow.', '• The brief lists releases, so Kevin sees what shipped.', `• ${UNWRITTEN_SENTENCE}.`, '• Behind the scenes: tidier logs.'];
+  for (const state of ['pending_approval', 'succeeded']) {
+    const h = setup({ notes, outcome: { step: 'self-deploy', code: 0, output }, ...(state === 'pending_approval' ? { status: { state, release_id: null, watch_result: null } } : {}) });
+    recordTicketSummary(h.db, { ticket: 'BULLPEN-94', runId: 'r', what: 'The brief lists releases', why: 'so Kevin sees what shipped', codePrefixes: ['BULLPEN'], now: START });
+    await h.beats(3);
+    const given = JSON.parse(h.runs[0]?.selfDeployEnv[RELEASE_PLAIN_ENV] ?? '{}') as { tickets: Array<{ id: string; what?: string; commits: string[] }> };
+    assert.deepEqual(given.tickets.map((entry) => [entry.id, entry.what, entry.commits.length]), [['BULLPEN-94', 'The brief lists releases', 1], ['BULLPEN-95', undefined, 2], ['BULLPEN-127', undefined, 1]], state);
+    assert.equal(h.sent.length, 1, state);
+    const text = h.sent[0] ?? '';
+    assert.match(text, state === 'succeeded' ? /update is live and healthy/ : /waits for your tap/, state);
+    for (const line of plainLines) assert.ok(text.includes(line), `${state}: ${line} in ${text}`);
+    assert.doesNotMatch(text, /helper name|unused import|releaseTitle/, state);
+    assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94']], state);
+    assert.match(h.filed[0]?.description ?? '', /Finding: the helper name is vague in src\/x\.ts$/);
+  }
 });

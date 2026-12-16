@@ -1,4 +1,5 @@
 import { createKegRequester, KegError } from '../clients/keg.js';
+import type { ReleaseNotes } from './plain-notes.js';
 import type { KegReview } from './reviewer.js';
 import { isRecord } from '../errors.js';
 
@@ -33,6 +34,8 @@ export interface SelfDeploySubmission {
   attempt?: string;
   title: string;
   review: KegReview;
+  /** BULLPEN-208: the release's plain notes, sent as `changes` and `why_together` (INFRA-93; a Keg without them ignores them). */
+  notes?: ReleaseNotes;
 }
 
 export interface SelfDeployAccepted {
@@ -52,9 +55,16 @@ export function selfDeployIdempotencyKey(ticket: string, commitSha: string, atte
   return attempt === undefined ? `${ticket}-${commitSha}` : `${ticket}-${commitSha}-${attempt}`;
 }
 
-/** The request body, exactly the contract's fields (keg-self-deploy-contract.md §3). */
+/**
+ * The request body: the contract's fields (keg-self-deploy-contract.md §3), plus BULLPEN-208's plain notes when the
+ * release job wrote them: `changes` (one plain sentence per ticket) and `why_together` (only with more than one).
+ * Keg ignores fields it does not know (SELF-DEPLOY.md `validated_request`), so an older Keg still takes the request.
+ */
 export function selfDeployBody(submission: SelfDeploySubmission): JsonRecord {
+  const { notes } = submission;
+  const plain = notes === undefined ? {} : { changes: notes.changes, ...(notes.together === undefined ? {} : { why_together: notes.together }) };
   return {
+    ...plain,
     commit_sha: submission.commitSha,
     workbench_task_id: submission.workbenchTaskId,
     idempotency_key: selfDeployIdempotencyKey(submission.workbenchTaskId, submission.commitSha, submission.attempt),

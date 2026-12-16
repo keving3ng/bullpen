@@ -15,8 +15,11 @@
  * - Keg decides the outcome, read with the minter token: succeeded with a passed watch closes the shipped tickets that
  *   wait on it (close.ts, retried on later beats a bounded number of times); waiting for Kevin's tap tells him once per
  *   self-deploy, listing the tickets; a failure leaves the tickets and tells him once per main commit.
+ * - BULLPEN-208: Keg and Kevin get plain sentences (what each ticket changes and why, why they ship together), written
+ *   by `npm run self-deploy` from each ticket's plain summary (plain-notes.ts); the approval and live notices reuse
+ *   them. A minor finding is never shown to Kevin: it is filed as a ticket linked to the ticket that caused it.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { sleepUnlessAborted } from '../async.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -36,6 +39,9 @@ import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../se
 import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { PacerDecision } from '../usage/pacer.js';
+import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
+import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
+import { ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -96,6 +102,16 @@ const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
 /** How `npm run self-deploy` prints a finding (`printFindings`, src/selfdeploy/run.ts), with its ticket since BULLPEN-201. */
 const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?: /m;
+/** A minor finding's line, with the ticket that caused it when the reviewer named one. */
+const MINOR_FINDING_LINE = /^reviewer minor(?: \[([A-Z0-9_-]+)\])?: (.+)$/gm;
+/** Bounds on what one release hands the plain-notes writer (env size) and files as finding tickets. */
+const MAX_PLAIN_COMMITS = 5;
+const MAX_PLAIN_TEXT_CHARS = 300;
+const MAX_FINDING_TICKETS = 10;
+const FINDING_TITLE_CHARS = 90;
+const FINDING_LABEL = 'release-finding';
+/** Lowest Workbench priority: a minor finding is a cleanup, never urgent. */
+const FINDING_PRIORITY = 3;
 const REVERT_SUBJECT = /^Revert "/;
 
 /** Keg as the release job reads and uses it; every call but the self-deploy itself uses the minter token. */
@@ -126,7 +142,9 @@ export interface ReleaseJobDeps {
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket'>;
+  /** Bullpen's own Workbench project id, where a minor finding is filed as a ticket (BULLPEN-208). */
+  workbenchProject: string;
   /**
    * Whether Kevin lets Bullpen start work on its own now: directive #0 active (`/revoke 0` pauses it) and the bullpen
    * Workbench project active (not paused or archived). False: no release starts; one already open is still followed.
@@ -202,6 +220,19 @@ function lastLine(text: string): string {
 function reviewerFindings(output: string): string | undefined {
   const start = output.search(FINDING_LINE);
   return start === -1 ? undefined : output.slice(start, start + MAX_FINDINGS_CHARS).trim();
+}
+
+/** BULLPEN-208: the reviewer's minor findings in self-deploy's (already redacted) output, with the ticket each names. */
+function minorFindings(output: string): Array<{ ticket: string | undefined; text: string }> {
+  return [...output.matchAll(MINOR_FINDING_LINE)].map((match) => ({ ticket: match[1], text: (match[2] ?? '').trim() })).filter((finding) => finding.text !== '');
+}
+
+/** BULLPEN-208: the recorded notes with any sentence that is not plain replaced, so a notice never shows one. */
+function checkedNotes(notes: ReleaseNotes | undefined): ReleaseNotes | undefined {
+  if (notes === undefined) return undefined;
+  const changes = notes.changes.map((sentence) => (plainProblem(sentence) === undefined ? sentence : UNWRITTEN_SENTENCE));
+  const together = notes.together === undefined || plainProblem(notes.together) !== undefined ? undefined : notes.together;
+  return together === undefined ? { changes } : { changes, together };
 }
 
 /** BULLPEN-201: the tickets `npm run self-deploy` pinned a reviewer block on (`BLOCKED_TICKETS_PREFIX`), or none. */
@@ -496,6 +527,7 @@ export class ReleaseJob {
     });
     const acceptance = [`Release of main at ${plan.head}, carrying every ticket merged since the last release:`, ...lines].join('\n');
     return {
+      [RELEASE_PLAIN_ENV]: JSON.stringify({ tickets: this.plainInput(plan) }),
       WORKBENCH_TASK_ID: plan.anchor,
       KEG_URL: this.deps.kegUrl,
       KEG_AGENT: RELEASE_AGENT,
@@ -503,6 +535,26 @@ export class ReleaseJob {
       BULLPEN_TICKET_ACCEPTANCE: acceptance.slice(0, MAX_ACCEPTANCE_CHARS),
       BULLPEN_SELF_DEPLOY_ALSO: plan.tickets.filter((id) => id !== plan.anchor).join(','),
     };
+  }
+
+  /**
+   * BULLPEN-208: what the plain-notes writer starts from, per ticket: its plain summary (BULLPEN-80) and title, only for
+   * a trusted ticket (an untrusted one's text is never shown), and the subjects of its commits, which are on main.
+   */
+  private plainInput(plan: Plan): ReleaseTicketInput[] {
+    const clip = (text: string): string => envSafe(text, MAX_PLAIN_TEXT_CHARS).replace(/\n/g, ' ');
+    return plan.tickets.map((id) => {
+      const commits = plan.commits.filter((commit) => releaseTickets([commit.subject]).includes(id)).map((commit) => clip(commit.subject)).slice(-MAX_PLAIN_COMMITS);
+      const title = plan.trustedTitles.get(id);
+      if (title === undefined) return { id, commits };
+      const summary = ticketSummary(this.deps.db, id);
+      return {
+        id,
+        title: clip(title),
+        commits,
+        ...(summary === undefined ? {} : { what: clip(summary.what), ...(summary.why === undefined ? {} : { why: clip(summary.why) }) }),
+      };
+    });
   }
 
   private async release(plan: Plan, auth: ClaudeAuth): Promise<void> {
@@ -614,8 +666,11 @@ export class ReleaseJob {
 
   /** Keg accepted it (the record names this release's anchor and head): Keg decides from here. Otherwise it ended here. */
   private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
-    if (this.adoptRecord(row) !== undefined) return;
     const { outcome, stopped } = result;
+    if (this.adoptRecord(row) !== undefined) {
+      await this.fileMinorFindings(row, plan, this.deps.redactor.redact(outcome.output));
+      return;
+    }
     if (stopped !== undefined) {
       await this.end(row, 'abandoned', stopped);
       return;
@@ -677,11 +732,44 @@ export class ReleaseJob {
     return true;
   }
 
+  /**
+   * BULLPEN-208: a minor finding is for agents, never Kevin: each one of a release Keg accepted is filed as a ticket in
+   * Bullpen's project, linked to the ticket that caused it (or the release's anchor when the reviewer could not tell),
+   * for the queue to fix. Filed once per release head and finding (Workbench's idempotency key); a failure is logged.
+   */
+  private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
+    for (const finding of minorFindings(output).slice(0, MAX_FINDING_TICKETS)) {
+      const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
+      const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
+      const brief = finding.text.length <= FINDING_TITLE_CHARS ? finding.text : `${finding.text.slice(0, FINDING_TITLE_CHARS - 1)}…`;
+      try {
+        const filed = await this.deps.workbench.createTicket({
+          projectId: this.deps.workbenchProject,
+          title: `Release reviewer note on ${cause}: ${brief}`,
+          description: [
+            `Linked to ${cause}: the release reviewer found this in its change when main shipped at ${row.head}.`,
+            'A minor finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.',
+            '',
+            `Finding: ${finding.text}`,
+          ].join('\n'),
+          acceptance: `- The finding is fixed in the code, or this ticket is closed with the reason it does not apply.\n- Related: ${cause}.`,
+          labels: [FINDING_LABEL],
+          status: 'needs_spec',
+          priority: FINDING_PRIORITY,
+          idempotencyKey: `release-finding-${digest}`,
+        });
+        this.event('deploy', { stage: 'release_finding_filed', release: row.id, cause, filed: filed.id });
+      } catch (error) {
+        this.event('error', { stage: 'release_finding_file', release: row.id, cause, message: errorMessage(error) });
+      }
+    }
+  }
+
   /** The record `npm run self-deploy` wrote after Keg's 202, when it names this release; marks the row submitted. */
   private adoptRecord(row: ReleaseRow): string | undefined {
     const record = this.deps.readRecord(releasePaths(this.deps.dataDir, row.id).recordFile, row.anchor);
     if (record === undefined || record.commitSha !== row.head) return undefined;
-    markSubmitted(this.deps.db, row.id, record.selfDeployId);
+    markSubmitted(this.deps.db, row.id, record.selfDeployId, checkedNotes(record.notes));
     this.event('deploy', {
       stage: 'release_submitted',
       release: row.id,
@@ -747,8 +835,19 @@ export class ReleaseJob {
       return;
     }
     await this.reportLeftOpen(row, selfDeployId, outcome);
+    await this.reportLive(row, selfDeployId);
     endRelease(deps.db, row.id, { state: 'succeeded', reason: `release ${releaseId}`, at: deps.now().toISOString() });
     this.event('deploy', { stage: 'release_live', release: row.id, selfDeployId, releaseId, ...outcome });
+  }
+
+  /** BULLPEN-208: Kevin's "it's live" notice, in the same plain sentences Keg showed him before; none without notes. */
+  private async reportLive(row: ReleaseRow, selfDeployId: string): Promise<void> {
+    if (row.notes === undefined) return;
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${selfDeployId}:live`,
+      text: [`Bullpen's update is live and healthy. ${row.notes.changes.length === 1 ? 'It brings one change' : `It brings ${row.notes.changes.length} changes`}:`, ...notesLines(row.notes)].join('\n'),
+    });
   }
 
   /** Tickets the live release could not close: untrusted ones (never closed by the job) and closes that kept failing. */
@@ -781,7 +880,8 @@ export class ReleaseJob {
       ref: parkNoticeRef(selfDeployId),
       tickets: row.tickets.map((id) => ({ id })),
       text: [
-        `The next Bullpen release waits for your tap. It ships ${row.tickets.length === 1 ? 'one ticket' : `${row.tickets.length} tickets`}: ${row.tickets.join(', ')}.`,
+        `The next Bullpen release waits for your tap. It ships ${row.tickets.length === 1 ? 'one change' : `${row.tickets.length} changes`}.`,
+        ...(row.notes === undefined ? [] : notesLines(row.notes)),
         ...why,
         `Check the change in ${KEG_STAMP_BOT} and approve or reject it there: ${KEG_STAMP_BOT_URL}`,
       ].join('\n'),

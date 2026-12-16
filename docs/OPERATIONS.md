@@ -534,6 +534,39 @@ finding, one that names every ticket, a ticket already held, failing tests, no b
 may be live already), or a revert that fails (a conflict, a merge
 commit, main moved) fails the release whole, as before.
 
+### What a release tells Kevin (BULLPEN-208)
+
+A release tells Keg, and so Kevin, only plain sentences: never ticket codes, paths, file names, commit hashes, code
+identifiers or the reviewer's findings. The release job hands `npm run self-deploy` each ticket's title (trusted
+tickets only), its plain summary (the coordinator's `plain`, BULLPEN-80, table `ticket_summaries`) and its commit
+subjects in `BULLPEN_RELEASE_PLAIN` (JSON). After the tests and the reviewer pass, `src/selfdeploy/plain-notes.ts`
+keeps each summary that is plain already and has a fresh Claude pass (the reviewer's runner: no tools, input fenced)
+write the rest, plus one sentence on why the tickets go together. A ticket with nothing Kevin would notice reads
+"Behind the scenes: <purpose>". Every written sentence is checked (`plainProblem`: a ticket code, path, file name,
+hash, backticks or a camelCase/snake_case identifier fail it) and asked for again up to twice; one still not plain
+becomes a fixed "could not be put in plain words" sentence, never the text as written.
+
+Fields added to Keg's `POST /api/services/bullpen/self-deploys` (Keg's half: INFRA-93; to be added to jonas-config's
+`services/keg-config/SELF-DEPLOY.md` §3 with the same names):
+
+```json
+{"changes": ["<one plain sentence per ticket, in release order>"], "why_together": "<one sentence; only with two or more tickets>"}
+```
+
+Keg ignores fields it does not know (`validated_request`), so Bullpen keeps working with a Keg that does not show
+them: for such a Keg the request's `title` is plain too (the one sentence, or "N changes: <why together>", 120
+characters at most) and `reviewer_summary` carries "Needs your tap: it changes <high-risk categories>." (only when it
+does) followed by the same sentences, cut at 500 characters. An objection Kevin may overrule (BULLPEN-142, off by
+default) still carries the reviewer's own words, because that is the decision he is asked to make.
+
+The sentences are written into the self-deploy record (`notes`), checked again and stored on the release
+(`self_releases.notes`). Bullpen's "waits for your tap" notice and its "update is live and healthy" notice show the
+same lines, so Kevin reads the same words before and after. Each minor finding of a release Keg accepted is filed
+as a Workbench ticket in Bullpen's project (`needs_spec`, label `release-finding`, priority 3, "Linked to
+BULLPEN-x": the ticket the reviewer named, else the release's anchor), once per head and finding (event
+`release_finding_filed`); it never goes into a message to Kevin. Blocking findings still go back to the held tickets
+as before.
+
 ### Kevin's approval: the high-risk list (BULLPEN-201)
 
 Kevin's approval is needed only for these categories; everything else ships once the tests and the reviewer pass and

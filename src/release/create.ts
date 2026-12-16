@@ -34,7 +34,7 @@ export interface ReleaseJobOptions {
   readMinterToken: () => Promise<string | undefined>;
   fetch: typeof fetch;
   trustedGit: GitRunner;
-  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket'>;
+  workbench: Pick<WorkbenchClient, 'getTicket' | 'getTicketState' | 'updateTicket' | 'createTicket'>;
   /** Dispatch's trust rule for a bullpen ticket (app.ts wires refuseUntrustedSelfTicket). */
   isTrustedAnchor: ReleaseJobDeps['isTrustedAnchor'];
   /** Directive #0 active and the Workbench project active (app.ts). */
@@ -103,6 +103,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     supervisor: options.supervisor,
     keg: createReleaseKeg(options),
     workbench: options.workbench,
+    workbenchProject: project.workbenchProject,
     autonomyAllowed: options.autonomyAllowed,
     isTrustedAnchor: async (ticket) => ticket.projectId === project.workbenchProject && (await options.isTrustedAnchor(ticket)),
     commitsSince: (bundle, base) => mainCommitsSince(options.trustedGit, bundle.dir, base),

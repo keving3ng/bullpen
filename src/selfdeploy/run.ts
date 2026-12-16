@@ -5,7 +5,10 @@ import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
+import type { KegReview } from './reviewer.js';
 import { riskCategories } from './risk.js';
+import { notesSummary, notesTitle, parseReleasePlain, RELEASE_PLAIN_ENV, writeReleaseNotes } from './plain-notes.js';
+import type { ReleaseNotes, ReleaseTicketInput } from './plain-notes.js';
 import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
 import { sleep } from '../async.js';
@@ -64,6 +67,8 @@ interface RunSettings {
   tokenFile: string;
   /** BULLPEN_SELF_DEPLOY_FILE: unset outside a coordinator run, where there is no supervisor to read it. */
   recordFile: string | undefined;
+  /** BULLPEN-208: the release job's tickets for the plain notes; undefined for a coordinator's own self-deploy. */
+  releasePlain: ReleaseTicketInput[] | undefined;
 }
 
 /**
@@ -148,7 +153,14 @@ function settingsFrom(env: Record<string, string | undefined>): RunSettings {
   const title = givenTitle === '' ? id : givenTitle;
   const ticket = { id, title: title.slice(0, MAX_TITLE_CHARS), acceptance: env['BULLPEN_TICKET_ACCEPTANCE'] ?? '' };
   const recordFile = env['BULLPEN_SELF_DEPLOY_FILE']?.trim();
+  let releasePlain: ReleaseTicketInput[] | undefined;
+  try {
+    releasePlain = parseReleasePlain(env[RELEASE_PLAIN_ENV]);
+  } catch (error) {
+    throw new Refusal(`${RELEASE_PLAIN_ENV} is not valid: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`);
+  }
   return {
+    releasePlain,
     ticket,
     kegUrl: required(env, 'KEG_URL'),
     agent: required(env, 'KEG_AGENT'),
@@ -299,6 +311,19 @@ function needsKevinReasons(diff: string, review: ReviewVerdict): string[] {
   return review.needsKevin === undefined ? reasons : [...reasons, `the reviewer: ${review.needsKevin}`];
 }
 
+/**
+ * BULLPEN-208: a release with plain notes tells Keg (and so Kevin) only those: a plain title, and a review note of why
+ * a tap is needed (the high-risk categories) plus the sentences, never the reviewer's findings or paths. The findings
+ * stay in this output for the release job, which files each minor one as a ticket. An objection Kevin may overrule
+ * (BULLPEN-142, off by default) keeps the reviewer's own words: that is the decision he is asked to make.
+ */
+function plainRequest(title: string, review: KegReview, verdict: ReviewVerdict, diff: string, notes: ReleaseNotes | undefined): { title: string; review: KegReview } {
+  if (notes === undefined || verdict.verdict === 'block') return { title, review };
+  const categories = riskCategories(diff).map(({ category }) => category);
+  const tap = verdict.needsKevin === undefined ? categories : [...categories, 'something the reviewer wants you to judge'];
+  return { title: notesTitle(notes), review: { ...review, reviewer_summary: notesSummary(notes, tap) } };
+}
+
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
   for (const finding of review.findings) deps.print(`reviewer ${finding.severity}${finding.ticket === undefined ? '' : ` [${finding.ticket}]`}: ${finding.text}`);
 }
@@ -364,12 +389,12 @@ async function diffStatOrUndefined(git: GitRunner, base: string): Promise<DiffSt
  * Keg's deploy replaces the container this script runs in, so the supervisor may finish the run.
  * A failed write is reported but does not stop the wait: Keg already has the self-deploy.
  */
-async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, diff: DiffStat | undefined): Promise<void> {
+async function recordSelfDeploy(deps: SelfDeployDeps, settings: RunSettings, accepted: SelfDeployAccepted, commitSha: string, diff: DiffStat | undefined, notes: ReleaseNotes | undefined): Promise<void> {
   if (settings.recordFile === undefined) {
     deps.print('self-deploy: BULLPEN_SELF_DEPLOY_FILE is not set; not recording the self_deploy_id');
     return;
   }
-  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }) };
+  const record = { self_deploy_id: accepted.self_deploy_id, ticket: settings.ticket.id, commit_sha: commitSha, ...(diff === undefined ? {} : { diff }), ...(notes === undefined ? {} : { notes }) };
   try {
     await deps.writeTextFile(settings.recordFile, `${JSON.stringify(record)}\n`);
   } catch (error) {
@@ -401,14 +426,16 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const verdict = await testAndReview(deps, diff, { ...settings.ticket, commits: range.lines }, range.tickets);
   const needsKevin = needsKevinReasons(diff, verdict);
   if (needsKevin.length > 0) deps.print(`self-deploy: needs Kevin's approval (${needsKevin.join('; ')}); Keg holds it for his tap`);
-  const review = toKegReview(verdict, objectionsOverrulable(deps), needsKevin);
+  const kegReview = toKegReview(verdict, objectionsOverrulable(deps), needsKevin);
   const diffStat = await diffStatOrUndefined(deps.git, base);
   // Unreachable: testAndReview refuses a review that cannot be submitted.
-  if (review === undefined) throw new Refusal('the reviewer blocked the change');
-  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title: settings.ticket.title, review, ...(attempt === undefined ? {} : { attempt }) };
+  if (kegReview === undefined) throw new Refusal('the reviewer blocked the change');
+  const notes = settings.releasePlain === undefined ? undefined : await writeReleaseNotes(settings.releasePlain, deps.claude);
+  const { title, review } = plainRequest(settings.ticket.title, kegReview, verdict, diff, notes);
+  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...(attempt === undefined ? {} : { attempt }) };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
-  await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat);
+  await recordSelfDeploy(deps, settings, accepted, commitSha, diffStat, notes);
   const poll = pollSettingsFrom(deps);
   const outcome = await awaitSelfDeployOutcome(connection, accepted.self_deploy_id, accepted.state, deps.fetch, poll);
   reportOutcome(deps, accepted.self_deploy_id, outcome, poll.timeoutMs);

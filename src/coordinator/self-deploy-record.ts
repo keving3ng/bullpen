@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
+import type { ReleaseNotes } from '../selfdeploy/plain-notes.js';
 import { COMMIT_SHA_PATTERN, SELF_DEPLOY_ID_PATTERN } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { Decision } from './finalize.js';
@@ -29,6 +30,8 @@ export interface SelfDeployRecord {
   commitSha: string;
   /** BULLPEN-56: the size of the diff the reviewer saw, for Kevin's approval notice; absent when unknown. */
   diff?: SelfDeployDiffStat;
+  /** BULLPEN-208: the release's plain notes as sent to Keg (release job only); each sentence is checked again before use. */
+  notes?: ReleaseNotes;
 }
 
 /** `git diff --shortstat` counts. Only numbers: the notice text never carries coordinator-written strings from here. */
@@ -46,7 +49,10 @@ const RecordFile = z.object({
   ticket: z.string().min(1),
   commit_sha: z.string().regex(COMMIT_SHA_PATTERN),
   diff: z.unknown().optional(),
+  notes: z.unknown().optional(),
 });
+
+const NotesSchema = z.object({ changes: z.array(z.string().max(400)).min(1).max(60), together: z.string().max(400).optional() });
 
 /** A diff stat when `raw` is a valid one; undefined otherwise (a bad stat never invalidates the record). */
 export function parseDiffStat(raw: unknown): SelfDeployDiffStat | undefined {
@@ -61,6 +67,8 @@ export function readSelfDeployRecord(path: string, ticket: string): SelfDeployRe
   const record: SelfDeployRecord = { selfDeployId: parsed.data.self_deploy_id, commitSha: parsed.data.commit_sha };
   const diff = parseDiffStat(parsed.data.diff);
   if (diff !== undefined) record.diff = diff;
+  const notes = NotesSchema.safeParse(parsed.data.notes);
+  if (notes.success) record.notes = notes.data.together === undefined ? { changes: notes.data.changes } : { changes: notes.data.changes, together: notes.data.together };
   return record;
 }
 
