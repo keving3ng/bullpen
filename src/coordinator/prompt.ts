@@ -221,6 +221,21 @@ function readingListSection(project: ProjectConfig): string {
 `;
 }
 
+/**
+ * BULLPEN-170: how to work a bug, a speed-up or a refactor, ported from the approved pstack playbooks
+ * (cursor/plugins 0a7e681e, MIT, Copyright (c) 2026 Lauren Tan) as plain steps; the plugin itself is not installed.
+ */
+function workMethodSection(project: ProjectConfig): string {
+  if (project.kind === 'docs') return '';
+  return `
+## How to work
+- Bug: reproduce it yourself before changing code. If it will not reproduce, build the trigger or add logging until it does. List the possible causes and check first the one that rules out the most, with evidence from running code. Make the smallest change that evidence supports, undo edits made for a cause you ruled out, then run the same reproduction again: "inconclusive" is not a pass.
+- Speed or cost: measure a baseline before changing anything. Prefer not doing the work, then not repeating it, then doing less of it. Measure again the same way, several runs each, confirm the work really happened, and report before, after and difference.
+- Refactor: first pin today's behaviour with a test that passes (a type check is not a pin), then change structure in small steps that keep it passing. Delete before adding, move every caller and remove the old path in the same change. Add no new behaviour; name any bug you find in your summary instead of fixing it there.
+- Risky change: find the one fact that makes it safe and prove it by running code, not by reading.
+`;
+}
+
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false): string {
   const lifecycle = project.kind === 'docs'
     ? docsLifecycle(project)
@@ -248,7 +263,7 @@ ${fenceSafe(ticket.acceptance)}
 </ticket>
 
 ${lifecycle}
-${protectedProjectSection(project)}${readingListSection(project)}
+${protectedProjectSection(project)}${readingListSection(project)}${workMethodSection(project)}
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
 Kevin reads blocker reasons and summaries on his phone: start the blocker_reason with one plain line in everyday words ("the usage-limit code fails its tests", "6 files changed"), with no file names, paths or commit hashes. Put paths, hashes and logs only after a "Details:" line; that section is never sent to Kevin.
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.

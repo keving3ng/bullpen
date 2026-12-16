@@ -202,13 +202,6 @@ test('a denied_paths project: no push or PR commands, the denied globs listed, B
   }
 });
 
-test('BULLPEN-70: every prompt says to run tests from the worktree and never point a runner, watcher or search at /', () => {
-  const line = '- Run tests from the worktree; never point a test runner, watcher or search at `/`.';
-  for (const project of [PROJECT, { ...PROJECT, deploy: { kind: 'push' as const } }, { ...PROJECT, kind: 'docs' as const, deploy: { kind: 'none' as const } }]) {
-    assert.ok(buildCoordinatorPrompt(TICKET, project, DIRECTIVE).includes(line));
-  }
-});
-
 test('BULLPEN-72: only a reading-list project is told to begin with the list, treat it as a hint and keep output small', () => {
   const trial = buildCoordinatorPrompt(TICKET, { ...PROJECT, readingList: true }, DIRECTIVE);
   assert.match(trial, /begin with its "Start here" entries/);
@@ -217,8 +210,12 @@ test('BULLPEN-72: only a reading-list project is told to begin with the list, tr
   assert.doesNotMatch(buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE), /Reading \(trial\)|Start here/);
 });
 
-test('BULLPEN-115: every prompt tells a fix for a recorded blocker or finding to add a test, lint rule or type check in the same change', () => {
+test('every prompt limits searches to the worktree (BULLPEN-70) and asks for a check with a fix (BULLPEN-115); only code projects get the work method (BULLPEN-170)', () => {
+  const line = '- Run tests from the worktree; never point a test runner, watcher or search at `/`.';
   for (const project of [PROJECT, { ...PROJECT, deploy: { kind: 'push' as const } }, { ...PROJECT, kind: 'docs' as const, deploy: { kind: 'none' as const } }]) {
-    assert.ok(buildCoordinatorPrompt(TICKET, project, DIRECTIVE).includes(CHECK_WITH_FIX_RULE));
+    const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);
+    assert.ok(prompt.includes(line) && prompt.includes(CHECK_WITH_FIX_RULE));
+    const method = /## How to work\n- Bug: reproduce it yourself[^\n]*\n- Speed or cost: measure a baseline[^\n]*\n- Refactor: first pin today's behaviour/;
+    assert.equal(method.test(prompt), project.kind !== 'docs', project.kind);
   }
 });
