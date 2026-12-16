@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { creditWindow } from './credit-window.js';
+import { sameCreditWindow } from './credit-window.js';
 import type { OverflowProvider } from './overflow.js';
 
 /**
@@ -46,21 +46,32 @@ export function writeProviderSwitch(db: DatabaseSync, provider: OverflowProvider
   ).run(provider, on ? 1 : 0, untilMs ?? null, now.toISOString());
 }
 
+const CALENDAR_MONTH = /^\d{4}-\d{2}$/;
+
+/**
+ * When the provider's credit ran out, from `exhausted_month`. Marks stored before BULLPEN-171 are a calendar month
+ * (`YYYY-MM`) and read as its first day (noon UTC: the 1st in BULLPEN_TZ too), so they last until the next reset day.
+ */
+function exhaustedAt(stored: string): Date {
+  return new Date(CALENDAR_MONTH.test(stored) ? `${stored}-01T12:00:00Z` : stored);
+}
+
 /**
  * BULLPEN-159: the provider said its credit is used up; it stays closed for the rest of `now`'s credit window.
- * `exhausted_month` holds the window's key (the calendar month with reset day 1).
+ * BULLPEN-171: `exhausted_month` holds the moment, not a window key, so changing the reset day keeps the mark.
  */
-export function markCreditExhausted(db: DatabaseSync, provider: OverflowProvider, now: Date, tz: string, resetDay: number): void {
+export function markCreditExhausted(db: DatabaseSync, provider: OverflowProvider, now: Date): void {
   db.prepare(
     'INSERT INTO failover_switches (provider, is_on, until_ms, exhausted_month, set_at) VALUES (?, ?, NULL, ?, ?) ON CONFLICT(provider) DO UPDATE SET exhausted_month = excluded.exhausted_month',
-  ).run(provider, DEFAULT_ON[provider] ? 1 : 0, creditWindow(now, tz, resetDay).key, now.toISOString());
+  ).run(provider, DEFAULT_ON[provider] ? 1 : 0, now.toISOString(), now.toISOString());
 }
 
 /** True when the provider reported its credit used up in `now`'s credit window. Unreadable: true (fail closed). */
 export function isCreditExhausted(db: DatabaseSync, provider: OverflowProvider, now: Date, tz: string, resetDay: number): boolean {
   try {
     const row = db.prepare('SELECT exhausted_month FROM failover_switches WHERE provider = ?').get(provider);
-    return row !== undefined && row['exhausted_month'] === creditWindow(now, tz, resetDay).key;
+    const stored = row?.['exhausted_month'];
+    return typeof stored === 'string' && sameCreditWindow(exhaustedAt(stored), now, tz, resetDay);
   } catch {
     return true;
   }

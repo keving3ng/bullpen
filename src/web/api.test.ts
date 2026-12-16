@@ -20,6 +20,7 @@ const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
 const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
+const API_CREDIT = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
 
 interface Harness {
   db: DatabaseSync;
@@ -28,15 +29,16 @@ interface Harness {
   /** A valid chat session cookie (from a /web link exchanged at /login). */
   cookie: string;
   setNow(at: Date): void;
+  creditReads(): number;
 }
 
-function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: UsageStatus): ApiDeps {
+function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: UsageStatus, apiCredit: ApiDeps['apiCredit']): ApiDeps {
   return {
     db,
     redactor,
     now,
     activeRuns: () => [{ runId: 'run-active', project: 'alpha', ticket: 'ALPHA-1', directiveId: 0, status: 'running', startedAt: new Date(NOW_MS - 12 * 60_000).toISOString() }],
-    usage: () => usage,
+    usage: () => usage, apiCredit,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
     tz: 'America/Toronto',
     history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [] }),
@@ -49,7 +51,9 @@ async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSy
   seed(db, redactor);
   let clock = NOW;
   const now = (): Date => clock;
-  const web = { publicOrigin: '', allowClient: () => true, auth: { db, now }, api: new ApiRouter(apiDeps(db, redactor, now, usage)) };
+  let creditReads = 0;
+  const apiCredit = (): typeof API_CREDIT => { creditReads += 1; return API_CREDIT; };
+  const web = { publicOrigin: '', allowClient: () => true, auth: { db, now }, api: new ApiRouter(apiDeps(db, redactor, now, usage, apiCredit)) };
   const server = createHealthServer({
     startedAt: NOW_MS,
     isDbOk: () => true,
@@ -64,7 +68,7 @@ async function withApi(run: (h: Harness) => Promise<void>, seed: (db: DatabaseSy
   try {
     const setNow = (at: Date): void => { clock = at; };
     const cookie = `bullpen_session=${exchangeLoginToken(db, issueLoginToken(db, NOW), NOW) ?? ''}`;
-    await run({ db, redactor, base: web.publicOrigin, cookie, setNow });
+    await run({ db, redactor, base: web.publicOrigin, cookie, setNow, creditReads: () => creditReads });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -298,7 +302,10 @@ test('queue and services report no state before the first heartbeat', async () =
 
 test('usage and holds come from the pacer status and active holds', async () => {
   await withApi(async (h) => {
-    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [] });
+    // BULLPEN-171 (review): the credit scans a month of events, so the polled overview never reads it.
+    await getJson(h, '/api/overview');
+    assert.equal(h.creditReads(), 0);
+    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [], apiCredit: API_CREDIT });
     const holds = (await getJson(h, '/api/holds')).body as { ticket: string }[];
     assert.deepEqual(holds.map((hold) => hold.ticket), ['ALPHA-5']);
   }, (db) => {

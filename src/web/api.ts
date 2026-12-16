@@ -47,8 +47,9 @@ export interface ApiDeps {
   redactor: Redactor;
   now(): Date;
   activeRuns(): RunSummary[];
-  /** BULLPEN-171: `apiCredit` is the API credit's current monthly window, its spend in it and its cap. */
-  usage(): UsageStatus & { apiCredit?: TierSpend };
+  usage(): UsageStatus;
+  /** BULLPEN-171: the API credit's current monthly window, its spend in it and its cap. Scans a month of events, so only /api/usage asks. */
+  apiCredit(): TierSpend;
   /** Health keys of the configured services (`healthServiceKey` per project), in config order. */
   serviceKeys: string[];
   /** The time zone times are shown in on the front page (Toronto). */
@@ -221,7 +222,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/queue', queueRoute],
   ['/api/directives', directivesRoute],
   ['/api/jobs', jobsRoute],
-  ['/api/usage', (_query, deps) => ok(deps.usage())],
+  ['/api/usage', (_query, deps) => ok({ ...deps.usage(), apiCredit: deps.apiCredit() })],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],

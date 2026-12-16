@@ -1108,7 +1108,7 @@ export class Supervisor {
     // One event per provider per month, even when two runs on the same key hit it.
     const resetDay = resetDayOf(this.deps.config.failoverCaps, provider);
     if (!isCreditExhausted(this.deps.db, provider, now, this.deps.config.tz, resetDay)) {
-      markCreditExhausted(this.deps.db, provider, now, this.deps.config.tz, resetDay);
+      markCreditExhausted(this.deps.db, provider, now);
       this.runEvent(run, 'error', { runId: run.runId, stage: 'credit_exhausted', provider, message });
     }
     // Requeued, not limit_hit: the subscription's usage is not involved, so no usage_pause event (it would tighten the stale-usage rule).

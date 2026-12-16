@@ -160,7 +160,8 @@ CREATE TABLE IF NOT EXISTS factory_switch (
   set_at TEXT NOT NULL
 );
 -- BULLPEN-159: Kevin's /apicredit and /openrouter switches. No row: both on. until_ms: a timed
--- /openrouter on. exhausted_month (YYYY-MM, BULLPEN_TZ): the provider reported its credit used up; closed for that month.
+-- /openrouter on. exhausted_month: when the provider reported its credit used up (ISO time; before
+-- BULLPEN-171 a YYYY-MM month); closed for that credit window (src/usage/failover-switches.ts).
 CREATE TABLE IF NOT EXISTS failover_switches (
   provider TEXT PRIMARY KEY CHECK(provider IN ('anthropic', 'openrouter')),
   is_on INTEGER NOT NULL CHECK(is_on IN (0, 1)),

@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { creditWindow } from './credit-window.js';
 import { failoverStatusLine, tierVerdict } from './failover.js';
 import type { FailoverCaps } from './failover.js';
-import { markCreditExhausted } from './failover-switches.js';
+import { isCreditExhausted, markCreditExhausted } from './failover-switches.js';
 import { overflowCapLoggedThisMonth, overflowSpentThisMonth, remainingRunBudgetUsd, runBudgetUsd } from './overflow.js';
 
 const TORONTO = 'America/Toronto';
@@ -106,7 +106,7 @@ test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the r
   // OpenRouter keeps the calendar month.
   assert.equal(tierVerdict({ db, caps, provider: 'openrouter', now: new Date('2026-12-15T12:00:00Z'), tz: TORONTO }).open, true);
 
-  markCreditExhausted(db, 'anthropic', new Date('2027-01-02T12:00:00Z'), TORONTO, 18);
+  markCreditExhausted(db, 'anthropic', new Date('2027-01-02T12:00:00Z'));
   assert.deepEqual(verdict('2027-01-18T04:59:00Z'), { open: false, closed: 'credit_exhausted', spentUsd: 0, capUsd: 100 }, 'Jan 17 local');
   assert.equal(verdict('2027-01-18T05:00:00Z').open, true, 'Jan 18 local');
 
@@ -114,4 +114,11 @@ test('BULLPEN-171: the API-credit cap and "credit used up" mark last until the r
     failoverStatusLine(db, caps, new Date('2026-12-15T12:00:00Z'), TORONTO),
     'Backup billing: API credit on, $100.00 of $100.00 since Nov 18 (renews Dec 18); OpenRouter on, $0.00 of $25.00 this month.',
   );
+
+  // Review: a mark outlives a change of the reset day, also one stored as a calendar month before BULLPEN-171.
+  const closedOn = (day: string, resetDay: number): boolean => isCreditExhausted(db, 'anthropic', new Date(`${day}T17:00:00Z`), TORONTO, resetDay);
+  markCreditExhausted(db, 'anthropic', new Date('2026-12-10T12:00:00Z'));
+  assert.deepEqual([closedOn('2026-12-15', 1), closedOn('2026-12-15', 18), closedOn('2026-12-18', 18)], [true, true, false]);
+  db.exec("UPDATE failover_switches SET exhausted_month = '2026-12'");
+  assert.deepEqual([closedOn('2026-12-31', 1), closedOn('2027-01-01', 1), closedOn('2026-12-15', 18), closedOn('2026-12-18', 18)], [true, false, true, false]);
 });

@@ -1084,7 +1084,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     now,
     activeRuns: () => supervisor.activeRuns(),
-    usage: () => ({ ...pacer.status(), apiCredit: tierSpend(db, config.failoverCaps, 'anthropic', now(), config.tz) }),
+    usage: () => pacer.status(),
+    apiCredit: () => tierSpend(db, config.failoverCaps, 'anthropic', now(), config.tz),
     // The services the heartbeat checks: one health key per project with a health_url.
     serviceKeys: [...healthUrlByService.keys()],
     tz: config.tz,
