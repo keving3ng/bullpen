@@ -1336,6 +1336,17 @@ path and commit. Title and content are redacted.
   summary or block reason. A failure never changes the run's outcome.
 - Denied-paths projects file after Bullpen's guarded push; PR-mode projects' docs are not on main at run end,
   so filing fails there (merge first, then rerun). Prototype repos are never read this way.
+- Pictures (BULLPEN-182): every PNG, JPEG, WebP or GIF the doc links by a relative path (`![alt](mockups/a.png)`)
+  is read from the same commit, uploaded as an artifact of the Workbench project (no ticket; `source_key`
+  `bullpen-proposal/<project>/<commit>/<path>`), and its link rewritten to `![alt](artifact:ART-…)` (Workbench
+  BENCH-152), so the review queue shows it. A picture that is missing at that commit, leads outside the repo, is
+  over 10 MiB (40 MiB together, 20 per doc), is not a picture by its bytes or fails to upload keeps its link, is
+  named at the top of the document, and is listed under "Pictures that could not be shown" on the ticket.
+- Coordinator prompts carry a `## Pictures` rule: a visual proposal shows each option at desktop and phone width,
+  recommended first; finished work that changes something visible names before and after screenshots in the
+  result's `pictures` (worktree paths, PNG or JPEG, at most 5 MB each, up to 8). On a done run Bullpen uploads them
+  the same way and appends them to the ticket's result (a `result_pictures` event; a picture it cannot read or
+  upload is named there). The live check's before/after screenshots still go to Telegram only.
 
 ## Self-audit
 

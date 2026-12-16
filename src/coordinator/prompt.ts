@@ -30,12 +30,14 @@ const RESULT_SCHEMA = `{
   "writeup": {"text": "<only when status is done: 2 to 4 plain sentences for Kevin: what changed and why it matters>", "link": "<the live page or thing, when there is one>"},
   "retro": {"slowed_by": "<what slowed you down, one short line, or omit>", "wrong_or_missing": "<the tool, harness step or instruction that was wrong or missing, one short line, or omit>", "repeated_correction": "<a correction you had to make more than once, or omit>"},
   "proposal": {"path": "<optional: a finished Markdown doc under docs/ that you pushed to main>", "title": "<its title for Kevin>"},
+  "pictures": [{"path": "<only when status is done and the ticket changed something visible: a PNG or JPEG screenshot, path relative to this worktree, at most 5 MB>", "caption": "<what it shows, e.g. Before, phone width>"}],
   "choice": {"question": "<only when status is blocked on Kevin choosing between designs: one plain line>", "options": ["<2 to 4 short labels, under 40 characters, one per design>"], "images": ["<2 to 10 PNG or JPEG screenshots, paths relative to this worktree, at most 5 MB each>"]}
 }
 "plain" is what Kevin reads in Bullpen's notices about this ticket (waiting for approval, live, failed). Write it for someone who has forgotten the ticket: everyday words, no ticket codes, ids, hashes, file names or paths. Example: {"what": "Small tickets now wait for a quiet hour to run", "why": "to stretch the weekly usage budget"}.
 "writeup" is shown on Kevin's Bullpen web page under "Done today". Write it as if telling him over coffee: everyday words, no ticket codes, ids, hashes, file names, paths or secrets. A note with a key or token in it is thrown away.
 "retro" is a short note for Bullpen's self-improvement audit, on every result (done or blocked). Name the tool, harness step or instruction that was wrong or missing, in everyday words and the same wording each time it recurs. Leave a field out when there is nothing to say; never put secrets, ids or paths in it.
-"proposal" is only for a ticket that asks for a design or proposal to go to Kevin's review queue: Bullpen reads that file from main and files it in Workbench for his review. Leave it out otherwise; you still never create Workbench documents yourself.
+"proposal" is only for a ticket that asks for a design or proposal to go to Kevin's review queue: Bullpen reads that file from main and files it in Workbench for his review, with the PNG, JPEG, WebP and GIF pictures it links by a relative path (\`![Option A, phone](mockups/a-phone.png)\`, at most 10 MB each, committed to main with the doc). A picture that is missing, too large or of another type is named on the ticket. Leave it out otherwise; you still never create Workbench documents yourself.
+"pictures" is for a done ticket that changed something visible: up to 8 before and after screenshots, which Bullpen shows in the ticket's result. Leave it out otherwise.
 "choice" is for a ticket that asks Kevin to choose between designs (work_type experimental, or acceptance that says to show Kevin screenshots): save the screenshots in this worktree, write a "blocked" result naming them, and Bullpen posts them to the project's Telegram topic as an album with one button per option plus "None of these". Kevin's answer is written to the ticket as a comment. Screenshots in a document alone are not enough. Leave it out otherwise.`;
 
 /**
@@ -236,6 +238,16 @@ function workMethodSection(project: ProjectConfig): string {
 `;
 }
 
+/**
+ * BULLPEN-182: Kevin could not review a visual proposal with no pictures of its ideas. Proposals filed from the repo
+ * carry the pictures they link (repo-proposal.ts) and done results carry `pictures` (supervisor showResultPictures).
+ */
+const PICTURES_SECTION = `
+## Pictures
+- A proposal about how something looks must show a picture of each option, at desktop and phone width, with the recommended option first. Rough mockups are fine. Commit the pictures next to the doc and link them by relative path. Example: \`docs/design/homepage-layout/\` in kgeng.dev.
+- Finished work that changes something visible shows before and after pictures, at desktop and phone width: name them in "pictures" in your result.
+`;
+
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false): string {
   const lifecycle = project.kind === 'docs'
     ? docsLifecycle(project)
@@ -263,7 +275,7 @@ ${fenceSafe(ticket.acceptance)}
 </ticket>
 
 ${lifecycle}
-${protectedProjectSection(project)}${readingListSection(project)}${workMethodSection(project)}
+${protectedProjectSection(project)}${readingListSection(project)}${workMethodSection(project)}${PICTURES_SECTION}
 If you cannot finish (tests fail, deploy fails, health check fails, requirements unclear), write a result with "status": "blocked" and a "blocker_reason".
 Kevin reads blocker reasons and summaries on his phone: start the blocker_reason with one plain line in everyday words ("the usage-limit code fails its tests", "6 files changed"), with no file names, paths or commit hashes. Put paths, hashes and logs only after a "Details:" line; that section is never sent to Kevin.
 A "done" result must include evidence.release_id and evidence.health, or it will be treated as blocked.

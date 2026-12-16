@@ -88,9 +88,11 @@ import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
+import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
+import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
 import { readChoiceImages } from './choice-images.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
-import type { Choice, CoordinatorResult } from './result.js';
+import type { Choice, CoordinatorResult, ResultPicture } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
@@ -223,6 +225,8 @@ export interface SupervisorDeps {
   guardedPush?: (input: GuardedPushInput) => Promise<GuardedPushOutcome>;
   /** BULLPEN-85: Bullpen's filing of a coordinator-named doc on main as a proposal (repo-proposal.ts); replaced in tests. */
   fileProposal?: (input: RepoProposalInput) => Promise<RepoProposalOutcome>;
+  /** BULLPEN-182: uploads pictures as Workbench artifacts as `agent` (workbench-artifacts.ts). None: no picture is uploaded. */
+  artifacts?: (agent: string) => ArtifactUploader;
   /** BULLPEN-122: posts a blocked design ticket's screenshots and question to Kevin (messaging/image-ask.ts). None: never posted. */
   askWithImages?: (question: ChoiceQuestion) => Promise<string>;
   /** Bullpen's fetch of a guarded project's main into a bundle (guarded-push.ts seedMainBundle); replaced in tests. */
@@ -489,6 +493,8 @@ interface ActiveRun {
   proposal: ProposalRequest | undefined;
   /** BULLPEN-122: the latest blocked result's design question, its screenshots already read from the worktree. */
   choice: ChoiceQuestion | undefined;
+  /** BULLPEN-182: the latest done result's pictures, already read from the worktree, or why they could not be. */
+  pictures: ResultPictures | undefined;
   /** BULLPEN-187: coordinator attempts started so far; from the second on, the prompt names what earlier ones did. */
   attemptsStarted: number;
   /** BULLPEN-187: the project's deploy command, as Bullpen saw the coordinator run it in this run's stream. */
@@ -602,6 +608,15 @@ function formatDuration(ms: number): string {
   if (ms % HOUR_MS === 0) return `${ms / HOUR_MS}h`;
   if (ms % MINUTE_MS === 0) return `${ms / MINUTE_MS}m`;
   return `${ms}ms`;
+}
+
+/** BULLPEN-182: a done result's pictures read from the worktree, or why they could not be read. */
+type ResultPictures = { shots: { caption: string; bytes: Uint8Array }[] } | { problem: string };
+
+/** BULLPEN-182: how many of a filed proposal's pictures came along, and a line for each that did not. */
+function picturesNote(pictures: number, problems: readonly string[]): string {
+  const shown = pictures === 0 ? '' : ` It shows ${pictures} picture${pictures === 1 ? '' : 's'} from the repo.`;
+  return problems.length === 0 ? shown : `${shown}\nPictures that could not be shown:\n${problems.map((line) => `- ${line}`).join('\n')}`;
 }
 
 export class Supervisor {
@@ -1430,6 +1445,7 @@ export class Supervisor {
       liveBase: undefined,
       proposal: undefined,
       choice: undefined,
+      pictures: undefined,
       attemptsStarted: 0,
       deployCommandsSeen: 0,
       outputCutShort: false,
@@ -1664,7 +1680,7 @@ export class Supervisor {
       return;
     }
     const live = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
-    const checked = live.kind === 'done' ? await this.flagMissingCheck(run, live) : live;
+    const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
     await this.finish(run, final);
     this.afterPushDeploy(run, final);
@@ -1697,6 +1713,60 @@ export class Supervisor {
     }
   }
 
+  // ---- BULLPEN-182: a done result's before and after pictures, shown on the ticket ------------------------------
+
+  /** The pictures, read now while the worktree exists (the same checks as a choice's screenshots). Never throws. */
+  private readResultPictures(run: ActiveRun, pictures: readonly ResultPicture[]): ResultPictures {
+    try {
+      const images = readChoiceImages(run.paths.worktreeDir, pictures.map((picture) => picture.path));
+      return { shots: pictures.map((picture, index) => ({ caption: picture.caption, bytes: images[index] ?? new Uint8Array() })) };
+    } catch (error) {
+      return { problem: errorMessage(error) };
+    }
+  }
+
+  /**
+   * Uploads a done run's pictures as the project's Workbench artifacts and shows them at the end of the result's
+   * summary, which Bullpen writes on the ticket. A picture that cannot be shown is named there with the reason.
+   */
+  private async showResultPictures(run: ActiveRun, decision: Decision): Promise<Decision> {
+    const pictures = run.pictures;
+    run.pictures = undefined;
+    if (pictures === undefined || decision.kind !== 'done') return decision;
+    const { redactor } = this.deps;
+    const lines: string[] = [];
+    const problems: string[] = 'problem' in pictures ? [`the pictures could not be read: ${pictures.problem}`] : [];
+    const shots = 'shots' in pictures ? pictures.shots : [];
+    for (const [index, shot] of shots.entries()) {
+      const caption = redactor.redact(shot.caption);
+      try {
+        lines.push(artifactPicture(caption, await this.uploadResultPicture(run, shot.bytes, index)));
+      } catch (error) {
+        problems.push(`"${caption}" could not be uploaded: ${errorMessage(error)}`);
+      }
+    }
+    const message = problems.map((problem) => redactor.redact(problem));
+    this.runEvent(run, 'result_pictures', { runId: run.runId, shown: lines.length, problems: message });
+    const shown = lines.length === 0 ? '' : `\n\nPictures:\n\n${lines.join('\n\n')}`;
+    const missing = message.length === 0 ? '' : `\n\nPictures that could not be shown:\n${message.map((line) => `- ${line}`).join('\n')}`;
+    return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}${shown}${missing}` } };
+  }
+
+  /** One result picture as the project's artifact (no ticket claim needed); its artifact id. */
+  private async uploadResultPicture(run: ActiveRun, bytes: Uint8Array, index: number): Promise<string> {
+    const type = pictureType(bytes);
+    if (type === undefined) throw new Error('it is not a PNG or JPEG');
+    const { id } = await this.artifactUploader(PROPOSAL_AGENT)({
+      projectId: run.project.workbenchProject,
+      filename: `${run.ticketId}-${index + 1}.${type.extension}`,
+      mimeType: type.mime,
+      bytes,
+      source: { external: false, source: 'bullpen-result', ticket: run.ticketId },
+      sourceKey: `bullpen-result/${run.runId}/${index}`,
+    });
+    return id;
+  }
+
   // ---- BULLPEN-85: a finished doc on main, filed for Kevin's review ------------------------------
 
   /**
@@ -1722,13 +1792,14 @@ export class Supervisor {
         projectId: run.project.workbenchProject,
         ticketId: run.ticketId,
         workbench: this.deps.workbench(PROPOSAL_AGENT),
+        attach: this.artifactUploader(PROPOSAL_AGENT),
         redact: (text) => this.deps.redactor.redact(text),
         alreadyFiled: (blob) => this.proposalFiled(run.project.name, blob),
       });
       const { kind: status, ...rest } = outcome;
       this.runEvent(run, 'proposal', { runId: run.runId, status, path: request.path, ...rest });
       note = outcome.kind === 'filed'
-        ? `Bullpen filed ${request.path} in Kevin's Workbench review queue (document ${outcome.docId}).`
+        ? `Bullpen filed ${request.path} in Kevin's Workbench review queue (document ${outcome.docId}).${picturesNote(outcome.pictures, outcome.pictureProblems)}`
         : `${request.path} was already in Kevin's Workbench review queue with this content.`;
     } catch (error) {
       const message = this.deps.redactor.redact(errorMessage(error));
@@ -1737,6 +1808,13 @@ export class Supervisor {
     }
     if (decision.kind === 'done') return { ...decision, result: { ...decision.result, summary: `${decision.result.summary}\n\n${note}` } };
     return { ...decision, reason: `${decision.reason}\n${note}` };
+  }
+
+  /** BULLPEN-182: the configured uploader, or one that refuses (so a picture is reported, never silently dropped). */
+  private artifactUploader(agent: string): ArtifactUploader {
+    return this.deps.artifacts?.(agent) ?? (async () => {
+      throw new Error('this Bullpen has no Workbench artifact uploader');
+    });
   }
 
   /** Whether this file content (its git blob id) of this project was already filed. */
@@ -2377,6 +2455,7 @@ export class Supervisor {
     const result = readResult(run.paths.resultFile);
     run.proposal = result?.proposal;
     run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.readChoice(run, result.choice) : undefined;
+    run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.readResultPictures(run, result.pictures) : undefined;
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
     return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };

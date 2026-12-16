@@ -70,7 +70,7 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: PROJECTS, workbench: workbench as never, now });
   const capture = createCaptureHandler({
     isProtected: (project) => project.name === 'bullpen', db, redactor, projects: PROJECTS, workbench: workbench as never,
-    attach: async () => undefined, download: async () => new Uint8Array(), notify: (notice) => notifier.notify(notice),
+    attach: async () => ({ id: 'ART-1' }), download: async () => new Uint8Array(), notify: (notice) => notifier.notify(notice),
   });
   const route: OwnerMessage[] = [];
   // BULLPEN-179: the message router, scripted: each call takes the next decision (default: file the words as they are).

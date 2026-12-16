@@ -28,6 +28,11 @@ export const Choice = z.object({
 });
 export type Choice = z.infer<typeof Choice>;
 
+/** BULLPEN-182: a picture for the ticket's result (before or after a visible change), a path in the run's worktree. */
+export const ResultPicture = z.object({ path: z.string().min(1).max(300), caption: z.string().min(1).max(120) });
+export type ResultPicture = z.infer<typeof ResultPicture>;
+const MAX_RESULT_PICTURES = 8;
+
 export const CoordinatorResult = z.object({
   status: z.enum(['done', 'blocked']),
   summary: z.string().min(1),
@@ -67,6 +72,11 @@ export const CoordinatorResult = z.object({
    * checks and posts to the project's Telegram topic (choice-images.ts, messaging/image-ask.ts). A malformed one is ignored.
    */
   choice: Choice.optional().catch(undefined),
+  /**
+   * BULLPEN-182: a done result's before and after pictures of a visible change. Bullpen reads them like `choice`'s
+   * screenshots, uploads them to Workbench and shows them in the ticket's result. A malformed list is ignored.
+   */
+  pictures: z.array(ResultPicture).min(1).max(MAX_RESULT_PICTURES).optional().catch(undefined),
   /** BULLPEN-130: what slowed the run and what in the harness was wrong or missing. A malformed one is ignored. */
   retro: Retro.optional().catch(undefined),
 });

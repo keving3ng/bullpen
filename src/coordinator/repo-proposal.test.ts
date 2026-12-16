@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
-import { fileRepoProposal, MAX_PROPOSAL_BYTES } from './repo-proposal.js';
+import { fileRepoProposal, MAX_PICTURE_BYTES, MAX_PROPOSAL_BYTES } from './repo-proposal.js';
+import type { ArtifactUpload } from '../clients/workbench-artifacts.js';
 import type { CreateDocumentInput } from '../clients/workbench.js';
 import type { RepoProposalInput } from './repo-proposal.js';
 
@@ -18,7 +19,22 @@ async function run(args: string[], cwd: string): Promise<string> {
   return result.stdout.trim();
 }
 
-function write(root: string, path: string, text: string): void {
+const PNG = Buffer.from('\x89PNG\r\n\x1a\nmockup-a', 'latin1');
+const WEBP = Buffer.from('RIFF\0\0\0\0WEBPmockup-b', 'latin1');
+/** BULLPEN-182: a visual proposal: two good pictures, and one each missing, outside the repo, too large, of another type. */
+const VISUAL = [
+  '# Three directions',
+  '![Direction A](mockups/a.png)',
+  '![Direction B, phone](mockups/b.webp "phone width")',
+  '![Gone](mockups/gone.png)',
+  '![Branch only](mockups/branch.png)',
+  '![Outside](../../../outside.png)',
+  '![Huge](mockups/huge.png)',
+  '![Vector](mockups/c.svg)',
+  '![Elsewhere](https://example.com/x.png) and ![Again](mockups/a.png)',
+].join('\n\n');
+
+function write(root: string, path: string, text: string | Buffer): void {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), text);
 }
@@ -26,6 +42,7 @@ function write(root: string, path: string, text: string): void {
 interface Fixture {
   checkParent: string;
   created: CreateDocumentInput[];
+  uploads: ArtifactUpload[];
   submitted: string[];
   input: (path: string, overrides?: Partial<RepoProposalInput>) => RepoProposalInput;
 }
@@ -43,19 +60,27 @@ async function fixture(): Promise<Fixture> {
   write(seed, 'docs/big.md', 'x'.repeat(MAX_PROPOSAL_BYTES + 1));
   write(seed, 'src/app.md', 'not docs\n');
   symlinkSync('../src/app.md', join(seed, 'docs/link.md'));
+  write(seed, 'docs/design/visual.md', VISUAL);
+  write(seed, 'docs/design/mockups/a.png', PNG);
+  write(seed, 'docs/design/mockups/b.webp', WEBP);
+  write(seed, 'docs/design/mockups/c.svg', '<svg/>');
+  write(seed, 'docs/design/mockups/huge.png', Buffer.concat([PNG, Buffer.alloc(MAX_PICTURE_BYTES)]));
   await run(['add', '-A'], seed);
   await run(['commit', '--quiet', '-m', 'seed'], seed);
   await run(['push', '--quiet', remote, 'HEAD:refs/heads/main'], seed);
   write(seed, 'docs/specs/idea.md', '# Unreviewed branch version\n');
   write(seed, 'docs/branch-only.md', '# Only on a branch\n');
+  write(seed, 'docs/design/mockups/branch.png', PNG);
   await run(['add', '-A'], seed);
   await run(['commit', '--quiet', '-m', 'branch'], seed);
   await run(['push', '--quiet', remote, 'HEAD:refs/heads/bullpen/BULLPEN-76'], seed);
   const created: CreateDocumentInput[] = [];
   const submitted: string[] = [];
+  const uploads: ArtifactUpload[] = [];
   return {
     checkParent,
     created,
+    uploads,
     submitted,
     input: (path, overrides = {}) => ({
       request: { path, title: `Design ${SECRET}` },
@@ -73,6 +98,10 @@ async function fixture(): Promise<Fixture> {
         submitDocument: async (id, version, revision) => {
           submitted.push(`${id}@${version}.${revision}`);
         },
+      },
+      attach: async (artifact) => {
+        uploads.push(artifact);
+        return { id: `ART-${uploads.length}` };
       },
       redact: (text) => text.split(SECRET).join('[redacted]'),
       alreadyFiled: () => false,
@@ -115,4 +144,37 @@ test('BULLPEN-85: only a regular Markdown file under docs/ on main can be filed'
   }
   assert.equal(f.created.length, 0);
   assert.deepEqual(readdirSync(f.checkParent), []);
+});
+
+test('BULLPEN-182: a proposal\'s relative pictures are uploaded from the same commit and shown; any that cannot come along is reported', async () => {
+  const f = await fixture();
+  const outcome = await fileRepoProposal(f.input('docs/design/visual.md'));
+  assert.ok(outcome.kind === 'filed');
+  assert.deepEqual(f.uploads.map((u) => [u.projectId, u.taskId, u.filename, u.mimeType, Buffer.from(u.bytes).equals(u.mimeType === 'image/png' ? PNG : WEBP)]), [
+    ['bullpen', undefined, 'a.png', 'image/png', true],
+    ['bullpen', undefined, 'b.webp', 'image/webp', true],
+  ], 'each picture once, the project\'s own artifact');
+  assert.equal(f.uploads[0]?.sourceKey, `bullpen-proposal/bullpen/${outcome.commit}/docs/design/mockups/a.png`, 'a retry stores no second copy');
+  const content = f.created[0]?.content ?? '';
+  for (const shown of ['![Direction A](artifact:ART-1)', '![Direction B, phone](artifact:ART-2)', '![Again](artifact:ART-1)', '![Elsewhere](https://example.com/x.png)', '![Gone](mockups/gone.png)']) {
+    assert.ok(content.includes(shown), shown);
+  }
+  assert.equal(outcome.pictures, 2);
+  const expected: [string, RegExp][] = [
+    ['gone', /^`mockups\/gone\.png` is missing: there is no file `docs\/design\/mockups\/gone\.png` on main/],
+    ['not at the doc\'s commit', /^`mockups\/branch\.png` is missing/],
+    ['outside the repo', /^`\.\.\/\.\.\/\.\.\/outside\.png` points outside the repo, so it is refused\.$/],
+    ['over the size limit', /^`mockups\/huge\.png` is too large \(\d+ bytes; the limit is 10 MiB\)\.$/],
+    ['another type', /^`mockups\/c\.svg` is not a PNG, JPEG, WebP or GIF picture\.$/],
+  ];
+  assert.equal(outcome.pictureProblems.length, expected.length, outcome.pictureProblems.join('\n'));
+  expected.forEach(([name, line], index) => assert.match(outcome.pictureProblems[index] ?? '', line, name));
+  assert.ok(content.includes(`_Pictures that could not be shown: ${outcome.pictureProblems.join(' ')}_`), 'named in the document too');
+  assert.deepEqual(readdirSync(f.checkParent), []);
+
+  const failing = await fixture();
+  const refused = await fileRepoProposal(failing.input('docs/design/visual.md', { attach: async () => { throw new Error('HTTP 503'); } }));
+  assert.ok(refused.kind === 'filed', 'a failed upload never stops the filing');
+  assert.equal(refused.pictures, 0);
+  assert.match(refused.pictureProblems.join('\n'), /`mockups\/a\.png` could not be uploaded to Workbench: HTTP 503\./);
 });

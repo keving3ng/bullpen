@@ -210,11 +210,14 @@ test('BULLPEN-72: only a reading-list project is told to begin with the list, tr
   assert.doesNotMatch(buildCoordinatorPrompt(TICKET, PROJECT, DIRECTIVE), /Reading \(trial\)|Start here/);
 });
 
-test('every prompt limits searches to the worktree (BULLPEN-70) and asks for a check with a fix (BULLPEN-115); only code projects get the work method (BULLPEN-170)', () => {
+test('every prompt limits searches to the worktree (BULLPEN-70), asks for a check with a fix (BULLPEN-115) and for pictures (BULLPEN-182); only code projects get the work method (BULLPEN-170)', () => {
   const line = '- Run tests from the worktree; never point a test runner, watcher or search at `/`.';
+  // BULLPEN-182: visual proposals show each option at desktop and phone width, recommended first; visible changes show before and after.
+  const pictures = /## Pictures\n- A proposal about how something looks must show a picture of each option, at desktop and phone width, with the recommended option first\.[^\n]*\n- Finished work that changes something visible shows before and after pictures[^\n]*"pictures"/;
   for (const project of [PROJECT, { ...PROJECT, deploy: { kind: 'push' as const } }, { ...PROJECT, kind: 'docs' as const, deploy: { kind: 'none' as const } }]) {
     const prompt = buildCoordinatorPrompt(TICKET, project, DIRECTIVE);
     assert.ok(prompt.includes(line) && prompt.includes(CHECK_WITH_FIX_RULE));
+    assert.match(prompt, pictures, project.kind);
     const method = /## How to work\n- Bug: reproduce it yourself[^\n]*\n- Speed or cost: measure a baseline[^\n]*\n- Refactor: first pin today's behaviour/;
     assert.equal(method.test(prompt), project.kind !== 'docs', project.kind);
   }

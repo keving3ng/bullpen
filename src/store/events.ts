@@ -12,6 +12,8 @@ export type EventKind =
   | 'prototype_reply' | 'proposal' | 'retro' | 'setup_timing' | 'capture'
   // BULLPEN-122: Leon's project group (adopted, a topic created or bound) and a design question with screenshots.
   | 'telegram_group' | 'telegram_topic' | 'choice_ask'
+  // BULLPEN-182: a done result's before and after pictures, uploaded and shown on the ticket (or why not).
+  | 'result_pictures'
   // BULLPEN-129: one turn's advisor calls (Haiku consulting Opus): reasons, latency, tokens and cost.
   | 'advisor'
   // BULLPEN-179: the message router's choice for one of Kevin's messages to a prototype bot or a project topic.

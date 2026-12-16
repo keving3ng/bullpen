@@ -502,6 +502,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     config,
     pacer,
     workbench: workbenchFor,
+    artifacts: (agent) => createWorkbenchArtifactUploader({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     audit: (agent) => createWorkbenchAuditWriter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     getSecret,
     git: createGitRunner(gitRunnerOptions(config)),

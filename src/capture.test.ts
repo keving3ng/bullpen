@@ -33,7 +33,10 @@ function setup(opts: { picture?: Uint8Array; status?: string; returned?: string;
       getTicket: async () => ticket,
       updateTicket: async (_id, _version, patch) => (patches.push(patch), ticket),
     },
-    attach: async (artifact) => void attached.push(artifact.mimeType),
+    attach: async (artifact) => {
+      attached.push(artifact.mimeType);
+      return { id: 'ART-1' };
+    },
     download: async () => opts.picture ?? PNG,
     notify: async (notice) => (notices.push(notice), 'sent'),
   });

@@ -29,6 +29,7 @@ import type { DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, W
 import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
+import type { ArtifactUpload, ArtifactUploader } from '../clients/workbench-artifacts.js';
 import type { RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { realFsOps } from '../fs-ops.js';
@@ -164,6 +165,8 @@ interface FakeOptions {
   transcripts?: boolean;
   fixture?: string;
   result?: unknown;
+  /** BULLPEN-182: files the fake coordinator leaves in its worktree (path relative to it). */
+  worktreeFiles?: Record<string, Uint8Array>;
   exit?: number;
   delayMs?: number;
   echo?: string;
@@ -298,6 +301,8 @@ interface Harness {
   auditCalls: AuditCall[];
   /** BULLPEN-85: every request to file a doc on main as a proposal, with the Workbench identity it was given. */
   proposalCalls: (RepoProposalInput & { order: number })[];
+  /** BULLPEN-182: every picture uploaded as a Workbench artifact, with the identity it was uploaded as. */
+  artifactUploads: (ArtifactUpload & { agent: string })[];
   /** BULLPEN-90: every input the fake live check was asked to verify. */
   liveChecks: LiveCheckInput[];
   guardedInputs: GuardedPushInput[];
@@ -642,6 +647,7 @@ function makeHarness(options: FakeOptions): Harness {
       runDirFiles: filesUnder(dirname(tokenFile)),
       user: opts.user,
     });
+    for (const [path, bytes] of Object.entries(options.worktreeFiles ?? {})) writeFileSync(join(opts.cwd, path), bytes);
     if (options.plantDirAtToken === true) {
       rmSync(tokenFile);
       mkdirSync(join(tokenFile, 'inside'), { recursive: true });
@@ -729,10 +735,15 @@ function makeHarness(options: FakeOptions): Harness {
     },
   };
   const proposalCalls: Harness['proposalCalls'] = [];
+  const artifactUploads: Harness['artifactUploads'] = [];
+  const artifacts = (agent: string): ArtifactUploader => async (artifact) => {
+    artifactUploads.push({ ...artifact, agent });
+    return { id: `ART-${artifactUploads.length}` };
+  };
   const fileProposal = async (input: RepoProposalInput): Promise<RepoProposalOutcome> => {
     proposalCalls.push({ ...input, order: guardedInputs.length });
     await options.duringProposal?.();
-    const answer = options.proposalOutcome ?? { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40) };
+    const answer = options.proposalOutcome ?? { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 0, pictureProblems: [] };
     if (answer instanceof Error) throw answer;
     if (answer.kind === 'filed') await input.workbench.createDocument({ projectId: input.projectId, kind: 'proposal', title: input.request.title, content: 'doc' });
     return answer;
@@ -762,6 +773,7 @@ function makeHarness(options: FakeOptions): Harness {
     guardedPush,
     guardedSeed,
     fileProposal,
+    artifacts,
     guardedGit: makeFakeGit(guardedGitCalls, false, options.onGit, options.gitResult),
     guardedExec: recordingCoordExec(guardedExecCalls, options.killResult),
     prototypeGit: makeFakeGit(prototypeGitCalls, false, options.onGit, options.gitResult),
@@ -809,6 +821,7 @@ function makeHarness(options: FakeOptions): Harness {
   });
   return {
     proposalCalls,
+    artifactUploads,
     liveChecks,
     auditCalls,
     guardedInputs,
@@ -4329,6 +4342,8 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
     ['done', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md in Kevin's Workbench review queue \(document doc-1\)/],
     ['blocked, filing refused', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...BLOCKED_RESULT, proposal: PROPOSAL }, proposalOutcome: new Error('docs/specs/idea.md is not a regular file on main') }), 'blocked', /could not file docs\/specs\/idea\.md for Kevin's review: .*not a regular file on main/],
     ['guarded push first', () => deniedHarness({ result: { ...COMMITTED_RESULT, proposal: PROPOSAL } }), 'done', /filed docs\/specs\/idea\.md/],
+    // BULLPEN-182: a picture that did not come along is named on the ticket, never dropped silently.
+    ['done, one picture missing', () => makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, proposal: PROPOSAL }, proposalOutcome: { kind: 'filed', docId: 'doc-1', commit: 'f'.repeat(40), blob: 'b'.repeat(40), pictures: 1, pictureProblems: ['`b.png` is missing.'] } }), 'done', /It shows 1 picture from the repo\.\\nPictures that could not be shown:\\n- `b\.png` is missing\./],
   ];
   for (const [name, harness, status, note] of cases) {
     const h = harness();
@@ -4343,10 +4358,29 @@ test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its pr
     assert.equal(patches(h).at(-1)?.['status'], status, name);
     assert.match(JSON.stringify(h.wbCalls.filter((c) => c.method !== 'createDocument')), note, name);
     assert.equal(h.events().filter((e) => e.kind === 'proposal').length, 1, name);
+    assert.equal(typeof call?.attach, 'function', `${name}: BULLPEN-182: pictures are uploaded as Bullpen, not the coordinator`);
   }
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(plain);
   assert.equal(plain.proposalCalls.length, 0, 'no proposal named: nothing filed');
+});
+
+test('BULLPEN-182: a done result\'s before and after pictures are uploaded and shown in the ticket result; one that cannot be read is named', async () => {
+  const png = Buffer.from('\x89PNG\r\n\x1a\nbefore', 'latin1');
+  const pictures = [{ path: 'before.png', caption: 'Before, phone' }, { path: 'after.png', caption: 'After, phone' }];
+  const cases: [string, Record<string, Uint8Array>, number, RegExp][] = [
+    ['both shown', { 'before.png': png, 'after.png': png }, 2, /Pictures:\\n\\n!\[Before, phone\]\(artifact:ART-1\)\\n\\n!\[After, phone\]\(artifact:ART-2\)/],
+    ['one missing', { 'before.png': png }, 0, /Pictures that could not be shown:\\n- the pictures could not be read: \\"after\.png\\" could not be read/],
+    ['not a picture', { 'before.png': png, 'after.png': Buffer.from('<svg/>') }, 0, /\\"after\.png\\" is not a PNG or JPEG/],
+  ];
+  for (const [name, worktreeFiles, uploads, shown] of cases) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: { ...DONE_RESULT, pictures }, worktreeFiles });
+    await dispatchAndWait(h);
+    assert.deepEqual(h.artifactUploads.map((u) => [u.agent, u.projectId, u.taskId, u.mimeType]), Array(uploads).fill(['bullpen-proposals', 'pour', undefined, 'image/png']), name);
+    const done = patches(h).at(-1);
+    assert.equal(done?.['status'], 'done', name);
+    assert.match(JSON.stringify(done?.['result']), shown, name);
+  }
 });
 
 test('BULLPEN-94: a run records its workspace setup time only with BULLPEN_SETUP_TIMING on', async () => {

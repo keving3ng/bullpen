@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
+import { pictureType } from './clients/workbench-artifacts.js';
 import type { ArtifactUploader } from './clients/workbench-artifacts.js';
 import type { ProjectConfig } from './config.js';
 import { flattenDirectiveText } from './directive-notice.js';
@@ -160,15 +161,6 @@ function descriptionOf(capture: Capture): string {
   return parts.join('\n\n');
 }
 
-/** The image type by its first bytes, never by what the sender claims. */
-function imageType(bytes: Uint8Array): { mime: string; extension: string } | undefined {
-  const head = Buffer.from(bytes.subarray(0, 12)).toString('latin1');
-  if (head.startsWith('\xff\xd8\xff')) return { mime: 'image/jpeg', extension: 'jpg' };
-  if (head.startsWith('\x89PNG\r\n')) return { mime: 'image/png', extension: 'png' };
-  if (head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return { mime: 'image/webp', extension: 'webp' };
-  return undefined;
-}
-
 export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   const say = async (text: string, buttons?: NoticeButton[], topic?: string): Promise<void> => {
     await deps.notify({ kind: 'command_reply', text, noLinkPreview: true, ...(buttons === undefined ? {} : { buttons }), ...(topic === undefined ? {} : { topic }) });
@@ -212,8 +204,8 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
   async function attachPicture(fileId: string, projectId: string, ticketId: string): Promise<string> {
     try {
       const bytes = await deps.download(fileId, MAX_IMAGE_BYTES);
-      const type = imageType(bytes);
-      if (type === undefined) return ' The picture was not a JPEG, PNG or WebP, so it is not attached.';
+      const type = pictureType(bytes);
+      if (type === undefined) return ' The picture was not a JPEG, PNG, WebP or GIF, so it is not attached.';
       await deps.attach({ projectId, taskId: ticketId, filename: `capture.${type.extension}`, mimeType: type.mime, bytes });
       return '';
     } catch (error) {
