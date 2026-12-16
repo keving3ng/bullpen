@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isStartNotFound, isStartPending } from './clients/keg-ticket-starts.js';
 import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-starts.js';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
-import { hasOpenCodeRunGrant, recordCodeRunGrant } from './store/code-run-grants.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
@@ -15,8 +14,6 @@ import { ticketFingerprint } from './triage/approval.js';
  * every start, never from a comment, the ticket's status or model text. It covers the ticket's text: an edit to the
  * title, description or acceptance needs a new one, while an interrupted run does not.
  * Nothing here throws: a failure is logged and means "not approved".
- * BULLPEN-175: Kevin's tap granting a code run (src/store/code-run-grants.ts) also approves the start of the ticket's
- * text it covers, until a run uses the grant up.
  */
 
 /**
@@ -54,22 +51,6 @@ export interface TicketStartGate {
   ask(ticket: string, fingerprint: string): Promise<void>;
   /** Reads Kevin's new answers; a denied ticket that is still Ready with the same text becomes Blocked, once per denial. */
   applyAnswers(): Promise<void>;
-}
-
-/** What a code-run grant (BULLPEN-175) records: the ticket as it reads now, its Bullpen project and the paths it names. */
-export interface CodeRunGrantInput {
-  ticket: Pick<WorkbenchTicket, 'id' | 'title' | 'description' | 'acceptance'>;
-  project: string;
-  paths: string[];
-  askEventId: number;
-}
-
-/**
- * BULLPEN-175: records Kevin's single-use code-run grant for the ticket's current text, which also approves that text's
- * start (status above). Injected from src/app.ts into the ticket answer handler, the only caller.
- */
-export function grantCodeRunStart(db: DatabaseSync, input: CodeRunGrantInput, now: Date): void {
-  recordCodeRunGrant(db, { ticket: input.ticket.id, project: input.project, fingerprint: ticketFingerprint(input.ticket), paths: input.paths }, input.askEventId, now);
 }
 
 export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGate {
@@ -128,7 +109,6 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
 
   return {
     async status(ticket) {
-      if (hasOpenCodeRunGrant(db, ticket.id, ticketFingerprint(ticket))) return 'approved';
       const row = findOpenTicketStart(db, ticket.id, ticketFingerprint(ticket));
       if (row === undefined) return 'unasked';
       try {

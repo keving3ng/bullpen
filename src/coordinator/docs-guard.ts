@@ -99,51 +99,13 @@ export function parseRawDiff(output: string): RawChange[] {
   return changes;
 }
 
-/** BULLPEN-175: modes a granted code change may have: a regular file, an executable one, or absent. Never a symlink or submodule. */
-const GRANTED_MODES: readonly string[] = ['100644', '100755', '000000'];
-/** At most this many paths a ticket names are granted. */
-export const MAX_GRANTED_PATHS = 20;
-/** A repo-relative path: no leading slash or dash, no URL scheme; `.` and `..` segments are refused by asNamedPath. */
-const RELATIVE_PATH = /^[A-Za-z0-9_.][A-Za-z0-9_.\-]*(?:\/[A-Za-z0-9_.\-]+)*\/?$/;
-
-function asNamedPath(token: string, quoted: boolean): string | undefined {
-  const path = token.replace(/^[("'<[]+|[)"'>\],;:.!?]+$/g, '');
-  if (!RELATIVE_PATH.test(path) || path.replace(/\/$/, '').split('/').some((segment) => segment === '.' || segment === '..')) return undefined;
-  if (quoted) return path.includes('/') || path.includes('.') ? path : undefined;
-  // Unquoted, only a token that plainly is a path: a directory ending in / or a file with an extension under a directory.
-  return path.includes('/') && (path.endsWith('/') || /\.[A-Za-z0-9]{1,8}$/.test(path)) ? path : undefined;
-}
-
-/**
- * BULLPEN-175: the repo-relative files and directories a ticket's text names (in backticks, or as plain tokens such as
- * `hooks/guard.py` or `hooks/`), deduplicated, at most MAX_GRANTED_PATHS. A code-run grant is limited to them.
- */
-export function namedPaths(text: string): string[] {
-  const found: string[] = [];
-  const quoted = [...text.matchAll(/`([^`\s]+)`/g)].map((match) => asNamedPath(match[1] ?? '', true));
-  const plain = text.replace(/`[^`]*`/g, ' ').split(/\s+/).map((token) => asNamedPath(token, false));
-  for (const path of [...quoted, ...plain]) if (path !== undefined && !found.includes(path)) found.push(path);
-  return found.slice(0, MAX_GRANTED_PATHS);
-}
-
-/** True for a path a code-run grant covers: a named file, or a file under a named directory; never an agent instruction file. */
-export function isGrantedPath(path: string, granted: readonly string[]): boolean {
-  if (isInstructionFileName(path.split('/').at(-1) ?? '')) return false;
-  return granted.some((entry) => {
-    const named = entry.replace(/\/+$/, '');
-    return path === named || path.startsWith(`${named}/`);
-  });
-}
-
 /**
  * The changes a docs run may not make, as labels for the block reason: a path that is not documentation, or a
  * documentation path whose mode is not a plain file (a symlink, submodule or executable could point anywhere).
- * BULLPEN-175: a run holding Kevin's code-run grant may also change `granted` paths (isGrantedPath, GRANTED_MODES).
  */
-export function nonDocChanges(changes: readonly RawChange[], granted: readonly string[] = []): string[] {
+export function nonDocChanges(changes: readonly RawChange[]): string[] {
   const offending: string[] = [];
   for (const change of changes) {
-    if (isGrantedPath(change.path, granted) && GRANTED_MODES.includes(change.oldMode) && GRANTED_MODES.includes(change.newMode)) continue;
     if (!isDocPath(change.path)) offending.push(change.path);
     else if (!ALLOWED_MODES.includes(change.oldMode) || !ALLOWED_MODES.includes(change.newMode)) offending.push(`${change.path} (mode ${change.newMode})`);
   }
