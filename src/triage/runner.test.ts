@@ -131,15 +131,19 @@ test('each triaged ticket gets one triage event with ids, action and field names
   assert.equal(JSON.stringify(listEvents(h.db, 0, 100)).includes('It exports'), false);
 });
 
-test('invalid model output skips the ticket without touching Workbench', async () => {
-  const h = harness({
-    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] },
-    decide: (id) => ({ submitted: id === 'POUR-1' ? { action: 'duplicate', duplicate_of: 'VIVI-9' } : { action: 'ready' }, failure: undefined }),
-  });
-  const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 1, skipped: 1, stuck: 0, stopped: false });
-  assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2']);
-  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'invalid_decision', version: 7, detail: 'duplicate_target' });
+test('invalid model output, a version conflict or one failed model query skips that ticket only', async () => {
+  const ready = { submitted: { action: 'ready' }, failure: undefined };
+  const cases: Array<[Omit<HarnessOptions, 'projects'>, Record<string, unknown>]> = [
+    [{ decide: (id) => (id === 'POUR-1' ? { submitted: { action: 'duplicate', duplicate_of: 'VIVI-9' }, failure: undefined } : ready) }, { reason: 'invalid_decision', version: 7, detail: 'duplicate_target' }],
+    [{ updateError: (id) => (id === 'POUR-1' ? new WorkbenchError('stale', 409, 'stale_version') : undefined) }, { reason: 'version_conflict', version: 7 }],
+    [{ decide: (id) => (id === 'POUR-1' ? { submitted: undefined, failure: 'error_max_turns' } : ready) }, { reason: 'query_failed', version: 7 }],
+  ];
+  for (const [options, skipped] of cases) {
+    const h = harness({ projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] }, ...options });
+    assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 1, stuck: 0, stopped: false }, String(skipped['reason']));
+    assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, skipped);
+    assert.deepEqual([h.updates, h.comments].map((writes) => writes.map((write) => write.id)), [['POUR-2'], ['POUR-2']]);
+  }
 });
 
 test('two tickets cannot cancel each other as duplicates in one run', async () => {
@@ -150,27 +154,6 @@ test('two tickets cannot cancel each other as duplicates in one run', async () =
   await runTriage(h.deps);
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['POUR-2', 'cancelled']]);
   assert.deepEqual(events(h.db, 'triage_skipped').map((event) => event.ticket), ['POUR-1'], 'the older ticket cannot be the duplicate');
-});
-
-test('a version conflict skips that ticket only', async () => {
-  const h = harness({
-    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] },
-    updateError: (id) => (id === 'POUR-1' ? new WorkbenchError('stale', 409, 'stale_version') : undefined),
-  });
-  const summary = await runTriage(h.deps);
-  assert.deepEqual(summary, { triaged: 1, skipped: 1, stuck: 0, stopped: false });
-  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'version_conflict', version: 7 });
-  assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-2']);
-});
-
-test('one failed model query skips that ticket and the run goes on', async () => {
-  const h = harness({
-    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] },
-    decide: (id) => (id === 'POUR-1' ? { submitted: undefined, failure: 'error_max_turns' } : { submitted: { action: 'ready' }, failure: undefined }),
-  });
-  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 1, stuck: 0, stopped: false });
-  assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'query_failed', version: 7 });
-  assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2']);
 });
 
 test('three failed model queries in a row end the run', async () => {

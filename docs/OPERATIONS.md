@@ -465,7 +465,7 @@ newest bullpen release (`GET /api/services/bullpen/releases`, minter token; else
 When they differ (or Keg records none) it:
 1. skips while: autonomy is paused (directive #0 revoked with `/revoke 0`, or the bullpen Workbench project paused
    or archived), a release of its own is open (one at a time, row in `self_releases`), a deferred release's
-   `retry_after` has not passed, a bullpen coordinator run is active, Keg's self-deploy list shows one in flight (any
+   `retry_after` has not passed, a run of any project is active (BULLPEN-191, below), Keg's self-deploy list shows one in flight (any
    age) or the rate limit would refuse (20 requests, or 6 deploys Kevin did not approve, in 24 h), the pacer and
    failover (BULLPEN-159) give no Claude credential for an autonomous start (subscription, else API credit; never
    OpenRouter), or a release of this main commit already ended for good. Only a verdict on the change is final: the
@@ -490,8 +490,8 @@ When they differ (or Keg records none) it:
 4. checks autonomy again, mints a Keg credential with `workbench_task_id` = the anchor, then as the coord user clones
    the bundle into `${data}/release/<id>/repo`, runs `npm ci` and `npm run self-deploy` with `WORKBENCH_TASK_ID` = the
    anchor, `BULLPEN_SELF_DEPLOY_ALSO` = the other tickets, `BULLPEN_TICKET_TITLE` = `Ship BULLPEN-a/b/c`, and the
-   reviewer credential from step 1. Autonomy is re-checked every 30 s while it runs; once paused, the child is
-   aborted and the release abandoned. The credential is revoked when the child exits;
+   reviewer credential from step 1. Autonomy and the active runs are re-checked every 30 s while it runs; once
+   paused, or once a run started, the child is aborted and the release abandoned (tried again on a later beat). The credential is revoked when the child exits;
 5. follows Keg on later beats (the deploy restarts Bullpen; the release's state is in SQLite): `pending_approval`
    sends Kevin one `approval_request` (ref `selfdeploy:<id>`) listing the tickets; `succeeded` with a passed watch and
    a `release_id` marks each shipped trusted ticket blocked with cause `dependency`, owner `agent` and action `ships
@@ -506,6 +506,16 @@ When they differ (or Keg records none) it:
    out (fix or recreate the ticket in Workbench and push again, or `keg deploy bullpen` as admin).
 
 The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
+
+**Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a release never starts or
+submits over an active one, of any project. A ready release waits (`release_waiting` event) and automatic starts are
+refused with `release_waiting` until it is done; Kevin's own starts still go, and the release waits for them too. A
+coordinator is stopped after 2 h (all its attempts together) and Bullpen's own steps after it (push, deploy wait, live
+check) normally fit in another hour, so the active runs end within one wait. A wait that reaches 3 h (a stuck run,
+Kevin's back-to-back starts, GitHub or Keg unreachable) logs `release_wait_limit` with the runs still active, and
+automatic starts go again for one heartbeat before the next wait begins. Once the runs have ended, a release that gets
+no Claude credential stops holding. A run Kevin starts after Keg accepted the release is the one case still
+interrupted: the restart is Keg's from then on.
 
 ## Independent live check (BULLPEN-90, Factory 1)
 

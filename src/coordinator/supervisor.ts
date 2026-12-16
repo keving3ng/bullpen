@@ -777,6 +777,13 @@ export class Supervisor {
       await this.revokeUnused(input, runId, credential);
       return this.refuseGuardedConflict(input, request);
     }
+    // BULLPEN-191: again with no await before startRun: a release may have become ready during the awaits above.
+    const lateHold = input.autonomous ? this.deps.releaseHold?.() : undefined;
+    if (lateHold !== undefined) {
+      this.logHoldRefusal(input, lateHold, request, RELEASE_WAITING);
+      await this.revokeUnused(input, runId, credential);
+      return { ok: false, reason: RELEASE_WAITING };
+    }
     // After the last await: Kevin's switches and the monthly caps are checked again as of the run start.
     const overflow = failover === undefined ? undefined : this.recheckBilling(failover);
     if (refusal !== undefined && overflow === undefined) {

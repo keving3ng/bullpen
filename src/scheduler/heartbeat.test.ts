@@ -363,41 +363,22 @@ test('every configured service is health-checked, minted-only ones included (BUL
   assert.ok(result.changes.some((change) => change.kind === 'service_unhealthy' && change.ref === 'pour-svc'));
 });
 
-test('heartbeat checks push projects with health_url only', async () => {
+test('heartbeat checks push projects with health_url only, apart from a keg service of the same name; a keg project without one never fails', async () => {
   const h = harness();
+  const project = { kind: 'code' as const, workbenchProject: 'site', repo: 'r', testCommand: ['t'] };
   const projects: ProjectConfig[] = [
-    { name: 'site', kind: 'code', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
-    { name: 'bare', kind: 'code', workbenchProject: 'bare', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' } },
-    { name: 'lib', kind: 'code', workbenchProject: 'lib', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' }, healthUrl: 'https://lib.invalid/' },
+    { ...project, name: 'site', deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
+    { ...project, name: 'pour-svc', deploy: { kind: 'push' }, healthUrl: 'https://pour.invalid/' },
+    { ...project, name: 'bare', deploy: { kind: 'push' } },
+    { ...project, name: 'lib', deploy: { kind: 'none' }, healthUrl: 'https://lib.invalid/' },
+    { ...project, name: 'nohealth', deploy: { kind: 'keg', kegService: 'n-svc', deployCommand: ['d'] } },
     ...PROJECTS,
   ];
-  h.world.unhealthy.add('push:site');
-  const result = await runHeartbeat({ ...h.deps, projects });
-  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:site', 'vivi-svc']);
-  assert.ok(result.changes.some((change) => change.kind === 'service_unhealthy' && change.ref === 'push:site'));
-});
-
-test('a push project named like another keg service keeps both checks distinct', async () => {
-  const h = harness();
-  const projects: ProjectConfig[] = [
-    { name: 'pour-svc', kind: 'code', workbenchProject: 'site', repo: 'r', testCommand: ['t'], deploy: { kind: 'push' }, healthUrl: 'https://site.invalid/' },
-    ...PROJECTS,
-  ];
-  h.world.unhealthy.add('push:pour-svc');
-  const result = await runHeartbeat({ ...h.deps, projects });
-  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:pour-svc', 'vivi-svc']);
-  assert.deepEqual(result.changes.filter((change) => change.kind === 'service_unhealthy').map((change) => change.ref), ['push:pour-svc']);
-});
-
-test('a keg project without health_url is not checked and never fails', async () => {
-  const h = harness();
-  const projects: ProjectConfig[] = [
-    { name: 'nohealth', kind: 'code', workbenchProject: 'n', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'n-svc', deployCommand: ['d'] } },
-    ...PROJECTS,
-  ];
+  h.world.unhealthy.add('push:site').add('push:pour-svc');
   h.world.failingKeg.add('n-svc');
   const result = await runHeartbeat({ ...h.deps, projects });
-  assert.ok(!h.world.statusCalls.includes('n-svc'));
+  assert.deepEqual([...h.world.statusCalls].sort(), ['pour-svc', 'push:pour-svc', 'push:site', 'vivi-svc']);
+  assert.deepEqual(result.changes.filter((change) => change.kind === 'service_unhealthy').map((change) => change.ref).sort(), ['push:pour-svc', 'push:site']);
   assert.ok(!result.changes.some((change) => change.kind === 'check_failing'));
 });
 

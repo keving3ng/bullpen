@@ -96,25 +96,22 @@ function directiveColumns(db: ReturnType<typeof openDatabase>): string[] {
   return db.prepare('PRAGMA table_info(directives)').all().map((row) => String(row['name']));
 }
 
-test('openDatabase adds directive provenance columns to an existing db, keeps its rows, and is idempotent', () => {
+/** Writes a db with `oldSchema`, opens it twice (migrations are idempotent) and passes the second open to `check`. */
+function withMigratedDb(oldSchema: string, check: (db: DatabaseSync) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
   try {
     const path = join(dir, 'bullpen.db');
     const old = new DatabaseSync(path);
-    old.exec(PRE_PROVENANCE_DIRECTIVES);
+    old.exec(oldSchema);
     old.close();
+    openDatabase(path).close();
     const db = openDatabase(path);
-    assert.ok(directiveColumns(db).includes('source_message_id'));
-    assert.ok(directiveColumns(db).includes('source_text'));
-    assert.equal(db.prepare('SELECT text FROM directives WHERE id = 3').get()?.['text'], 'old rule');
+    check(db);
     db.close();
-    const again = openDatabase(path);
-    assert.equal(directiveColumns(again).filter((name) => name === 'source_message_id').length, 1);
-    again.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}
 
 const PLAN_A_RUNS = `CREATE TABLE runs (
   id TEXT PRIMARY KEY,
@@ -132,14 +129,7 @@ const PLAN_A_RUNS = `CREATE TABLE runs (
 INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES ('run-a', 'overpour', 'POUR-1', 0, 'done', '2026-11-01T00:00:00Z');`;
 
 test('openDatabase migrates a Plan A db with runs: usage_delta, keg_credential_id, the pacer tables and blog_posts, keeping its runs, idempotently', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
-  try {
-    const path = join(dir, 'bullpen.db');
-    const old = new DatabaseSync(path);
-    old.exec(PLAN_A_RUNS);
-    old.close();
-    openDatabase(path).close();
-    const db = openDatabase(path);
+  withMigratedDb(PLAN_A_RUNS, (db) => {
     const columnsOf = (table: string): string[] => db.prepare(`PRAGMA table_info(${table})`).all().map((row) => String(row['name']));
     assert.equal(columnsOf('runs').filter((name) => name === 'keg_credential_id').length, 1);
     const row = db.prepare("SELECT status, usage_delta, keg_credential_id FROM runs WHERE id = 'run-a'").get();
@@ -150,10 +140,7 @@ test('openDatabase migrates a Plan A db with runs: usage_delta, keg_credential_i
       'id', 'title', 'slug', 'body', 'body_sha256', 'status', 'doc_id', 'approved_sha256', 'created_at', 'approved_at', 'published_at',
     ]);
     assert.throws(() => db.prepare("INSERT INTO blog_posts (slug, status) VALUES ('x-y-z', 'live')").run());
-    db.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  });
 });
 
 const PLAN_A_DIRECTIVES = `CREATE TABLE directives (
@@ -168,23 +155,16 @@ const PLAN_A_DIRECTIVES = `CREATE TABLE directives (
 INSERT INTO directives (id, kind, text, created_at, active, source_message_id, source_text)
   VALUES (4, 'direct', 'ship it', '2026-11-01T00:00:00Z', 1, 12, 'ship it');`;
 
-test('openDatabase adds directives.urgent (default 0) to a Plan A db, keeping its directives, and is idempotent', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'bullpen-db-'));
-  try {
-    const path = join(dir, 'bullpen.db');
-    const old = new DatabaseSync(path);
-    old.exec(PLAN_A_DIRECTIVES);
-    old.close();
-    const db = openDatabase(path);
-    const row = db.prepare('SELECT text, active, urgent FROM directives WHERE id = 4').get();
-    assert.equal(row?.['text'], 'ship it');
-    assert.equal(row?.['active'], 1);
-    assert.equal(row?.['urgent'], 0);
-    db.close();
-    const again = openDatabase(path);
-    assert.equal(directiveColumns(again).filter((name) => name === 'urgent').length, 1);
-    again.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+test('openDatabase adds the directive provenance columns and urgent (default 0) to an old db, keeping its rows, and is idempotent', () => {
+  const cases: Array<[string, string[], Record<string, unknown>]> = [
+    [PRE_PROVENANCE_DIRECTIVES, ['source_message_id', 'source_text'], { id: 3, text: 'old rule' }],
+    [PLAN_A_DIRECTIVES, ['urgent'], { id: 4, text: 'ship it', active: 1, urgent: 0 }],
+  ];
+  for (const [oldSchema, added, kept] of cases) {
+    withMigratedDb(oldSchema, (db) => {
+      for (const column of added) assert.equal(directiveColumns(db).filter((name) => name === column).length, 1, column);
+      const row = db.prepare(`SELECT ${Object.keys(kept).join(', ')} FROM directives WHERE id = ?`).get(Number(kept['id']));
+      assert.deepEqual({ ...row }, kept);
+    });
   }
 });

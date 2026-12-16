@@ -73,6 +73,8 @@ interface Setup {
   updateFailures?: Record<string, number>;
   /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
   pacerDenial?: 'weekly_reserve' | 'usage_paused';
+  /** Called as the release reads its credential, fetches main and runs its commands. */
+  during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
 }
 
 /** Bullpen's own awaiting-release blocker (finalize.ts), the only block the release job closes. */
@@ -108,7 +110,7 @@ function setup(options: Setup = {}) {
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
-    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', autonomyPollMs: 5,
+    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5,
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
       remoteMain: async () => {
@@ -116,11 +118,13 @@ function setup(options: Setup = {}) {
         return clock.head;
       },
       mainBundle: async () => {
+        options.during?.('bundle');
         if (options.fetchFails?.fail === true) throw new Error('git fetch failed: could not resolve github.com');
         return { dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head };
       },
       autonomousClaudeAuth: async (_priority, asked) => {
         pacerAsks.push(asked);
+        options.during?.('auth');
         if (options.pacerDenial !== undefined) {
           asked.onDenied?.({ allow: false, band: 'daytime', reason: options.pacerDenial, retryAt: undefined });
           return undefined;
@@ -166,6 +170,7 @@ function setup(options: Setup = {}) {
     subjectsSince: async () => options.subjects ?? SUBJECTS,
     run: async (input, signal) => {
       runs.push(input);
+      options.during?.('run');
       if (options.runUntilAborted === true) {
         const giveUpAt = Date.now() + RUN_WAIT_MS;
         while (!signal.aborted && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
@@ -210,45 +215,68 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
   }
 });
 
-test('BULLPEN-191: a release waits for any project\'s runs, holding automatic starts; it starts once they end, or at the limit naming them', async () => {
-  for (const [project, ends] of [['bullpen', true], ['overpour', false]] as const) {
-    const active = [{ ...run('T-1', project), runId: 'run-7' }];
-    const h = setup({ activeRuns: active });
-    await h.beats(1);
-    h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS - 60_000);
-    await h.beats(1);
-    assert.equal(h.runs.length, 0, `no release while a ${project} run is active`);
-    assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, project);
-    assert.deepEqual(h.stages().filter((stage) => stage === 'release_waiting'), ['release_waiting'], 'the wait is recorded once');
-    if (ends) active.length = 0;
-    else h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
-    await h.beats(1);
-    assert.equal(h.runs.length, 1, project);
-    assert.equal(h.job.holdReason(), undefined, 'the hold lifts when the release is done');
-    const limit = listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_wait_limit');
-    assert.deepEqual(limit?.payload['interrupts'], ends ? undefined : [{ runId: 'run-7', project, ticket: 'T-1' }]);
-  }
-  const nothingToShip = setup({ base: HEAD, activeRuns: [run('T-1', 'overpour')] });
-  await nothingToShip.beats(1);
-  assert.equal(nothingToShip.job.holdReason(), undefined, 'no ready release, no hold');
+test('BULLPEN-191: a release waits for any project\'s runs and never interrupts one; at the limit the wait is reported and the hold lifts for a beat', async () => {
+  const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
+  const h = setup({ activeRuns: active });
+  await h.beats(1);
+  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS - 60_000);
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  assert.equal(h.stages().filter((stage) => stage === 'release_waiting').length, 1, 'the wait is recorded once');
+  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'a run that never ends does not hold the queue for good');
+  const limit = listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_wait_limit');
+  assert.deepEqual(limit?.payload['runs'], [{ runId: 'run-7', project: 'overpour', ticket: 'T-1' }]);
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /waits/, 'a new wait holds the queue again, so it cannot starve the release');
+  assert.equal(h.runs.length, 0, 'no release while a run is active, however long');
+  active.length = 0;
+  await h.beats(1);
+  assert.deepEqual([h.runs.length, h.job.holdReason()], [1, undefined], 'it ships once the runs end');
 });
 
-test('BULLPEN-191 (review): a passing error keeps the wait; past the limit the event is logged once and the hold lifts', async () => {
-  const remoteFails = { fail: true };
-  const h = setup({ activeRuns: [run('T-1', 'overpour')], auth: undefined, remoteFails: { fail: false } });
-  const failing = setup({ activeRuns: [run('T-1', 'overpour')], remoteFails });
-  await failing.beats(1);
-  remoteFails.fail = false;
-  await failing.beats(1);
-  remoteFails.fail = true;
-  await failing.beats(1);
-  assert.match(failing.job.holdReason() ?? '', /waits/, 'a failed look at main keeps the hold');
-  assert.deepEqual(failing.stages().filter((stage) => stage === 'release_waiting'), ['release_waiting'], 'and the wait clock');
+test('BULLPEN-191 (review): a passing error keeps the wait until the limit; no ready release or no credential holds nothing', async () => {
+  const remoteFails = { fail: false };
+  const h = setup({ activeRuns: [run('T-1', 'overpour')], remoteFails });
   await h.beats(1);
+  remoteFails.fail = true;
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /waits/, 'a failed look at main keeps the hold');
   h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
-  await h.beats(2);
-  assert.deepEqual(h.stages().filter((stage) => stage === 'release_wait_limit'), ['release_wait_limit'], 'no credential: logged once');
+  await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'the hold ends at the limit');
+  for (const [name, options] of [['nothing to ship', { base: HEAD }], ['no credential', { auth: undefined }]] as const) {
+    const active = [run('T-1', 'overpour')];
+    const idle = setup({ ...options, activeRuns: active });
+    await idle.beats(1);
+    active.length = 0;
+    await idle.beats(1);
+    assert.equal(idle.job.holdReason(), undefined, name);
+  }
+});
+
+test('BULLPEN-191 (review): automatic starts are held while a release gets ready, and a run Kevin starts then is not interrupted', async () => {
+  for (const [step, minted] of [['auth', 0], ['bundle', 0], ['run', 1]] as const) {
+    const active: RunSummary[] = [];
+    const holds: Array<string | undefined> = [];
+    const options: Setup = { activeRuns: active, accepted: false, runUntilAborted: true };
+    const h = setup(options);
+    options.during = (reached) => {
+      holds.push(h.job.holdReason());
+      if (reached === step) active.push(run('T-1', 'overpour'));
+    };
+    await h.beats(1);
+    assert.ok(holds.every((hold) => hold !== undefined), `${step}: held throughout`);
+    assert.equal(h.minted.length, minted, step);
+    const ended = listEvents(h.db, 0, 50).find((event) => event.payload['stage'] === 'release_abandoned');
+    const reason = step === 'auth' ? undefined : 'a run started before Keg accepted the release: T-1';
+    assert.equal(ended?.payload['reason'], reason, `${step}: a run seen right after the credential only makes it wait`);
+    active.length = 0;
+    Object.assign(options, { during: undefined, runUntilAborted: false });
+    await h.beats(1);
+    assert.equal(h.runs.length, minted + 1, `${step}: the same commit is tried again once the run ends`);
+  }
 });
 
 test('BULLPEN-166: a release asks the pacer without the weekly pace, and each pacer denial is logged with its reason', async () => {

@@ -4163,6 +4163,11 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.deepEqual([event?.payload['reason'], event?.payload['detail'], h.spawns.length], ['release_waiting', hold, 0]);
   await dispatchAndWait(h, false);
   assert.equal(h.spawns.length, 1, "Kevin's own start is not held");
+  // Review: a release that becomes ready while the dispatch awaits (Workbench, Keg) holds it too, before the run starts.
+  const reads = [undefined, hold];
+  const late = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, releaseHold: () => reads.shift() });
+  assert.deepEqual(await late.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH, autonomous: true }), { ok: false, reason: 'release_waiting' });
+  assert.equal(late.spawns.length, 0);
 });
 
 test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch before the worktree of a run that did not finish done is removed', async () => {

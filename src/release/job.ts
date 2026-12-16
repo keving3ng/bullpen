@@ -2,10 +2,9 @@
  * BULLPEN-163: ship continuously. On every heartbeat, when origin/main has commits Keg has not released (the commit of
  * Keg's newest bullpen release differs from main, or Keg recorded none), the release job runs the gated self-deploy of
  * main HEAD once, batching every Bullpen ticket the unreleased commits name:
- * - at most one release is open (table `self_releases`), and none starts while a run of any project is active (BULLPEN-191:
- *   the restart interrupts them all; while it waits, `holdReason` holds new automatic starts so the queue drains, and
- *   after RELEASE_WAIT_LIMIT_MS it goes ahead, naming the runs it interrupts), while Keg has
- *   a self-deploy in flight or would refuse for its rate limits, before a deferred release's retry time, or for a head
+ * - at most one release is open (table `self_releases`), and none starts or submits while a run of any project is active
+ *   (BULLPEN-191: the restart would interrupt them all; while it waits, `holdReason` holds new automatic starts so the
+ *   queue drains, see RELEASE_WAIT_LIMIT_MS for a long wait), while Keg has a self-deploy in flight or would refuse for its rate limits, before a deferred release's retry time, or for a head
  *   whose release already ended for good (failed, rejected or live): a failure waits for main to move;
  * - it runs on the Claude credential an autonomous start may use now (subscription, else API credit), or not at all;
  * - Keg's provenance names one ticket: the oldest unreleased one that is a Bullpen ticket filed by a trusted creator,
@@ -28,6 +27,7 @@ import { envSafe, MAX_TICKET_TITLE_ENV_CHARS } from '../coordinator/env.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
 import type { SeedBundle } from '../coordinator/guarded-push.js';
 import type { SelfDeployRecord } from '../coordinator/self-deploy-record.js';
+import { MAX_RUN_MS } from '../coordinator/supervisor.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { errorMessage } from '../errors.js';
 import type { Notice } from '../messaging/notifier.js';
@@ -68,17 +68,21 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
 }
 
 /**
- * BULLPEN-191: how long a ready release waits for active runs to end before it goes ahead and interrupts them, so a
- * run that never ends cannot keep merged work from shipping (nor hold automatic starts) for good.
+ * BULLPEN-191: the longest one wait of a ready release holds automatic starts. A release never interrupts a run: at the
+ * limit the wait ends with an event naming the runs still active, automatic starts go again for one beat, and the next
+ * look begins a new wait. An hour longer than a coordinator's deadline, for Bullpen's own steps after it (push, deploy
+ * wait, live check), so automatic runs normally end within one wait and the queue does not starve the release; a run
+ * or release that is stuck cannot hold the queue for good.
  */
-export const RELEASE_WAIT_LIMIT_MS = 2 * 60 * 60 * 1000;
+export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
 /** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
 export const MAX_DEFERRED_TRIES = 3;
 /** Tries at closing a live release's tickets (one per beat) before the rest are reported stranded. */
 export const MAX_CLOSE_ATTEMPTS = 5;
-/** How often a running release re-checks that autonomy is still allowed (it is aborted once it is not). */
-const AUTONOMY_POLL_MS = 30_000;
+/** How often a running release re-checks that it may still ship (`stopReason`; it is aborted once it may not). */
+const STOP_POLL_MS = 30_000;
+const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
 const HTTP_NOT_FOUND = 404;
 
 /** Workbench could not be read (anything but a 404): the beat is skipped and the next try backs off like Keg-busy. */
@@ -133,8 +137,8 @@ export interface ReleaseJobDeps {
   removeBundle: (bundle: SeedBundle) => void;
   /** releasePaths' data dir, for the record file. */
   dataDir: string;
-  /** How often a running release re-checks autonomyAllowed; default AUTONOMY_POLL_MS. */
-  autonomyPollMs?: number;
+  /** How often a running release re-checks that it may still ship; default STOP_POLL_MS. */
+  stopPollMs?: number;
   notify?: (notice: Notice) => Promise<unknown>;
 }
 
@@ -149,9 +153,23 @@ interface Plan {
   untrusted: string[];
 }
 
+/** Main's unreleased head, ready to ship once no run is active. */
+interface ReadyRelease {
+  head: string;
+  base: string | undefined;
+  kegRows: KegSelfDeployRow[];
+}
+
+/** BULLPEN-191: a ready release's wait, which holds automatic starts. `announced`: its `release_waiting` event is logged. */
+interface ReleaseWait {
+  sinceMs: number;
+  head: string;
+  announced: boolean;
+}
+
 interface RunResult {
   outcome: ReleaseRunOutcome;
-  /** Why the run was stopped before it finished (shutdown or autonomy paused), if it was. */
+  /** Why the run was stopped before it finished (shutdown, autonomy paused or a run started), if it was. */
   stopped: string | undefined;
 }
 
@@ -182,8 +200,7 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
-  /** BULLPEN-191: when a ready release began waiting for active runs to end (ms), and for which head. */
-  private waiting: { sinceMs: number; head: string; limitLogged?: true } | undefined;
+  private waiting: ReleaseWait | undefined;
   private readonly abort = new AbortController();
 
   constructor(private readonly deps: ReleaseJobDeps) {}
@@ -212,8 +229,7 @@ export class ReleaseJob {
    */
   holdReason(): string | undefined {
     if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
-    // Bounded like the wait: past the limit a release that still cannot start (Keg down, no credential) holds nothing.
-    if (this.waiting !== undefined && this.deps.now().getTime() - this.waiting.sinceMs < RELEASE_WAIT_LIMIT_MS) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    if (this.waiting !== undefined) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     return undefined;
   }
 
@@ -225,18 +241,39 @@ export class ReleaseJob {
   // ---- starting ----------------------------------------------------------------------------------
 
   private async maybeStart(): Promise<void> {
-    // BULLPEN-191: the hold lasts only while a release is ready and waits on runs; any other reason not to start lifts it.
-    // A passing error (Git, Keg unreachable) keeps the wait and its clock, so runs cannot slip in mid-drain.
+    try {
+      await this.startWhenIdle();
+    } finally {
+      this.endLongWait();
+    }
+  }
+
+  /**
+   * BULLPEN-191: starts a ready release once no run is active. Automatic starts are held from the moment it is ready, so
+   * none slips in while the credential is read; Kevin's own may, so the runs are looked at again after that. A release
+   * that is not ready or has no credential holds nothing; a passing error (Git, Keg unreachable) keeps the wait.
+   */
+  private async startWhenIdle(): Promise<void> {
     const ready = await this.readyToStart();
-    if (ready === undefined || !this.runsAllowStart(ready.head)) {
-      if (ready === undefined) this.waiting = undefined;
+    if (ready === undefined) {
+      this.waiting = undefined;
       return;
     }
-    await this.startRelease(ready);
+    const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
+    waiting.head = ready.head;
+    this.waiting = waiting;
+    if (this.waitsForRuns(waiting)) return;
+    const auth = await this.releaseAuth(ready.head);
+    if (auth === undefined) {
+      this.waiting = undefined;
+      return;
+    }
+    if (this.waitsForRuns(waiting)) return;
+    this.startRelease(ready, auth);
   }
 
   /** Main's head when it is unreleased and nothing but active runs keeps a release from starting now. */
-  private async readyToStart(): Promise<{ head: string; base: string | undefined; kegRows: KegSelfDeployRow[] } | undefined> {
+  private async readyToStart(): Promise<ReadyRelease | undefined> {
     const { deps } = this;
     if (retryAfter(deps.db, deps.now().toISOString()) !== undefined) return undefined;
     if (!(await deps.autonomyAllowed())) return undefined;
@@ -248,47 +285,44 @@ export class ReleaseJob {
     return { head, base, kegRows };
   }
 
-  /**
-   * BULLPEN-191: the restart a release ends in interrupts every active run, of any project. With none active it may
-   * start; otherwise it waits (holding automatic starts) until they end or RELEASE_WAIT_LIMIT_MS passes, and then goes
-   * ahead with one event naming the runs it interrupts.
-   */
-  private runsAllowStart(head: string): boolean {
+  /** Whether runs are active, so the release must wait; the first look that finds some logs them, once per wait. */
+  private waitsForRuns(waiting: ReleaseWait): boolean {
     const active = this.deps.supervisor.activeRuns();
-    if (active.length === 0) return true;
-    const nowMs = this.deps.now().getTime();
-    if (this.waiting === undefined) {
-      this.waiting = { sinceMs: nowMs, head };
-      this.event('deploy', { stage: 'release_waiting', head, runs: active.map(runRef) });
-      return false;
-    }
-    this.waiting.head = head;
-    if (nowMs - this.waiting.sinceMs < RELEASE_WAIT_LIMIT_MS) return false;
-    // Once per wait: a denied credential keeps the wait, and the next beats must not repeat the event.
-    if (this.waiting.limitLogged !== true) this.event('deploy', { stage: 'release_wait_limit', head, waitedMs: nowMs - this.waiting.sinceMs, interrupts: active.map(runRef) });
-    this.waiting.limitLogged = true;
+    if (active.length === 0) return false;
+    if (!waiting.announced) this.event('deploy', { stage: 'release_waiting', head: waiting.head, runs: active.map(runRef) });
+    waiting.announced = true;
     return true;
   }
 
-  private async startRelease({ head, base, kegRows }: { head: string; base: string | undefined; kegRows: KegSelfDeployRow[] }): Promise<void> {
-    const { deps } = this;
+  /** Ends a wait that reached RELEASE_WAIT_LIMIT_MS, naming the runs it still waited for; the next look begins a new one. */
+  private endLongWait(): void {
+    if (this.waiting === undefined) return;
+    const { head, sinceMs } = this.waiting;
+    const waitedMs = this.deps.now().getTime() - sinceMs;
+    if (waitedMs < RELEASE_WAIT_LIMIT_MS) return;
+    this.event('deploy', { stage: 'release_wait_limit', head, waitedMs, runs: this.deps.supervisor.activeRuns().map(runRef) });
+    this.waiting = undefined;
+  }
+
+  /** The Claude credential the release runs on, or undefined when an autonomous start may not have one now. */
+  private async releaseAuth(head: string): Promise<ClaudeAuth | undefined> {
     // BULLPEN-166 (Kevin: "Yes, exempt releases"): shipping merged work is not paced by the weekly reserve; a pause,
     // stale usage, the hard ceilings and the five-hour limits still hold. Every denial is logged with its reason.
-    const auth = await deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
+    return this.deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
       skipWeeklyPace: true,
-      skipConcurrency: true, // BULLPEN-168 (Kevin: "Yes, exempt it"): a release may run alongside one build.
+      skipConcurrency: true, // BULLPEN-168 (Kevin: "Yes, exempt it"): the one-run limit is not a release's.
       onDenied: (decision) => this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason }),
     });
-    // A denied credential keeps a wait (and its clock): an automatic run would be denied the same (the release's limits
-    // are a subset of a run's), so the hold costs nothing and the release goes as soon as it may.
-    if (auth === undefined) return;
-    this.waiting = undefined;
+  }
+
+  private startRelease({ head, base, kegRows }: ReadyRelease, auth: ClaudeAuth): void {
     // BULLPEN-163 (review): `busy` never rejects, so no failure here can become an unhandled rejection.
     this.busy = this.prepareAndRun(head, base, auth, kegRows)
       .catch((error: unknown) => this.event('error', { stage: 'release', message: errorMessage(error) }))
       .finally(() => {
         this.busy = undefined;
       });
+    this.waiting = undefined;
   }
 
   /** Fetches main, plans and runs the release. Anything that fails before a release row exists backs off like Keg-busy. */
@@ -462,9 +496,10 @@ export class ReleaseJob {
       untrusted: plan.untrusted,
     });
     try {
-      // BULLPEN-163 (review): Kevin may have paused Bullpen while the release was prepared; nothing is minted then.
-      if (!(await deps.autonomyAllowed())) {
-        await this.end(this.rowOf(id), 'abandoned', 'autonomy was paused before the release was submitted');
+      // BULLPEN-163 (review): Kevin may have paused Bullpen or started a run while the release was prepared; nothing is minted then.
+      const stopped = (await deps.autonomyAllowed()) ? this.startedRuns() : AUTONOMY_PAUSED;
+      if (stopped !== undefined) {
+        await this.end(this.rowOf(id), 'abandoned', stopped);
         return;
       }
       const result = await this.runWithCredential(id, plan, auth);
@@ -495,7 +530,7 @@ export class ReleaseJob {
     }
   }
 
-  /** Runs the release's commands, stopping them on shutdown or once autonomy is paused (checked every poll interval). */
+  /** Runs the release's commands, stopping them on shutdown or once it may not ship (checked every poll interval). */
   private async runChild(input: Parameters<ReleaseJobDeps['run']>[0]): Promise<RunResult> {
     const controller = new AbortController();
     let stopped: string | undefined;
@@ -507,7 +542,7 @@ export class ReleaseJob {
     this.abort.signal.addEventListener('abort', onShutdown);
     if (this.abort.signal.aborted) onShutdown();
     const finished = new AbortController();
-    const watching = this.watchAutonomy(AbortSignal.any([controller.signal, finished.signal]), () => stop('autonomy was paused while the release ran'));
+    const watching = this.watchStopReason(AbortSignal.any([controller.signal, finished.signal]), stop);
     try {
       const outcome = await this.deps.run(input, controller.signal);
       return { outcome, stopped };
@@ -518,17 +553,30 @@ export class ReleaseJob {
     }
   }
 
-  /** Re-checks autonomy every poll interval until `until` aborts; calls `onPaused` once it is paused. */
-  private async watchAutonomy(until: AbortSignal, onPaused: () => void): Promise<void> {
-    const pollMs = this.deps.autonomyPollMs ?? AUTONOMY_POLL_MS;
+  /** Re-checks `stopReason` every poll interval until `until` aborts; calls `onStop` with the first one. */
+  private async watchStopReason(until: AbortSignal, onStop: (why: string) => void): Promise<void> {
+    const pollMs = this.deps.stopPollMs ?? STOP_POLL_MS;
     for (;;) {
       await sleepUnlessAborted(pollMs, until);
       if (until.aborted) return;
-      if (await this.pausedNow()) {
-        onPaused();
+      const reason = await this.stopReason();
+      if (reason !== undefined) {
+        onStop(reason);
         return;
       }
     }
+  }
+
+  /** Why a running release must stop now. It ends `abandoned`, so a later beat tries the commit again. */
+  private async stopReason(): Promise<string | undefined> {
+    return (await this.pausedNow()) ? AUTONOMY_PAUSED : this.startedRuns();
+  }
+
+  /** BULLPEN-191: names the runs active since the release started (Kevin's own start is never held); the restart would interrupt them. */
+  private startedRuns(): string | undefined {
+    const active = this.deps.supervisor.activeRuns();
+    if (active.length === 0) return undefined;
+    return `a run started before Keg accepted the release: ${active.map((run) => run.ticket).join(', ')}`;
   }
 
   /** Whether autonomy is paused now; an error reading it is logged and counts as not paused (Keg still gates). */
