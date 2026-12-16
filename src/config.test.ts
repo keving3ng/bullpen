@@ -108,7 +108,7 @@ test('rejects duplicate project names', () => {
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
   'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
-  'credentialProbe', 'dataDir', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
+  'credentialProbe', 'dataDir', 'decisionQueue', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
 
@@ -583,7 +583,7 @@ const ON_ONLY_FLAGS: Array<[string, string]> = [
 /** BULLPEN-163: new behaviour ships on; only exactly "off" turns these off. */
 const DEFAULT_ON_FLAGS: Array<[string, string]> = [
   ['BULLPEN_ACT_THEN_TELL', 'actThenTell'], ['BULLPEN_LIVE_CHECK_PROJECTS', 'liveCheckProjects'], ['BULLPEN_SCREENSHOT_DIFF_ROUTES', 'screenshotDiffRoutes'],
-  ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'], ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'], ['BULLPEN_CAPTURE', 'capture'],
+  ['BULLPEN_USAGE_OVERRIDE', 'usageOverride'], ['BULLPEN_RUNTIME_SETTINGS', 'runtimeSettings'], ['BULLPEN_CAPTURE', 'capture'], ['BULLPEN_DECISION_QUEUE', 'decisionQueue'],
   ['BULLPEN_CREDENTIAL_PROBE', 'credentialProbe'], ['BULLPEN_SETUP_TIMING', 'setupTiming'], ['BULLPEN_TICKET_PRIORITY', 'ticketPriority'],
 ];
 

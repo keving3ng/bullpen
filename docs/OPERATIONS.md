@@ -46,6 +46,7 @@
 | `BULLPEN_API_CREDIT_KEY_ID` | no | BULLPEN-172: the API-credit key's id in the Console (`apikey_...`, not a secret). With the `anthropic-admin-key` vault secret it switches on the daily check of the ledger against Anthropic's own token counts for that key (see "API-credit spend accuracy"). Unset: no check |
 | `BULLPEN_OPENROUTER_MONTHLY_USD` | no | BULLPEN-159: monthly cap in dollars on runs billed to OpenRouter (tier 3), default `25`; `0` turns that tier off. See "Usage failover chain" |
 | `BULLPEN_CAPTURE`, `BULLPEN_CREDENTIAL_PROBE`, `BULLPEN_SETUP_TIMING`, `BULLPEN_TICKET_PRIORITY`, `BULLPEN_USAGE_OVERRIDE`, `BULLPEN_RUNTIME_SETTINGS` | no | On by default since BULLPEN-163 (BULLPEN-95, 153, 94, 150, 149, 145); `off` (exactly) turns each off. See each one's section |
+| `BULLPEN_DECISION_QUEUE` | no | BULLPEN-174: on by default; `off` (exactly) sends every question and notice as it comes. See "Decision queue" |
 | `PORT` | no | Health server port, default `8410` |
 
 There are no defaults pointing at live hosts. A config error or unavailable secret
@@ -2196,3 +2197,22 @@ failure to write the event never fails the query. Ask Leon for the model calls r
 a month's cost at that rate. It feeds the proposal in `docs/api-credit-routing.md`; nothing changes which credential a
 call uses. Not metered: coordinator runs (they have `runs.cost_usd`), the self-deploy reviewer (runs in the
 coordinator's worktree), the shadow candidate (`shadow_turns`) and botkit (another repository).
+
+## Decision queue (BULLPEN-174)
+
+Kevin deals with things one at a time. Outside his conversation with Leon, `question` and `exception` notices go
+through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and `decision_summary`):
+
+- By day, with nothing waiting and no queued question open, a question goes out as before and counts as open until
+  he taps one of its buttons (or types, for a question without buttons). What comes after waits.
+- Overnight (the 23:00-07:00 band) everything waits, even a single item.
+- Waiting items are shown by one summary message in his private chat: "5 in decision queue" with a Ready button, and
+  "Plus 2 notices" with a Notices button. It is edited in place as the queue changes; when the edit fails or the
+  message is past Telegram's 48 h edit window, it is deleted and sent again. Never two.
+- Ready sends the next question with its own buttons (so ticket answers work as before); answering makes the summary
+  read "4 left in decision queue. Ready for next?". Notices sends all waiting notices in one message.
+- Questions about the same ticket, with the same `decision` name (ask_kevin), or with nearly the same content words
+  collapse into one item, the newest kept. A waiting ticket question whose ticket moved on is dropped unseen.
+- Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in
+  Kevin's conversation, and image questions (their pictures are already out). Conversation replies never queue.
+- Leon sees the queue in his status preface and with the `decision_queue` tool. Events: kind `decision_queue`.

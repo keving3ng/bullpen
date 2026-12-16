@@ -112,6 +112,8 @@ export interface Telegram {
    * name only, never the URL).
    */
   edit(messageId: number, text: string, buttons?: TelegramButton[], layout?: boolean): Promise<void>;
+  /** BULLPEN-174: deleteMessage on one of the bot's own messages in Kevin's chat. One try. Throws (status only) on failure. */
+  remove(messageId: number): Promise<void>;
   /** The bytes of a file Kevin sent, held in memory only. Throws over `maxBytes` (message never carries the URL). */
   downloadFile(fileId: string, maxBytes: number): Promise<Uint8Array>;
   /** sendChatAction "typing" to Kevin's chat. Throws on failure (HTTP status or error name only, never the URL). */
@@ -619,6 +621,13 @@ export function createTelegram(opts: TelegramOptions): Telegram {
         await callApi('editMessageText', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
       } catch (cause) {
         throw new Error(describeFailure('editMessageText', cause));
+      }
+    },
+    async remove(messageId) {
+      try {
+        await callApi('deleteMessage', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: opts.ownerId, message_id: messageId }), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
+      } catch (cause) {
+        throw new Error(describeFailure('deleteMessage', cause));
       }
     },
     async downloadFile(fileId, maxBytes) {

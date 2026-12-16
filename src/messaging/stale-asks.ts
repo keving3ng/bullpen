@@ -6,6 +6,7 @@ import type { TicketAsk } from '../leon/ticket-decisions.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { EDIT_WINDOW_MS } from './notifier.js';
+import { waitingAskRefs } from './decision-queue.js';
 import type { EditResult, Notifier } from './notifier.js';
 
 /**
@@ -43,8 +44,10 @@ function trackedAskIds(db: DatabaseSync, now: Date): number[] {
   const rows = db
     .prepare("SELECT DISTINCT ref FROM notices WHERE kind = 'question' AND ref LIKE 'ask:%' AND sent = 1 AND message_id IS NOT NULL AND settled IS NULL AND ts >= ?")
     .all(since);
-  return rows.flatMap((row) => {
-    const match = /^ask:(\d+)$/.exec(String(row['ref']));
+  // BULLPEN-174: questions still waiting unseen in Kevin's decision queue leave it once their ticket moves on.
+  const refs = new Set([...rows.map((row) => String(row['ref'])), ...waitingAskRefs(db)]);
+  return [...refs].flatMap((ref) => {
+    const match = /^ask:(\d+)$/.exec(ref);
     return match === null ? [] : [Number(match[1])];
   });
 }

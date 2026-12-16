@@ -254,7 +254,7 @@ test('tool list names match exactly', () => {
     'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
-    'service_status', 'ask_kevin', 'notify_kevin', 'usage_status', 'self_deploy_status',
+    'service_status', 'ask_kevin', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
     'triage_status', 'pause_triage',

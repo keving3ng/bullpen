@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { githubAuthPauseReason } from '../coordinator/credential-pause.js';
 import { listActiveHolds } from '../store/holds.js';
+import { queueView } from '../messaging/decision-queue.js';
 import { listRecentRuns } from '../store/runs.js';
 import { fenceUntrusted } from '../untrusted.js';
 
@@ -85,6 +86,13 @@ function holdsSection(db: DatabaseSync, now: Date): string {
   return `Tickets on hold (dispatch refuses them; release_hold only when Kevin lifts one):\n${fenceUntrusted('leon', JSON.stringify(holds))}`;
 }
 
+/** BULLPEN-174: what waits in Kevin's decision queue, so Leon neither asks it again nor talks about what Kevin has not seen. */
+function decisionQueueSection(db: DatabaseSync): string {
+  const view = queueView(db);
+  if (view.waiting.length === 0 && view.notices === 0 && view.open.length === 0) return 'Decision queue: empty.';
+  return `Decision queue (Kevin sees waiting items one at a time when he taps Ready; do not raise them before he has):\n${fenceUntrusted('leon', JSON.stringify(view))}`;
+}
+
 /** BULLPEN-152: said on every turn while the GitHub credential is rejected, not once per six hours like the notice. */
 function credentialPauseSection(db: DatabaseSync, now: Date): string {
   const reason = githubAuthPauseReason(db, now);
@@ -104,6 +112,7 @@ export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly st
     recentRunsSection(db),
     noticesSection(db, kevinSince),
     holdsSection(db, now),
+    decisionQueueSection(db),
     credentialPauseSection(db, now),
   ].join('\n');
 }

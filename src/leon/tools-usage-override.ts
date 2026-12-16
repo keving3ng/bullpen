@@ -41,7 +41,9 @@ export function buildUsageOverrideTools(deps: LeonToolDeps): SdkMcpToolDefinitio
       const question = `The usage limit is holding back ${lines.length} ticket${lines.length === 1 ? '' : 's'}. Start ${lines.length === 1 ? 'it' : 'them'} anyway?\n${lines.join('\n')}`;
       const options = [OVERRIDE_BUTTON_LABEL, OVERRIDE_DECLINE_LABEL];
       const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question, options, overrideTickets: tickets.map((ticket) => ticket.id) } });
-      const notice: Notice = { kind: 'question', text: question, buttons: askButtons(askId, options) };
+      const notice: Notice = { kind: 'question', text: question, buttons: askButtons(askId, options), decision: { tickets: tickets.map((ticket) => ticket.id), key: 'usage override' } };
+      // BULLPEN-174: offered while Kevin talks to Leon, it goes now; otherwise it waits in his decision queue.
+      if (deps.turn.current().kind === 'kevin_telegram') notice.bypassQueue = 'conversation';
       await deps.notify(notice);
       return `offered ${lines.length} ticket${lines.length === 1 ? '' : 's'}; wait for Kevin's tap or his own words before dispatching with override_usage`;
     },

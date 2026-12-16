@@ -55,7 +55,8 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
   const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, ...payload } });
   let result: NotifyResult;
   try {
-    result = await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project });
+    // BULLPEN-174: its pictures are already out, so the question goes with them, past Kevin's decision queue.
+    result = await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project, bypassQueue: 'with_pictures' });
   } catch (error) {
     withdraw(deps, askId, ticket, 'not_sent');
     throw error;

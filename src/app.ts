@@ -621,8 +621,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     topicGone: (topic, error) => forgetGoneTopic(topicDeps, topic, error),
     edit: async (messageId, text, opts) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
-      await late.telegram.edit(messageId, text, [], opts.layout);
+      await late.telegram.edit(messageId, text, opts.buttons ?? [], opts.layout);
     },
+    remove: async (messageId) => {
+      if (late.telegram === undefined) throw new Error('telegram is not started');
+      await late.telegram.remove(messageId);
+    },
+    decisionQueue: config.decisionQueue,
   });
   late.notifier = notifier;
   const turn = new TurnContext();
@@ -1011,7 +1016,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     token: telegramToken,
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
-    onMessage: async (message) => enqueueMessage(message),
+    onMessage: async (message) => {
+      // BULLPEN-174: Kevin writing in his own chat answers an open queued question that has no buttons.
+      if (message.group === undefined) notifier.kevinWrote();
+      enqueueMessage(message);
+    },
     // Queued with the messages, so a voice message keeps its place in the conversation.
     onVoice: async (voice) => {
       turns = turns.then(async () => {
@@ -1038,6 +1047,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }
       // BULLPEN-100: a tapped message is answered: it is never edited after this.
       notifier.markAnswered(tap.messageId);
+      // BULLPEN-174: Ready and Notices on the decision queue's summary are code: the next item, never a Leon turn.
+      if (await notifier.queueTap(tap.data, tap.messageId)) return;
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
         enqueueTriageTap(triageTap);

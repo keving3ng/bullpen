@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { healthServiceKey, ticketPrefixOf } from '../config.js';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
+import { queueView } from '../messaging/decision-queue.js';
 import { resolveAskOptions } from './ask-options.js';
 import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
 import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.js';
@@ -62,6 +63,10 @@ export const ASK_KEVIN_SHAPE = {
     .describe('2-4 short answers Kevin can tap as buttons (e.g. "Ship it", "Hold"). Required whenever the answer is a choice: put the choices here, never as a list in the question text.'),
   ticket: z.string().min(1).max(64).optional()
     .describe('The Workbench ticket this decision is about (e.g. BULLPEN-62), in a managed project. Set it for every question about a blocked ticket: Kevin\'s answer is then recorded on it and, if it resolves the blocker, Bullpen moves the ticket to Ready in code.'),
+  decision: z.string().min(1).max(64).optional()
+    .describe('A short name for the decision, the same words every time it comes up (e.g. "retire old overpour copy"). Questions with the same name or ticket collapse into one item in Kevin\'s decision queue, the newest kept.'),
+  urgent: z.boolean().optional()
+    .describe('Only for something broken for users right now: it skips Kevin\'s decision queue and rings even overnight. A P0 ticket counts as urgent by itself. Never for routine questions.'),
   keep_blocked: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).max(ASK_MAX_OPTIONS).optional()
     .describe('More options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Bullpen already treats declining, deferring and revise/discuss options (No, Not yet, Reject, Revise first, Later, ...) as not resolving, whatever is passed here.'),
 };
@@ -80,8 +85,16 @@ export const NOTIFY_KEVIN_SHAPE = {
     .describe('For a condition not about particular tickets (an outside service down, the dispatch cap, the usage limit). Every notice with this cause (and subject) within 24 h is one notice'),
   subject: z.string().min(1).max(64).optional()
     .describe('With cause: what it is about in one word, e.g. the service that is down (instagram). Required with cause other'),
+  urgent: z.boolean().optional()
+    .describe('Only for something broken for users right now: it skips Kevin\'s decision queue and rings even overnight. Never for routine notices.'),
   text: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
 };
+
+/** BULLPEN-174: why a notice skips Kevin's decision queue, or undefined when it waits in it like the rest. */
+function queueBypass(deps: LeonToolDeps, urgent: boolean): Notice['bypassQueue'] {
+  if (urgent) return 'urgent';
+  return deps.turn.current().kind === 'kevin_telegram' ? 'conversation' : undefined;
+}
 
 /** An inactive directive (unapproved proposal or revoked) is not Kevin's authority: its text is fenced. */
 function directiveForLeon(directive: Directive): Directive {
@@ -160,11 +173,13 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let ticket: string | undefined;
       let project: string | undefined;
       let deferred = false;
+      let urgent = input.urgent === true;
       if (input.ticket !== undefined) {
         const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current());
         if (!planned.ok) return planned.reason;
         ({ question, ticket, project, deferred } = planned.plan);
         extra = planned.plan.payload;
+        if (extra['priority'] === 0) urgent = true;
       }
       // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
       const prefixes = deps.projects.map(ticketPrefixOf);
@@ -180,8 +195,14 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (ticket !== undefined) notice.ref = askNoticeRef(askId);
       // BULLPEN-122: a question about one project's ticket goes to that project's topic in Leon's group.
       if (project !== undefined) notice.topic = project;
-      await deps.notify(notice);
-      return ticket === undefined ? 'asked' : `asked; Kevin's answer is recorded on ${ticket} and, if it resolves the blocker, moves it to Ready`;
+      // BULLPEN-174: outside Kevin's conversation a question waits in his decision queue; same ticket or decision is one item.
+      notice.decision = { tickets: ticketsOf(question, ticket), ...(input.decision === undefined ? {} : { key: input.decision }) };
+      const bypass = queueBypass(deps, urgent);
+      if (bypass !== undefined) notice.bypassQueue = bypass;
+      const result = await deps.notify(notice);
+      if (result === 'deduped') return 'not sent: Kevin has this same decision open on his screen; wait for his answer';
+      const queued = result === 'waiting' ? 'queued in Kevin\'s decision queue (he sees it when he taps Ready; do not mention it to him until then); ' : '';
+      return ticket === undefined ? (queued === '' ? 'asked' : queued.replace(/; $/, '')) : `${queued === '' ? 'asked; ' : queued}Kevin's answer is recorded on ${ticket} and, if it resolves the blocker, moves it to Ready`;
     },
   );
 }
@@ -221,11 +242,23 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       // BULLPEN-122: a notice about one project's tickets goes to its topic; a cause or several projects stay in the chat.
       const projects = [...new Set((input.tickets ?? []).map((id) => deps.projects.find((candidate) => id.trim().toUpperCase().startsWith(`${ticketPrefixOf(candidate)}-`))?.name))];
       const topic = input.cause === undefined && projects.length === 1 ? projects[0] : undefined;
-      const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }) });
+      const bypass = queueBypass(deps, input.urgent === true);
+      const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }), ...(bypass === undefined ? {} : { bypassQueue: bypass }) });
+      if (result === 'waiting') return 'queued: it waits in Kevin\'s decision queue summary as a notice he can open; do not send it again';
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;
     },
+  );
+}
+
+function buildDecisionQueueTool(deps: LeonToolDeps): SdkMcpToolDefinition {
+  return defineTool(
+    deps,
+    'decision_queue',
+    "Kevin's decision queue (BULLPEN-174): questions waiting that he has not seen yet (he sees one at a time when he taps Ready), notices folded into its summary, and questions open on his screen. Check it before asking: do not ask again what waits there, and do not talk to him about items he has not seen.",
+    {},
+    async () => fenceUntrusted('leon', JSON.stringify(queueView(deps.db))),
   );
 }
 
@@ -273,6 +306,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     buildServiceStatusTool(deps),
     buildAskKevinTool(deps),
     buildNotifyKevinTool(deps),
+    buildDecisionQueueTool(deps),
     buildUsageStatusTool(deps),
     buildSelfDeployStatusTool(deps),
     ...buildJobTools(deps),

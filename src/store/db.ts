@@ -300,6 +300,31 @@ CREATE TABLE IF NOT EXISTS report_details (
   summary TEXT NOT NULL,
   detail TEXT NOT NULL
 );
+-- BULLPEN-174: Kevin's decision queue (src/messaging/decision-queue.ts). state: waiting (not seen), shown (on his
+-- screen, open), answered, skipped (he tapped Ready past it), replaced (a newer phrasing of the same decision), dropped
+-- (its ticket moved on unseen), done (a notice he viewed).
+CREATE TABLE IF NOT EXISTS decision_queue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  ref TEXT,
+  text TEXT NOT NULL,
+  send_state TEXT NOT NULL,
+  tickets TEXT NOT NULL DEFAULT '',
+  decision_key TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  message_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+-- BULLPEN-174: the one summary message in Kevin's chat ("5 in decision queue"); message_id NULL until a send succeeds.
+CREATE TABLE IF NOT EXISTS decision_summary (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  message_id INTEGER,
+  ts TEXT NOT NULL,
+  text TEXT NOT NULL,
+  buttons TEXT NOT NULL,
+  answered INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS self_releases (
   id TEXT PRIMARY KEY,
   started_at TEXT NOT NULL,

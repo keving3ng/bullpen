@@ -268,3 +268,120 @@ test('BULLPEN-101: the header line is not added twice, and a long title is cut',
   const long = withTicketHeading('Body', [{ id: 'BULLPEN-9', title: 'x'.repeat(200) }]);
   assert.ok((long.split('\n')[0] ?? '').length <= 'BULLPEN-9 · '.length + 80, long);
 });
+
+/** BULLPEN-174: a notifier with the decision queue on, over a fake chat that keeps message ids, edits and deletes. */
+function queueSetup(start: Date) {
+  const db = openDatabase(':memory:');
+  const chat = new Map<number, { text: string; buttons: string[]; silent: boolean }>();
+  const log: string[] = [];
+  let nextId = 100;
+  let now = start;
+  let editFails = false;
+  const notifier = createNotifier({
+    db, redactor: new Redactor(), tz: TZ, now: () => now, decisionQueue: true,
+    send: async (text, opts) => {
+      const id = nextId++;
+      chat.set(id, { text, buttons: (opts.buttons ?? []).map((button) => button.data), silent: opts.silent });
+      log.push(`send ${id}`);
+      return [id];
+    },
+    edit: async (id, text, opts) => {
+      if (editFails || !chat.has(id)) throw new Error('editMessageText failed: HTTP 400');
+      chat.set(id, { text, buttons: (opts.buttons ?? []).map((button) => button.data), silent: true });
+      log.push(`edit ${id}`);
+    },
+    remove: async (id) => {
+      chat.delete(id);
+      log.push(`delete ${id}`);
+    },
+  });
+  const summaryId = (): number => Number(db.prepare('SELECT message_id FROM decision_summary').get()?.['message_id']);
+  const ask = (text: string, extra: Partial<Notice> = {}): Promise<string> => notifier.notify({ kind: 'question', text, buttons: [{ label: 'Yes', data: `ask:${nextId}:0` }], ...extra });
+  return { db, chat, log, notifier, summaryId, ask, setNow: (at: Date) => { now = at; }, setEditFails: (fails: boolean) => { editFails = fails; } };
+}
+
+const OVERPOUR_NIGHT = [
+  'The new Overpour is live on Keg. Retire the old Overpour copy on the homelab box?',
+  'Should I shut down and retire the old homelab copy of Overpour now that the Keg one is healthy?',
+  'Old Overpour homelab copy: OK to retire it?',
+  'Matchamap map: show cafe pins clustered, or one by one?',
+  'Which hero picture goes on the kgeng.dev homepage?',
+];
+
+test('BULLPEN-174: overnight nothing pings: one silent summary is edited as questions arrive, and the 3 Overpour retire questions are one item', async () => {
+  const t = queueSetup(LATE_EVENING);
+  for (const text of OVERPOUR_NIGHT) assert.equal(await t.ask(text), 'waiting', text);
+  assert.equal(await t.notifier.notify({ kind: 'exception', about: { tickets: ['POUR-9'] }, text: 'Code run blocked.' }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'question', text: 'Site down: roll back?', bypassQueue: 'urgent' }), 'sent');
+  const sends = t.log.filter((entry) => entry.startsWith('send'));
+  assert.equal(sends.length, 2, 'the summary and the urgent question only');
+  assert.deepEqual(t.chat.get(t.summaryId()), { text: '3 in decision queue. Plus 1 notice.', buttons: ['dq:ready', 'dq:notices'], silent: true });
+  assert.equal(t.chat.get(t.summaryId() + 1)?.silent, false, 'an urgent question rings even overnight');
+  const waiting = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'waiting' AND kind = 'question'").all().map((row) => String(row['text']));
+  assert.deepEqual(waiting, OVERPOUR_NIGHT.slice(2), 'the newest Overpour phrasing is kept');
+});
+
+test('BULLPEN-174: same ticket or decision name is one decision; other questions sharing a few words are not', async () => {
+  const { sameDecision } = await import('./decision-queue.js');
+  const item = (text: string, tickets: string[] = [], decisionKey?: string) => ({ text, tickets, decisionKey });
+  const cases: [ReturnType<typeof item>, ReturnType<typeof item>, boolean][] = [
+    [item('Ship it?', ['POUR-1']), item('Release now?', ['POUR-1', 'POUR-2']), true],
+    [item('Ship it?', ['POUR-1']), item('Ship it?', ['POUR-2']), false],
+    [item('Kill the old box?', [], 'Retire old Overpour copy'), item('Shut it down?', [], 'retire old overpour copy'), true],
+    [item('Deploy the old Overpour copy?'), item('Retire the old Overpour copy?'), false],
+    [item(OVERPOUR_NIGHT[0] ?? ''), item(OVERPOUR_NIGHT[3] ?? ''), false],
+  ];
+  for (const [a, b, same] of cases) assert.equal(sameDecision(a, b), same, `${a.text} / ${b.text}`);
+});
+
+test('BULLPEN-174: by day the first question goes out, later ones grow one summary edited in place; a failed or too old edit deletes it and sends a new one', async () => {
+  const t = queueSetup(DAYTIME);
+  assert.equal(await t.ask('First?'), 'sent');
+  await t.ask('Second?');
+  await t.ask('Third?');
+  const first = t.summaryId();
+  assert.equal(t.chat.get(first)?.text, '2 more in decision queue after the open one.');
+  assert.deepEqual(t.log, ['send 100', `send ${first}`, `edit ${first}`], 'the queue grew by an edit, not a new message');
+  t.setEditFails(true);
+  await t.ask('Fourth?');
+  t.setEditFails(false);
+  assert.deepEqual(t.log.slice(3), [`delete ${first}`, `send ${first + 1}`]);
+  assert.deepEqual([...t.chat.keys()], [100, first + 1], 'one summary in the chat, never two');
+  t.setNow(new Date(DAYTIME.getTime() + 49 * HOUR_MS));
+  await t.ask('Fifth?');
+  assert.deepEqual(t.log.slice(5), [`delete ${first + 1}`, `send ${first + 2}`], 'past 48 h Telegram refuses edits: replaced without trying');
+});
+
+test('BULLPEN-174: Ready shows one item with its own buttons; answering updates the count; notices open on tap; an empty queue says so', async () => {
+  const t = queueSetup(LATE_EVENING);
+  await t.ask('A?', { ref: 'ask:7' });
+  await t.ask('B?');
+  await t.notifier.notify({ kind: 'exception', about: { tickets: ['POUR-3'] }, text: 'Deploy failed.' });
+  const summary = t.summaryId();
+  assert.equal(await t.notifier.queueTap('ask:1:0', summary), false, 'not a queue button');
+  assert.equal(await t.notifier.queueTap('dq:ready', summary), true);
+  const shown = [...t.chat.entries()].find(([, message]) => message.text === 'A?');
+  assert.deepEqual(shown?.[1], { text: 'A?', buttons: ['ask:100:0'], silent: false }, 'the ask buttons are unchanged, so a tap is handled as before');
+  assert.equal(t.db.prepare("SELECT message_id FROM notices WHERE ref = 'ask:7' AND sent = 1").get()?.['message_id'], shown?.[0], 'recorded for tap and stale-ask handling');
+  assert.equal(t.chat.get(summary)?.text, '1 more in decision queue after the open one. Plus 1 notice.');
+  t.notifier.markAnswered(shown?.[0] ?? 0);
+  await t.notifier.resendPending();
+  assert.deepEqual(t.chat.get(summary), { text: '1 left in decision queue. Ready for next? Plus 1 notice.', buttons: ['dq:ready', 'dq:notices'], silent: true });
+  await t.notifier.queueTap('dq:notices', summary);
+  assert.ok([...t.chat.values()].some((message) => message.text.includes('Deploy failed.')));
+  await t.notifier.queueTap('dq:ready', summary);
+  t.notifier.markAnswered(Math.max(...t.chat.keys()));
+  await t.notifier.resendPending();
+  assert.equal(t.chat.get(summary)?.text, 'Decision queue clear.');
+  assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM decision_summary').get()?.['n'], 0);
+});
+
+test('BULLPEN-174: a waiting question whose ticket moved on leaves the queue unseen; queue off sends everything as before', async () => {
+  const t = queueSetup(LATE_EVENING);
+  await t.ask('A?', { ref: 'ask:7' });
+  await t.ask('B?');
+  await t.notifier.editByRef('ask:7', (sent) => sent);
+  assert.equal(t.chat.get(t.summaryId())?.text, '1 in decision queue.');
+  const off = setup(LATE_EVENING);
+  for (const text of ['A?', 'B?']) assert.equal(await off.notifier.notify({ kind: 'question', text }), 'sent');
+});

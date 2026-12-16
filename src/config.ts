@@ -250,6 +250,8 @@ export interface AppConfig {
   actThenTell: boolean;
   /** BULLPEN_CAPTURE (BULLPEN-95, on by default since BULLPEN-163): Kevin's links, pictures and forwarded messages are filed as parked tickets with Undo. `off`: they go to Leon as before. */
   capture: boolean;
+  /** BULLPEN_DECISION_QUEUE (BULLPEN-174, on by default): Kevin's questions and notices wait in one self-updating "N in decision queue" message and come one at a time on his Ready tap. `off`: each is sent as before. */
+  decisionQueue: boolean;
   /** BULLPEN_CREDENTIAL_PROBE (BULLPEN-153, on by default since BULLPEN-163): GitHub credentials are probed at boot and every 30 minutes; a 401 sets the credential pause. `off`: no probe (/readyz still reports the state it can see). */
   credentialProbe: boolean;
   /** BULLPEN_SETUP_TIMING (BULLPEN-94, on by default since BULLPEN-163): each run records how long its workspace setup took (a `setup_timing` event). `off`: nothing recorded. */
@@ -472,6 +474,7 @@ const envSchema = z.object({
   BULLPEN_ROTATION_WRITES: z.string().optional(),
   BULLPEN_ACT_THEN_TELL: z.string().optional(),
   BULLPEN_CAPTURE: z.string().optional(),
+  BULLPEN_DECISION_QUEUE: z.string().optional(),
   BULLPEN_CREDENTIAL_PROBE: z.string().optional(),
   BULLPEN_SETUP_TIMING: z.string().optional(),
   BULLPEN_TICKET_PRIORITY: z.string().optional(),
@@ -824,6 +827,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: defaultOn(values.BULLPEN_ACT_THEN_TELL),
     capture: defaultOn(values.BULLPEN_CAPTURE),
+    decisionQueue: defaultOn(values.BULLPEN_DECISION_QUEUE),
     credentialProbe: defaultOn(values.BULLPEN_CREDENTIAL_PROBE),
     setupTiming: defaultOn(values.BULLPEN_SETUP_TIMING),
     ticketPriority: defaultOn(values.BULLPEN_TICKET_PRIORITY),

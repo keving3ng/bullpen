@@ -6,6 +6,8 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
+import { dropWaiting, enqueue, handleQueueTap, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
+import type { QueueHost, QueueItemInput } from './decision-queue.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
@@ -54,6 +56,17 @@ export interface Notice {
    * chat when no group is set up (topicReady). A notice in a topic is never edited.
    */
   topic?: string;
+  /**
+   * BULLPEN-174: what decision a question is about, so phrasings of one decision collapse into one item in Kevin's
+   * decision queue (the newest kept): its tickets, and the decision's own short name when the asker gave one.
+   */
+  decision?: { tickets?: readonly string[]; key?: string };
+  /**
+   * BULLPEN-174: goes out now even when Kevin's decision queue holds it back: `urgent` (a P0 or something broken now;
+   * it also rings overnight), `conversation` (asked while Kevin is talking to Leon), `with_pictures` (its pictures were
+   * just sent).
+   */
+  bypassQueue?: 'urgent' | 'conversation' | 'with_pictures';
 }
 
 /** BULLPEN-122: the group's General topic, for replies to what Kevin wrote there. */
@@ -66,7 +79,7 @@ export const GENERAL_TOPIC = '#general';
 export type EditResult = 'edited' | 'answered' | 'too_old' | 'failed';
 
 /** `queued`: Telegram kept failing after its retries; the notice is kept and resent once Telegram recovers (BULLPEN-55). */
-export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued';
+export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting';
 
 export interface SendOptions {
   /** Telegram `disable_notification`. */
@@ -114,6 +127,13 @@ export interface Notifier {
    * (Telegram refuses older edits), is left alone and nothing is sent. Each message is edited at most once.
    */
   editByRef(ref: string, update: (sentText: string) => string): Promise<EditResult[]>;
+  /**
+   * BULLPEN-174: a tap on the decision queue's own buttons (Ready, Notices): shows the next item and redraws the
+   * summary. False for any other button.
+   */
+  queueTap(data: string, messageId: number): Promise<boolean>;
+  /** BULLPEN-174: Kevin wrote in his private chat: an open queued question without buttons counts as answered. */
+  kevinWrote(): void;
 }
 
 export interface NotifierDeps {
@@ -123,8 +143,15 @@ export interface NotifierDeps {
   now: () => Date;
   /** Returns the message_id of each bubble delivered (BULLPEN-100); a send that returns none is simply never editable. */
   send: (text: string, opts: SendOptions) => Promise<readonly number[] | void>;
-  /** BULLPEN-100: editMessageText with no buttons. Absent: nothing is ever edited. */
-  edit?: (messageId: number, text: string, opts: { layout: boolean }) => Promise<void>;
+  /** BULLPEN-100: editMessageText, with no buttons unless given (BULLPEN-174: the queue summary's). Absent: nothing is ever edited. */
+  edit?: (messageId: number, text: string, opts: { layout: boolean; buttons?: NoticeButton[] }) => Promise<void>;
+  /** BULLPEN-174: deleteMessage in Kevin's private chat (a queue summary that cannot be edited). */
+  remove?: (messageId: number) => Promise<void>;
+  /**
+   * BULLPEN-174: Kevin's decision queue: questions and exception notices that arrive while another question is open,
+   * or overnight, wait behind one self-updating summary message. Off: every notice goes out as before.
+   */
+  decisionQueue?: boolean;
   /**
    * BULLPEN-122: true when a notice for this topic can go to Leon's group (the group is set up and the topic exists or
    * was just created). Absent, false or throwing: the notice goes to Kevin's private chat.
@@ -281,7 +308,9 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
   const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
   const text = plainMessage(redacted);
-  const silent = bandAt(deps.now(), deps.tz) === 'overnight';
+  const overnight = bandAt(deps.now(), deps.tz) === 'overnight';
+  // BULLPEN-174: an urgent notice past the queue rings even overnight.
+  const silent = overnight && !(deps.decisionQueue === true && original.bypassQueue === 'urgent');
   // Deduped kinds always carry a ref: the caller's, else the redacted text before plainRefs, so notices that differ only in a file still differ.
   // BULLPEN-53: a notice that says what it is about gets its ref from that, never from the caller.
   const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
@@ -302,6 +331,14 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
   if (buttons !== undefined) pending.buttons = buttons;
   if (original.noLinkPreview === true) pending.noLinkPreview = true;
+  const queueItem = queueItemOf(deps, notice, original, text, pending);
+  if (queueItem !== undefined && mustQueue(queueHost(deps), queueItem.kind)) {
+    // An exception is recorded unsent, so its 24 h dedupe holds while it waits.
+    if (queueItem.kind === 'exception') record(deps, notice, text, { sent: false, held: false });
+    const result = await enqueue(queueHost(deps), queueItem);
+    logNotice(deps, notice, result, silent);
+    return result;
+  }
   const topic = await resolvedTopic(deps, original.topic);
   if (topic !== undefined) pending.topic = topic;
   // A notice whose stored text differs from the sent text (a secret link) can never be resent, so it is never queued.
@@ -324,8 +361,42 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   // A notice whose stored text differs from what Kevin saw (a secret link) is never edited: the edit would show the stored text.
   const messageId = original.storedText === undefined ? singleMessageId(messageIds) : null;
   record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic: pending.topic });
+  // BULLPEN-174: a question sent straight to Kevin's chat is open: the next one waits in the queue behind it.
+  if (queueItem?.kind === 'question' && pending.topic === undefined && messageId !== null) markShown(queueHost(deps), queueItem, messageId);
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
+}
+
+/** BULLPEN-174: the queue item a notice would be, or undefined when it never waits (queue off, other kinds, bypass). */
+function queueItemOf(deps: NotifierDeps, notice: Notice, original: Notice, text: string, pending: PendingSend): QueueItemInput | undefined {
+  if (deps.decisionQueue !== true || original.bypassQueue !== undefined) return undefined;
+  if (notice.kind !== 'question' && notice.kind !== 'exception') return undefined;
+  const tickets = [...new Set([...(original.decision?.tickets ?? []), ...(original.tickets ?? []).map((heading) => heading.id)].map((id) => id.trim().toUpperCase()).filter((id) => id !== ''))];
+  const send: QueueItemInput['send'] = { layout: pending.layout };
+  if (pending.buttons !== undefined) send.buttons = pending.buttons;
+  if (pending.noLinkPreview === true) send.noLinkPreview = true;
+  return { kind: notice.kind, ref: notice.ref, text, send, tickets, decisionKey: original.decision?.key };
+}
+
+/** BULLPEN-174: the decision queue's view of the notifier: Kevin's private chat, never a topic. */
+function queueHost(deps: NotifierDeps): QueueHost {
+  const host: QueueHost = {
+    db: deps.db,
+    redactor: deps.redactor,
+    now: deps.now,
+    overnight: () => bandAt(deps.now(), deps.tz) === 'overnight',
+    send: (text, opts) => {
+      const options: SendOptions = { silent: opts.silent, layout: opts.layout };
+      if (opts.buttons !== undefined && opts.buttons.length > 0) options.buttons = opts.buttons;
+      if (opts.noLinkPreview === true) options.noLinkPreview = true;
+      return deps.send(text, options);
+    },
+    recordSent: (kind, ref, text, messageId) => record(deps, { kind, text, ...(ref === undefined ? {} : { ref }) }, text, { sent: true, held: false, messageId }),
+  };
+  const edit = deps.edit;
+  if (edit !== undefined) host.edit = (messageId, text, buttons) => edit(messageId, text, { layout: false, buttons });
+  if (deps.remove !== undefined) host.remove = deps.remove;
+  return host;
 }
 
 /**
@@ -484,6 +555,8 @@ async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update:
 }
 
 async function editByRefNow(deps: NotifierDeps, ref: string, update: (sentText: string) => string): Promise<EditResult[]> {
+  // BULLPEN-174: a waiting question Kevin never saw just leaves the queue.
+  if (deps.decisionQueue === true && dropWaiting(deps.db, ref)) await refreshSummary(queueHost(deps));
   const rows = deps.db
     .prepare("SELECT id, ts, kind, ref, text, message_id, settled FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND topic IS NULL AND (settled IS NULL OR settled = 'answered') ORDER BY id")
     .all(ref);
@@ -512,6 +585,12 @@ function takeHeldNotices(deps: NotifierDeps): HeldNotices {
  */
 export function createNotifier(deps: NotifierDeps): Notifier {
   const queue = new SerialQueue();
+  // BULLPEN-174: the summary redraw after an answer runs in turn with sends; a failure is logged, and the next refresh retries.
+  const refreshLater = (): void => {
+    queue.run(() => refreshSummary(queueHost(deps))).catch((cause: unknown) => {
+      appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'decision_summary', message: cause instanceof Error ? cause.message : String(cause) } });
+    });
+  };
   return {
     notify(notice) {
       return queue.run(() => notifyNow(deps, notice));
@@ -520,13 +599,26 @@ export function createNotifier(deps: NotifierDeps): Notifier {
       return takeHeldNotices(deps);
     },
     resendPending() {
-      return queue.run(() => resendPendingNow(deps));
+      return queue.run(async () => {
+        const waiting = await resendPendingNow(deps);
+        // BULLPEN-174: a summary whose send failed is sent again here.
+        if (deps.decisionQueue === true && waiting === 0) await refreshSummary(queueHost(deps));
+        return waiting;
+      });
     },
     markAnswered(messageId) {
       markAnsweredNow(deps, messageId);
+      if (deps.decisionQueue === true && settleOpen(deps.db, { messageId })) refreshLater();
     },
     editByRef(ref, update) {
       return queue.run(() => editByRefNow(deps, ref, update));
+    },
+    async queueTap(data, messageId) {
+      if (deps.decisionQueue !== true) return false;
+      return queue.run(() => handleQueueTap(queueHost(deps), data, messageId));
+    },
+    kevinWrote() {
+      if (deps.decisionQueue === true && settleOpen(deps.db, { typed: true })) refreshLater();
     },
   };
 }
