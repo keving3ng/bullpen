@@ -73,6 +73,8 @@ interface Setup {
   updateFailures?: Record<string, number>;
   /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
   pacerDenial?: 'weekly_reserve' | 'usage_paused';
+  /** BULLPEN-201: revertMain (holding a ticket's change out of main) fails. */
+  revertFails?: boolean;
   /** Called as the release reads its credential, fetches main and runs its commands. */
   during?: ((step: 'auth' | 'bundle' | 'run') => void) | undefined;
 }
@@ -84,6 +86,11 @@ const ALL_WAITING = { 'BULLPEN-94': WAITING, 'BULLPEN-95': WAITING, 'BULLPEN-127
 
 function ticket(id: string, fake: FakeTicket | undefined): WorkbenchTicket {
   return { id, projectId: 'bullpen', title: fake?.title ?? `title of ${id}`, description: '', acceptance: '', status: fake?.status ?? 'done', version: 3, labels: [], priority: 1, createdBy: fake?.createdBy ?? 'human', createdByAuthenticated: true };
+}
+
+/** The fake commit id of the subject at `index` (oldest first). */
+function shaOf(index: number): string {
+  return String(index + 1).padStart(40, '0');
 }
 
 function row(state: string, createdAtMs: number, fields: Partial<KegSelfDeployRow> = {}): KegSelfDeployRow {
@@ -106,6 +113,7 @@ function setup(options: Setup = {}) {
   const pacerAsks: Array<{ skipWeeklyPace?: boolean; skipConcurrency?: boolean }> = [];
   const minted: string[] = [];
   const revoked: string[] = [];
+  const reverts: Array<{ expectedHead: string; shas: readonly string[] }> = [];
   const autonomy = [...(options.autonomy ?? [true])];
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
@@ -121,6 +129,11 @@ function setup(options: Setup = {}) {
         options.during?.('bundle');
         if (options.fetchFails?.fail === true) throw new Error('git fetch failed: could not resolve github.com');
         return { dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head };
+      },
+      revertMain: async (_project, expectedHead, shas) => {
+        reverts.push({ expectedHead, shas });
+        if (options.revertFails === true) throw new Error('git revert failed: conflict');
+        return NEXT_HEAD;
       },
       autonomousClaudeAuth: async (_priority, asked) => {
         pacerAsks.push(asked);
@@ -167,7 +180,7 @@ function setup(options: Setup = {}) {
     },
     autonomyAllowed: async () => (autonomy.length > 1 ? autonomy.shift() : autonomy[0]) ?? true,
     isTrustedAnchor: async (candidate) => candidate.createdBy === 'human',
-    subjectsSince: async () => options.subjects ?? SUBJECTS,
+    commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
       runs.push(input);
       options.during?.('run');
@@ -192,7 +205,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, job, clock, runs, updates, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, job, clock, runs, reverts, updates, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -443,6 +456,10 @@ test('BULLPEN-163 (review 3): a failed close is retried on later beats; one that
 test('BULLPEN-163 (review 1): a failed release is never retried for the same main commit and Kevin hears once; a new commit ships', async () => {
   const cases: Array<[string, Setup]> = [
     ['tests failed before Keg (exit 5)', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],
+    // BULLPEN-201: a block that cannot be held on part of the release fails it whole, as before.
+    ['the reviewer blamed every ticket', { accepted: false, outcome: blockedOn(SHIPPED) }],
+    ['the revert of the blamed change failed', { accepted: false, outcome: blockedOn(['BULLPEN-95']), revertFails: true }],
+    ['Keg records no base, so the commits read may be live already', { accepted: false, outcome: blockedOn(['BULLPEN-95']), base: undefined }],
     ['Keg rolled it back', { status: { state: 'rolled_back', release_id: null, watch_result: 'failed', watch_reason: 'readyz failed' } }],
     ['Kevin rejected it', { status: { state: 'rejected', release_id: null, watch_result: null } }],
   ];
@@ -459,6 +476,48 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
     await h.beats(1);
     assert.equal(h.runs.length, 2, `${name}: main moved`);
   }
+});
+
+/** `npm run self-deploy`'s output when the reviewer pinned its block on `tickets` (BULLPEN-201). */
+function blockedOn(tickets: readonly string[]): ReleaseRunOutcome {
+  const output = [`reviewer important [${tickets[0] ?? ''}]: misses acceptance`, `reviewer blocked tickets: ${tickets.join(', ')}`, 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  return { step: 'self-deploy', code: 5, output };
+}
+
+test('BULLPEN-201: a reviewer block on one ticket reverts only its change on main, sends it back, and the rest ship and close', async () => {
+  const options: Setup = { accepted: false, outcome: blockedOn(['BULLPEN-95']), subjects: [...SUBJECTS] };
+  const h = setup(options);
+  await h.beats(1);
+  // BULLPEN-95's two commits (oldest first: 'capture' and 'review fix'), reverted newest first on the head the reviewer saw.
+  assert.deepEqual(h.reverts, [{ expectedHead: HEAD, shas: [shaOf(3), shaOf(1)] }]);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status'], (update.patch['blocker'] as { cause?: string } | undefined)?.cause]), [['BULLPEN-95', 'blocked', 'verification']]);
+  assert.match(String((h.updates[0]?.patch['blocker'] as { reason?: string } | undefined)?.reason), /reverted it on main .* Rework it[\s\S]*reviewer important \[BULLPEN-95\]: misses acceptance/);
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0] ?? '', /took that change back out of main and releases the rest .*Nothing for you to do/);
+  assert.equal(h.stages().filter((stage) => stage === 'release_failed').length, 0, 'not reported as a failed release');
+  // The next beat ships the reverted main: BULLPEN-94 and BULLPEN-127 close; BULLPEN-95 ships only as reverted and stays open.
+  h.clock.head = NEXT_HEAD;
+  options.subjects?.push('Revert "BULLPEN-95: review fix"', 'Revert "BULLPEN-95: capture"');
+  delete options.outcome;
+  h.setAccepted(true);
+  await h.beats(2);
+  assert.equal(h.runs.length, 2);
+  assert.deepEqual(h.updates.slice(1).map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-127', 'done']]);
+  assert.equal(h.db.prepare('SELECT closable FROM self_releases WHERE head = ?').get(NEXT_HEAD)?.['closable'], '["BULLPEN-94","BULLPEN-127"]', 'a held ticket is never closed by the release');
+  assert.equal(h.reverts.length, 1);
+});
+
+test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {
+  const stuck = (cause: string, reason: string, owner: string): FakeTicket => ({ status: 'blocked', blocker: { cause, reason, resolutionOwner: owner } });
+  const h = setup({
+    tickets: {
+      'BULLPEN-94': stuck('user_input', 'Release together? Details: self-deploy failed: This release bundles BULLPEN-94 and BULLPEN-95.', 'user'),
+      'BULLPEN-95': stuck('user_input', "self-deploy waiting for Kevin's approval (keg-stamper): 1234", 'user'),
+      'BULLPEN-127': stuck('verification', 'self-deploy superseded: a newer commit', 'agent'),
+    },
+  });
+  await h.beats(2);
+  assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-95', 'done'], ['BULLPEN-127', 'done']]);
 });
 
 test('BULLPEN-185: the release_failed event of a change the reviewer blocked carries its findings, redacted and bounded', async () => {

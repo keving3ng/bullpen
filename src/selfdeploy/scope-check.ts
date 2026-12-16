@@ -1,5 +1,6 @@
-// BULLPEN-109: the deterministic scope check that runs before the self-deploy reviewer. The reviewer is a model: it
-// must only see a diff that is already scoped to the ticket being released. Do not teach it to excuse bundled work.
+// BULLPEN-109: the deterministic scope check that runs before the self-deploy reviewer. BULLPEN-201: Bullpen releases
+// main as a whole, so a range that carries tickets nobody named is no longer refused: a coordinator's self-deploy hands
+// it to the release job (handOffNote), which names every ticket on main and lets the reviewer see the whole diff.
 
 /** A commit in the range the release would carry: its sha and first message line. */
 export interface RangeCommit {
@@ -52,21 +53,23 @@ function commitsNamingOtherTickets(commits: ScopeInput['commits'], prefix: strin
 }
 
 /**
- * Why the range is not this ticket's release, or undefined. The range is refused when a commit names a ticket that is
- * neither the released one nor named on purpose, because the reviewer would judge (and Kevin approve) unrelated work.
+ * BULLPEN-201: Bullpen releases main as a whole, not ticket by ticket. When the range also carries tickets nobody named
+ * (BULLPEN_SELF_DEPLOY_ALSO), a coordinator's own self-deploy does not ship it: its credential names only its own
+ * ticket, so Keg could not tell untrusted work in the range from trusted work. It hands the release to Bullpen's release
+ * job, which names every ticket on main and ships them together. This is a note, never a question for Kevin.
+ * Returns the note (commit lines first, the summary last) or undefined when the range carries only named tickets.
  */
-export function scopeProblem(input: ScopeInput): string | undefined {
+export function handOffNote(input: ScopeInput): string | undefined {
   const prefix = prefixOf(input.ticketId);
   if (prefix === undefined) return undefined;
   const released = new Set([input.ticketId.toUpperCase(), ...input.alsoTickets]);
   const extra = commitsNamingOtherTickets(input.commits, prefix, released);
   if (extra.size === 0) return undefined;
-  const bundled = [input.ticketId, ...extra.keys()].join(' and ');
   const lines = [...extra].flatMap(([id, commits]) => commits.map((commit) => `  ${id}: ${commit}`));
   return [
-    `This release bundles ${bundled}. Release them together on purpose (name the others in BULLPEN_SELF_DEPLOY_ALSO, e.g. BULLPEN_SELF_DEPLOY_ALSO=${[...extra.keys()].join(',')}) or release the earlier one first.`,
-    'Commits in the range that name another ticket:',
+    'Commits on main that name other tickets not live yet:',
     ...lines,
+    `main also carries ${[...extra.keys()].join(', ')}, not live yet: Bullpen's release job ships main as a whole with every ticket on it and closes each once live (nothing to ask anyone)`,
   ].join('\n');
 }
 

@@ -33,15 +33,17 @@ import { errorMessage } from '../errors.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/self-deploy-notices.js';
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
-import { EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
+import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { closeShippedTickets, UNTRUSTED_SKIP } from './close.js';
+import { closeShippedTickets, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
 import type { CloseOutcome } from './close.js';
-import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedOnlyTickets } from './plan.js';
+import { recordSelfDeploys } from './approval-rate.js';
+import type { MainCommit } from './history.js';
+import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, retryAfter, setCredentialId } from './store.js';
 import type { EndedReleaseState, ReleaseRow } from './store.js';
 import { releasePaths } from './workspace.js';
@@ -92,8 +94,9 @@ const RELEASE_ID_BYTES = 8;
 const MAX_ACCEPTANCE_CHARS = 4000;
 const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
-/** How `npm run self-deploy` prints a finding (`printFindings`, src/selfdeploy/run.ts). */
-const FINDING_LINE = /^reviewer [a-z]+: /m;
+/** How `npm run self-deploy` prints a finding (`printFindings`, src/selfdeploy/run.ts), with its ticket since BULLPEN-201. */
+const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?: /m;
+const REVERT_SUBJECT = /^Revert "/;
 
 /** Keg as the release job reads and uses it; every call but the self-deploy itself uses the minter token. */
 export interface ReleaseKeg {
@@ -118,6 +121,8 @@ export interface ReleaseJobDeps {
     activeRuns(): RunSummary[];
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
+    /** BULLPEN-201: reverts `shas` (newest first) on main while it is still `expectedHead`; main's new commit. */
+    revertMain(projectName: string, expectedHead: string, shas: readonly string[]): Promise<string>;
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
@@ -129,8 +134,8 @@ export interface ReleaseJobDeps {
   autonomyAllowed: () => Promise<boolean>;
   /** A Bullpen ticket filed by a trusted creator (dispatch's own rule): only such a ticket may name the self-deploy. */
   isTrustedAnchor: (ticket: WorkbenchTicket) => Promise<boolean>;
-  /** Subjects of the commits `base..main` in the bundle's repository, oldest first (history.ts). */
-  subjectsSince: (bundle: SeedBundle, base: string | undefined) => Promise<string[]>;
+  /** The commits `base..main` in the bundle's repository, oldest first (history.ts). */
+  commitsSince: (bundle: SeedBundle, base: string | undefined) => Promise<MainCommit[]>;
   run: (input: Omit<ReleaseRunInput, 'dataDir' | 'user' | 'signal'>, signal: AbortSignal) => Promise<ReleaseRunOutcome>;
   readRecord: (path: string, ticket: string) => SelfDeployRecord | undefined;
   removeWorkspace: (releaseId: string) => Promise<void>;
@@ -145,7 +150,13 @@ export interface ReleaseJobDeps {
 interface Plan {
   head: string;
   bundle: SeedBundle;
+  /** The unreleased commits, oldest first (the last 50 when Keg records no base: some may be live already). */
+  commits: MainCommit[];
+  /** Keg recorded a base, so `commits` are exactly the unreleased ones and a held ticket's commits may be reverted. */
+  baseKnown: boolean;
   tickets: string[];
+  /** Tickets whose newest commit is a revert (held or taken back): they ship but are not delivered. */
+  reverted: string[];
   /** The tickets that pass the trust rule, with their titles; only these are described to the reviewer or closed. */
   trustedTitles: Map<string, string>;
   anchor: string;
@@ -191,6 +202,13 @@ function lastLine(text: string): string {
 function reviewerFindings(output: string): string | undefined {
   const start = output.search(FINDING_LINE);
   return start === -1 ? undefined : output.slice(start, start + MAX_FINDINGS_CHARS).trim();
+}
+
+/** BULLPEN-201: the tickets `npm run self-deploy` pinned a reviewer block on (`BLOCKED_TICKETS_PREFIX`), or none. */
+function blamedTickets(output: string): string[] {
+  const line = output.split('\n').find((text) => text.startsWith(BLOCKED_TICKETS_PREFIX));
+  if (line === undefined) return [];
+  return line.slice(BLOCKED_TICKETS_PREFIX.length).split(',').map((id) => id.trim().toUpperCase()).filter((id) => id !== '');
 }
 
 /** A run as the release job's events name it. */
@@ -281,6 +299,7 @@ export class ReleaseJob {
     const base = await deps.keg.liveCommit();
     if (base === head || finalReleaseOf(deps.db, head) !== undefined) return undefined;
     const kegRows = await deps.keg.selfDeploys();
+    recordSelfDeploys(deps.db, kegRows); // BULLPEN-201: the approval rate's record
     if (kegReadiness(kegRows, deps.now().getTime()).kind !== 'ok') return undefined;
     return { head, base, kegRows };
   }
@@ -342,7 +361,8 @@ export class ReleaseJob {
 
   /** The tickets and the anchor, or undefined (with one notice per main commit) when no ticket may name the release. */
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
-    const subjects = await this.deps.subjectsSince(bundle, base);
+    const commits = await this.deps.commitsSince(bundle, base);
+    const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
     const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
     const trustedAnchor = await chooseAnchor(tickets, async (id) => trustedTitles.has(id));
@@ -354,11 +374,14 @@ export class ReleaseJob {
     // so it never names the release: the oldest untrusted ticket that exists does, and Kevin taps.
     const untrusted = tickets.filter((id) => !trustedTitles.has(id));
     const untrustedKnown = untrusted.filter((id) => !unknown.includes(id));
-    const reverted = revertedOnlyTickets(subjects);
+    const reverted = revertedTickets(subjects);
     const plan: Plan = {
       head: bundle.commit,
       bundle,
+      commits,
+      baseKnown: base !== undefined,
       tickets,
+      reverted,
       trustedTitles,
       // BULLPEN-163 (review): an untrusted ticket in the release names it, so Keg needs Kevin's tap for it.
       anchor: untrustedKnown[0] ?? trustedAnchor,
@@ -503,7 +526,7 @@ export class ReleaseJob {
         return;
       }
       const result = await this.runWithCredential(id, plan, auth);
-      await this.afterRun(this.rowOf(id), result);
+      await this.afterRun(this.rowOf(id), result, plan);
     } catch (error) {
       // Minting, Keg or the workspace failing is passing trouble, not a verdict on the change.
       await this.defer(this.rowOf(id), `the release could not run: ${errorMessage(error)}`);
@@ -590,7 +613,7 @@ export class ReleaseJob {
   }
 
   /** Keg accepted it (the record names this release's anchor and head): Keg decides from here. Otherwise it ended here. */
-  private async afterRun(row: ReleaseRow, result: RunResult): Promise<void> {
+  private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
     if (this.adoptRecord(row) !== undefined) return;
     const { outcome, stopped } = result;
     if (stopped !== undefined) {
@@ -604,11 +627,54 @@ export class ReleaseJob {
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
       // BULLPEN-185: this commit is never retried, so what the reviewer found goes on its release_failed event.
       const findings = reviewerFindings(output);
+      // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
+      if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
       await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings });
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
     await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, said));
+  }
+
+  /**
+   * BULLPEN-201: the reviewer pinned its block on `blamed`: their commits are reverted on main (Bullpen's own push, only
+   * while main is still this release's head), so the next beat releases the rest, reviewed whole again. Each held ticket
+   * goes back for rework with the findings; Kevin hears once, as news. False (nothing held) when Keg records no base
+   * (the commits read may be live already), the block cannot be pinned on a strict part of the release, a blamed ticket
+   * is already held, or the revert fails: then the release fails whole, as before.
+   */
+  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined): Promise<boolean> {
+    const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
+    if (!plan.baseKnown || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
+    const shas = plan.commits
+      .filter((commit) => !REVERT_SUBJECT.test(commit.subject) && releaseTickets([commit.subject]).some((id) => blamed.includes(id)))
+      .map((commit) => commit.sha)
+      .reverse();
+    let revert: string;
+    try {
+      revert = await this.deps.supervisor.revertMain(this.deps.projectName, row.head, shas);
+    } catch (error) {
+      this.event('error', { stage: 'release_hold_failed', release: row.id, held: blamed, message: errorMessage(error) });
+      return false;
+    }
+    const reason = `the reviewer held ${blamed.join(', ')}; ${shas.length === 1 ? 'its commit was' : `their ${shas.length} commits were`} reverted on main (${revert.slice(0, 12)}) so the rest ship`;
+    endRelease(this.deps.db, row.id, { state: 'failed', reason, at: this.deps.now().toISOString() });
+    this.event('deploy', { stage: 'release_held', release: row.id, held: blamed, reverted: shas, revert, tickets: row.tickets, ...(findings === undefined ? {} : { findings }) });
+    const rework = `The release reviewer held this change, so Bullpen reverted it on main (${revert.slice(0, 12)}) and shipped the rest. Rework it: revert that revert, fix what the reviewer found, and merge again.\n\n${findings ?? ''}`.trim();
+    for (const id of blamed) {
+      try {
+        await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (text) => this.deps.redactor.redact(text) }, id, rework);
+      } catch (error) {
+        this.event('error', { stage: 'release_hold_ticket', release: row.id, ticket: id, message: errorMessage(error) });
+      }
+    }
+    await this.noticeOnce({
+      kind: 'job_report',
+      ref: `release:${row.head}:held`,
+      tickets: blamed.map((id) => ({ id })),
+      text: `The release reviewer found a problem in ${blamed.join(', ')}, so Bullpen took that change back out of main and releases the rest (${delivered.filter((id) => !blamed.includes(id)).join(', ')}). The held work goes back for rework. Nothing for you to do.`,
+    });
+    return true;
   }
 
   /** The record `npm run self-deploy` wrote after Keg's 202, when it names this release; marks the row submitted. */

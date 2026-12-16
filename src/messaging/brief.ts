@@ -27,6 +27,7 @@ import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
 import type { PlainBlocker } from './plain-words.js';
 import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-lines.js';
+import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
 import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
 
@@ -108,6 +109,8 @@ export interface DigestInput {
   auditLine?: string;
   /** BULLPEN-145: one line on the models and fast mode, only with BULLPEN_RUNTIME_SETTINGS=on. */
   runtimeLine?: string;
+  /** BULLPEN-201: how many releases needed Kevin's approval over 30 days (approvalRateLine); absent when unknown. */
+  approvalLine?: string;
   titles?: ReadonlyMap<string, string>;
   resolved?: ReadonlySet<string>;
 }
@@ -606,7 +609,7 @@ export function digestDetail(input: DigestInput): string {
     quiet,
     ...done,
     ...stuck,
-    ...fyiSection([highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine)]),
+    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine)]),
   ]).join('\n');
 }
 
@@ -643,8 +646,8 @@ interface Picture {
   base: ReportBase;
   /** What is stuck or broke, each a short phrase; none: nothing did. */
   trouble: Array<string | undefined>;
-  /** One more plain sentence worth Kevin's attention (the week's backup billing). */
-  extra?: string | undefined;
+  /** More plain sentences worth Kevin's attention (the week's backup billing, the release approval rate). */
+  extra?: Array<string | undefined>;
 }
 
 /**
@@ -654,7 +657,8 @@ interface Picture {
 function bigPicture(picture: Picture): string {
   const { count, projects } = finishedCount(picture.base.stats);
   const trouble = compact(picture.trouble);
-  const quiet = count === 0 && trouble.length === 0 && picture.extra === undefined;
+  const extra = compact(picture.extra ?? []);
+  const quiet = count === 0 && trouble.length === 0 && extra.length === 0;
   const finished = count === 0
     ? `${picture.name}: nothing finished ${picture.when}.`
     : `${picture.name}: ${tickets(count)} finished ${picture.when}, in ${namedList(projects, 0, MAX_SUMMARY_PROJECTS)}.`;
@@ -664,7 +668,7 @@ function bigPicture(picture: Picture): string {
   return compact([
     quiet ? `${picture.name}. Quiet ${picture.period}: nothing shipped, nothing broke.` : finished,
     trouble.length === 0 ? undefined : `Trouble: ${namedList(trouble, 0, trouble.length)}.`,
-    picture.extra,
+    ...extra,
     needsLine,
     ...wanted.map((item) => item.line),
     quiet ? undefined : DETAILS_HINT,
@@ -705,7 +709,7 @@ export function buildDigest(input: DigestInput): string {
     when: 'this week',
     base,
     trouble: [stuckPart(base.stats, base.parked), highPeakLine([...base.stats.usageReadings, ...input.readings]) === undefined ? undefined : 'usage peaked near its limit'],
-    extra: input.overflowUsd > 0 ? `Backup billing (API credit and OpenRouter) cost $${input.overflowUsd.toFixed(2)}.` : undefined,
+    extra: [input.overflowUsd > 0 ? `Backup billing (API credit and OpenRouter) cost $${input.overflowUsd.toFixed(2)}.` : undefined, input.approvalLine],
   });
 }
 
@@ -784,10 +788,12 @@ async function missingKegTokensOrEmpty(deps: BriefRunnerDeps): Promise<string[]>
   }
 }
 
-async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date): Promise<KegSelfDeployRow[] | undefined> {
+async function selfDeploysOrUndefined(deps: BriefRunnerDeps, now: Date, windowMs: number = SELF_DEPLOY_WINDOW_MS): Promise<KegSelfDeployRow[] | undefined> {
   if (deps.selfDeploys === undefined) return undefined;
   try {
-    return await deps.selfDeploys(new Date(now.getTime() - SELF_DEPLOY_WINDOW_MS).toISOString());
+    const rows = await deps.selfDeploys(new Date(now.getTime() - windowMs).toISOString());
+    recordSelfDeploys(deps.db, rows); // BULLPEN-201: the approval rate's record
+    return rows;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_self_deploys', message } });
@@ -960,6 +966,8 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
     const now = deps.now();
     const since = previousFire(job.lastFireAt, now, FIRST_DIGEST_LOOKBACK_MS);
     const { titles, resolved } = await readTickets(deps, since, now);
+    // BULLPEN-201: Keg's newest self-deploys join the record before the 30-day approval rate is read from it.
+    await selfDeploysOrUndefined(deps, now, APPROVAL_WINDOW_MS);
     const input: DigestInput = {
       db: deps.db,
       since,
@@ -971,6 +979,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       resolved,
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
+      ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
     return (await sendReport(deps, 'digest', buildDigest(input), digestDetail(input), now)) ? 'ok' : 'error';
   };

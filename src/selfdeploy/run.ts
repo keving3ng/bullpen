@@ -1,11 +1,12 @@
 import { dirname, join } from 'node:path';
-import { isOverrulable, runReviewer, toKegReview } from './reviewer.js';
+import { blockedTickets, isOverrulable, runReviewer, toKegReview } from './reviewer.js';
 import type { ClaudeRunner, ReviewTicket, ReviewVerdict } from './reviewer.js';
 import { awaitSelfDeployOutcome, DEFAULT_POLL_INTERVAL_MS, DEFAULT_POLL_TIMEOUT_MS, failureReason } from './await-outcome.js';
 import type { PollSettings, SelfDeployOutcome } from './await-outcome.js';
 import { COMMIT_SHA_PATTERN, lastSucceededCommit, listRecentSelfDeploys, liveReleaseCommit, refusalReason, submitSelfDeploy } from './submit.js';
 import type { KegConnection, SelfDeployAccepted, SelfDeploySubmission } from './submit.js';
-import { baseProblem, parseAlsoTickets, scopeProblem } from './scope-check.js';
+import { riskCategories } from './risk.js';
+import { baseProblem, handOffNote, parseAlsoTickets, ticketsNamedBy } from './scope-check.js';
 import type { RangeCommit } from './scope-check.js';
 import { sleep } from '../async.js';
 
@@ -36,8 +37,11 @@ export const EXIT_AWAITING_APPROVAL = 3;
 /**
  * BULLPEN-163: Keg refused for a reason that is not the change (frozen, rate limited, another self-deploy in flight):
  * nothing was deployed; the coordinator leaves the ticket blocked for the release job, which tries again later.
+ * BULLPEN-201: also when main carries other tickets not live yet: the release job ships main whole with them.
  */
 export const EXIT_KEG_BUSY = 4;
+/** BULLPEN-201: printed before the refusal when a reviewer block is pinned on some of the release's tickets. */
+export const BLOCKED_TICKETS_PREFIX = 'reviewer blocked tickets: ';
 /**
  * BULLPEN-163: the change itself was refused: the tests failed or the reviewer blocked it. Nothing was submitted; the
  * release job does not try this commit again. Any other failure (exit 1) is treated as passing trouble and retried.
@@ -96,6 +100,15 @@ class Refusal extends Error {
 
 /** Keg's verdict on an accepted self-deploy: printed as is, it is already the whole reason. */
 class OutcomeRefusal extends Refusal {}
+
+/** BULLPEN-201: the release is the release job's (main carries other tickets): a note, printed as is, never a failure. */
+class HandOff extends OutcomeRefusal {
+  constructor(note: string) {
+    const lines = note.split('\n');
+    const summary = lines.pop() ?? '';
+    super([...lines, `self-deploy handed to the release job: ${summary}`].join('\n'), EXIT_KEG_BUSY);
+  }
+}
 
 function pollSettingsFrom(deps: SelfDeployDeps): PollSettings {
   return {
@@ -251,16 +264,43 @@ async function commitsInRange(git: GitRunner, base: string): Promise<RangeCommit
   return commits;
 }
 
-/** BULLPEN-109: refuses before the tests and the reviewer run, so they only ever see a scoped diff. */
-async function requireScopedRelease(deps: SelfDeployDeps, settings: RunSettings, live: string | undefined, base: string): Promise<void> {
+/**
+ * BULLPEN-109: a wrong base refuses before the tests and the reviewer run, so they only ever see Keg's diff.
+ * BULLPEN-201: a range carrying tickets nobody named is handed to the release job (exit 4, no question for anyone).
+ * Returns the range's commits.
+ */
+async function requireScopedRelease(deps: SelfDeployDeps, settings: RunSettings, live: string | undefined, base: string): Promise<RangeCommit[]> {
   const wrongBase = baseProblem(live, base);
   if (wrongBase !== undefined) throw new Refusal(wrongBase);
-  const problem = scopeProblem({ ticketId: settings.ticket.id, alsoTickets: parseAlsoTickets(deps.env['BULLPEN_SELF_DEPLOY_ALSO']), commits: await commitsInRange(deps.git, base) });
-  if (problem !== undefined) throw new Refusal(problem);
+  const commits = await commitsInRange(deps.git, base);
+  const note = handOffNote({ ticketId: settings.ticket.id, alsoTickets: parseAlsoTickets(deps.env['BULLPEN_SELF_DEPLOY_ALSO']), commits });
+  if (note !== undefined) throw new HandOff(note);
+  return commits;
+}
+
+const TICKET_PREFIX = /^([A-Za-z][A-Za-z0-9_]*)-\d+$/;
+const SHORT_SHA = 8;
+
+/** BULLPEN-201: the release's tickets (the released one and every one a commit names), and one line per commit for the reviewer. */
+function releaseCommits(ticketId: string, commits: readonly RangeCommit[]): { tickets: string[]; lines: string } {
+  const prefix = TICKET_PREFIX.exec(ticketId)?.[1] ?? ticketId;
+  const tickets = new Set([ticketId.toUpperCase()]);
+  const lines = [...commits].reverse().map((commit) => {
+    const named = ticketsNamedBy(commit.subject, prefix);
+    named.forEach((id) => tickets.add(id));
+    return `${commit.sha.slice(0, SHORT_SHA)} [${named.join(', ') || 'no ticket'}] ${commit.subject}`;
+  });
+  return { tickets: [...tickets], lines: lines.join('\n') };
+}
+
+/** BULLPEN-201: why the release needs Kevin's tap: the high-risk categories it touches and the reviewer's own mark. */
+function needsKevinReasons(diff: string, review: ReviewVerdict): string[] {
+  const reasons = riskCategories(diff).map(({ category, paths }) => `${category}: ${paths.join(', ')}`);
+  return review.needsKevin === undefined ? reasons : [...reasons, `the reviewer: ${review.needsKevin}`];
 }
 
 function printFindings(deps: SelfDeployDeps, review: ReviewVerdict): void {
-  for (const finding of review.findings) deps.print(`reviewer ${finding.severity}: ${finding.text}`);
+  for (const finding of review.findings) deps.print(`reviewer ${finding.severity}${finding.ticket === undefined ? '' : ` [${finding.ticket}]`}: ${finding.text}`);
 }
 
 /** BULLPEN_SELF_DEPLOY_OBJECTED=on (BULLPEN-142): a block with no critical finding goes to Keg as "objected" for Kevin to overrule. Off by default. */
@@ -271,12 +311,17 @@ function objectionsOverrulable(deps: SelfDeployDeps): boolean {
   return deps.env[OBJECTED_FLAG_ENV]?.trim().toLowerCase() === OBJECTED_FLAG_ON;
 }
 
-async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewTicket): Promise<ReviewVerdict> {
+async function testAndReview(deps: SelfDeployDeps, diff: string, ticket: ReviewTicket, tickets: readonly string[]): Promise<ReviewVerdict> {
   const [testsPassed, review] = await Promise.all([deps.runTests(), runReviewer(diff, ticket, deps.claude)]);
   printFindings(deps, review);
   if (!testsPassed) throw new Refusal('tests failed', EXIT_CHANGE_REFUSED);
   if (review.unavailable === true) throw new Refusal(`the reviewer could not run: ${review.findings[0]?.text ?? ''}`);
-  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) throw new Refusal('the reviewer blocked the change', EXIT_CHANGE_REFUSED);
+  if (review.verdict === 'block' && !(objectionsOverrulable(deps) && isOverrulable(review))) {
+    // BULLPEN-201: the release job holds only these tickets' changes and ships the rest.
+    const blamed = blockedTickets(review, tickets);
+    if (blamed !== undefined) deps.print(`${BLOCKED_TICKETS_PREFIX}${blamed.join(', ')}`);
+    throw new Refusal('the reviewer blocked the change', EXIT_CHANGE_REFUSED);
+  }
   if (review.verdict === 'block') deps.print('self-deploy: the reviewer objected; submitting for Kevin to approve or reject in keg-stamper');
   return review;
 }
@@ -350,10 +395,13 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
   const live = await kegBase(deps, connection);
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
-  await requireScopedRelease(deps, settings, live, base);
+  const range = releaseCommits(settings.ticket.id, await requireScopedRelease(deps, settings, live, base));
   deps.print(`self-deploy: reviewing ${base}..${commitSha} and running tests`);
   const diff = await deps.git(['diff', `${base}..HEAD`]);
-  const review = toKegReview(await testAndReview(deps, diff, settings.ticket), objectionsOverrulable(deps));
+  const verdict = await testAndReview(deps, diff, { ...settings.ticket, commits: range.lines }, range.tickets);
+  const needsKevin = needsKevinReasons(diff, verdict);
+  if (needsKevin.length > 0) deps.print(`self-deploy: needs Kevin's approval (${needsKevin.join('; ')}); Keg holds it for his tap`);
+  const review = toKegReview(verdict, objectionsOverrulable(deps), needsKevin);
   const diffStat = await diffStatOrUndefined(deps.git, base);
   // Unreachable: testAndReview refuses a review that cannot be submitted.
   if (review === undefined) throw new Refusal('the reviewer blocked the change');
@@ -373,7 +421,7 @@ export async function runSelfDeploy(deps: SelfDeployDeps): Promise<number> {
     return EXIT_OK;
   } catch (error) {
     if (error instanceof OutcomeRefusal) {
-      deps.print(error.message);
+      error.message.split('\n').forEach((line) => deps.print(line));
       return error.exitCode;
     }
     const reason = error instanceof Error ? error.message : String(error);

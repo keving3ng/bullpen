@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ATTEMPT_FILE_NAME, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
+import { ATTEMPT_FILE_NAME, BLOCKED_TICKETS_PREFIX, EXIT_AWAITING_APPROVAL, EXIT_CHANGE_REFUSED, EXIT_FAIL, EXIT_KEG_BUSY, EXIT_OK, FALLBACK_DIFF_BASE, parseShortstat, runSelfDeploy } from './run.js';
 import type { SelfDeployDeps } from './run.js';
 import { ticketsNamedBy } from './scope-check.js';
 
@@ -33,6 +33,8 @@ interface FakeOptions {
   log?: string;
   /** Bodies of successive `GET .../self-deploys/<id>` polls; the last one repeats. */
   polls?: unknown[];
+  /** Output of `git diff base..HEAD` (the reviewed diff). */
+  diff?: string;
 }
 
 const POLL_INTERVAL_MS = 20_000;
@@ -74,7 +76,7 @@ function makeFake(options: FakeOptions = {}): Fake {
     if (args[0] === 'status') return options.status ?? '';
     if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? HEAD : options.mainSha ?? HEAD;
     if (args[0] === 'merge-base' && options.liveIsAncestor === false) throw new Error('not an ancestor');
-    if (args[0] === 'diff') return '+const x = 1;';
+    if (args[0] === 'diff') return options.diff ?? '+const x = 1;';
     if (args[0] === 'log') return options.log ?? '';
     return '';
   };
@@ -400,23 +402,65 @@ test('parseShortstat reads files, insertions and deletions', () => {
 
 const OTHER_TICKET_COMMIT = '4'.repeat(40);
 
-test('BULLPEN-109: a release whose range carries another ticket is refused before the tests and the reviewer, naming it; naming it on purpose lets it through', async () => {
+test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the release to the release job (exit 4, a note, no question), whose run names both and goes through', async () => {
   // BULLPEN-54, 1st refusal: no Keg base, so the diff was HEAD~1..HEAD, an unrelated later change (BULLPEN-90).
   const unrelatedLater = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off unless BULLPEN_LIVE_CHECK=on') });
-  assert.equal(await runSelfDeploy(unrelatedLater.deps), EXIT_FAIL);
   // BULLPEN-54, 2nd refusal: the ticket's own commits are already live; only a later docs commit of another ticket remains.
   const nothingNew = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-85: file the design doc') });
-  assert.equal(await runSelfDeploy(nothingNew.deps), EXIT_FAIL);
   for (const [label, fake, other] of [['unrelated later change', unrelatedLater, 'BULLPEN-90'], ['nothing new to ship', nothingNew, 'BULLPEN-85']] as const) {
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_KEG_BUSY, label);
     const printed = fake.printed.join('\n');
-    assert.match(printed, new RegExp(`This release bundles BULLPEN-31 and ${other}\\. Release them together on purpose`), label);
+    assert.match(fake.printed.at(-1) ?? '', new RegExp(`^self-deploy handed to the release job: main also carries ${other}, not live yet: Bullpen's release job ships main as a whole`), label);
+    assert.doesNotMatch(printed, /This release bundles|BULLPEN_SELF_DEPLOY_ALSO|release the earlier one first/, `${label}: no refusal and no question`);
     assert.ok(printed.includes(OTHER_TICKET_COMMIT.slice(0, 8)), `${label}: names the extra commit`);
     assert.deepEqual(fake.order, [], `${label}: no tests, reviewer or submit`);
-    assert.deepEqual(fake.gitCalls.filter((args) => args[0] === 'diff'), [], `${label}: no diff for the reviewer`);
   }
-  const onPurpose = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
-  onPurpose.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'bullpen-90' };
-  assert.equal(await runSelfDeploy(onPurpose.deps), EXIT_OK);
+  // The release job names every ticket on main, so its run goes through and the reviewer sees each commit's ticket.
+  const released = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
+  released.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'bullpen-90' };
+  assert.equal(await runSelfDeploy(released.deps), EXIT_OK);
+  assert.match(released.reviewerPrompts[0] ?? '', new RegExp(`<commits>\\n${OTHER_TICKET_COMMIT.slice(0, 8)} \\[BULLPEN-90\\] BULLPEN-90: turn the live check off\\n</commits>`));
+});
+
+test('BULLPEN-201: a reviewer block whose every blocking finding names a ticket of the release prints those tickets for the release job', async () => {
+  const finding = (severity: string, ticket?: string): Record<string, unknown> => ({ severity, text: 'misses acceptance', ...(ticket === undefined ? {} : { ticket }) });
+  const cases: Array<[string, Array<Record<string, unknown>>, string | undefined]> = [
+    ['one ticket blamed', [finding('important', 'bullpen-90'), finding('minor')], 'BULLPEN-90'],
+    ['two tickets blamed', [finding('critical', 'BULLPEN-90'), finding('important', 'BULLPEN-31')], 'BULLPEN-90, BULLPEN-31'],
+    ['a blocking finding names no ticket', [finding('important', 'BULLPEN-90'), finding('important')], undefined],
+    ['a ticket outside the release', [finding('important', 'BULLPEN-7')], undefined],
+  ];
+  for (const [label, findings, blamed] of cases) {
+    const fake = makeFake({ log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off'), review: JSON.stringify({ result: JSON.stringify({ findings }) }) });
+    fake.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'BULLPEN-90' };
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_CHANGE_REFUSED, label);
+    assert.equal(fake.printed.find((line) => line.startsWith(BLOCKED_TICKETS_PREFIX)), blamed === undefined ? undefined : `${BLOCKED_TICKETS_PREFIX}${blamed}`, label);
+  }
+});
+
+test('BULLPEN-201: only the high-risk list or the reviewer\'s "needs Kevin" mark submits a passed release as objected for Kevin\'s tap', async () => {
+  const diffOf = (path: string, added: string): string => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n+${added}`;
+  const cases: Array<[string, string, string, string]> = [
+    ['an ordinary change', diffOf('src/messaging/brief.ts', 'const x = 1;'), PASSING_REVIEW, 'pass'],
+    ['credential handling', diffOf('src/secrets.ts', 'const x = 1;'), PASSING_REVIEW, 'needs Kevin: credential handling: src/secrets.ts'],
+    ['security core', diffOf('src/release/job.ts', 'const x = 1;'), PASSING_REVIEW, 'needs Kevin: security core: src/release/job.ts'],
+    ['authority rules', diffOf('src/dispatch-authority.ts', 'const x = 1;'), PASSING_REVIEW, 'needs Kevin: authority and untrusted content'],
+    ['a destructive migration', diffOf('src/store/db.ts', 'DROP TABLE runs;'), PASSING_REVIEW, 'needs Kevin: destructive data migration'],
+    ['a schema change that adds', diffOf('src/store/db.ts', 'CREATE TABLE x (id TEXT);'), PASSING_REVIEW, 'pass'],
+    ['a header-like added line cannot hide a drop', `${diffOf('src/store/db.ts', '++ b/src/other.ts')}\n+DROP TABLE runs;`, PASSING_REVIEW, 'needs Kevin: destructive data migration'],
+    ['the reviewer marks it', diffOf('src/messaging/brief.ts', 'const x = 1;'), JSON.stringify({ result: JSON.stringify({ findings: [], needs_kevin: 'changes who may approve' }) }), 'needs Kevin: the reviewer: changes who may approve'],
+  ];
+  for (const [label, diff, review, expected] of cases) {
+    const fake = makeFake({ diff, review });
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_OK, label);
+    const body = JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>;
+    if (expected === 'pass') {
+      assert.equal(body['reviewer_verdict'], 'pass', label);
+      continue;
+    }
+    assert.equal(body['reviewer_verdict'], 'objected', label);
+    assert.ok(String(body['reviewer_summary']).startsWith(expected), `${label}: ${String(body['reviewer_summary'])}`);
+  }
 });
 
 test('BULLPEN-109: Keg\'s base that is not an ancestor of HEAD is refused before the reviewer instead of reviewing HEAD~1', async () => {

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
 import { copyCoordFile, guardedPush, parseChangedPaths, seedMainBundle } from './guarded-push.js';
 import { prepareWorktreeFromBundle } from './worktree.js';
+import { revertOnMain } from '../release/revert.js';
 import type { GuardedPushInput } from './guarded-push.js';
 
 const git = createGitRunner();
@@ -288,4 +289,22 @@ test('a pushed commit leaves no held bundle', async () => {
   const held = join(f.root, 'held.bundle');
   assert.equal((await guardedPush(f.input({ heldBundlePath: held }))).kind, 'pushed');
   assert.equal(existsSync(held), false);
+});
+
+test('BULLPEN-201: revertOnMain takes one ticket\'s commit back out of main on the head the reviewer saw, and refuses a main that moved', async () => {
+  const f = await fixture();
+  write(f.work, 'services/app/held.txt', 'held\n');
+  const held = await f.commitAll('BULLPEN-1: held change');
+  write(f.work, 'services/app/kept.txt', 'kept\n');
+  const kept = await f.commitAll('BULLPEN-2: kept change');
+  await run(['push', '--quiet', 'origin', 'HEAD:main'], f.work);
+  const checkParentDir = join(f.root, 'check');
+  const input = { trustedGit: git, checkParentDir, repoUrl: f.remote, authEnv: {}, identityEnv: IDENTITY, shas: [held] };
+  await assert.rejects(revertOnMain({ ...input, expectedHead: held }), /main moved/);
+  assert.equal(await f.remoteHead(), kept, 'a stale head pushes nothing');
+  const reverted = await revertOnMain({ ...input, expectedHead: kept });
+  assert.equal(await f.remoteHead(), reverted);
+  assert.equal(await run(['log', '-1', '--format=%P %s', reverted], f.remote), `${kept} Revert "BULLPEN-1: held change"`);
+  assert.equal(await run(['ls-tree', '-r', '--name-only', reverted, 'services/app'], f.remote), 'services/app/config.yaml\nservices/app/kept.txt');
+  assert.deepEqual(readdirSync(checkParentDir), [], 'its fresh repository is removed');
 });

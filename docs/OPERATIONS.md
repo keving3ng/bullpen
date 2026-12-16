@@ -341,9 +341,18 @@ the failure names both ("neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY i
 Other projects get neither the file nor the variable.
 
    Before the tests and the reviewer run, a deterministic scope check (BULLPEN-109, `src/selfdeploy/scope-check.ts`)
-   refuses when Keg's base is not an ancestor of HEAD, or when a commit in the diff range names another
-   ticket of the project ("This release bundles BULLPEN-x and BULLPEN-y"). To release tickets together on
-   purpose, set `BULLPEN_SELF_DEPLOY_ALSO=BULLPEN-y,BULLPEN-z` for the run.
+   refuses when Keg's base is not an ancestor of HEAD. BULLPEN-201: Bullpen releases main as a whole, not ticket by
+   ticket. When a commit in the range names another ticket of the project that `BULLPEN_SELF_DEPLOY_ALSO` does not
+   name, a coordinator's own self-deploy is not refused and nobody is asked: it prints the other tickets' commits and
+   ends with exit 4 and `self-deploy handed to the release job: main also carries BULLPEN-x, not live yet: ...`. The
+   coordinator reports `dependency` and the release job (below) ships main with every ticket on it. A coordinator does
+   not ship the others itself: its Keg credential names only its own ticket, so Keg could not see that an untrusted
+   ticket's work rides along. The release job sets `BULLPEN_SELF_DEPLOY_ALSO` to every other ticket on main.
+
+   The reviewer sees the whole release diff and a list of its commits, each with the ticket it names. Each finding may
+   name the ticket whose commit caused it; when every blocking finding names a ticket of the release, the script prints
+   `reviewer blocked tickets: BULLPEN-x, ...` before exiting 5, and the release job holds only those (see "Holding one
+   change" below). The reviewer may also mark a correct change `needs_kevin` with a reason (see "Kevin's approval").
 
    With `BULLPEN_SELF_DEPLOY_OBJECTED=on` (BULLPEN-142, default off; it stays off after BULLPEN-163 because it lets a
    change the reviewer blocked reach Keg, loosening a gate, and only Kevin should turn it on), a reviewer block with no `critical`
@@ -376,8 +385,8 @@ Other projects get neither the file nor the variable.
      awaiting-deploy lifecycle below instead of being finalized.
    Only the bullpen project may set `blocker_cause` in its result (`user_input`, `verification` or, since
    BULLPEN-163, `dependency`); other projects' causes are ignored (verification), and an unknown value never
-   invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4, or the scope
-   check found another ticket in the range) reports `dependency`: the ticket is blocked with resolution owner
+   invalidates a result. BULLPEN-163: a bullpen run whose commit is on main but did not ship (exit 4: Keg busy, or
+   since BULLPEN-201 handed to the release job because main carries other tickets) reports `dependency`: the ticket is blocked with resolution owner
    `agent`, action `ships with next self-deploy`, and the release job below closes it once it is live. A result's
    `user_action` (numbered steps only Kevin can do) blocks a bullpen ticket with cause `user_input`, owner `user`
    and those steps in the blocker's `user_action`; for other projects the steps are appended to the reason.
@@ -507,6 +516,54 @@ When they differ (or Keg records none) it:
    out (fix or recreate the ticket in Workbench and push again, or `keg deploy bullpen` as admin).
 
 The tickets' coordinators leave them `blocked` (cause `dependency`, action `ships with next self-deploy`) until then.
+BULLPEN-201: a live release also closes a shipped trusted ticket that is blocked (owner agent or Kevin) for one of the
+old per-ticket release reasons: the scope refusal (`This release bundles`, `BULLPEN_SELF_DEPLOY_ALSO`), a self-deploy
+that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before
+whole-main releases close with the first release that carries their commits.
+
+**Holding one change (BULLPEN-201).** When the release's reviewer pins its block on some of the release's tickets
+(every blocking finding names one; `reviewer blocked tickets:` in the output) and they are not all of its delivered
+tickets, only their change is held: Bullpen reverts their commits on main (`src/release/revert.ts`: its own git in a
+fresh Bullpen-owned repository, hooks off, `git revert` newest first, then a plain push, refused if main moved since
+the review) and the release ends `failed` for that head with event `release_held` (held tickets, reverted commits,
+the revert, the findings). Each held ticket that is trusted and waits on a release goes back to `blocked` (cause
+`verification`, owner agent) with the findings and "revert that revert, fix it and merge again". Kevin gets one
+`job_report`, as news ("Nothing for you to do"). The next beat releases the reverted main, reviewed whole again; a
+ticket whose newest commit in the range is a revert ships but is never closed. A block with any unattributed blocking
+finding, one that names every ticket, a ticket already held, failing tests, no base recorded by Keg (the commits read
+may be live already), or a revert that fails (a conflict, a merge
+commit, main moved) fails the release whole, as before.
+
+### Kevin's approval: the high-risk list (BULLPEN-201)
+
+Kevin's approval is needed only for these categories; everything else ships once the tests and the reviewer pass and
+Keg's health watch passes, with Keg's automatic rollback on a failed watch. `npm run self-deploy` checks the reviewed
+diff against the list (`src/selfdeploy/risk.ts`, keep the two equal) and submits a release that hits it as
+`reviewer_verdict: "objected"` with `needs Kevin: <category>: <paths>` first in `reviewer_summary`, so Keg holds it
+for his keg-stamper tap:
+
+| Category | What counts |
+| --- | --- |
+| security core | `Dockerfile`, `keg.json`, `.github/`, `src/isolation.ts`, `src/coordinator/env.ts`, `src/coordinator/git.ts`, `src/coordinator/guarded-push.ts`, `src/coordinator/denied-paths.ts`, `src/web/client-gate.ts`, `src/web/host-check.ts`, `src/selfdeploy/`, `src/release/` |
+| credential handling | `src/secrets.ts`, `src/secret-shape.ts`, `src/store/redact.ts`, `src/rotation/`, `src/keg-token-presence.ts`, `src/workbench-token.ts`, `src/clients/keg.ts` |
+| authority and untrusted content | `src/untrusted.ts`, `src/dispatch-authority.ts`, `src/creator-auth.ts`, `src/trusted-start.ts`, `src/directives.ts`, `src/owner-router.ts`, `src/telegram.ts`, `src/leon/persona.ts`, `src/coordinator/prompt.ts`, `config/projects.json` |
+| destructive data migration | an added line in `src/store/db.ts` with `DROP TABLE/COLUMN/INDEX/VIEW`, `TRUNCATE` or `DELETE FROM` |
+| reviewer says "needs Kevin" | the reviewer's `needs_kevin` reason: a correct change that reshapes a security control, credential handling, an authority or untrusted-content rule, or destroys stored data |
+
+Unchanged gates outside the list: a ticket from an untrusted creator (Keg's provenance rule, and the release job's
+untrusted anchor), and Keg's own rules. Bullpen cannot change Keg: its protected list, its "large" rule (over 400 lines
+or 15 files) and its "dependency" rule (`package.json`, lockfile, `Dockerfile`, `keg.json`) still hold a release for
+Kevin's tap. A whole-main release is often "large", so the 1% target needs the Keg change specified in
+`docs/keg-tap-free-releases.md`. Nothing in Bullpen asks Kevin "release together?" any more: the coordinator prompt
+and Leon's persona say so.
+
+**Approval rate (BULLPEN-201).** Target: Kevin's approval on 1% or fewer of releases over a rolling 30 days. Every read
+of Keg's self-deploy list (the release job's look, the morning brief, the weekly digest) is kept in
+`self_deploy_outcomes` (Keg lists only its newest 50; `src/release/approval-rate.ts`). A release is a self-deploy that
+reached `deploying` or that Keg held for Kevin; it asked Kevin when he approved or rejected it or it waited for him
+(kept even if it later ended superseded). The weekly digest's summary and detail carry one line, e.g. `Releases: 40 in
+the last 30 days; 0 needed your approval (0%, within the 1% target).`; over the target it ends `Why Keg asked: 2 large,
+1 protected.` from Keg's classification of those releases.
 
 **Waiting for runs (BULLPEN-191).** The restart a release ends in interrupts every run, so a release never starts or
 submits over an active one, of any project. A ready release waits (`release_waiting` event) and automatic starts are

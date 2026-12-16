@@ -350,6 +350,25 @@ test('the brief runner asks Keg for the last 24 h and omits the lines when Keg f
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_self_deploys'));
 });
 
+test('BULLPEN-201: the weekly digest shows how many releases needed Kevin over 30 days, from every Keg list Bullpen read, and why when over 1%', async () => {
+  const h = runnerHarness();
+  const id = (n: number): string => String(n).padStart(32, '0');
+  const routine = Array.from({ length: 99 }, (_, n) => selfDeployRow({ id: id(n) }));
+  const large = selfDeployRow({ id: id(100), state: 'pending_approval', classification: 'large', releaseId: null });
+  let listed: KegSelfDeployRow[] = [...routine, large];
+  h.deps.selfDeploys = async () => listed;
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  // Keg lists only its newest: the brief's read is remembered; Kevin's tap on the large one is counted once.
+  listed = [{ ...large, state: 'succeeded', approved: true }, selfDeployRow({ id: id(200), approved: true, createdAtMs: BRIEF_NOW.getTime() - 31 * 24 * HOUR_MS })];
+  assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.match(h.sent.at(-1) ?? '', /^Releases: 100 in the last 30 days; 1 needed your approval \(1%, within the 1% target\)\.$/m);
+  listed = [selfDeployRow({ id: id(101), state: 'rejected', classification: 'protected', releaseId: null })];
+  assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  const over = 'Releases: 101 in the last 30 days; 2 needed your approval (2.0%, over the 1% target). Why Keg asked: 1 large, 1 protected.';
+  assert.ok((h.sent.at(-1) ?? '').includes(over), h.sent.at(-1));
+  assert.ok(storedDetail(h, 'digest').includes(`- ${over}`), storedDetail(h, 'digest'));
+});
+
 test('BULLPEN-66: after the brief, each open ticket decision goes out once with its ask buttons', async () => {
   const h = runnerHarness();
   const buttons: unknown[] = [];

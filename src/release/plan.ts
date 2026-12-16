@@ -32,13 +32,16 @@ export function releaseTickets(subjectsOldestFirst: readonly string[]): string[]
 const REVERT_SUBJECT = /^Revert "/;
 
 /**
- * BULLPEN-163: the tickets named only by revert commits in the range. They still ship (the scope check must accept
- * them), but the release does not deliver their work, so the job never closes them.
+ * BULLPEN-163: the tickets the release does not deliver: they still ship (the scope check must accept them), but the
+ * job never closes them. BULLPEN-201: a ticket whose newest commit in the range is a revert, so a ticket named only by
+ * reverts, and a ticket the release job held (its change reverted after a reviewer block) until a later commit re-lands it.
  */
-export function revertedOnlyTickets(subjectsOldestFirst: readonly string[]): string[] {
-  const named = releaseTickets(subjectsOldestFirst);
-  const kept = new Set(releaseTickets(subjectsOldestFirst.filter((subject) => !REVERT_SUBJECT.test(subject))));
-  return named.filter((id) => !kept.has(id));
+export function revertedTickets(subjectsOldestFirst: readonly string[]): string[] {
+  const last = new Map<string, boolean>();
+  for (const subject of subjectsOldestFirst) {
+    for (const id of releaseTickets([subject])) last.set(id, REVERT_SUBJECT.test(subject));
+  }
+  return [...last].filter(([, reverted]) => reverted).map(([id]) => id);
 }
 
 /** Keg's verdicts on a change (contract §3): final for that commit. Its `failed` (frozen, build or Keg error) is not. */

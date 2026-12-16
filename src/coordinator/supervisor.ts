@@ -54,6 +54,7 @@ import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
+import { revertOnMain } from '../release/revert.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
@@ -1086,6 +1087,18 @@ export class Supervisor {
     const checkParentDir = this.guardedCheckParentDir();
     const authEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkParentDir);
     return (this.deps.guardedSeed ?? seedMainBundle)({ trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv });
+  }
+
+  /**
+   * BULLPEN-201: takes `shas` (newest first) back out of the project's main with revert commits, as Bullpen in a fresh
+   * Bullpen-owned repository (release/revert.ts), only while main is still `expectedHead`. Resolves to main's new commit.
+   */
+  async revertMain(projectName: string, expectedHead: string, shas: readonly string[]): Promise<string> {
+    const project = this.projectNamed(projectName);
+    const checkParentDir = this.guardedCheckParentDir();
+    const authEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkParentDir);
+    const identityEnv = buildGitIdentityEnv(this.deps.config.gitIdentity);
+    return revertOnMain({ trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv, identityEnv, expectedHead, shas });
   }
 
   /**

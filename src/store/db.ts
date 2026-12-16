@@ -342,6 +342,16 @@ CREATE TABLE IF NOT EXISTS self_releases (
   reason TEXT,
   ended_at TEXT
 );
+-- BULLPEN-201: Keg's bullpen self-deploys as Bullpen saw them, for the approval rate (Kevin's taps per release, 30 days).
+-- asked_kevin is sticky: a self-deploy Keg held for his tap counts as asked even once it ends superseded.
+CREATE TABLE IF NOT EXISTS self_deploy_outcomes (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  state TEXT NOT NULL,
+  classification TEXT,
+  deployed INTEGER NOT NULL DEFAULT 0,
+  asked_kevin INTEGER NOT NULL DEFAULT 0
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

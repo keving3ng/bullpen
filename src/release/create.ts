@@ -14,7 +14,7 @@ import type { Notice } from '../messaging/notifier.js';
 import { getSelfDeploy, lastSucceededCommit, liveReleaseCommit, SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { KegConnection } from '../selfdeploy/submit.js';
 import type { Redactor } from '../store/redact.js';
-import { mainSubjectsSince } from './history.js';
+import { mainCommitsSince } from './history.js';
 import { ReleaseJob } from './job.js';
 import type { ReleaseJobDeps, ReleaseKeg } from './job.js';
 import { removeWorkspace, runReleaseSelfDeploy } from './workspace.js';
@@ -105,7 +105,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     workbench: options.workbench,
     autonomyAllowed: options.autonomyAllowed,
     isTrustedAnchor: async (ticket) => ticket.projectId === project.workbenchProject && (await options.isTrustedAnchor(ticket)),
-    subjectsSince: (bundle, base) => mainSubjectsSince(options.trustedGit, bundle.dir, base),
+    commitsSince: (bundle, base) => mainCommitsSince(options.trustedGit, bundle.dir, base),
     run: (input, signal) =>
       runReleaseSelfDeploy(realFsOps, {
         ...input,

@@ -13,6 +13,9 @@ const BLOCKED = 'blocked';
 const DONE = 'done';
 const RELEASE_WAIT_CAUSE = 'dependency';
 const RELEASE_WAIT_OWNER = 'agent';
+const USER_OWNER = 'user';
+const HELD_CAUSE = 'verification';
+const HELD_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 /** The status reported for a shipped ticket left open because it is not a trusted ticket. */
 export const UNTRUSTED_SKIP = 'untrusted';
 
@@ -64,11 +67,42 @@ function retroactiveReason(release: ShippedRelease): string {
   return `Keg self-deploy ${release.selfDeployId} released ${release.commit} (release ${release.releaseId}); the ticket holds no claim`;
 }
 
-/** Whether the ticket waits on a release: blocked by Bullpen's awaiting-release blocker (BULLPEN-163). */
+/**
+ * BULLPEN-201: blocker reasons that only ever meant "merged, waiting for a release": the per-ticket scope refusal (now
+ * gone), a self-deploy that waited for Kevin's tap or that Keg superseded, refused as busy, or found on a stale base.
+ * Tickets stuck on these before main was released as a whole close with the first release that carries them.
+ */
+const RELEASE_WAIT_REASONS: readonly RegExp[] = [
+  /This release bundles /,
+  /BULLPEN_SELF_DEPLOY_ALSO/,
+  /self-deploy waiting for Kevin's approval/,
+  /self-deploy superseded/,
+  /keg refused: self_deploy_(frozen|rate_limited|in_flight)/,
+  /\bstale_base\b/,
+];
+
+/**
+ * Whether the ticket waits on a release: blocked by Bullpen's awaiting-release blocker (BULLPEN-163), or (BULLPEN-201)
+ * blocked on agent or Kevin for one of the old release-wait reasons above.
+ */
 export function waitsOnRelease(state: TicketState): boolean {
   if (state.ticket.status !== BLOCKED || state.blocker === undefined) return false;
-  const { cause, resolutionOwner, resolutionAction } = state.blocker;
-  return cause === RELEASE_WAIT_CAUSE && resolutionOwner === RELEASE_WAIT_OWNER && resolutionAction === AWAITING_RELEASE_ACTION;
+  const { cause, reason, resolutionOwner, resolutionAction } = state.blocker;
+  if (cause === RELEASE_WAIT_CAUSE && resolutionOwner === RELEASE_WAIT_OWNER && resolutionAction === AWAITING_RELEASE_ACTION) return true;
+  const owner = resolutionOwner ?? RELEASE_WAIT_OWNER;
+  return [RELEASE_WAIT_OWNER, USER_OWNER].includes(owner) && RELEASE_WAIT_REASONS.some((pattern) => pattern.test(reason));
+}
+
+/**
+ * BULLPEN-201: a ticket the release reviewer held (its change reverted on main) goes back for rework: blocked with the
+ * findings for Leon, when it is trusted and still waits on a release. Anything else is left as it is.
+ */
+export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string): Promise<boolean> {
+  const state = await deps.workbench.getTicketState(ticketId);
+  if (!(await deps.isTrusted(state.ticket)) || !waitsOnRelease(state)) return false;
+  const blocker = { cause: HELD_CAUSE, reason: deps.redact(reason), resolution: HELD_RESOLUTION };
+  await deps.workbench.updateTicket(ticketId, state.ticket.version, { status: BLOCKED, blocker });
+  return true;
 }
 
 /** Closes one ticket when it is trusted and waits on a release; returns why it was left otherwise. */
