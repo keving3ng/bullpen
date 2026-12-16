@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { getJson } from './api-client.js';
 import { renderOverview } from './panels/overview.js';
 import { renderScoreboard } from './panels/scoreboard.js';
 import { allElements, asFake, installFakeDocument } from './testing/fake-dom.js';
@@ -51,4 +52,13 @@ test('BULLPEN-96: the scoreboard shows the four numbers per week, unknown where 
   for (const words of ['Idea to live', 'Waiting on Kevin', 'Needed rework', 'Claude per change', 'Dec 8 – Dec 14', '30.3 h', '3 d', '33%', '$2.50', 'Nov 24 – Nov 30']) assert.ok(text.includes(words), words);
   assert.equal(text.split('unknown').length - 1, 4, 'the week with no records says unknown four times; the empty week does not');
   assert.ok(asFake(renderScoreboard({ weeks: [] })).textContent.includes('Nothing shipped yet.'));
+});
+
+test('BULLPEN-158 (review): a read the server never answers fails, so the page is shown without it', async (t) => {
+  const limits: number[] = [];
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => { limits.push(ms); return AbortSignal.abort(new Error('timed out')); });
+  const hung = new Promise(() => undefined);
+  t.mock.method(globalThis, 'fetch', async (_path: string, init?: RequestInit) => init?.signal?.throwIfAborted() ?? hung);
+  await assert.rejects(Promise.race([getJson('/api/history'), new Promise((resolve) => setImmediate(resolve))]), /timed out/);
+  assert.deepEqual(limits, [10_000]);
 });
