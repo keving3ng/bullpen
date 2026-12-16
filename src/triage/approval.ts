@@ -4,13 +4,11 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import { creatorNameBelievable } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
-import { isQueueApproved } from './queue-approval.js';
 
 /**
  * BULLPEN-69: tickets can be created straight in Ready, so being Ready no longer means that triage saw the ticket.
  * A Ready ticket with external provenance (provenance.ts) is started without Kevin only after he approved it: his
- * "Work it" tap, from Bullpen's own `triage_answer` record (never from a comment or the ticket's status), or his
- * "add to the queue" in his own conversation, typed or tapped (BULLPEN-211, queue-approval.ts).
+ * "Work it" tap, from Bullpen's own `triage_answer` record (never from a comment or the ticket's status).
  * The approval is bound to the ticket's text, not its version: claims and releases bump the version, while an edit
  * to the title, description or acceptance voids the approval. A record without a fingerprint approves nothing.
  */
@@ -25,12 +23,11 @@ export function ticketFingerprint(ticket: TicketText): string {
 }
 
 function isApprovedByKevin(db: DatabaseSync, ticket: WorkbenchTicket): boolean {
-  const fingerprint = ticketFingerprint(ticket);
   const row = db
     .prepare(`SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND actor = 'kevin' AND ticket = ?
       AND json_extract(payload, '$.result') = 'ready' AND json_extract(payload, '$.fingerprint') = ? LIMIT 1`)
-    .get(ticket.id, fingerprint);
-  return row !== undefined || isQueueApproved(db, ticket, fingerprint);
+    .get(ticket.id, ticketFingerprint(ticket));
+  return row !== undefined;
 }
 
 /** Outside content is external whoever filed it; a creator Kevin configured as trusted counts like a built-in one. */

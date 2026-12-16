@@ -51,12 +51,6 @@ const PROTECTED_MODULES: readonly ProtectedModule[] = [
     api: 'ticketFingerprint or refuseUnapprovedExternalTicket through src/ticket-starts.ts or src/triage/tap.ts',
     importers: ['src/coordinator/supervisor.ts', 'src/leon/tools-runs.ts', 'src/prototypes/approval.ts', 'src/prototypes/sync.ts', 'src/scheduler/auto-dispatch.ts', 'src/scheduler/heartbeat.ts', 'src/ticket-starts.ts', 'src/triage/tap.ts'],
   },
-  {
-    // BULLPEN-211: new, guarded from the start (it writes Kevin's queue approvals): no importer was widened.
-    path: 'src/triage/queue-approval.ts',
-    api: 'add_to_queue and offer_queue in src/leon/tools-runs.ts, or the tap handler wired in src/app.ts',
-    importers: ['src/app.ts', 'src/leon/tools-runs.ts', 'src/triage/approval.ts'],
-  },
 ];
 
 /** src/prototypes/* may take only these names from approval and dispatch modules; any other guarded module: none. */
@@ -65,7 +59,7 @@ const PROTOTYPE_ALLOWED_NAMES: Readonly<Record<string, readonly string[]>> = {
   'src/dispatch-authority.ts': ['UNSTARTED_RUN_OUTCOMES', 'isProtectedProject'],
   'src/triage/approval.ts': ['ticketFingerprint'],
 };
-const PROTOTYPE_GUARDED_MODULES: readonly string[] = ['src/dispatch-authority.ts', 'src/creator-auth.ts', 'src/ticket-starts.ts', 'src/job-approval.ts', 'src/triage/approval.ts', 'src/triage/queue-approval.ts'];
+const PROTOTYPE_GUARDED_MODULES: readonly string[] = ['src/dispatch-authority.ts', 'src/creator-auth.ts', 'src/ticket-starts.ts', 'src/job-approval.ts', 'src/triage/approval.ts'];
 
 /** Production files that may call fetch directly, besides src/clients/. */
 const CLIENTS_DIR = 'src/clients/';

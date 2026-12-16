@@ -19,9 +19,7 @@ export type EventKind =
   // BULLPEN-179: the message router's choice for one of Kevin's messages to a prototype bot or a project topic.
   | 'route'
   // BULLPEN-161: one finished SDK query's tokens, list-price cost and time (src/usage/model-calls.ts).
-  | 'model_call'
-  // BULLPEN-211: Kevin's approval of an outside ticket's text for the normal queue (src/triage/queue-approval.ts).
-  | 'queue_approval';
+  | 'model_call';
 
 export interface NewEvent {
   actor: string;

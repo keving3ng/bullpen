@@ -13,7 +13,6 @@ import { Redactor } from '../store/redact.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
-import { recordQueueApproval } from '../triage/queue-approval.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -347,16 +346,6 @@ test('BULLPEN-69: only Kevin\'s own "ready" answer with a fingerprint approves',
   recordTap(s, 'P-1', { result: 'ready', fingerprint }, 'leon');
   recordTap(s, 'P-2', { result: 'ready', fingerprint });
   assert.deepEqual(await verdictOf(s, external), UNAPPROVED);
-});
-
-test('BULLPEN-211: Kevin\'s "add to the queue" lets the heartbeat start an outside ticket until it is edited', async () => {
-  const s = setup();
-  const external = { ...ticket('P-1', 'pour', 0), externalSource: true };
-  recordQueueApproval(s.db, s.redactor, [{ id: 'P-1', fingerprint: ticketFingerprint(external) }], 'typed');
-  appendEvent(s.db, s.redactor, { actor: 'leon', kind: 'queue_approval', ticket: 'P-2', payload: { fingerprint: ticketFingerprint(external) } });
-  assert.deepEqual(await verdictOf(s, external), ['admissible', undefined], 'approved');
-  assert.deepEqual(await verdictOf(s, { ...external, id: 'P-2' }), UNAPPROVED, 'unapproved: only Kevin\'s own record counts');
-  assert.deepEqual(await verdictOf(s, { ...external, acceptance: 'edited after approval' }), UNAPPROVED, 'edited after approval');
 });
 
 test('BULLPEN-69: auto-dispatch never starts a needs_spec ticket, even if a listing returned one', async () => {

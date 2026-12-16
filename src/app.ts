@@ -108,7 +108,6 @@ import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
-import { approveQueueOnTap } from './triage/queue-approval.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
@@ -1075,8 +1074,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (recordAskTap(db, redactor, tap.data) === 'repeat') return;
       // BULLPEN-149: Kevin's tap on an offer's "Start despite limit" button is his override for exactly the offered tickets.
       if (config.usageOverride) grantOverrideOnTap(db, redactor, tap.data);
-      // BULLPEN-211: Kevin's tap on an offer's "Add to the queue" approves exactly the offered tickets, as they read then.
-      approveQueueOnTap(db, redactor, tap.data);
       const askTap = parseAskTap(tap.data);
       enqueueMessage(askTap === undefined ? { text, messageId: tap.messageId } : { text, messageId: tap.messageId, askTap });
     },

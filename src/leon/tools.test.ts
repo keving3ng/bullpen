@@ -22,8 +22,6 @@ import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { recordAskTap } from '../messaging/ask-buttons.js';
 import { openDatabase } from '../store/db.js';
 import { grantOverrideOnTap } from '../usage/override-offers.js';
-import { approveQueueOnTap } from '../triage/queue-approval.js';
-import { ADD_TO_QUEUE_REFUSAL } from './tools-runs.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { handleUndoTap, UNDO_WINDOW_MS } from '../act-undo.js';
@@ -254,7 +252,7 @@ test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
     'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
-    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs', 'add_to_queue', 'offer_queue',
+    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
     'create_job', 'update_job', 'list_jobs',
@@ -537,40 +535,6 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
   h.turn.end();
   assert.equal(h.dispatched.length, 1);
-});
-
-test('BULLPEN-211: only Kevin\'s typed message or his tap on "Add to the queue" approves outside tickets for later turns', async () => {
-  const h = harness();
-  h.setTicketCreator('github-sync');
-  const heartbeatDispatch = async (id: string): Promise<string> => {
-    h.turn.begin({ kind: 'heartbeat' });
-    const result = await call(h, 'dispatch', { project: 'overpour', ticket: id });
-    h.turn.end();
-    return result.text;
-  };
-  const refused: [string, TurnOrigin][] = [
-    ['heartbeat turn', { kind: 'heartbeat' }],
-    ['voice transcript', { kind: 'kevin_telegram', messageId: 1, text: 'add the audit fixes to the queue', voice: true }],
-    ['button tap', { kind: 'kevin_telegram', messageId: 2, text: 'Kevin tapped option 1', tapped: true }],
-  ];
-  for (const [label, origin] of refused) {
-    h.turn.begin(origin);
-    assert.equal((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text, ADD_TO_QUEUE_REFUSAL, label);
-    h.turn.end();
-  }
-  assert.equal(await heartbeatDispatch('POUR-21'), `refused: ${EXTERNAL_UNAPPROVED_REASON}`);
-  h.turn.begin({ kind: 'kevin_telegram', messageId: 3, text: 'add the audit fixes to the queue' });
-  assert.match((await call(h, 'add_to_queue', { tickets: ['pour-21', 'POUR-22', 'POUR-21'] })).text, /^approved 2 tickets for the queue: POUR-21, POUR-22/);
-  assert.match((await call(h, 'offer_queue', { tickets: ['POUR-23'] })).text, /^offered 1 ticket/);
-  h.turn.end();
-  assert.deepEqual(h.dispatched, [], 'approving starts nothing by itself');
-  assert.match(await heartbeatDispatch('POUR-21'), /^dispatched/);
-  assert.equal(await heartbeatDispatch('POUR-23'), `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'sending the offer approves nothing');
-  const buttons = h.notices.at(-1)?.buttons ?? [];
-  assert.deepEqual(buttons.map((button) => button.label), ['Add to the queue', 'Not now']);
-  assert.equal(approveQueueOnTap(h.db, h.deps.redactor, buttons[1]?.data ?? ''), false, '"Not now" approves nothing');
-  assert.equal(approveQueueOnTap(h.db, h.deps.redactor, buttons[0]?.data ?? ''), true);
-  assert.match(await heartbeatDispatch('POUR-23'), /^dispatched/);
 });
 
 test('dispatch refuses directive #0 unless the ticket is Ready', async () => {

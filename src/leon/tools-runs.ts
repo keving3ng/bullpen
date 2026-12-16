@@ -10,9 +10,6 @@ import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
-import { askButtons } from '../messaging/ask-buttons.js';
-import type { Notice } from '../messaging/notifier.js';
-import { QUEUE_BUTTON_LABEL, QUEUE_DECLINE_LABEL, recordQueueApproval } from '../triage/queue-approval.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -106,99 +103,11 @@ function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
   return mayOverrideUsageFor(deps.db, origin, ticket, (deps.now ?? (() => new Date()))());
 }
 
-/**
- * BULLPEN-211: Kevin approves tickets from outside for the normal cycle (src/triage/queue-approval.ts).
- * - add_to_queue records his approval when he typed it in this turn (not a button tap, not a voice transcript).
- * - offer_queue sends him the tickets by title with an "Add to the queue" button; only his tap approves (in code).
- * Either way each approval is of the ticket's text as read now, and the heartbeat then starts it with every brake applied.
- */
-
-const MAX_QUEUE_TICKETS = 40;
-const MAX_QUEUE_TITLE_CHARS = 60;
-const WHITESPACE = /\s+/g;
-
-export const QUEUE_TICKETS_SHAPE = {
-  tickets: z.array(z.string().min(1).max(64)).min(1).max(MAX_QUEUE_TICKETS)
-    .describe('Ticket ids from outside (any managed project) to put in the normal queue'),
-};
-
-export const ADD_TO_QUEUE_REFUSAL =
-  'refused: only a message Kevin typed in this turn approves tickets from outside for the queue (not a button tap, a voice transcript or your own turn); use offer_queue to put them to him with one button';
-
-function shortTitle(title: string): string {
-  const flat = title.replace(WHITESPACE, ' ').trim();
-  return flat.length <= MAX_QUEUE_TITLE_CHARS ? flat : `${flat.slice(0, MAX_QUEUE_TITLE_CHARS - 1)}…`;
-}
-
-/** Each distinct id read from Workbench; one that cannot be read or is not managed is listed with its error. */
-async function readTickets(deps: LeonToolDeps, ids: readonly string[]): Promise<{ tickets: WorkbenchTicket[]; failed: string[] }> {
-  const unique = [...new Set(ids.map((id) => id.trim().toUpperCase()))];
-  const tickets: WorkbenchTicket[] = [];
-  const failed: string[] = [];
-  for (const id of unique) {
-    try {
-      tickets.push(await requireManagedTicket(deps, id));
-    } catch (error) {
-      failed.push(`${id} (${error instanceof Error ? error.message : String(error)})`);
-    }
-  }
-  return { tickets, failed };
-}
-
-function failedNote(failed: readonly string[]): string {
-  return failed.length === 0 ? '' : `; not read, so not approved: ${fenceUntrusted('workbench', failed.join('; '))}`;
-}
-
-function plural(count: number): string {
-  return `${count} ticket${count === 1 ? '' : 's'}`;
-}
-
-function buildQueueTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
-  const addToQueue = defineTool(
-    deps,
-    'add_to_queue',
-    'Record Kevin\'s approval of tickets from outside so the heartbeat starts them in its normal cycle (every brake applies; never dispatch them all by hand). Only when Kevin, in the message he typed now, plainly says to queue or work these tickets. Each approval holds for the ticket as it reads now: if it is edited later, it needs his approval again.',
-    QUEUE_TICKETS_SHAPE,
-    async (input) => {
-      const origin = deps.turn.current();
-      if (origin.kind !== 'kevin_telegram' || origin.tapped === true || origin.voice === true) {
-        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'add_to_queue', tickets: input.tickets } });
-        return ADD_TO_QUEUE_REFUSAL;
-      }
-      const { tickets, failed } = await readTickets(deps, input.tickets);
-      recordQueueApproval(deps.db, deps.redactor, tickets.map((ticket) => ({ id: ticket.id, fingerprint: ticketFingerprint(ticket) })), 'typed');
-      return `approved ${plural(tickets.length)} for the queue: ${tickets.map((ticket) => ticket.id).join(', ') || 'none'}${failedNote(failed)}. The heartbeat starts them at its normal pace.`;
-    },
-  );
-
-  const offerQueue = defineTool(
-    deps,
-    'offer_queue',
-    'Put tickets from outside to Kevin with one "Add to the queue" button, instead of asking him to type ids. Bullpen writes the list from the ticket titles. His tap approves exactly these tickets as they read now, and the heartbeat then starts them in its normal cycle. Sending the offer approves nothing.',
-    QUEUE_TICKETS_SHAPE,
-    async (input) => {
-      const { tickets, failed } = await readTickets(deps, input.tickets);
-      if (tickets.length === 0) return `not sent: no ticket could be read${failedNote(failed)}`;
-      const lines = tickets.map((ticket) => `${ticket.id}: ${shortTitle(ticket.title)}`);
-      const question = `${plural(tickets.length)} from outside wait${tickets.length === 1 ? 's' : ''} for your approval. Add ${tickets.length === 1 ? 'it' : 'them'} to the queue?\n${lines.join('\n')}`;
-      const options = [QUEUE_BUTTON_LABEL, QUEUE_DECLINE_LABEL];
-      const queueTickets = tickets.map((ticket) => ({ id: ticket.id, fingerprint: ticketFingerprint(ticket) }));
-      const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload: { question, options, queueTickets } });
-      const notice: Notice = { kind: 'question', text: question, buttons: askButtons(askId, options), decision: { tickets: tickets.map((ticket) => ticket.id), key: 'add to the queue' } };
-      // Offered while Kevin talks to Leon, it goes now; otherwise it waits in his decision queue (BULLPEN-174).
-      if (deps.turn.current().kind === 'kevin_telegram') notice.bypassQueue = 'conversation';
-      await deps.notify(notice);
-      return `offered ${plural(tickets.length)}${failedNote(failed)}; his tap on "${QUEUE_BUTTON_LABEL}" approves them, then the heartbeat starts them. Do not dispatch them yourself.`;
-    },
-  );
-  return [addToQueue, offerQueue];
-}
-
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
     'dispatch',
-    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it; when he says to queue such tickets, use add_to_queue (or offer_queue) instead and let the heartbeat start them. A ticket in a protected project (bullpen, workbench, kegclaude) starts only once Kevin approved it in keg-stamper, or in his own conversation; Bullpen asks him by itself, so never remind him.',
+    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it. A ticket in a protected project (bullpen, workbench, kegclaude) starts only once Kevin approved it in keg-stamper, or in his own conversation; Bullpen asks him by itself, so never remind him.',
     DISPATCH_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
@@ -298,5 +207,5 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [dispatch, messageCoordinator, stopCoordinator, listRuns, recentRuns, ...buildQueueTools(deps)];
+  return [dispatch, messageCoordinator, stopCoordinator, listRuns, recentRuns];
 }
