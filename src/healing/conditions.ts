@@ -405,6 +405,8 @@ export interface WatchedLoop {
   name: string;
   /** Epoch ms of the loop's last sign of life (Telegram's last good poll, the scheduler's last tick). */
   lastOkAt(): number | undefined;
+  /** BULLPEN-215: why the loop's last try failed (e.g. "getUpdates failed: TypeError"), named in Kevin's alert. */
+  lastFailure?(): string | undefined;
   /** Aborts the loop and starts a fresh one. */
   restart(): void;
 }
@@ -460,7 +462,8 @@ export function loopStalledCondition(deps: LoopConditionDeps): Condition {
       for (const loop of deps.loops) {
         const age = now - (loop.lastOkAt() ?? deps.startedAt);
         if (age < deps.maxAgeMs) continue;
-        findings.push({ key: loop.name, summary: `${loop.name} loop silent for ${minutes(age)} min` });
+        const failure = loop.lastFailure?.();
+        findings.push({ key: loop.name, summary: `${loop.name} loop silent for ${minutes(age)} min${failure === undefined ? '' : ` (${failure})`}` });
       }
       return findings;
     },

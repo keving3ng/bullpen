@@ -409,10 +409,10 @@ test('loops: a stalled Telegram poll is restarted; still stalled, Bullpen exits 
   assert.deepEqual(restarts, ['telegram']);
   assert.equal(exits, 1);
   const w2 = world();
-  const loops2 = [{ name: 'Telegram polling', lastOkAt: () => w2.now - 6 * MINUTE, restart: () => undefined }];
+  const loops2 = [{ name: 'Telegram polling', lastOkAt: () => w2.now - 6 * MINUTE, lastFailure: () => 'getUpdates failed: TimeoutError', restart: () => undefined }];
   const withoutExit = healerFor(w2, loopStalledCondition({ loops: loops2, now: () => w2.now, startedAt: w2.now, maxAgeMs: 5 * MINUTE, cooldownMs: 3 * MINUTE }));
   await minutes(w2, withoutExit, 4);
-  assert.match(w2.notices[0] ?? '', /^Self-check gave up on loop_stalled after restart_loop: Telegram polling loop silent.*exit-on-stall is off/);
+  assert.match(w2.notices[0] ?? '', /^Self-check gave up on loop_stalled after restart_loop: Telegram polling loop silent for \d+ min \(getUpdates failed: TimeoutError\).*exit-on-stall is off/, 'BULLPEN-215: the alert names why polling fails');
 });
 
 test('loops: Bullpen does not exit again within the hour after an exit for a stalled loop', async () => {

@@ -34,7 +34,7 @@ function msg(updateId: number, fromId: number, text?: string, chatType = 'privat
   return { update_id: updateId, message };
 }
 
-function setup(responder: Responder, onMessage: (t: string) => Promise<void> = async () => {}) {
+function setup(responder: Responder, onMessage: (t: string) => Promise<void> = async () => {}, backoffMs = 1) {
   const fake = makeFetch(responder);
   const events: NewEvent[] = [];
   const received: string[] = [];
@@ -45,7 +45,7 @@ function setup(responder: Responder, onMessage: (t: string) => Promise<void> = a
     fetch: fake.fetch,
     onMessage: async (m) => { received.push(m.text); receivedIds.push(m.messageId); await onMessage(m.text); },
     log: (e) => events.push(e),
-    backoffMs: 1,
+    backoffMs,
   });
   return { telegram, events, received, receivedIds, calls: fake.calls };
 }
@@ -196,18 +196,30 @@ test('send failure throws without leaking token', async () => {
   await assert.rejects(t.telegram.send('hi'), (e: Error) => e.message === 'sendMessage failed: HTTP 400' && !e.message.includes('SECRET'));
 });
 
-test('run backs off after an error, keeps polling, stops on abort', async () => {
-  const controller = new AbortController();
-  const t = setup((_c, i) => {
-    if (i === 0) return new Error('down');
-    if (i === 1) return updatesResponse([msg(1, OWNER, 'again')]);
-    controller.abort();
-    return updatesResponse([]);
+// BULLPEN-215: a TypeError ("fetch failed") or our 60 s TimeoutError is retried with a doubling wait; the message
+// Kevin sent during the gap waits at Telegram (until a higher offset confirms it) and is handled once, on recovery.
+for (const [name, failure] of [['TypeError', new TypeError('fetch failed')], ['TimeoutError', new DOMException('timed out', 'TimeoutError')]] as const) {
+  test(`BULLPEN-215: run retries a getUpdates ${name} with growing backoff and picks up the message sent during the gap`, async () => {
+    const controller = new AbortController();
+    const at: number[] = [];
+    let failureDuringGap: string | undefined;
+    const t = setup((call, index) => {
+      at.push(performance.now());
+      if (index < 3) return failure;
+      if (index === 3) failureDuringGap = t.telegram.lastPollFailure();
+      const offset = Number(/offset=(\d+)/.exec(call.url)?.[1]);
+      if (offset > 5) controller.abort();
+      return updatesResponse(offset <= 5 ? [msg(5, OWNER, 'sent during the gap')] : []);
+    }, undefined, 20);
+    await t.telegram.run(controller.signal);
+    assert.deepEqual(t.received, ['sent during the gap'], 'answered exactly once after recovery');
+    assert.equal(failureDuringGap, `getUpdates failed: ${name}`, 'the self-check alert can name the cause');
+    assert.equal(t.telegram.lastPollFailure(), undefined, 'a good poll clears it');
+    const waits = [1, 2, 3].map((i) => (at[i] ?? 0) - (at[i - 1] ?? 0));
+    assert.ok(waits.every((wait, i) => wait >= 20 * 2 ** i - 2), `waits grow: ${waits.join(', ')} ms`);
+    assert.deepEqual(t.events.map((e) => [e.kind, e.payload['message']]), [['warn', `getUpdates failed: ${name}`], ['error', `getUpdates failed: ${name} (3 polls in a row)`]]);
   });
-  await t.telegram.run(controller.signal);
-  assert.deepEqual(t.received, ['again']);
-  assert.equal(t.events.length, 1);
-});
+}
 
 test('onMessage receives the Telegram message_id with the text', async () => {
   const t = setup(() => updatesResponse([msg(7, OWNER, 'ship it')]));

@@ -79,6 +79,7 @@ export interface TelegramOptions {
   /** Called for Kevin's button taps only. Taps are ignored when it is not set. */
   onButton?: (tap: OwnerButtonTap) => Promise<void>;
   log: (e: NewEvent) => void;
+  /** The wait after a failed poll; BULLPEN-215: it doubles with each failure in a row, up to a minute. */
   backoffMs?: number;
   now?: () => number;
   /** BULLPEN-55: waits before each retry of a failed sendMessage (one retry per entry). Tests pass zeros. */
@@ -128,6 +129,8 @@ export interface Telegram {
   setChatPhoto(chatId: number, photo: Uint8Array): Promise<void>;
   run(signal: AbortSignal): Promise<void>;
   lastPollOkAt(): number | undefined;
+  /** BULLPEN-215: the last getUpdates failure (method and status or error name only), cleared by a good poll. */
+  lastPollFailure(): string | undefined;
 }
 
 const API_BASE = 'https://api.telegram.org';
@@ -156,6 +159,11 @@ const ACTOR = 'telegram';
 const POLL_FAILURES_BEFORE_ERROR = 3;
 /** BULLPEN-57: at most one getUpdates warning per this long. */
 const POLL_WARNING_INTERVAL_MS = 10 * 60_000;
+/**
+ * BULLPEN-215: the wait after a failed poll doubles with each failure in a row, up to this. Well under the self-check's
+ * 5 min loop watch, so polling resumes within a minute of Telegram coming back.
+ */
+const MAX_POLL_BACKOFF_MS = 60_000;
 const PRIVATE_CHAT = 'private';
 /** BULLPEN-122: Leon's project group. Only Kevin's own messages and taps there pass the gate, like in his private chat. */
 const SUPERGROUP_CHAT = 'supergroup';
@@ -408,6 +416,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   let isFirstPoll = true;
   let pollFailuresInARow = 0;
   let lastPollWarningAt: number | undefined;
+  let lastPollFailure: string | undefined;
 
   function logError(message: string): void {
     opts.log({ actor: ACTOR, kind: 'error', payload: { message } });
@@ -416,6 +425,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
   /** BULLPEN-57: a blip is a rate-limited warning; the failure that makes POLL_FAILURES_BEFORE_ERROR in a row is the one error. */
   function logPollFailure(message: string): void {
     pollFailuresInARow += 1;
+    lastPollFailure = message;
     if (pollFailuresInARow === POLL_FAILURES_BEFORE_ERROR) {
       logError(`${message} (${pollFailuresInARow} polls in a row)`);
       return;
@@ -546,6 +556,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       return false;
     }
     pollFailuresInARow = 0;
+    lastPollFailure = undefined;
     lastOkAt = now();
     for (const update of updates) await handleUpdate(update);
     return true;
@@ -702,11 +713,14 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     async run(signal) {
       while (!signal.aborted) {
         const ok = await poll(signal);
-        if (!ok) await waitFor(backoffMs, signal);
+        if (!ok) await waitFor(Math.min(backoffMs * 2 ** Math.min(pollFailuresInARow - 1, 16), MAX_POLL_BACKOFF_MS), signal);
       }
     },
     lastPollOkAt() {
       return lastOkAt;
+    },
+    lastPollFailure() {
+      return lastPollFailure;
     },
   };
 }

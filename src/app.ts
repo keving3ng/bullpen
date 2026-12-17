@@ -1187,7 +1187,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     memoryUsage: () => cgroupMemoryUsage(),
     diskUsage: () => diskUsage(config.dataDir),
     loops: [
-      { name: 'Telegram polling', lastOkAt: () => telegram.lastPollOkAt(), restart: () => polling.restart() },
+      { name: 'Telegram polling', lastOkAt: () => telegram.lastPollOkAt(), lastFailure: () => telegram.lastPollFailure(), restart: () => polling.restart() },
       { name: 'scheduler', lastOkAt: () => scheduler.lastTickAt(), restart: () => scheduling.restart() },
     ],
     exit: () => {
