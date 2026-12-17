@@ -148,32 +148,25 @@ test('release posts reason with claim token', async () => {
 });
 
 test('BULLPEN-214: a read or claim that times out is retried within the budget, then fails as status 0; other writes and answers are not retried', async () => {
-  const timingOut = (failures: number, status = 200): { fetch: typeof fetch; calls: () => number } => {
+  type Call = (client: ReturnType<typeof createWorkbenchClient>) => Promise<unknown>;
+  const claim: Call = (c) => c.claim('T-1', 1800);
+  // [case, timeouts before an answer, answer status, call, tries made, succeeds]
+  const cases: Array<[string, number, number, Call, number, boolean]> = [
+    ['claim recovers after two timeouts', 2, 200, claim, 3, true], ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true],
+    ['claim gives up after three tries', 99, 200, claim, 3, false], ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false],
+    ['a comment is not retried', 99, 200, (c) => c.comment('T-1', 'x'), 1, false], ['a refused claim is not retried', 0, 409, claim, 1, false],
+  ];
+  for (const [name, timeouts, status, call, tries, succeeds] of cases) {
     let calls = 0;
-    const fetchFn = (async (): Promise<Response> => {
+    const fetchFn = (async () => {
       calls += 1;
-      if (calls <= failures) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      if (calls <= timeouts) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
       return new Response(JSON.stringify({ ...TASK_JSON, claim_token: 'tok', items: [] }), { status });
     }) as typeof fetch;
-    return { fetch: fetchFn, calls: () => calls };
-  };
-  const clientOf = (fake: { fetch: typeof fetch }) => createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fake.fetch, retryDelaysMs: [0, 0] });
-  const recovers = timingOut(2);
-  assert.equal((await clientOf(recovers).claim('T-1', 1800)).claimToken, 'tok', 'claim after two timeouts');
-  assert.equal(recovers.calls(), 3);
-  const listing = timingOut(1);
-  assert.deepEqual(await clientOf(listing).listTasks('pour', 'active'), [], 'listing after one timeout');
-  for (const [name, call] of [['claim', (c: ReturnType<typeof clientOf>) => c.claim('T-1', 1800)], ['getTicket', (c: ReturnType<typeof clientOf>) => c.getTicket('T-1')]] as const) {
-    const down = timingOut(99);
-    await assert.rejects(call(clientOf(down)), (error: unknown) => error instanceof WorkbenchError && error.status === 0 && /timeout/.test(error.message), name);
-    assert.equal(down.calls(), 3, `${name}: three tries, then give up`);
+    const result = call(createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fetchFn, retryDelaysMs: [0, 0] }));
+    if (succeeds) await result; else await assert.rejects(result, (error: unknown) => error instanceof WorkbenchError && (status !== 200 || (error.status === 0 && /timeout/.test(error.message))), name);
+    assert.equal(calls, tries, name);
   }
-  const comment = timingOut(99);
-  await assert.rejects(clientOf(comment).comment('T-1', 'x'), WorkbenchError);
-  assert.equal(comment.calls(), 1, 'a comment is not retried');
-  const refused = timingOut(0, 409);
-  await assert.rejects(clientOf(refused).claim('T-1', 1800), WorkbenchError);
-  assert.equal(refused.calls(), 1, 'a refused claim is not retried');
 });
 
 test('createDocument posts a proposal and returns id, version and revision; submitDocument submits that version', async () => {

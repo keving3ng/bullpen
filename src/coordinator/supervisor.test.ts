@@ -1395,25 +1395,12 @@ test('stop with reason shutdown leaves the row running and does not touch Workbe
   assert.equal(existsSync(join(h.dataDir, 'run', runId, 'keg-token')), false);
 });
 
-test('claim failure ends the run with claim_failed and never spawns', async () => {
-  const h = makeHarness({ claimFails: true });
-  const runId = await dispatchAndWait(h);
-  const row = h.runRow(runId);
-  assert.equal(row?.['status'], 'ended');
-  assert.equal(row?.['outcome'], 'claim_failed');
-  assert.equal(h.spawns.length, 0);
-  assert.ok(h.events().some((e) => e.kind === 'error'));
-  assert.deepEqual(writes(h.wbCalls), []);
-});
-
 test('BULLPEN-214: a claim that never reaches Workbench leaves the ticket Ready, says why on it once, and does not hold the next dispatch', async () => {
   const h = makeHarness({ claimFails: 'unreachable' });
   const first = await dispatchAndWait(h);
-  assert.equal(h.runRow(first)?.['outcome'], 'claim_unreachable');
   assert.equal(refuseRepeatClaimFailure(h.db, makeTicket(), new Date()), undefined, 'a timeout is not a refusal: the ticket is not held');
   const second = await dispatchAndWait(h);
-  assert.equal(h.runRow(second)?.['outcome'], 'claim_unreachable');
-  assert.equal(h.spawns.length, 0);
+  assert.deepEqual([h.runRow(first)?.['outcome'], h.runRow(second)?.['outcome'], h.spawns.length], ['claim_unreachable', 'claim_unreachable', 0]);
   assert.deepEqual(writes(h.wbCalls), [], 'no status change: the ticket stays Ready');
   const comments = h.wbCalls.filter((call) => call.method === 'comment');
   assert.equal(comments.length, 1, 'the reason goes on the ticket once, not on every try');
@@ -1439,9 +1426,12 @@ test('BULLPEN-140: a run records one started dispatch with its run id, directive
   assert.ok(h.auditCalls.indexOf(deliveries[0] as AuditCall) > h.auditCalls.indexOf(dispatches[0] as AuditCall));
 });
 
-test('BULLPEN-140: a failed claim records a failed dispatch with the reason; a blocked run records no delivery', async () => {
+test('a failed claim ends the run claim_failed without spawning or writing, and (BULLPEN-140) records a failed dispatch with the reason; a blocked run records no delivery', async () => {
   const failed = makeHarness({ claimFails: true });
-  await dispatchAndWait(failed);
+  const runId = await dispatchAndWait(failed);
+  assert.deepEqual([failed.runRow(runId)?.['status'], failed.runRow(runId)?.['outcome'], failed.spawns.length], ['ended', 'claim_failed', 0]);
+  assert.ok(failed.events().some((e) => e.kind === 'error'));
+  assert.deepEqual(writes(failed.wbCalls), []);
   assert.equal(failed.auditCalls.length, 1);
   const record = failed.auditCalls[0]?.record as DispatchRecord;
   assert.equal(record.outcome, 'failed');

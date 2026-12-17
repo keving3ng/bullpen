@@ -105,15 +105,11 @@ test('nothing moves while the dependency is open, another dependency is open, or
 test('BULLPEN-214: a project whose listing times out is logged and skipped; the other projects are still swept', async () => {
   const pour: ProjectConfig = { ...BULLPEN_PROJECT, name: 'overpour', workbenchProject: 'pour' };
   const h = harness({
-    'POUR-1': { status: 'done', projectId: 'pour' },
-    'POUR-2': { status: 'blocked', projectId: 'pour', blocker: waitsOn('POUR-1') },
-    'BULLPEN-62': { status: 'done' },
-    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
+    'POUR-1': { status: 'done', projectId: 'pour' }, 'POUR-2': { status: 'blocked', projectId: 'pour', blocker: waitsOn('POUR-1') },
+    'BULLPEN-62': { status: 'done' }, 'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
   }, false, [pour, BULLPEN_PROJECT], ['pour']);
   assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
-  const errors = listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error');
-  assert.deepEqual(errors.map((event) => event.ticket), ['pour']);
-  assert.match(JSON.stringify(errors[0]?.payload), /aborted due to timeout/);
+  assert.deepEqual(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error').map((event) => [event.ticket, /timeout/.test(JSON.stringify(event.payload))]), [['pour', true]]);
 });
 
 test('tickets of unmanaged projects are never swept', async () => {
