@@ -9,6 +9,7 @@ import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { AWAITING_RELEASE_ACTION } from './finalize.js';
 import { READING_LIST_MARKER } from '../triage/apply.js';
 import { neutraliseTag } from '../untrusted.js';
+import { localClock } from '../clock.js';
 
 /** The live check needs the whole sha, so only then is it asked for. */
 const FULL_COMMIT_FIELD = '"commit": "<full 40-character sha pushed to main>",';
@@ -249,6 +250,37 @@ const PICTURES_SECTION = `
 - A proposal about how something looks must show a picture of each option, at desktop and phone width, with the recommended option first. Rough mockups are fine. Commit the pictures next to the doc and link them by relative path. Example: \`docs/design/homepage-layout/\` in kgeng.dev.
 - Finished work that changes something visible shows before and after pictures, at desktop and phone width: name them in "pictures" in your result.
 `;
+
+/** The real limits one coordinator attempt works within. */
+export interface RunLimits {
+  now: Date;
+  /** When Bullpen stops the run (its wall-clock limit, measured from the coordinator's start). */
+  deadline: Date;
+  tz: string;
+  commandMaxMinutes: number;
+  /** Off-subscription runs only: what this attempt may spend, in US dollars. */
+  budgetUsd?: number;
+}
+
+const MINUTE_MS = 60_000;
+
+/**
+ * BULLPEN-180: "Unhobbling agent harnesses" (docs/unhobbling-agent-harnesses.md) found that an agent that cannot see its
+ * time limit starts work it cannot finish, or stops while it still has time to check its work. Bullpen already enforces
+ * these limits (supervisor deadline, resource guard, --max-budget-usd); this only shows them.
+ */
+export function limitsSection(limits: RunLimits): string {
+  const left = Math.max(0, Math.round((limits.deadline.getTime() - limits.now.getTime()) / MINUTE_MS));
+  const budget = limits.budgetUsd === undefined
+    ? ''
+    : `\n- This attempt may spend at most $${limits.budgetUsd.toFixed(2)}; Claude stops it there.`;
+  return `
+## Time and limits
+- Now: ${localClock(limits.now, limits.tz)}. Bullpen stops this run at ${localClock(limits.deadline, limits.tz)}, ${left} min from now, and reports it blocked as timed out.
+- One command may run at most ${limits.commandMaxMinutes} min.${budget}
+- Use the time you have: finish the ticket and check it against its acceptance. If what is left cannot fit, report blocked with what is done and what is left rather than starting a push or deploy the limit would cut off.
+`;
+}
 
 export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false): string {
   const lifecycle = project.kind === 'docs'

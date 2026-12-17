@@ -12,6 +12,7 @@ import { LEON_ACTOR } from './tool-kit.js';
 import type { TurnContext, TurnOrigin } from './turn-context.js';
 import { errorMessage } from '../errors.js';
 import { SerialQueue, abortAfter } from '../async.js';
+import { localClock } from '../clock.js';
 import type { Shadow } from '../shadow/runner.js';
 import { recordLiveCalls } from '../shadow/tools.js';
 import type { ToolCall } from '../shadow/store.js';
@@ -47,6 +48,7 @@ export class LeonTurnError extends Error {
 export const LEON_TURN_TIMEOUT_MS = 10 * 60_000;
 /** Wall-clock limit for a system (heartbeat/job) turn. */
 export const SYSTEM_TURN_TIMEOUT_MS = 5 * 60_000;
+const MINUTE_MS = 60_000;
 
 const OAUTH_SECRET_NAME = 'claude-oauth-token';
 const AUTH_ERROR_PATTERN = /401|authenticate|invalid auth token|oauth_token/i;
@@ -90,6 +92,11 @@ export interface LeonDeps {
   onRateLimit?: (info: unknown) => void;
   /** Shared with Leon's tools: holds the running turn's origin. */
   turn: TurnContext;
+  /**
+   * BULLPEN-180: Kevin's time zone. When set, every turn starts with the current local time and the turn's time limit:
+   * Leon sets holds "until HH:MM" and sprints "until 17:00" and had no clock to read them against.
+   */
+  tz?: string;
   /** Managed project names. When set, every Kevin turn starts with a code-built status snapshot (status-preface.ts). */
   projectNames?: readonly string[];
   /** BULLPEN-129: when set, each Kevin turn is copied to the candidate model after its reply is ready. Never affects the reply. */
@@ -335,9 +342,16 @@ export function createLeon(deps: LeonDeps): Leon {
     return prefaces;
   }
 
+  /** BULLPEN-180: the local time and this turn's limit (the same limit runTurn enforces), or nothing without a time zone. */
+  function clockPreface(origin: TurnOrigin): string[] {
+    if (deps.tz === undefined) return [];
+    const limitMs = origin.kind === 'kevin_telegram' ? (deps.turnTimeoutMs ?? LEON_TURN_TIMEOUT_MS) : (deps.systemTurnTimeoutMs ?? SYSTEM_TURN_TIMEOUT_MS);
+    return [`Now: ${localClock(new Date(), deps.tz)}. This turn stops after ${Math.round(limitMs / MINUTE_MS)} min.`];
+  }
+
   async function handleNow(text: string, origin: TurnOrigin): Promise<string> {
     // Computed before logging so Kevin's own message does not hide the asks it answers.
-    const prefaces = origin.kind === 'kevin_telegram' ? kevinTurnPrefaces() : [];
+    const prefaces = [...clockPreface(origin), ...(origin.kind === 'kevin_telegram' ? kevinTurnPrefaces() : [])];
     logIncoming(text, origin);
     const prompt = [...prefaces, text].join('\n\n');
     const started = Date.now();

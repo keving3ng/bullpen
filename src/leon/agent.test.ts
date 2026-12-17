@@ -229,7 +229,6 @@ test('a turn past the timeout is aborted with a short reply, logged, and not ret
   const reply = await leon.handle('hi', kevin('hi'));
   assert.ok(Date.now() - started < 2_000);
   assert.equal(reply, LEON_TIMEOUT_REPLY);
-  assert.match(LEON_TIMEOUT_REPLY, /took too long/);
   assert.equal(fake.calls.length, 1);
   assert.equal(fake.calls[0]?.abortController?.signal.aborted, true);
   assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-1');
@@ -478,17 +477,10 @@ test('system turn failure does not clear the main session and logs the trigger',
   assert.equal(incoming?.payload['trigger'], 'heartbeat');
 });
 
-test('system turns use systemTurnTimeoutMs, not the Kevin timeout', async () => {
-  const db = openDatabase(':memory:');
-  const fake = fakeQuery(['hang']);
-  const leon = createLeon({ query: fake.fn, db, redactor: new Redactor(), tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), turnTimeoutMs: 60_000, systemTurnTimeoutMs: 20 });
-  await assert.rejects(leon.handle('wake', { kind: 'heartbeat' }), (error: unknown) => error instanceof LeonTurnError && error.reason === 'timeout');
-});
-
-test('system origins reject on timeout and failure; the queue keeps working; kevin still gets canned text', async () => {
+test('system origins reject on timeout (systemTurnTimeoutMs, not the Kevin timeout) and failure; the queue keeps working; kevin still gets canned text', async () => {
   const db = openDatabase(':memory:');
   const fake = fakeQuery(['hang', [successResult('fine', 's-1')], new Error('boom'), new Error('boom')]);
-  const leon = createLeon({ query: fake.fn, db, redactor: new Redactor(), tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), turnTimeoutMs: 30, systemTurnTimeoutMs: 30 });
+  const leon = createLeon({ query: fake.fn, db, redactor: new Redactor(), tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), turnTimeoutMs: 60_000, systemTurnTimeoutMs: 30 });
   const jobTurn = leon.handle('job', { kind: 'job', jobId: 1, directiveId: 2 });
   const systemOk = leon.handle('system ok', { kind: 'system' });
   await assert.rejects(jobTurn, (error: unknown) => error instanceof LeonTurnError && error.reason === 'timeout');
@@ -534,11 +526,11 @@ test('pending asks preface lists a heartbeat-turn question, fenced', async () =>
   assert.equal(prompts[1], `${KEVIN_REPLY_FORMAT_REMINDER}\n\nthanks`);
 });
 
-test('Kevin turns start with the status snapshot before pending asks; heartbeat turns do not', async () => {
+test('Kevin turns start with the status snapshot before pending asks; heartbeat turns do not; BULLPEN-180: a time zone adds the clock', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Which fix?' } });
-  const fake = fakeQuery([[successResult('ok', 's-1')], [successResult('ok', 's-2')]]);
+  const fake = fakeQuery([[successResult('ok', 's-1')], [successResult('ok', 's-2')], [successResult('ok', 's-3')], [successResult('ok', 's-4')]]);
   const prompts: string[] = [];
   const recording: QueryFn = (params) => {
     prompts.push(String(params.prompt));
@@ -550,6 +542,11 @@ test('Kevin turns start with the status snapshot before pending asks; heartbeat 
   assert.match(prompts[0] ?? '', /Managed projects: overpour, vivisualizer\.[\s\S]*\n\nQuestions you asked Kevin[\s\S]*\n\nReply format \(Kevin reads this on his phone\)[^\n]*\n\nwhat now$/);
   await leon.handle('[Heartbeat] tick', { kind: 'heartbeat' });
   assert.equal(prompts[1], '[Heartbeat] tick');
+  const clocked = createLeon({ query: recording, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext(), projectNames: ['overpour'], tz: 'America/Toronto', turnTimeoutMs: 600_000, systemTurnTimeoutMs: 300_000 });
+  await clocked.handle('hold it until 17:00', kevin('hold it until 17:00'));
+  await clocked.handle('[Heartbeat] tick', { kind: 'heartbeat' });
+  assert.match(prompts[2] ?? '', /^Now: \w{3} \d{1,2} \w{3} \d{4}, \d{2}:\d{2} \(America\/Toronto\)\. This turn stops after 10 min\.\n\nBullpen status/);
+  assert.match(prompts[3] ?? '', /^Now: [^\n]+\(America\/Toronto\)\. This turn stops after 5 min\.\n\n\[Heartbeat\] tick$/);
 });
 
 test('the persona sets phone rules, and its own example follows them', () => {

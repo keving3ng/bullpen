@@ -372,6 +372,8 @@ test('BULLPEN-130: runAudit gives a daily audit the 24h window, a doubled budget
   assert.equal(options?.maxBudgetUsd, DAILY_AUDIT_SCOPE.budgetUsd);
   assert.match(String(options?.systemPrompt), /last 24 hours/);
   assert.match(String(options?.systemPrompt), /"retro"/);
+  for (const name of ['audit_events', 'audit_runs']) assert.match(capture.tools.find((tool) => tool.name === name)?.description ?? '', /(from|in) the last 24 hours/, `BULLPEN-180: ${name} said "last 7 days" in the daily audit`);
+  assert.match(String(options?.systemPrompt), new RegExp(`Limits: 20 minutes, 40 turns and \\$${DAILY_AUDIT_SCOPE.budgetUsd.toFixed(2)};`));
   const seen = JSON.parse(capture.outputs.get('audit_events')?.replace(/<\/?untrusted[^>]*>/g, '') ?? '[]') as Array<{ ts: string }>;
   assert.ok(seen.every((event) => event.ts > old), 'the 3 day old event is outside the 24h window');
   assert.equal(usage.tokens, RESULT_TOKENS);

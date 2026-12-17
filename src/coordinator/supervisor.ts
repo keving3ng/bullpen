@@ -81,7 +81,7 @@ import {
   REVIEWER_AUTH_FILE_MODE, RUN_DIR_MODE, runDirFor, runPaths, selfDeployFileFor, projectWorktreeDirIn, RUNS_DIR_MODE, toolRepoDirFor, toolWorktreeDirIn,
 } from './paths.js';
 import type { RunPaths } from './paths.js';
-import { buildCoordinatorPrompt } from './prompt.js';
+import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
 import type { Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
@@ -483,6 +483,8 @@ interface ActiveRun {
   docsGap: string | undefined;
   /** BULLPEN-73: epoch ms of the latest stream line (the run start before the first), for the self-check's stall test. */
   lastOutputAtMs: number;
+  /** BULLPEN-180: epoch ms when the run's deadline fires, shown in each attempt's prompt; undefined before it is set. */
+  deadlineAtMs: number | undefined;
   /** BULLPEN-73: set while the self-check's one restart is pending: the attempt's exit starts a fresh attempt. */
   restartReason: string | undefined;
   /** BULLPEN-73: the self-check's restart reason, for the next attempt's prompt only (cleared once used). */
@@ -1472,6 +1474,7 @@ export class Supervisor {
       docsRefsBefore: undefined,
       docsGap: undefined,
       lastOutputAtMs: this.deps.now().getTime(),
+      deadlineAtMs: undefined,
       restartReason: undefined,
       restartNote: undefined,
       restarted: false,
@@ -1700,6 +1703,7 @@ export class Supervisor {
   private async coordinateUntilDeadline(run: ActiveRun): Promise<Decision> {
     const reason = `timed out after ${formatDuration(this.maxRunMs)}`;
     const deadline = setTimeout(() => this.terminate(run, { kind: 'timed_out', reason }), this.maxRunMs);
+    run.deadlineAtMs = this.deps.now().getTime() + this.maxRunMs;
     deadline.unref();
     let decision: Decision;
     try {
@@ -3038,7 +3042,7 @@ export class Supervisor {
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
     // BULLPEN-187: read before the prompt is built, so a retry is told what the earlier attempts already did.
     const priorNote = run.attemptsStarted > 0 ? await this.priorEffectsNoteFor(run) : '';
-    const prompt = this.promptFor(run, ticket, priorNote);
+    const prompt = this.promptFor(run, ticket, priorNote, grantedUsd);
     // BULLPEN-145: with BULLPEN_RUNTIME_SETTINGS=on, fast mode is pinned off for the run.
     const extraArgs = fastModeOffArgs();
     const args = grantedUsd === undefined ? buildClaudeArgs(prompt, model, { extraArgs }) : buildClaudeArgs(prompt, model, { maxBudgetUsd: grantedUsd, extraArgs });
@@ -3213,12 +3217,19 @@ export class Supervisor {
     }, PRIOR_EFFECTS_TIMEOUT_MS);
   }
 
+  /** BULLPEN-180: the run's real time, command and spend limits, as of this attempt. */
+  private limitsNote(run: ActiveRun, budgetUsd: number | undefined): string {
+    if (run.deadlineAtMs === undefined) return '';
+    const { config } = this.deps;
+    return limitsSection({ now: this.deps.now(), deadline: new Date(run.deadlineAtMs), tz: config.tz, commandMaxMinutes: config.commandMaxMinutes, ...(budgetUsd === undefined ? {} : { budgetUsd }) });
+  }
+
   /** Leon's notes are appended fenced: they are not Kevin's and never override the prompt's rules. */
-  private promptFor(run: ActiveRun, ticket: WorkbenchTicket, priorNote: string): string {
+  private promptFor(run: ActiveRun, ticket: WorkbenchTicket, priorNote: string, budgetUsd: number | undefined): string {
     // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + depsNote + deadlockNote + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.limitsNote(run, budgetUsd) + depsNote + deadlockNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.

@@ -901,6 +901,8 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
   assert.ok(spawned);
   assert.equal(spawned.cwd, join(h.dataDir, 'repos', `overpour--${TICKET_ID}`, 'overpour'));
   assert.deepEqual(spawned.args.slice(0, 1), ['-p']);
+  assert.match(spawned.args[1] ?? '', /## Time and limits\n- Now: Tue 1 Dec 2026, 07:00 \(America\/Toronto\)\. Bullpen stops this run at Tue 1 Dec 2026, 07:01 \(America\/Toronto\), 1 min from now.*\n- One command may run at most 45 min\.\n- Use the time you have/, 'BULLPEN-180: the real deadline (1 min maxRunMs) and command limit');
+  assert.doesNotMatch(spawned.args[1] ?? '', /may spend at most/, 'a subscription run has no spend limit to show');
   assert.deepEqual(spawned.args.slice(2), [
     '--output-format',
     'stream-json',
@@ -2249,6 +2251,7 @@ test('BULLPEN-159: a usage refusal runs on the API credit for autonomous and Kev
     await h.sup.whenIdle(runId);
     assert.deepEqual(claudeCredentials(h.spawns[0]), { ANTHROPIC_API_KEY: OVERFLOW_KEY }, label);
     assert.equal(budgetArg(h.spawns[0]), '10', label);
+    assert.match(h.spawns[0]?.args[1] ?? '', /This attempt may spend at most \$10\.00;/, `${label}: BULLPEN-180, the prompt shows the spend limit`);
     assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['tier'], 'anthropic', label);
     assert.deepEqual(overflowPayloads(h), [{ runId, provider: 'anthropic', costUsd: 10, reserved: true }, { runId, provider: 'anthropic', costUsd: 2.5 }], label);
     const raw = JSON.stringify(h.events());

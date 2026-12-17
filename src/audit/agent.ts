@@ -74,12 +74,27 @@ function auditPrompt(scope: AuditScope): string {
 }
 
 function windowWords(scope: AuditScope): string {
-  return scope.cadence === 'daily' ? 'last 24 hours' : 'last 7 days';
+  return windowWordsFor(scope.windowMs);
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+const HOURS_PER_DAY = 24;
+const MINUTE_MS = 60_000;
+
+/** BULLPEN-180: the read tools' descriptions name the window they really read (the daily audit's tools said 7 days). */
+function windowWordsFor(windowMs: number): string {
+  const hours = Math.round(windowMs / HOUR_MS);
+  return hours % HOURS_PER_DAY === 0 && hours > HOURS_PER_DAY ? `last ${hours / HOURS_PER_DAY} days` : `last ${hours} hours`;
+}
+
+/** BULLPEN-180: the limits Bullpen enforces on this audit, shown so it can pace its reading. */
+function limitsNote(scope: AuditScope): string {
+  return `Limits: ${AUDIT_TIMEOUT_MS / MINUTE_MS} minutes, ${AUDIT_MAX_TURNS} turns and $${scope.budgetUsd.toFixed(2)}; past any of them the audit ends with nothing filed, so call submit_findings before you run out.`;
 }
 
 /** The system prompt with this run's window; the daily audit also reads the per-ticket `retro` notes. */
 export function auditSystemPrompt(scope: AuditScope): string {
-  const windowed = AUDIT_SYSTEM_PROMPT.replace('the last 7 days of', `the ${windowWords(scope)} of`);
+  const windowed = `${AUDIT_SYSTEM_PROMPT.replace('the last 7 days of', `the ${windowWords(scope)} of`)}\n\n${limitsNote(scope)}`;
   return scope.cadence === 'daily' ? `${windowed}\n\n${DAILY_AUDIT_NOTE}` : windowed;
 }
 
@@ -226,10 +241,11 @@ function submitFindings(session: AuditSession, findings: Finding[]): string {
 
 /** The five fenced, redacted read tools (no submit): shared by the audit and the blog agent. */
 export function buildAuditReadTools(deps: AuditReadDeps, session: ReadToolSession): SdkMcpToolDefinition[] {
+  const window = windowWordsFor(deps.windowMs ?? WEEKLY_AUDIT_SCOPE.windowMs);
   return [
-    defineAuditTool(deps, session, 'audit_events', 'Bullpen events from the last 7 days, oldest first (payloads truncated).', EVENTS_SHAPE,
+    defineAuditTool(deps, session, 'audit_events', `Bullpen events from the ${window}, oldest first (payloads truncated).`, EVENTS_SHAPE,
       (input) => readEvents(deps, input)),
-    defineAuditTool(deps, session, 'audit_runs', 'Coordinator runs started in the last 7 days, newest first.', RUNS_SHAPE,
+    defineAuditTool(deps, session, 'audit_runs', `Coordinator runs started in the ${window}, newest first.`, RUNS_SHAPE,
       (input) => readRuns(deps, input)),
     defineAuditTool(deps, session, 'audit_transcript', 'A coordinator run\'s redacted stream-json transcript, 64 KiB per call.', TRANSCRIPT_SHAPE,
       (input) => readTranscript(deps, input)),

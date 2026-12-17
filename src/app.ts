@@ -687,6 +687,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
     query: meteredQuery(perTurnTotals(query, db), db, redactor, 'leon_chat'),
+    tz: config.tz,
     turn,
     db,
     redactor,
