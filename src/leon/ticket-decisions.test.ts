@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, HANDOFF_OPTION, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
+  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, HANDOFF_OPTION, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
 } from './ticket-decisions.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { refreshStaleAsks } from '../messaging/stale-asks.js';
@@ -421,6 +421,13 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
     ["Don't close it", undefined],
     ['Close it later', undefined],
     ['Cancel', undefined],
+    // BULLPEN-178: Kevin's skip and keep-as-is answers of 2026-12-14 close; nothing is delivered, so cancelled.
+    ...['Keep the map as is, close it', 'Keep the homepage, close it', 'Skip it, close the ticket', 'Skip this post', 'Skip it, close it', 'Skip it']
+      .map((option): [string, string] => [option, 'cancelled']),
+    ['Keep the homepage, mark it done', 'done'], ['Retry it', 'ready'],
+    // BULLPEN-178: no false positives on hold, retry or partial skips.
+    ...['Keep it open', 'Keep it open, close it later', 'Skip this step and deploy', 'Skip the tests, then ship', "Don't skip it", 'Skip it for now', 'Skip it, mark it done']
+      .map((option): [string, undefined] => [option, undefined]),
   ];
   for (const [option, expected] of cases) {
     const { db, calls, deps } = setup();
@@ -454,6 +461,25 @@ test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled,
   assert.ok(answer !== undefined);
   assert.match(await applyTicketAnswer(guarded.deps, KEVIN, answer) ?? '', /not closed as done \(the ticket is labelled human-step or human-only\)/);
   assert.deepEqual(guarded.calls.updates, []);
+});
+
+test('BULLPEN-178: ask_kevin\'s closing mark closes the ticket as marked, whatever the words; bad marks are refused', async () => {
+  const marks = [{ option: 'Leave the map', outcome: 'cancelled' as const }, { option: 'ship it', outcome: 'done' as const }];
+  for (const [index, expected] of [[0, 'cancelled'], [1, 'done'], [2, undefined]] as const) {
+    const { db, calls, deps } = setup({ projectId: 'overpour' });
+    const plan = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Leave the map', 'Ship it', 'Not yet'], undefined, KEVIN, marks);
+    assert.ok(plan.ok);
+    const askId = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket: 'POUR-4', payload: { ...plan.plan.payload, question: plan.plan.question, options: plan.plan.options } });
+    await applyTicketAnswer(deps, KEVIN, answerFromTap(db, askId, index, NOW) ?? assert.fail());
+    assert.equal(calls.updates[0]?.[2]['status'], expected, `option ${index}`);
+  }
+  const { db, deps } = setup({ projectId: 'overpour' });
+  for (const [option, keepBlocked, reason] of [['Other', undefined, /not one of the options/], ['Ship it', ['ship it'], /both closing and keep_blocked/], ['Drop app.ts', undefined, /not be shown whole/]] as const) {
+    const refused = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Ship it', 'Drop app.ts'], keepBlocked, KEVIN, [{ option, outcome: 'done' }]);
+    assert.match(refused.ok ? '' : refused.reason, reason, option);
+  }
+  // Kevin's own words in reply close too, though they read hold-like.
+  assert.equal(answerFromReply(db, storeAsk(db), 'Skip it, close it', NOW)?.closes, 'cancelled');
 });
 
 test('BULLPEN-100: an unanswered ticket question is edited in place once its ticket moves on; an answered or still-waiting one is not', async () => {

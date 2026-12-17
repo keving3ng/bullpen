@@ -69,6 +69,11 @@ export const ASK_KEVIN_SHAPE = {
     .describe('Only for something broken for users right now: it skips Kevin\'s decision queue and rings even overnight. A P0 ticket counts as urgent by itself. Never for routine questions.'),
   keep_blocked: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).max(ASK_MAX_OPTIONS).optional()
     .describe('More options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Bullpen already treats declining, deferring and revise/discuss options (No, Not yet, Reject, Revise first, Later, ...) as not resolving, whatever is passed here.'),
+  closing: z.array(z.object({
+    option: z.string().min(1).max(ASK_OPTION_MAX_CHARS),
+    outcome: z.enum(['done', 'cancelled']),
+  })).max(ASK_MAX_OPTIONS).optional()
+    .describe('With ticket: options that close the ticket if Kevin picks one, each with its outcome: done (the work is delivered or accepted) or cancelled (skipped, kept as is, not wanted). Mark every closing option here instead of relying on its words.'),
 };
 
 export const USAGE_STATUS_SHAPE = {};
@@ -175,7 +180,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let deferred = false;
       let urgent = input.urgent === true;
       if (input.ticket !== undefined) {
-        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current());
+        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing);
         if (!planned.ok) return planned.reason;
         ({ question, ticket, project, deferred, options } = planned.plan);
         extra = planned.plan.payload;

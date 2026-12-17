@@ -53,7 +53,7 @@ const HOLD_FIRST_WORDS: readonly string[] = [
   "don't", 'dont', "won't", 'wont', 'reject', 'decline', 'deny', 'veto', 'refuse', 'revise', 'rework', 'redo', 'rethink',
   'abort', 'drop', 'defer', 'postpone', 'delay', 'shelve', 'discuss', 'unsure', 'undecided', 'maybe',
 ];
-const HOLD_PHRASE_PATTERN = /\b(?:later|not now|not yet|but not|hold off|let'?s talk|talk first|more info|need more|something else|keep blocked|leave it|leave blocked|let me think|i'?ll do it myself)\b/i;
+const HOLD_PHRASE_PATTERN = /\b(?:later|not now|not yet|but not|hold off|let'?s talk|talk first|more info|need more|something else|keep blocked|keep (?:it|this|the ticket) (?:open|blocked)|keep open|leave it|leave blocked|let me think|i'?ll do it myself)\b/i;
 
 function firstWord(label: string): string {
   return label.trim().toLowerCase().replace(/^[^a-z']+/, '').split(/[^a-z']+/)[0] ?? '';
@@ -74,6 +74,15 @@ const CLOSE_CANCELLED_CLAUSE = new RegExp(String.raw`^(?:cancel\s+(?:it|the\s+ti
 const CLOSE_DONE_CLAUSE = new RegExp(String.raw`^(?:close(?:\s+${CLOSE_TARGET})?(?:\s+as\s+done)?|done|mark\s+(?:${CLOSE_TARGET}\s+)?(?:as\s+)?(?:done|complete|completed|finished))$`, 'i');
 /** The only other clause a closing option may have: it accepts what is already there. */
 const ACCEPTANCE_CLAUSE = /^accept(?:\s+(?:it|this|as\s+is|(?:the\s+)?(?:doc|design|result|change|work)(?:\s+on\s+main|\s+as\s+is)?))?$/i;
+/**
+ * BULLPEN-178: keeping what is there ("Keep the map as is", "Keep the homepage"): nothing is delivered, so with a bare
+ * close it ends the ticket cancelled. Never a keep that holds the ticket ("Keep it open", "Keep the ticket blocked").
+ */
+const KEEP_CLAUSE = /^keep\s+(?:as\s+is|it|this|(?:the|this|our|my|current)\s+[a-z'-]+(?:\s+[a-z'-]+)?)(?:\s+as\s+(?:is|it\s+is))?$/i;
+const KEEP_HOLD_WORDS = /\b(?:open|blocked|going|waiting|pending|hold|trying|ticket|later)\b/i;
+/** BULLPEN-178: "Skip it", "Skip this post": drop the work, so cancelled. A skip of a part ("Skip this step") is no close. */
+const SKIP_CLAUSE = /^skip\s+(?:it|this(?:\s+(?:one|ticket|post|article|item|task|page|change|idea|feature|story))?)$/i;
+const BARE_CLOSE_CLAUSE = new RegExp(String.raw`^close(?:\s+${CLOSE_TARGET})?$`, 'i');
 /** An option that speaks of closing at all: one that does not plainly close the asked ticket then resolves nothing. */
 const MENTIONS_CLOSING = /\b(?:close|cancel|wontfix|won'?t\s*(?:do|fix))\b|\bmark\b.*\b(?:done|complete|completed|finished)\b/i;
 
@@ -81,15 +90,20 @@ function clauses(text: string): string[] {
   return text.split(/[,;.:]+/).map((part) => part.trim().replace(/^(?:and|then|and\s+then)\s+/i, '').trim()).filter((part) => part !== '');
 }
 
-function clauseStatus(clause: string, ticket: string): ClosingStatus | undefined {
+/** One clause's part in a closing answer: an order (done/cancelled), a bare close, a keep-as-is, or undefined (anything else). */
+type ClauseKind = ClosingStatus | 'close' | 'keep';
+
+function clauseKind(clause: string, ticket: string): ClauseKind | undefined {
   const own = clause.replace(new RegExp(String.raw`\b${escapeRegExp(ticket)}\b`, 'gi'), 'TICKET_ID');
-  if (CLOSE_CANCELLED_CLAUSE.test(own)) return 'cancelled';
+  if (KEEP_CLAUSE.test(own) && !KEEP_HOLD_WORDS.test(own)) return 'keep';
+  if (SKIP_CLAUSE.test(own) || CLOSE_CANCELLED_CLAUSE.test(own)) return 'cancelled';
+  if (BARE_CLOSE_CLAUSE.test(own)) return 'close';
   if (CLOSE_DONE_CLAUSE.test(own)) return 'done';
   return undefined;
 }
 
 /** A close word under a negation or deferral never closes ("don't close it", "close it later"). */
-const NOT_CLOSING_FIRST_WORDS: readonly string[] = ['no', 'nope', 'not', 'never', "don't", 'dont', 'keep', 'leave', 'hold', 'wait', 'maybe', 'unsure', 'undecided', 'reopen'];
+const NOT_CLOSING_FIRST_WORDS: readonly string[] = ['no', 'nope', 'not', 'never', "don't", 'dont', 'leave', 'hold', 'wait', 'maybe', 'unsure', 'undecided', 'reopen'];
 const NEGATED_CLOSE_PATTERN = /\b(?:not|don'?t|never|do\s+not)\s+(?:close|cancel|drop|mark)\b/i;
 
 /**
@@ -104,12 +118,17 @@ export function closingStatus(label: string, ticket: string): ClosingStatus | un
   // "won't do" leads with a negation but is itself the cancel answer.
   if (/^(?:won'?t\s*(?:do|fix)|wontfix)$/i.test(text)) return 'cancelled';
   if (NOT_CLOSING_FIRST_WORDS.includes(first) || NEGATED_CLOSE_PATTERN.test(text) || HOLD_PHRASE_PATTERN.test(text)) return undefined;
-  const orders = clauses(text).filter((clause) => !ACCEPTANCE_CLAUSE.test(clause)).map((clause) => clauseStatus(clause, ticket));
+  const kinds = clauses(text).filter((clause) => !ACCEPTANCE_CLAUSE.test(clause)).map((clause) => clauseKind(clause, ticket));
   // Any other clause is work or a condition ("Deploy, then close it", "If tests pass, close it"): closing now would skip it.
-  if (orders.includes(undefined)) return undefined;
-  const found = new Set(orders);
+  if (kinds.length === 0 || kinds.includes(undefined)) return undefined;
+  const orders = new Set(kinds.filter((kind): kind is ClosingStatus => kind === 'done' || kind === 'cancelled'));
   // A clause saying done and another saying cancelled is no plain answer.
-  return found.size === 1 ? [...found][0] : undefined;
+  if (orders.size > 1) return undefined;
+  const [order] = [...orders];
+  if (order !== undefined) return order;
+  // BULLPEN-178: a bare close ends the ticket done, unless Kevin keeps what is there ("Keep the map as is, close it").
+  if (!kinds.includes('close')) return undefined;
+  return kinds.includes('keep') ? 'cancelled' : 'done';
 }
 /** The question text folded into a ticket's acceptance is cut to this many characters. */
 const MAX_FOLDED_QUESTION = 200;
@@ -152,6 +171,14 @@ export interface TicketAsk {
   askedAt: string;
   /** BULLPEN-176: HANDOFF_OPTION was added in code (planTicketAsk), so choosing it hands the ticket off. */
   handoff: boolean;
+  /** BULLPEN-178: options Leon marked as closing (ask_kevin `closing`), by index, with the outcome they close as. */
+  closing: Partial<Record<number, ClosingStatus>>;
+}
+
+/** BULLPEN-178: ask_kevin's mark that an option closes the ticket, and as what. */
+export interface ClosingMark {
+  option: string;
+  outcome: ClosingStatus;
 }
 
 /** Kevin's answer: a tapped or typed option, or a typed approval of a question. */
@@ -186,9 +213,11 @@ export function resolvingOptions(options: readonly string[], ticket: string, kee
  * showed Kevin the whole option (the notifier rewrites labels with plainRefs: a dropped "Details: close it" tail
  * must never close a ticket on a tap of text he did not see).
  */
-function optionAnswer(ask: TicketAsk, source: TicketAnswer['source'], option: string, resolves: boolean): TicketAnswer {
+function optionAnswer(ask: TicketAsk, source: TicketAnswer['source'], option: string, index: number | undefined, resolves: boolean): TicketAnswer {
   const shownWhole = plainRefs(option).trim() === option.trim();
-  const closes = resolves && shownWhole ? closingStatus(option, ask.ticket) : undefined;
+  // BULLPEN-178: an option Leon marked closing closes as marked (planTicketAsk checked it is shown whole), whatever its words.
+  const marked = index === undefined ? undefined : ask.closing[index];
+  const closes = !resolves ? undefined : marked ?? (shownWhole ? closingStatus(option, ask.ticket) : undefined);
   // A close-like option that cannot close (shown in part, or not plainly this ticket) keeps the ticket blocked.
   if (closes === undefined && MENTIONS_CLOSING.test(option)) return { ask, source, answer: option, resolves: false };
   return closes === undefined ? { ask, source, answer: option, resolves } : { ask, source, answer: option, resolves, closes };
@@ -210,7 +239,19 @@ function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
     deferred: record['deferred'] === true,
     askedAt: String(row['ts']),
     handoff: record['handoff'] === true,
+    closing: storedClosing(record['closing'], options.length),
   };
+}
+
+function storedClosing(value: unknown, optionCount: number): TicketAsk['closing'] {
+  if (!Array.isArray(value)) return {};
+  const closing: TicketAsk['closing'] = {};
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const { index, outcome } = entry as Record<string, unknown>;
+    if (typeof index === 'number' && index >= 0 && index < optionCount && (outcome === 'done' || outcome === 'cancelled')) closing[index] = outcome;
+  }
+  return closing;
 }
 
 /** The ticket ask stored as event `eventId`, or undefined when that event is no ask or names no ticket. */
@@ -453,7 +494,7 @@ export function answerFromTap(db: DatabaseSync, eventId: number, index: number, 
   const option = ask?.options[index];
   // A tap on an old button (answered, superseded by a later question, or expired) is never applied.
   if (ask === undefined || option === undefined || !isOpen(db, ask, now)) return undefined;
-  return optionAnswer(ask, 'tap', option, ask.resolving.includes(index));
+  return optionAnswer(ask, 'tap', option, index, ask.resolving.includes(index));
 }
 
 function escapeRegExp(text: string): string {
@@ -520,13 +561,13 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const generic = APPROVAL_PATTERN.test(reply) || /^(?:no|nope)$/.test(reply);
   if (generic && !found.named) return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === reply);
-  if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, ask.resolving.includes(index));
+  if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
   if (!generic) return undefined;
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
   if (option === undefined) return undefined;
-  const mapped = optionAnswer(ask, 'typed', option, true);
+  const mapped = optionAnswer(ask, 'typed', option, only, true);
   // BULLPEN-78: a generic "yes" never closes a ticket: Kevin must tap or type the close option itself.
   return mapped.closes === undefined ? mapped : undefined;
 }
@@ -549,8 +590,9 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   const words = text.trim();
   if (ask === undefined || words === '' || !isOpen(db, ask, now)) return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === normalize(words));
-  if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, ask.resolving.includes(index));
-  return optionAnswer(ask, 'typed', words, !isHoldOption(words));
+  if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
+  // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
+  return optionAnswer(ask, 'typed', words, undefined, closingStatus(words, ask.ticket) !== undefined || !isHoldOption(words));
 }
 
 /**
@@ -603,6 +645,7 @@ export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; 
 export async function planTicketAsk(
   deps: Pick<TicketDecisionDeps, 'db' | 'projects' | 'now'> & { workbench: Pick<WorkbenchClient, 'getTicketState'> },
   ticketId: string, question: string, options: readonly string[], keepBlocked: readonly string[] | undefined, origin: TurnOrigin,
+  closingMarks: readonly ClosingMark[] = [],
 ): Promise<TicketAskOutcome> {
   let state: TicketState;
   try {
@@ -631,15 +674,37 @@ export async function planTicketAsk(
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
   // BULLPEN-176: the hand-off button is added here, in code, never resolving the blocker; an open question gets none.
   const own = options.filter((option) => option !== HANDOFF_OPTION);
+  const closing = markedClosing(own, closingMarks, keepBlocked ?? []);
+  if (typeof closing === 'string') return { ok: false, reason: `not sent: ${closing}` };
   const offerHandoff = own.length > 0 && own.length < MAX_OPTIONS_WITH_HANDOFF;
   const asked = offerHandoff ? [...own, HANDOFF_OPTION] : own;
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
-    resolving: resolvingOptions(own, ticket, keepBlocked),
+    resolving: [...new Set([...resolvingOptions(own, ticket, keepBlocked), ...closing.map((mark) => mark.index)])].sort((a, b) => a - b),
     priority: state.ticket.priority,
   };
   if (deferred) payload['deferred'] = true;
   if (offerHandoff) payload['handoff'] = true;
+  if (closing.length > 0) payload['closing'] = closing;
   return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred, options: asked } };
+}
+
+const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * BULLPEN-178: Leon's closing marks as option indexes, or why they are refused: each must name one of the options,
+ * shown whole on its button (a tap must never close on text Kevin did not see), and not one Leon also kept blocked.
+ */
+function markedClosing(options: readonly string[], marks: readonly ClosingMark[], keepBlocked: readonly string[]): Array<{ index: number; outcome: ClosingStatus }> | string {
+  const found: Array<{ index: number; outcome: ClosingStatus }> = [];
+  for (const mark of marks) {
+    const index = options.findIndex((option) => sameLabel(option, mark.option));
+    const option = options[index];
+    if (option === undefined) return `closing names "${mark.option.slice(0, 40)}", which is not one of the options`;
+    if (keepBlocked.some((kept) => sameLabel(kept, option))) return `"${option}" is both closing and keep_blocked`;
+    if (plainRefs(option).trim() !== option.trim()) return `the closing option "${option}" would not be shown whole on its button; reword it`;
+    found.push({ index, outcome: mark.outcome });
+  }
+  return found;
 }
