@@ -19,7 +19,9 @@ export type EventKind =
   // BULLPEN-179: the message router's choice for one of Kevin's messages to a prototype bot or a project topic.
   | 'route'
   // BULLPEN-161: one finished SDK query's tokens, list-price cost and time (src/usage/model-calls.ts).
-  | 'model_call';
+  | 'model_call'
+  // BULLPEN-176: a ticket handed off to Kevin's foreground agent, and that hand-off ending (closed or reported back).
+  | 'handoff' | 'handoff_ended';
 
 export interface NewEvent {
   actor: string;

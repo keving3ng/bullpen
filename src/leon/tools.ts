@@ -167,7 +167,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       // BULLPEN-127: with act-then-tell on, a reviewer deadlock is split by the coordinator, never handed to Kevin.
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;
-      const options = resolved.options;
+      let options = resolved.options;
       let question = input.question;
       let extra: Record<string, unknown> = {};
       let ticket: string | undefined;
@@ -177,7 +177,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (input.ticket !== undefined) {
         const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current());
         if (!planned.ok) return planned.reason;
-        ({ question, ticket, project, deferred } = planned.plan);
+        ({ question, ticket, project, deferred, options } = planned.plan);
         extra = planned.plan.payload;
         if (extra['priority'] === 0) urgent = true;
       }

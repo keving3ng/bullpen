@@ -4,6 +4,7 @@ import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
+import { isHandoffTicket } from '../handoff-label.js';
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -26,6 +27,8 @@ import type { TurnOrigin } from './turn-context.js';
  * - Only Kevin's own Telegram turns count. Unblocking is refused for unmanaged projects, human-step/human-only
  *   tickets (BULLPEN-60), blockers whose resolution owner is neither agent nor user, Workbench and kegclaude tickets
  *   (protectedUnblockRefusal), and a blocker that changed since the question was asked.
+ * - BULLPEN-176: a question with 1 to 3 options gets HANDOFF_OPTION, added in code. Kevin choosing it hands the
+ *   ticket off to his foreground agent (src/handoffs.ts, injected as `handOff`): labelled, briefed, never dispatched.
  */
 
 const KEVIN_ACTOR = 'kevin';
@@ -113,6 +116,10 @@ const MAX_FOLDED_QUESTION = 200;
 /** A typed reply that is a plain approval, after normalisation (lower case, no trailing punctuation, no ticket id). */
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
+/** BULLPEN-176: the code-written option that hands the ticket off to Kevin's foreground agent; Leon's own label never does. */
+export const HANDOFF_OPTION = 'Hand off to my laptop agent';
+/** BULLPEN-176: Kevin's buttons on one question, the hand-off option included. */
+const MAX_OPTIONS_WITH_HANDOFF = 4;
 /** A whole ticket id: the only ticket a question may be tied to, so code-written notes can name it as is. */
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
@@ -124,6 +131,11 @@ export interface TicketDecisionDeps {
   projects: readonly ProjectConfig[];
   workbench: DecisionWorkbench;
   now: () => Date;
+  /**
+   * BULLPEN-176: hands the ticket off to Kevin's foreground agent (markHandoff in src/handoffs.ts, wired in src/app.ts).
+   * Returns undefined when done, else why not. Absent: the hand-off option is refused.
+   */
+  handOff?: (ticket: string, why: string) => Promise<string | undefined>;
 }
 
 /** A stored ask_kevin question tied to a ticket. */
@@ -138,6 +150,8 @@ export interface TicketAsk {
   blockerReason: string | undefined;
   deferred: boolean;
   askedAt: string;
+  /** BULLPEN-176: HANDOFF_OPTION was added in code (planTicketAsk), so choosing it hands the ticket off. */
+  handoff: boolean;
 }
 
 /** Kevin's answer: a tapped or typed option, or a typed approval of a question. */
@@ -195,6 +209,7 @@ function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
     blockerReason: typeof record['blockerReason'] === 'string' ? record['blockerReason'] : undefined,
     deferred: record['deferred'] === true,
     askedAt: String(row['ts']),
+    handoff: record['handoff'] === true,
   };
 }
 
@@ -237,6 +252,7 @@ export function unblockRefusal(state: TicketState, projects: readonly ProjectCon
   const { ticket, blocker } = state;
   if (!projects.some((project) => project.workbenchProject === ticket.projectId)) return 'the ticket is not in a managed project';
   if (isHumanOnlyTicket(ticket)) return 'the ticket is labelled human-step or human-only';
+  if (isHandoffTicket(ticket)) return 'the ticket is handed off to Kevin\'s foreground agent';
   if (ticket.status !== BLOCKED_STATUS) return 'the ticket is not blocked';
   const owner = blocker?.resolutionOwner?.trim().toLowerCase();
   if (owner === undefined || !UNBLOCKABLE_OWNERS.includes(owner)) return 'its blocker is not for the agent or Kevin to resolve';
@@ -270,7 +286,7 @@ function foldedAcceptance(acceptance: string, line: string): string {
 
 // ---- applying an answer ------------------------------------------------------------------------------
 
-type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused';
+type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused' | 'handoff';
 
 interface Applied {
   result: DecisionResult;
@@ -314,6 +330,7 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     return { result: 'refused', reason: 'the ticket is not in a managed project' };
   }
   const line = decisionLine(answer.ask, answer.answer, deps.now());
+  if (handsOff(answer)) return handOffOnAnswer(deps, state, answer, line);
   if (!answer.resolves) {
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`);
     return { result: 'recorded' };
@@ -343,6 +360,27 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
   }
   return { result: 'ready', folded: fold };
+}
+
+/** BULLPEN-176: Kevin chose the code-written hand-off option of a question that offered it. */
+function handsOff(answer: TicketAnswer): boolean {
+  return answer.ask.handoff && answer.answer === HANDOFF_OPTION;
+}
+
+/**
+ * BULLPEN-176: hands the ticket off to Kevin's foreground agent; the ticket keeps its status and blocker. A ticket
+ * already handed off, or one whose blocker changed since the question, is left alone.
+ */
+async function handOffOnAnswer(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, line: string): Promise<Applied> {
+  const refusal = deps.handOff === undefined ? 'hand-offs are not wired'
+    : isHandoffTicket(state.ticket) ? 'the ticket is already handed off'
+      : !sameBlocker(state, answer.ask.blockerReason, deps.redactor) ? 'its blocker changed since the question was asked' : undefined;
+  const failed = refusal ?? await deps.handOff?.(state.ticket.id, `Kevin chose to hand it off on a question about its blocker: ${clip(answer.ask.blockerReason ?? answer.ask.question)}`);
+  if (failed !== undefined) {
+    await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; not handed off: ${failed}.`);
+    return { result: 'refused', reason: failed };
+  }
+  return { result: 'handoff' };
 }
 
 /**
@@ -381,6 +419,7 @@ function noteFor(answer: TicketAnswer, applied: Applied): string {
       ? `${ticket} moved to Ready; the decision is recorded in a comment (a protected project's acceptance is never rewritten).`
       : `${ticket} moved to Ready with the decision folded into its acceptance.`;
   }
+  if (applied.result === 'handoff') return `${ticket} handed off to Kevin's laptop agent: labelled so Bullpen never starts it, with a ready-to-paste brief on the ticket and in his hand-off list (list_handoffs).`;
   if (applied.result === 'done' || applied.result === 'cancelled') return `${ticket} closed as ${applied.result} on Kevin's answer; it will not be dispatched again.`;
   if (applied.result === 'recorded') return `${ticket}: the answer was recorded on the ticket; it does not resolve the blocker, so the ticket stays blocked.`;
   const not = answer.closes === undefined ? 'moved to Ready' : `closed as ${answer.closes}`;
@@ -550,6 +589,8 @@ export interface TicketAskPlan {
   payload: Record<string, unknown>;
   /** True when the question waits for the morning brief instead of being sent now. */
   deferred: boolean;
+  /** The options as sent: BULLPEN-176 adds HANDOFF_OPTION last to a question with 1 to 3 options. */
+  options: string[];
 }
 
 export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; reason: string };
@@ -578,6 +619,8 @@ export async function planTicketAsk(
   if (state.ticket.status !== BLOCKED_STATUS || state.blocker === undefined) {
     return { ok: false, reason: `not sent: ${ticket} is not blocked; ask without the ticket field` };
   }
+  // BULLPEN-176: a handed-off ticket is in Kevin's hand-off list, never asked about one by one.
+  if (isHandoffTicket(state.ticket)) return { ok: false, reason: `not sent: ${ticket} is handed off to Kevin's laptop agent; it is in his hand-off list (list_handoffs)` };
   const inConversation = origin.kind === 'kevin_telegram';
   const waiting = openTicketAsks(deps.db, deps.now()).find((ask) => ask.ticket === ticket);
   if (!inConversation && waiting !== undefined) {
@@ -586,12 +629,17 @@ export async function planTicketAsk(
   const deferred = !inConversation && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
   // First, always: an id further on can be dropped by plainRefs or stand behind another ticket's.
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
+  // BULLPEN-176: the hand-off button is added here, in code, never resolving the blocker; an open question gets none.
+  const own = options.filter((option) => option !== HANDOFF_OPTION);
+  const offerHandoff = own.length > 0 && own.length < MAX_OPTIONS_WITH_HANDOFF;
+  const asked = offerHandoff ? [...own, HANDOFF_OPTION] : own;
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
-    resolving: resolvingOptions(options, ticket, keepBlocked),
+    resolving: resolvingOptions(own, ticket, keepBlocked),
     priority: state.ticket.priority,
   };
   if (deferred) payload['deferred'] = true;
-  return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred } };
+  if (offerHandoff) payload['handoff'] = true;
+  return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred, options: asked } };
 }

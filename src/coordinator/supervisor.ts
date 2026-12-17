@@ -28,6 +28,8 @@ import type { CreateTicketInput, TicketState, WorkbenchAudit, WorkbenchClient, W
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
+import { isHandoffTicket } from '../handoff-label.js';
+import { markHandoff } from '../handoffs.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -95,7 +97,7 @@ import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js'
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
 import { readChoiceImages } from './choice-images.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
-import type { Choice, CoordinatorResult, ResultPicture } from './result.js';
+import type { Choice, CoordinatorResult, HandoffNote, ResultPicture } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
 import { needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
@@ -863,7 +865,8 @@ export class Supervisor {
       return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
     }
     const refusal = refuseHumanOnlyTicket(ticket);
-    return refusal === undefined ? { version: ticket.version, ticket } : { reason: 'human_only', detail: refusal };
+    if (refusal === undefined) return { version: ticket.version, ticket };
+    return { reason: isHandoffTicket(ticket) ? 'foreground_handoff' : 'human_only', detail: refusal };
   }
 
   /**
@@ -3319,6 +3322,7 @@ export class Supervisor {
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
+      if (failure === undefined && decision.kind === 'blocked' && decision.handoff !== undefined) await this.handOff(run, decision.handoff);
       // BULLPEN-115: only a coordinator's own blocker_reason counts, never one Bullpen made (setup, live check, push guards, no result).
       if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input') await this.fileCheckForRecurringBlocker(run, decision.reason);
       await this.recordMicroRetro(run, decision);
@@ -3329,6 +3333,22 @@ export class Supervisor {
       }
     } finally {
       await this.cleanup(run, decision, finalizeFailed);
+    }
+  }
+
+  /**
+   * BULLPEN-176: the run handed its ticket off to Kevin's foreground agent: label it and post the brief (src/handoffs.ts).
+   * The ticket is already blocked with the hand-off resolution; a failure is logged, never thrown (the run is over).
+   */
+  private async handOff(run: ActiveRun, note: HandoffNote): Promise<void> {
+    try {
+      const outcome = await markHandoff({
+        db: this.deps.db, redactor: this.deps.redactor, workbench: run.wb, now: this.deps.now,
+        isProtected: (ticket) => isProtectedTicket(ticket, this.deps.config.projects),
+      }, { ticket: run.ticketId, setBy: 'coordinator', why: note.why, done: note.done ?? [], constraints: note.constraints ?? [] });
+      if (!outcome.ok) this.runEvent(run, 'error', { runId: run.runId, message: `hand-off failed: ${outcome.reason}` });
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `hand-off failed: ${errorMessage(error)}` });
     }
   }
 

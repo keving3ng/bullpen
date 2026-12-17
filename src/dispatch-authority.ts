@@ -4,6 +4,7 @@ import type { ProjectConfig } from './config.js';
 import { creatorNameBelievable } from './creator-auth.js';
 import type { AuthCutover } from './creator-auth.js';
 import { getTicketDirective } from './directives.js';
+import { HANDOFF_REASON, isHandoffTicket } from './handoff-label.js';
 import { ownVersion } from './store/ticket-versions.js';
 import { fenceUntrusted } from './untrusted.js';
 
@@ -294,9 +295,11 @@ export function isHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): bool
 
 /**
  * A human-step or human-only ticket is never offered, dispatched or claimed, in any project, whoever asks
- * (Kevin included: he does the work himself). Only new dispatches and claims check it; a label added while a
- * run is in flight does not stop that run. Returns the refusal reason, or undefined.
+ * (Kevin included: he does the work himself). Neither is a ticket handed off to Kevin's foreground agent
+ * (BULLPEN-176, HANDOFF_LABEL). Only new dispatches and claims check it; a label added while a run is in flight
+ * does not stop that run. Returns the refusal reason, or undefined.
  */
 export function refuseHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
-  return isHumanOnlyTicket(ticket) ? HUMAN_ONLY_REASON : undefined;
+  if (isHumanOnlyTicket(ticket)) return HUMAN_ONLY_REASON;
+  return isHandoffTicket(ticket) ? HANDOFF_REASON : undefined;
 }

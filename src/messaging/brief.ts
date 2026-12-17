@@ -12,6 +12,7 @@ import { askButtons } from './ask-buttons.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
+import { openHandoffs } from '../store/handoffs.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
@@ -448,6 +449,11 @@ function namedTickets(stats: WindowStats, parked: readonly ParkedSelfDeploy[]): 
 }
 
 /** Kevin's (or Leon's) holds in force at brief time, counted. */
+/** BULLPEN-176: tickets on Kevin's hand-off list (handed off to his foreground agent and not yet closed or reported back). */
+function handedOff(db: DatabaseSync): Set<string> {
+  return new Set(openHandoffs(db).map((handoff) => handoff.ticket));
+}
+
 function holdLine(db: DatabaseSync, now: Date): string | undefined {
   const count = listActiveHolds(db, now).length;
   return count === 0 ? undefined : bullet(`${tickets(count)} on hold.`);
@@ -500,8 +506,9 @@ export function standingKevinBlocks(db: DatabaseSync, now: Date): string[] {
  * (parked runs; each ticket's latest event over the lookback), not from the report's window, so a ticket that
  * blocked before the window still leads the brief until it moves.
  */
-function ticketNeeds(standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
-  const skip = new Set([...parkedTickets(parked), ...(resolved ?? [])]);
+function ticketNeeds(db: DatabaseSync, standing: WindowStats, parked: readonly ParkedSelfDeploy[], resolved: ReadonlySet<string> | undefined, now: Date, titleOf: TitleOf): Need[] {
+  // BULLPEN-176: a ticket handed off to Kevin's foreground agent is on his hand-off list, not blocked on him one by one.
+  const skip = new Set([...parkedTickets(parked), ...(resolved ?? []), ...handedOff(db)]);
   const blocked = groupBlocked(standing, true, skip).map((group) => need(kevinBlockedLine(group, titleOf), group.tickets.length));
   return needs([need(parkedLine(parked, now, titleOf), parked.length), ...blocked]);
 }
@@ -523,7 +530,8 @@ function briefBase(input: BriefInput): ReportBase {
   const parked = parkedSelfDeploys(input.db);
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
   const wanted = needs([
-    ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
+    ...ticketNeeds(input.db, standing, parked, input.resolved, input.now, titleOf),
+    countNeed(handedOff(input.db).size, 'Hand 1 ticket to your laptop agent; ask Leon for your hand-offs to get its brief.', (n) => `Hand ${n} tickets to your laptop agent; ask Leon for your hand-offs to get their briefs.`),
     decisionNeed(input.decisions ?? 0, input.moreDecisions ?? 0),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
@@ -592,7 +600,7 @@ function digestBase(input: DigestInput): ReportBase {
   const standing = standingStats(input.db, input.now);
   const titleOf = titleSource(input.db, [stats, standing], input.titles);
   const parked = parkedSelfDeploys(input.db);
-  return { stats, titleOf, parked, wanted: ticketNeeds(standing, parked, input.resolved, input.now, titleOf) };
+  return { stats, titleOf, parked, wanted: ticketNeeds(input.db, standing, parked, input.resolved, input.now, titleOf) };
 }
 
 /** The weekly digest's full detail, built from the event log in code (no model call), in the brief's style: sent only on request. */
@@ -838,8 +846,9 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
  */
 async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<{ picked: TicketAsk[]; more: number }> {
   const waiting: TicketAsk[] = [];
+  const skip = handedOff(deps.db);
   for (const ask of openTicketAsks(deps.db, now)) {
-    if (await stillWaiting(deps, ask)) waiting.push(ask);
+    if (!skip.has(ask.ticket) && await stillWaiting(deps, ask)) waiting.push(ask);
   }
   return { picked: waiting.slice(0, MAX_BRIEF_DECISIONS), more: Math.max(0, waiting.length - MAX_BRIEF_DECISIONS) };
 }

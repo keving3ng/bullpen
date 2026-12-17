@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
+  answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, HANDOFF_OPTION, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
 } from './ticket-decisions.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { refreshStaleAsks } from '../messaging/stale-asks.js';
@@ -270,6 +270,36 @@ test('planTicketAsk names the ticket, defers P2/P3 outside Kevin\'s conversation
   storeAsk(db);
   const repeat = await planTicketAsk(deps, 'BULLPEN-62', 'Which?', ['A', 'B'], undefined, { kind: 'heartbeat' });
   assert.equal(repeat.ok, false);
+});
+
+test('BULLPEN-176: a blocked-ticket question gets the code-written hand-off button, and Kevin\'s tap on it hands the ticket off', async () => {
+  const { db, calls, deps } = setup({ projectId: 'overpour' });
+  const plan = await planTicketAsk(deps, 'POUR-4', 'Which?', ['A', 'B'], undefined, KEVIN);
+  assert.ok(plan.ok);
+  assert.deepEqual(plan.plan.options, ['A', 'B', HANDOFF_OPTION]);
+  assert.deepEqual(plan.plan.payload['resolving'], [0, 1], 'the hand-off button never unblocks');
+  for (const options of [[], ['A', 'B', 'C', 'D']]) {
+    const full = await planTicketAsk(deps, 'POUR-4', 'Which?', options, undefined, KEVIN);
+    assert.ok(full.ok && !full.plan.options.includes(HANDOFF_OPTION), `${options.length} options: no room for the button`);
+  }
+  const handedOff: string[] = [];
+  const askId = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket: 'POUR-4', payload: { ...plan.plan.payload, question: plan.plan.question, options: plan.plan.options } });
+  const answer = answerFromTap(db, askId, 2, NOW);
+  assert.ok(answer !== undefined);
+  // Leon's own option with the same words, on a question Bullpen did not add it to, never hands off.
+  const forged = answerFromTap(db, storeAsk(db, { options: [HANDOFF_OPTION, 'B'], resolving: [] }, 'POUR-5'), 0, NOW);
+  assert.ok(forged !== undefined);
+  const withHandoff = { ...deps, handOff: async (ticket: string): Promise<undefined> => { handedOff.push(ticket); return undefined; } };
+  await applyTicketAnswer(withHandoff, KEVIN, forged);
+  assert.deepEqual(handedOff, []);
+  assert.equal(await applyTicketAnswer(withHandoff, { kind: 'heartbeat' }, answer), undefined, 'only Kevin\'s own turn');
+  assert.match(await applyTicketAnswer(withHandoff, KEVIN, answer) ?? '', /POUR-4 handed off to Kevin's laptop agent/);
+  assert.deepEqual(handedOff, ['POUR-4']);
+  assert.equal(calls.updates.length, 0, 'the ticket keeps its status and blocker');
+  assert.equal(decisions(db).at(-1)?.payload['result'], 'handoff');
+  const labelled = setup({ projectId: 'overpour', labels: ['handoff:foreground'] });
+  const asked = await planTicketAsk(labelled.deps, 'POUR-4', 'Which?', ['A', 'B'], undefined, KEVIN);
+  assert.match(asked.ok ? '' : asked.reason, /handed off to Kevin's laptop agent/, 'a handed-off ticket is never asked about one by one');
 });
 
 test('unblockRefusal accepts a managed, blocked, agent-owned ticket', () => {
