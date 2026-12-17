@@ -1,4 +1,5 @@
 import { isRecord } from '../errors.js';
+import { sleep } from '../async.js';
 
 export interface WorkbenchTicket {
   id: string;
@@ -143,6 +144,22 @@ export interface WorkbenchClientOptions {
    * request. Undefined or empty: no Authorization header (Workbench auth `off`/`warn` accepts that).
    */
   token?: string;
+  /**
+   * BULLPEN-214: waits before each retry of a read or a claim that could not reach Workbench (a timeout or network
+   * error); its length is the number of retries. Default WORKBENCH_RETRY_DELAYS_MS.
+   */
+  retryDelaysMs?: readonly number[];
+}
+
+/**
+ * BULLPEN-214: a read or claim that could not reach Workbench is tried twice more, after 2 s and then 5 s, so the
+ * budget is three tries (at most 3 × REQUEST_TIMEOUT_MS + 7 s). Writes other than the claim are never retried here.
+ */
+export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
+
+/** BULLPEN-214: the request never reached Workbench or got no answer in time (status 0, code `unavailable`). */
+export function isWorkbenchUnreachable(error: unknown): boolean {
+  return error instanceof WorkbenchError && error.status === STATUS_UNREACHABLE;
 }
 
 export interface WorkbenchClient {
@@ -520,6 +537,19 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);
+  /** BULLPEN-214: a GET, or the claim, retried with backoff while Workbench is unreachable; any answer is final. */
+  const retried = async (method: string, path: string, body?: JsonRecord): Promise<unknown> => {
+    const delays = opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await request(method, path, body);
+      } catch (error) {
+        const delay = delays[attempt];
+        if (delay === undefined || !isWorkbenchUnreachable(error)) throw error;
+        await sleep(delay);
+      }
+    }
+  };
 
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
   const documentPath = (id: string): string => `/api/documents/${encodeURIComponent(id)}`;
@@ -527,7 +557,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
   return {
     async listReady(projectId) {
       const query = new URLSearchParams({ project_id: projectId, status: 'ready' });
-      const payload = await request('GET', `/api/tasks?${query.toString()}`);
+      const payload = await retried('GET', `/api/tasks?${query.toString()}`);
       const items = isRecord(payload) ? payload['items'] : undefined;
       if (!Array.isArray(items)) {
         throw new WorkbenchError('workbench task list missing items', STATUS_BAD_RESPONSE);
@@ -535,7 +565,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return items.map(ticketFromJson);
     },
     async listProjects() {
-      return itemsOf(await request('GET', '/api/projects'), 'project').map(projectFromJson);
+      return itemsOf(await retried('GET', '/api/projects'), 'project').map(projectFromJson);
     },
     async listTasks(projectId, status) {
       const tasks: WorkbenchTaskDetail[] = [];
@@ -543,21 +573,21 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
         const query = new URLSearchParams({
           project_id: projectId, status, limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE),
         });
-        const items = itemsOf(await request('GET', `/api/tasks?${query.toString()}`), 'task');
+        const items = itemsOf(await retried('GET', `/api/tasks?${query.toString()}`), 'task');
         tasks.push(...items.map(taskDetailFromJson));
         if (items.length < TASK_PAGE_SIZE) return tasks;
       }
       throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
     },
     async getTicketState(id) {
-      return ticketStateFromJson(await request('GET', taskPath(id)));
+      return ticketStateFromJson(await retried('GET', taskPath(id)));
     },
     async listComments(id, limit) {
-      const comments = commentsFromTaskJson(await request('GET', taskPath(id)));
+      const comments = commentsFromTaskJson(await retried('GET', taskPath(id)));
       return limit <= 0 ? [] : comments.slice(-limit);
     },
     async getTicket(id) {
-      return ticketFromJson(await request('GET', taskPath(id)));
+      return ticketFromJson(await retried('GET', taskPath(id)));
     },
     async createTicket(input) {
       return ticketFromJson(await request('POST', '/api/tasks', createTicketBody(input)));
@@ -566,7 +596,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
     },
     async claim(id, leaseSeconds) {
-      const payload = await request('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
+      const payload = await retried('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
       const claimToken = isRecord(payload) ? payload['claim_token'] : undefined;
       if (typeof claimToken !== 'string' || claimToken === '') {
         throw new WorkbenchError('workbench claim response had no claim_token', STATUS_BAD_RESPONSE);

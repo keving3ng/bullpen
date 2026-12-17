@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketBlocker, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
@@ -37,11 +38,12 @@ function detail(id: string, spec: Spec): WorkbenchTaskDetail {
   };
 }
 
-function harness(tickets: Record<string, Spec>, failComment = false) {
+function harness(tickets: Record<string, Spec>, failComment = false, projects: ProjectConfig[] = PROJECTS, listFails: readonly string[] = []) {
   const updates: Array<[string, Record<string, unknown>]> = [];
   const comments: string[] = [];
   const workbench: DependencyWorkbench = {
     async listTasks(projectId) {
+      if (listFails.includes(projectId)) throw new WorkbenchError(`workbench unreachable: GET /api/tasks?project_id=${projectId}&status=active: The operation was aborted due to timeout`, 0, 'unavailable');
       return Object.entries(tickets).filter(([, spec]) => (spec.projectId ?? 'bullpen') === projectId && spec.status !== 'done').map(([id, spec]) => detail(id, spec));
     },
     async getTicketState(id) {
@@ -64,7 +66,7 @@ function harness(tickets: Record<string, Spec>, failComment = false) {
     },
   };
   const db = openDatabase(':memory:');
-  return { db, updates, comments, run: () => unblockDoneDependencies({ db, redactor: new Redactor(), projects: PROJECTS, workbench }) };
+  return { db, updates, comments, run: () => unblockDoneDependencies({ db, redactor: new Redactor(), projects, workbench }) };
 }
 
 const waitsOn = (task: string, owner = 'agent'): TicketBlocker => ({ cause: 'dependency', reason: `waits on ${task}`, resolutionOwner: owner, resolutionTaskId: task });
@@ -98,6 +100,20 @@ test('nothing moves while the dependency is open, another dependency is open, or
   });
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(h.updates, []);
+});
+
+test('BULLPEN-214: a project whose listing times out is logged and skipped; the other projects are still swept', async () => {
+  const pour: ProjectConfig = { ...BULLPEN_PROJECT, name: 'overpour', workbenchProject: 'pour' };
+  const h = harness({
+    'POUR-1': { status: 'done', projectId: 'pour' },
+    'POUR-2': { status: 'blocked', projectId: 'pour', blocker: waitsOn('POUR-1') },
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') },
+  }, false, [pour, BULLPEN_PROJECT], ['pour']);
+  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
+  const errors = listEvents(h.db, 0, 1000).filter((event) => event.kind === 'error');
+  assert.deepEqual(errors.map((event) => event.ticket), ['pour']);
+  assert.match(JSON.stringify(errors[0]?.payload), /aborted due to timeout/);
 });
 
 test('tickets of unmanaged projects are never swept', async () => {

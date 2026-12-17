@@ -54,7 +54,7 @@ import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
-import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
+import { HUMAN_ONLY_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
 import { HANDOFF_ACTION } from './finalize.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
@@ -172,7 +172,8 @@ interface FakeOptions {
   delayMs?: number;
   echo?: string;
   heartbeatError?: number;
-  claimFails?: boolean;
+  /** true: Workbench refuses the claim (409); 'unreachable': it never answers (status 0, after the client's retries). */
+  claimFails?: boolean | 'unreachable';
   /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
   auditFails?: boolean;
   /** The claim gets Workbench's 409 project_paused. */
@@ -399,6 +400,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         record('claim', id, leaseSeconds);
         if (options.claimPaused === true) throw new WorkbenchError('project is paused', 409, 'project_paused');
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
+        if (options.claimFails === 'unreachable') throw new WorkbenchError('workbench unreachable: POST /api/tasks/T/claim: The operation was aborted due to timeout', 0, 'unavailable');
         return { claimToken: CLAIM_TOKEN, ticket: { ...makeTicket(), ...options.ticketFields, projectId: options.claimProjectId ?? 'pour', labels: options.claimLabels ?? [] } };
       },
       async heartbeat(id, claimToken) {
@@ -1402,6 +1404,20 @@ test('claim failure ends the run with claim_failed and never spawns', async () =
   assert.equal(h.spawns.length, 0);
   assert.ok(h.events().some((e) => e.kind === 'error'));
   assert.deepEqual(writes(h.wbCalls), []);
+});
+
+test('BULLPEN-214: a claim that never reaches Workbench leaves the ticket Ready, says why on it once, and does not hold the next dispatch', async () => {
+  const h = makeHarness({ claimFails: 'unreachable' });
+  const first = await dispatchAndWait(h);
+  assert.equal(h.runRow(first)?.['outcome'], 'claim_unreachable');
+  assert.equal(refuseRepeatClaimFailure(h.db, makeTicket(), new Date()), undefined, 'a timeout is not a refusal: the ticket is not held');
+  const second = await dispatchAndWait(h);
+  assert.equal(h.runRow(second)?.['outcome'], 'claim_unreachable');
+  assert.equal(h.spawns.length, 0);
+  assert.deepEqual(writes(h.wbCalls), [], 'no status change: the ticket stays Ready');
+  const comments = h.wbCalls.filter((call) => call.method === 'comment');
+  assert.equal(comments.length, 1, 'the reason goes on the ticket once, not on every try');
+  assert.match(String(comments[0]?.args[1]), /could not claim this ticket: Workbench did not answer.*aborted due to timeout.*stays Ready/);
 });
 
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {

@@ -12,7 +12,7 @@ import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
 import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
 import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
-import { isProjectPausedError, WorkbenchError } from '../clients/workbench.js';
+import { isProjectPausedError, isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
@@ -27,7 +27,7 @@ import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
 import type { CreateTicketInput, TicketState, WorkbenchAudit, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { refuseHumanOnlyTicket } from '../dispatch-authority.js';
+import { CLAIM_UNREACHABLE_OUTCOME, refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { isHandoffTicket } from '../handoff-label.js';
 import { markHandoff } from '../handoffs.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
@@ -1597,9 +1597,29 @@ export class Supervisor {
       if (isProjectPausedError(error)) return this.skipPausedProject(run);
       this.runEvent(run, 'error', { runId: run.runId, message: `claim failed: ${errorMessage(error)}` });
       await this.auditDispatch(run, { model: CLAIM_FAILED_MODEL, outcome: 'failed', reason: `claim failed: ${errorMessage(error)}`.slice(0, AUDIT_REASON_MAX_CHARS) });
-      this.endRow(run.runId, 'ended', 'claim_failed');
-      this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: 'claim_failed' });
+      const outcome = isWorkbenchUnreachable(error) ? CLAIM_UNREACHABLE_OUTCOME : 'claim_failed';
+      if (outcome === CLAIM_UNREACHABLE_OUTCOME) await this.noteUnreachableClaim(run, error);
+      this.endRow(run.runId, 'ended', outcome);
+      this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome });
       return false;
+    }
+  }
+
+  /**
+   * BULLPEN-214: the claim never reached Workbench, even after the client's retries. The ticket stays Ready (nothing
+   * was claimed) and the reason goes on the ticket, once per streak: a ticket whose last run also ended this way
+   * already says so. Best effort: Workbench may well be down for the comment too.
+   */
+  private async noteUnreachableClaim(run: ActiveRun, error: unknown): Promise<void> {
+    const previous = this.deps.db
+      .prepare('SELECT outcome FROM runs WHERE ticket = ? AND id != ? ORDER BY started_at DESC, rowid DESC LIMIT 1')
+      .get(run.ticketId, run.runId);
+    if (previous?.['outcome'] === CLAIM_UNREACHABLE_OUTCOME) return;
+    const reason = this.deps.redactor.redact(errorMessage(error));
+    try {
+      await run.wb.comment(run.ticketId, `Bullpen could not claim this ticket: Workbench did not answer after several tries (${reason}). It stays Ready and the next dispatch tries again.`);
+    } catch (commentError) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `comment after unreachable claim failed: ${errorMessage(commentError)}` });
     }
   }
 
