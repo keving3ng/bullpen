@@ -13,7 +13,7 @@ import { Redactor } from '../store/redact.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
 import { HANDOFF_REASON } from '../handoff-label.js';
-import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
+import { EXTERNAL_UNAPPROVED_REASON, recordQueueApproval, ticketFingerprint } from '../triage/approval.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -336,6 +336,8 @@ test('BULLPEN-69: a Ready ticket from outside is refused until Kevin approved it
   assert.deepEqual(await verdictOf(s, external), ['admissible', undefined]);
   assert.deepEqual(await verdictOf(s, { ...external, version: 9 }), ['admissible', undefined], 'claims and releases do not void it');
   assert.deepEqual(await verdictOf(s, { ...external, description: 'edited later' }), UNAPPROVED, 'an edit voids it');
+  recordQueueApproval(s.db, s.redactor, { ...external, id: 'P-2' }, 7); // BULLPEN-211: Kevin's "add to the queue"
+  assert.deepEqual(await verdictOf(s, { ...external, id: 'P-2' }), ['admissible', undefined]);
 });
 
 test('BULLPEN-69: only Kevin\'s own "ready" answer with a fingerprint approves', async () => {

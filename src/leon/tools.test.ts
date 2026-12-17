@@ -253,7 +253,7 @@ test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
     'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'hand_off_ticket', 'list_handoffs', 'release_blocked_ticket',
-    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
+    'dispatch', 'queue_outside_tickets', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
     'create_job', 'update_job', 'list_jobs',
@@ -536,6 +536,31 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
   h.turn.end();
   assert.equal(h.dispatched.length, 1);
+});
+
+test('BULLPEN-211: Kevin\'s typed or tapped "add to the queue" approves tickets from outside for the heartbeat, as they read now', async () => {
+  const h = harness();
+  h.setTicketCreator('github-sync');
+  const inTurn = async (origin: TurnOrigin, name: string, args: Record<string, unknown>): Promise<string> => {
+    h.turn.begin(origin);
+    const result = await call(h, name, args);
+    h.turn.end();
+    return result.text;
+  };
+  const heartbeatDispatch = (id: string): Promise<string> => inTurn({ kind: 'heartbeat' }, 'dispatch', { project: 'overpour', ticket: id });
+  const voice: TurnOrigin = { kind: 'kevin_telegram', messageId: 1, text: 'add them to the queue', voice: true };
+  for (const origin of [{ kind: 'heartbeat' } as const, { kind: 'job', jobId: 1, directiveId: undefined } as const, voice]) {
+    assert.match(await inTurn(origin, 'queue_outside_tickets', { tickets: ['POUR-21'] }), /^refused: /, origin.kind);
+  }
+  assert.equal(await heartbeatDispatch('POUR-21'), `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'unapproved');
+  for (const [id, tapped] of [['POUR-21', false], ['POUR-22', true]] as const) {
+    assert.match(await inTurn({ kind: 'kevin_telegram', messageId: 2, text: 'Add to the queue', tapped }, 'queue_outside_tickets', { tickets: [id] }), /approved as it reads now/, id);
+    assert.match(await heartbeatDispatch(id), /^dispatched/, id);
+  }
+  assert.deepEqual(h.dispatched.map((input) => input.autonomous), [true, true], 'started by the heartbeat, with its brakes');
+  const getTicket = h.deps.workbench.getTicket;
+  h.deps.workbench.getTicket = async (id) => ({ ...(await getTicket(id)), description: 'edited after approval' });
+  assert.equal(await heartbeatDispatch('POUR-21'), `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'an edit voids the approval');
 });
 
 test('dispatch refuses directive #0 unless the ticket is Ready', async () => {

@@ -557,7 +557,7 @@ export function buildWakePrompt(
     ...section('Started by Bullpen under directive #0 (top runnable ticket of an idle repo; stop_coordinator <run id> to stop one, Kevin can /hold the ticket or /revoke 0):', started.map(startedLine)),
     ...section('Admissible Ready tickets (you may dispatch these now):', admissible.map(candidateLine)),
     ...section('At the autonomous dispatch cap (3 in 24 h; do not dispatch, report as stuck):', capped.map(candidateLine)),
-    ...section('Ready but from outside, not approved by Kevin (do not dispatch; ask Kevin whether to work them):', unapproved.map(candidateLine)),
+    ...section('Ready but from outside, not approved by Kevin (do not dispatch; ask Kevin whether to work them, with an "Add to the queue" option; his yes goes to queue_outside_tickets):', unapproved.map(candidateLine)),
     ...section('On hold by Kevin (dispatch refuses these; only Kevin lifts a hold):', holds.holds.map((hold) => holdLine(hold, holds.tz))),
     ...section('Stuck runs (no event for 30 min):', snapshot.stuck.map((runId) => fenceUntrusted('coordinator', runId))),
     ...section('Runs that ended badly:', snapshot.endedBad.map((run) => fenceUntrusted('coordinator', `${run.runId} ${run.status}`))),

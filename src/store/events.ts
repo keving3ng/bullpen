@@ -21,7 +21,9 @@ export type EventKind =
   // BULLPEN-161: one finished SDK query's tokens, list-price cost and time (src/usage/model-calls.ts).
   | 'model_call'
   // BULLPEN-176: a ticket handed off to Kevin's foreground agent, and that hand-off ending (closed or reported back).
-  | 'handoff' | 'handoff_ended';
+  | 'handoff' | 'handoff_ended'
+  // BULLPEN-211: Kevin's typed or tapped "add to the queue" approval of one ticket from outside, bound to its text.
+  | 'queue_approval';
 
 export interface NewEvent {
   actor: string;
