@@ -539,16 +539,13 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     workbenchRequest(opts, method, path, body, claimToken);
   /** BULLPEN-214: a GET, or the claim, retried with backoff while Workbench is unreachable; any answer is final. */
   const retried = async (method: string, path: string, body?: JsonRecord): Promise<unknown> => {
-    const delays = opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await request(method, path, body);
-      } catch (error) {
-        const delay = delays[attempt];
-        if (delay === undefined || !isWorkbenchUnreachable(error)) throw error;
-        await sleep(delay);
-      }
+    for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
+      const outcome = await request(method, path, body).then((payload) => ({ payload }), (error: unknown) => ({ error }));
+      if (!('error' in outcome)) return outcome.payload;
+      if (!isWorkbenchUnreachable(outcome.error)) throw outcome.error;
+      await sleep(delay);
     }
+    return request(method, path, body);
   };
 
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
