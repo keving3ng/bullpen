@@ -5,7 +5,7 @@ import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js
 import type { ProjectConfig } from '../config.js';
 import type { Notice } from '../messaging/notifier.js';
 import { openDatabase } from '../store/db.js';
-import { findPrototype } from '../store/prototypes.js';
+import { findPrototype, recordPrototypeChange } from '../store/prototypes.js';
 import { Redactor } from '../store/redact.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { refuseEditedPrototypeTicket } from './approval.js';
@@ -153,6 +153,17 @@ test('Kevin hears once that Bullpen will not go on by itself, and a drop stays l
   await app.sync();
   await app.sync();
   assert.deepEqual(app.told.map((notice) => [notice.kind, notice.text.includes('edited')]), [['prototype_news', true]]);
+  // BULLPEN-84: automatic runs stop at 6 (then 4 per round after Kevin's change) and he is asked once per round.
+  const asked: number[] = [];
+  app.tickets.set('P-9', { id: 'P-9', status: 'ready' } as WorkbenchTicket);
+  for (const [count, at] of [[6, '09:00'], [3, '09:40'], [1, '09:41']] as const) {
+    if (at === '09:40') recordPrototypeChange(app.db, 'P-9', 'gut-check', new Date('2026-12-08T09:30:00.000Z'));
+    for (let i = 0; i < count; i++) app.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, outcome) VALUES (?, 'proto-gut-check', 'P-2', 0, 'ended', ?, 'done')").run(`${at}-${i}`, `2026-12-08T${at}:00.000Z`);
+    await app.sync();
+    await app.sync();
+    asked.push(app.told.filter((notice) => notice.text.includes('used the runs')).length);
+  }
+  assert.deepEqual(asked, [1, 1, 2]);
   app.list([record('gut-check', { state: 'archived' })]);
   await app.sync();
   assert.equal(findPrototype(app.db, 'gut-check')?.state, 'dropped');
