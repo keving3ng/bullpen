@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './workbench.js';
+import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchRunReporter, WorkbenchError } from './workbench.js';
 
 interface Recorded {
   url: string;
@@ -399,22 +399,6 @@ test('BULLPEN-222: a retried report that Workbench already holds (409) counts as
 test('BULLPEN-222: any other refusal of a run report is thrown to the caller', async () => {
   const fake = makeFake(400, { error: 'outcome must be succeeded or failed' });
   await assert.rejects(createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent: 'bullpen-x', fetch: fake.fetch }).report(RUN_REPORT), WorkbenchError);
-});
-
-test('BULLPEN-219: a usage row posts its key, ticket, raw tokens, source and estimated dollars; a key already held (409) counts as posted', async () => {
-  const row = {
-    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, model: 'claude-opus-5-5', inputTokens: 1,
-    outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, estimatedCostUsd: 0.5, recordedAt: '2026-12-18T09:00:00.000Z',
-  };
-  const fake = makeFake(201, {});
-  await createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: fake.fetch }).post(row);
-  assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/usage-rows']]);
-  assert.deepEqual(fake.calls[0]?.body, {
-    idempotency_key: 's-1:BULLPEN-7', session_id: 's-1', task_id: null, source: 'leon_chat', machine: 'jonas', model: 'claude-opus-5-5',
-    input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, estimated_cost_usd: 0.5, recorded_at: '2026-12-18T09:00:00.000Z',
-  });
-  await createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: makeFake(409, { error: 'held' }).fetch }).post(row);
-  await assert.rejects(createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: makeFake(404, { error: 'no route' }).fetch }).post(row), WorkbenchError);
 });
 
 test('BULLPEN-220: the Ask client lists open Asks and approves one with the approve token and Kevin\'s Telegram id', async () => {

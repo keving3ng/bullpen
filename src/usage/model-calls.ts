@@ -13,8 +13,6 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from '../leon/agent.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { usageRowKey } from './usage-rows.js';
-import type { UsageRowSink } from './usage-rows.js';
 
 export type ModelWorkload = 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'leon_chat';
 
@@ -64,38 +62,12 @@ function logModelCall(db: DatabaseSync, redactor: Redactor, call: ModelCallPaylo
   }
 }
 
-/**
- * BULLPEN-219: the result's usage row, filed under no ticket (Workbench's unattributed bucket). Leon's session is
- * resumed turn after turn, so the turn's result id joins the key: each turn is its own row, a repeat of it is not.
- */
-function recordUnattributed(usageRows: UsageRowSink | undefined, message: SDKMessage, call: ModelCallPayload | undefined, now: number): void {
-  if (usageRows === undefined || call === undefined || message.type !== 'result') return;
-  usageRows.record({
-    key: usageRowKey(message.session_id, null, message.uuid),
-    sessionId: message.session_id,
-    ticketId: null,
-    source: call.workload,
-    model: call.models.join(','),
-    inputTokens: call.input_tokens,
-    outputTokens: call.output_tokens,
-    cacheReadTokens: call.cache_read_tokens,
-    cacheWriteTokens: call.cache_write_tokens,
-    estimatedCostUsd: call.cost_usd,
-    recordedAt: new Date(now).toISOString(),
-  });
-}
-
-/**
- * `query` that also logs one `model_call` event for each result line it yields, and stores its usage row when given
- * `usageRows`. Logging never breaks the query.
- */
-export function meteredQuery(query: QueryFn, db: DatabaseSync, redactor: Redactor, workload: ModelWorkload, usageRows?: UsageRowSink, now: () => number = Date.now): QueryFn {
+/** `query` that also logs one `model_call` event for each result line it yields. Logging never breaks the query. */
+export function meteredQuery(query: QueryFn, db: DatabaseSync, redactor: Redactor, workload: ModelWorkload, now: () => number = Date.now): QueryFn {
   return (params) => (async function* () {
     const started = now();
     for await (const message of query(params)) {
-      const call = modelCallOf(workload, message, now() - started);
-      logModelCall(db, redactor, call);
-      recordUnattributed(usageRows, message, call, now());
+      logModelCall(db, redactor, modelCallOf(workload, message, now() - started));
       yield message;
     }
   })();

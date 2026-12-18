@@ -24,7 +24,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, createWorkbenchUsageRowPoster, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -106,8 +106,6 @@ import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlog
 import type { JobKind } from './store/jobs.js';
 import { Redactor } from './store/redact.js';
 import { meteredQuery } from './usage/model-calls.js';
-import { createUsageRowSink } from './usage/usage-rows.js';
-import type { UsageRowSink } from './usage/usage-rows.js';
 import type { ModelWorkload } from './usage/model-calls.js';
 import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
@@ -280,7 +278,7 @@ interface AuditQueryDeps {
   cwd: string;
   pacer: Pick<Pacer, 'observe'>;
   /** BULLPEN-161: each finished query is logged as a `model_call` of this workload. */
-  meter: { db: DatabaseSync; redactor: Redactor; usageRows: UsageRowSink; workload: ModelWorkload };
+  meter: { db: DatabaseSync; redactor: Redactor; workload: ModelWorkload };
 }
 
 /**
@@ -294,7 +292,7 @@ function auditQuery(deps: AuditQueryDeps): QueryFn {
       if (message.type === 'rate_limit_event') deps.pacer.observe(readingsFromRateLimitInfo(message.rate_limit_info, 'leon', new Date().toISOString()));
       yield message;
     }
-  })(), deps.meter.db, deps.meter.redactor, deps.meter.workload, deps.meter.usageRows);
+  })(), deps.meter.db, deps.meter.redactor, deps.meter.workload);
 }
 
 interface LateBindings {
@@ -360,19 +358,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'approve_token', message } });
   });
   const approveAsks = approveToken === undefined ? undefined : createWorkbenchAskClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: approveToken });
-  // BULLPEN-219: Claude usage rows, stored first and posted to Workbench; a pending row goes with the next post.
-  // The same failure (say, a Workbench without the endpoint yet) is logged once, not on every turn.
-  let lastUsageRowError: string | undefined;
-  const usageRows = createUsageRowSink({
-    db,
-    poster: createWorkbenchUsageRowPoster({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: workbenchToken }),
-    onError: (message) => {
-      if (message === lastUsageRowError) return;
-      lastUsageRowError = message;
-      appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'usage_rows', message } });
-    },
-  });
-  void usageRows.flush();
   // BULLPEN-54: every client notes the version Bullpen's own writes leave a ticket at (the autonomous cap's reset).
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }), db, () => new Date());
@@ -444,7 +429,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // the live site; Keg's release record; before and after screenshots for Kevin).
   const kegReleases = createKegRequester(config.kegUrl, KEG_MINTER_AGENT, deps.fetch);
   const liveCheck = new LiveCheckGate({
-    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'live_check' } }),
+    query: auditQuery({ getSecret, buildEnv: (oauthToken) => buildLeonEnv(oauthToken), cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'live_check' } }),
     fetch: deps.fetch,
     redact: (text) => redactor.redact(text),
     dataDir: config.dataDir,
@@ -529,7 +514,6 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     artifacts: (agent) => createWorkbenchArtifactUploader({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     audit: (agent) => createWorkbenchAuditWriter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
     runReport: (agent) => createWorkbenchRunReporter({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }),
-    usageRows,
     getSecret,
     git: createGitRunner(gitRunnerOptions(config)),
     // The docs-only check runs git as Bullpen itself, in a directory no coordinator can write.
@@ -710,7 +694,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-129: the Haiku-plus-Opus-advisor trial, only with BULLPEN_LEON_ADVISOR=on.
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
     systemPrompt: leonSystemPrompt({ actThenTell: config.actThenTell, trustedStarts: config.trustedStarts }),
-    query: meteredQuery(perTurnTotals(query, db), db, redactor, 'leon_chat', usageRows),
+    query: meteredQuery(perTurnTotals(query, db), db, redactor, 'leon_chat'),
     tz: config.tz,
     turn,
     db,
@@ -842,7 +826,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     activeRuns: () => supervisor.activeRuns().length,
     phase: config.factoryPhase,
     audit: (scope, usage) => runAudit({
-      query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'audit' } }),
+      query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'audit' } }),
       db,
       redactor,
       workbench: workbenchFor(AUDIT_AGENT),
@@ -856,7 +840,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
-    judge: () => judgePendingTurns({ query: meteredQuery(query, db, redactor, 'shadow_judge', usageRows), db, redactor, cwd: config.dataDir, env: () => startupEnv }),
+    judge: () => judgePendingTurns({ query: meteredQuery(query, db, redactor, 'shadow_judge'), db, redactor, cwd: config.dataDir, env: () => startupEnv }),
   });
   // Leon's blog (opt-in): a separate read-only drafting query; nothing is published without Kevin's /publish.
   const blogRunners: Partial<Record<JobKind, JobRunner>> = config.blogSchedule === undefined ? {} : {
@@ -866,7 +850,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       pacer,
       activeRuns: () => supervisor.activeRuns().length,
       draft: () => runBlogDraft({
-        query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'blog' } }),
+        query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'blog' } }),
         db,
         redactor,
         workbench: workbenchFor(BLOG_AGENT),
@@ -894,7 +878,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
       mayContinue: async () => (await pacer.admit({ priority: TRIAGE_PRIORITY, activeRuns: supervisor.activeRuns().length })).allow,
-      decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'triage' } }) }, prompt),
+      decide: (prompt) => runTriageQuery({ query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'triage' } }) }, prompt),
       repoDocs: createRepoDocsReader({
         exec: createCoordExec(config.coordUser),
         dataDir: config.dataDir,
@@ -978,7 +962,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     redactor,
     now,
-    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, usageRows, workload: 'router' } }),
+    query: auditQuery({ getSecret, buildEnv: buildLeonEnv, cwd: config.dataDir, pacer, meter: { db, redactor, workload: 'router' } }),
     admit: async () => (await pacer.admit({ priority: ROUTER_PRIORITY, activeRuns: supervisor.activeRuns().length, skipConcurrency: true })).allow,
   });
   const factsDeps = {

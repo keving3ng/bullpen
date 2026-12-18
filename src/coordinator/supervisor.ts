@@ -33,8 +33,6 @@ import type {
   WorkbenchTicket,
 } from '../clients/workbench.js';
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
-import { usageRowKey } from '../usage/usage-rows.js';
-import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { CLAIM_UNREACHABLE_OUTCOME, refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { isHandoffTicket } from '../handoff-label.js';
@@ -113,7 +111,7 @@ import { isEnrolled } from './live-check-proofs.js';
 import { needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
-import type { ResultTokens, RunOutcome } from './stream.js';
+import type { RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
 import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
@@ -163,8 +161,6 @@ export interface SupervisorDeps {
   audit?: (agent: string) => WorkbenchAudit;
   /** BULLPEN-222: posts each finished run to Workbench as `agent`. Absent: no report is posted. */
   runReport?: (agent: string) => WorkbenchRunReporter;
-  /** BULLPEN-219: stores and posts each attempt's Claude usage row. Absent: none are kept. */
-  usageRows?: UsageRowSink;
   getSecret: (name: SecretName) => Promise<string>;
   git: GitRunner;
   /**
@@ -482,9 +478,6 @@ interface ActiveRun {
   /** The current attempt's first result line was seen; later result lines in the attempt are ignored for cost. */
   attemptResultSeen: boolean;
   attemptCostUsd: number | undefined;
-  /** BULLPEN-219: the current attempt's claude session and its result line's token totals, for its usage row. */
-  attemptSessionId: string | undefined;
-  attemptTokens: ResultTokens | undefined;
   /** BULLPEN-222: turns and tool calls the run's stream reported so far. */
   reportTurns: number;
   reportToolCalls: number;
@@ -1491,8 +1484,6 @@ export class Supervisor {
       costUsd: 0,
       attemptResultSeen: false,
       attemptCostUsd: undefined,
-      attemptSessionId: undefined,
-      attemptTokens: undefined,
       reportTurns: 0,
       reportToolCalls: 0,
       startedAtMs: this.deps.now().getTime(),
@@ -3024,30 +3015,6 @@ export class Supervisor {
     run.costUsd += run.attemptCostUsd ?? estimated;
   }
 
-  /**
-   * BULLPEN-219: the attempt's Claude usage row for Workbench, keyed by its session and the ticket, so a second report
-   * of the same session (a retry, the claim moved to another run) is one row. An attempt that never named its session
-   * (it did not start) used nothing to report. Without a result line its streamed tokens and their priced estimate stand in.
-   */
-  private recordUsageRow(run: ActiveRun): void {
-    const sessionId = run.attemptSessionId;
-    if (this.deps.usageRows === undefined || sessionId === undefined) return;
-    const tokens = run.attemptTokens ?? run.attemptUsage.tokens();
-    this.deps.usageRows.record({
-      key: usageRowKey(sessionId, run.ticketId),
-      sessionId,
-      ticketId: run.ticketId,
-      source: 'coordinator',
-      model: tokens.models.join(','),
-      inputTokens: tokens.inputTokens,
-      outputTokens: tokens.outputTokens,
-      cacheReadTokens: tokens.cacheReadTokens,
-      cacheWriteTokens: tokens.cacheWriteTokens,
-      estimatedCostUsd: run.attemptCostUsd ?? run.attemptUsage.estimateUsd() ?? 0,
-      recordedAt: this.deps.now().toISOString(),
-    });
-  }
-
   private isOverflowBudgetSpent(run: ActiveRun): boolean {
     return run.overflow !== undefined && remainingRunBudgetUsd(run.overflow.budgetUsd, run.costUsd) <= 0;
   }
@@ -3104,8 +3071,6 @@ export class Supervisor {
     const grantedUsd = this.attemptBudgetUsd(run);
     run.attemptResultSeen = false;
     run.attemptCostUsd = undefined;
-    run.attemptSessionId = undefined;
-    run.attemptTokens = undefined;
     run.attemptUsage = new AttemptUsageMeter();
     const model = this.modelFor(run, ticket);
     if (!run.dispatchRecorded) await this.auditDispatch(run, { model, outcome: 'started' });
@@ -3134,7 +3099,6 @@ export class Supervisor {
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
-    this.recordUsageRow(run);
     run.outputCutShort ||= started && !run.attemptResultSeen;
     this.recordReportedCost(run);
     if (started) this.recordCostCompleteness(run);
@@ -3320,13 +3284,11 @@ export class Supervisor {
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
-    run.attemptSessionId ??= parsed.sessionId;
     run.reportToolCalls += parsed.events.filter((event) => event.kind === 'tool_use').length;
     if (parsed.result !== undefined && !run.attemptResultSeen) {
       run.reportTurns += parsed.result.numTurns ?? 0;
       run.attemptResultSeen = true;
       run.attemptCostUsd = parsed.result.costUsd;
-      run.attemptTokens = parsed.result.tokens;
     }
     for (const event of [...parsed.events, ...inferred]) {
       if (event.kind === 'usage') this.observeUsage(run, event.payload);

@@ -77,19 +77,6 @@ export class AttemptUsageMeter {
     this.byMessageId.set(usage.messageId, usage);
   }
 
-  /** BULLPEN-219: the streamed tokens summed, for an attempt whose result line never came (output counts are placeholders). */
-  tokens(): { models: string[]; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } {
-    const totals = { models: [] as string[], inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-    for (const usage of this.byMessageId.values()) {
-      if (!totals.models.includes(usage.model)) totals.models.push(usage.model);
-      totals.inputTokens += usage.inputTokens;
-      totals.outputTokens += usage.outputTokens;
-      totals.cacheReadTokens += usage.cacheReadTokens;
-      totals.cacheWriteTokens += usage.cacheWrite5mTokens + usage.cacheWrite1hTokens;
-    }
-    return totals;
-  }
-
   /** Undefined until a message has been seen. */
   estimateUsd(): number | undefined {
     if (this.byMessageId.size === 0) return undefined;

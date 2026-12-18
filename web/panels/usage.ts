@@ -5,32 +5,6 @@ import type { JsonRecord } from '../read.js';
 import { emptyNote, renderTable, section } from './table.js';
 
 const WINDOW_HEADERS = ['Window', 'Used', 'Status', 'Resets', 'Observed', 'Source'];
-/**
- * BULLPEN-219: the dollars are list-price estimates, never a bill: the header says so and each amount starts with "~".
- * Tokens in counts input plus cache reads and writes; five narrow columns keep the cost on screen at phone width.
- */
-const CLAUDE_USAGE_HEADERS = ['Ticket', 'Sessions', 'Tokens in', 'Tokens out', 'Cost (est.)'];
-const CLAUDE_USAGE_TITLE = 'Claude usage by ticket, last 7 days';
-const COMPACT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
-
-function tokens(...values: Array<number | undefined>): string {
-  return COMPACT.format(values.reduce<number>((sum, value) => sum + (value ?? 0), 0));
-}
-
-/** BULLPEN-219: per-ticket Claude usage; `unattributed` is work with no ticket (Leon's chat, triage, the audit). */
-function claudeUsageSection(data: JsonRecord): HTMLElement {
-  const rows = recordsField(data, 'claudeUsage').map((row) => {
-    const usd = numberField(row, 'estimatedCostUsd');
-    return [
-      stringField(row, 'ticket') === 'unattributed' ? 'Unattributed' : stringField(row, 'ticket'),
-      String(numberField(row, 'sessions') ?? ''),
-      tokens(numberField(row, 'inputTokens'), numberField(row, 'cacheReadTokens'), numberField(row, 'cacheWriteTokens')),
-      tokens(numberField(row, 'outputTokens')),
-      usd === undefined ? '' : `~$${usd.toFixed(2)}`,
-    ];
-  });
-  return section(CLAUDE_USAGE_TITLE, rows.length === 0 ? emptyNote('No Claude usage recorded yet.') : renderTable(CLAUDE_USAGE_HEADERS, rows));
-}
 
 function pauseLine(pausedUntil: number | undefined, reason: string): HTMLElement {
   if (pausedUntil === undefined) return el('p', { text: 'Not paused.' });
@@ -64,6 +38,5 @@ export function renderUsage(data: unknown): HTMLElement {
     pauseLine(numberField(data, 'pausedUntil'), stringField(data, 'pauseReason')),
     ...apiCreditLines(data),
     section('Windows', windows.length === 0 ? emptyNote('No readings yet.') : renderTable(WINDOW_HEADERS, windows)),
-    claudeUsageSection(data),
   ]);
 }
