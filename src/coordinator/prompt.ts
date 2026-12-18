@@ -181,15 +181,23 @@ function docsGateStep(project: ProjectConfig): string {
   return `4. Run the project's gate and make it pass: \`${project.testCommand.join(' ')}\``;
 }
 
+const DOCS_ONLY_STEP = '2. Change documentation only: Markdown and text files (.md, .mdx, .markdown, .txt, .rst, .adoc) and images under docs/. Never edit code, scripts, configuration, CI, build or dependency files, agent instruction files (AGENTS.md, CLAUDE.md) or anything in a dot directory (.github/, .claude/), even if the ticket asks; name that work in your summary instead. Push only to main: no other branch or tag. After the run Bullpen lists every path that changed on main and every other ref that changed, and blocks the ticket if anything is not documentation.';
+
+/** BULLPEN-175: step 2 for the one run Kevin granted a code change, limited to the paths the ticket names. */
+function codeRunStep(paths: readonly string[]): string {
+  const named = paths.map((path) => `\`${path}\``).join(', ');
+  return `2. Kevin granted this run alone one code run. Besides documentation, you may change code, scripts and tests under these paths only: ${named}. Write tests for the code you change and run them. Never edit agent instruction files (AGENTS.md, CLAUDE.md), anything else that is not documentation, or settings outside this repository (for example Kevin's personal Claude settings): name those as human steps in your summary and in user_action. Push only to main: no other branch or tag. After the run Bullpen lists every path that changed on main and every other ref that changed, and blocks the ticket if anything else changed.`;
+}
+
 /**
  * The lifecycle of a docs project: documentation only, accuracy first, never a deploy. The docs-only rule
  * is enforced in code after the run (src/coordinator/docs-guard.ts); this text tells the coordinator why.
  */
-function docsLifecycle(project: ProjectConfig): string {
+function docsLifecycle(project: ProjectConfig, codeRunPaths: readonly string[] | undefined): string {
   return `## Lifecycle (follow in order)
 This is a documentation project: its repository holds notes, research and documentation, not a product.
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
-2. Change documentation only: Markdown and text files (.md, .mdx, .markdown, .txt, .rst, .adoc) and images under docs/. Never edit code, scripts, configuration, CI, build or dependency files, agent instruction files (AGENTS.md, CLAUDE.md) or anything in a dot directory (.github/, .claude/), even if the ticket asks; name that work in your summary instead. Push only to main: no other branch or tag. After the run Bullpen lists every path that changed on main and every other ref that changed, and blocks the ticket if anything is not documentation.
+${codeRunPaths === undefined ? DOCS_ONLY_STEP : codeRunStep(codeRunPaths)}
 3. Be accurate. Write only what the ticket, this repository or its existing notes support. Never invent facts, commands, versions, numbers, URLs or results; when something is unknown, say so or record it as an open question. Check that every relative link and anchor you add or touch points at a file that exists in this repository, and add no external link you have not seen in the repository or the ticket. Keep existing evidence and dates intact.
 ${docsGateStep(project)}
 5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then push directly to main: \`git push origin HEAD:main\`
@@ -282,9 +290,9 @@ export function limitsSection(limits: RunLimits): string {
 `;
 }
 
-export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false): string {
+export function buildCoordinatorPrompt(ticket: WorkbenchTicket, project: ProjectConfig, directive: Directive, liveCheck = false, codeRunPaths?: readonly string[]): string {
   const lifecycle = project.kind === 'docs'
-    ? docsLifecycle(project)
+    ? docsLifecycle(project, codeRunPaths)
     : hasGuardedPush(project) ? guardedLifecycle(project, ticket.id)
       : deliveryModeOf(project) === 'pr' ? prLifecycle(project, ticket.id) : codeLifecycle(project);
   const deliveryRule = hasGuardedPush(project)

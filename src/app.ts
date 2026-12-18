@@ -113,7 +113,7 @@ import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
-import { createTicketStartGate } from './ticket-starts.js';
+import { createTicketStartGate, grantCodeRunStart } from './ticket-starts.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
 import { runTriageQuery } from './triage/agent.js';
@@ -924,6 +924,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // BULLPEN-176: Kevin's "Hand off to my laptop agent" tap on a blocked-ticket question.
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
+    grantCodeRun: (input) => grantCodeRunStart(db, input, now()),
     handOff: async (ticket, why) => {
       const outcome = await markHandoff(handoffDeps, { ticket, setBy: 'kevin', why });
       return outcome.ok ? undefined : outcome.reason;
