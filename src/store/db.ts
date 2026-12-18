@@ -365,6 +365,17 @@ CREATE TABLE IF NOT EXISTS self_deploy_outcomes (
   deployed INTEGER NOT NULL DEFAULT 0,
   asked_kevin INTEGER NOT NULL DEFAULT 0
 );
+-- BULLPEN-176: tickets handed off to Kevin's foreground (laptop) agent, with the brief he pastes into it. The Workbench
+-- label handoff:foreground is what keeps a ticket from being dispatched; this table is the list Kevin reads.
+CREATE TABLE IF NOT EXISTS handoffs (
+  ticket TEXT PRIMARY KEY,
+  set_by TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  why TEXT NOT NULL,
+  brief TEXT NOT NULL,
+  ended_at TEXT,
+  ended_reason TEXT
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

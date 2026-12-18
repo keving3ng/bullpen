@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTaskDetail, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
+import { isHandoffTicket } from '../handoff-label.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
@@ -97,7 +98,7 @@ async function unblockProject(deps: DependencyUnblockDeps, workbenchProject: str
     return [];
   }
   const unblocked: string[] = [];
-  for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate) && mayWaitOnDependency(candidate))) {
+  for (const task of tasks.filter((candidate) => candidate.status === BLOCKED_STATUS && !isHumanOnlyTicket(candidate) && !isHandoffTicket(candidate) && mayWaitOnDependency(candidate))) {
     const done = await unblockSafely(deps, task, statusOf);
     if (done !== undefined) unblocked.push(done);
   }

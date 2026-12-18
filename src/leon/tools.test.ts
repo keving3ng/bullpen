@@ -16,6 +16,7 @@ import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import type { GuardResult } from '../directives.js';
 import type { AuthCutover } from '../creator-auth.js';
+import { HANDOFF_REASON } from '../handoff-label.js';
 import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, protectedUnauthenticatedReason, protectedUntrustedReason, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
@@ -26,7 +27,7 @@ import { appendEvent, listEvents } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { handleUndoTap, UNDO_WINDOW_MS } from '../act-undo.js';
 import { isPushMuted } from '../store/push-mutes.js';
-import { listActiveHolds } from '../store/holds.js';
+import { activeHold, listActiveHolds } from '../store/holds.js';
 import type { StoredEvent } from '../store/events.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
@@ -257,7 +258,7 @@ function events(db: DatabaseSync): StoredEvent[] {
 test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
-    'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
+    'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'hand_off_ticket', 'list_handoffs', 'release_blocked_ticket',
     'dispatch', 'add_to_queue', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'ask_kevin_series', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
@@ -1274,8 +1275,8 @@ test('BULLPEN-175: ask_kevin with offer_code_run sends and stores the "Allow one
   h.setBlocker({ cause: 'needs_code', reason: 'docs-only project', resolutionOwner: 'user' });
   const result = await call(h, 'ask_kevin', { question: 'It needs a code change. Allow it?', options: ['Not yet', 'Explain more'], ticket: 'AGENTCONFIG-12', offer_code_run: true });
   assert.match(result.text, /^asked/);
-  assert.deepEqual(h.notices[0]?.buttons?.map((button) => button.label), ['Not yet', 'Explain more', 'Allow one code run']);
-  assert.deepEqual(events(h.db).find((event) => event.kind === 'ask')?.payload['options'], ['Not yet', 'Explain more', 'Allow one code run']);
+  assert.deepEqual(h.notices[0]?.buttons?.map((button) => button.label), ['Not yet', 'Explain more', 'Allow one code run', 'Hand off to my laptop agent']);
+  assert.deepEqual(events(h.db).find((event) => event.kind === 'ask')?.payload['options'], ['Not yet', 'Explain more', 'Allow one code run', 'Hand off to my laptop agent']);
 });
 
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
@@ -1486,7 +1487,8 @@ test('the dispatch guard (checkDispatch) refuses a held ticket and does not link
 });
 
 // BULLPEN-60: human-step / human-only tickets need Kevin's hands. Leon never dispatches them, in any project, but may comment.
-for (const [label, project, id] of [['human-step', 'pour', 'POUR-7'], ['human-only', 'vivi', 'VIVI-7'], ['HUMAN-ONLY', 'pour', 'POUR-8']] as const) {
+// BULLPEN-176: nor a ticket handed off to Kevin's foreground agent.
+for (const [label, project, id, reason] of [['human-step', 'pour', 'POUR-7', HUMAN_ONLY_REASON], ['human-only', 'vivi', 'VIVI-7', HUMAN_ONLY_REASON], ['HUMAN-ONLY', 'pour', 'POUR-8', HUMAN_ONLY_REASON], ['handoff:foreground', 'pour', 'POUR-9', HANDOFF_REASON]] as const) {
   for (const kind of ['kevin_telegram', 'heartbeat'] as const) {
     test(`dispatch refuses a ticket labelled ${label} (${project}, ${kind} turn) before the supervisor is asked`, async () => {
       const h = harness();
@@ -1496,10 +1498,10 @@ for (const [label, project, id] of [['human-step', 'pour', 'POUR-7'], ['human-on
       h.turn.begin(kind === 'heartbeat' ? { kind } : { kind, messageId: 11, text: 'dispatch it' });
       const result = await call(h, 'dispatch', { project: projectName, ticket: id, directive_id: 0 });
       h.turn.end();
-      assert.equal(result.text, `refused: ${HUMAN_ONLY_REASON}`);
+      assert.equal(result.text, `refused: ${reason}`);
       assert.deepEqual(h.dispatched, []);
       const refused = events(h.db).find((event) => event.kind === 'refused');
-      assert.equal(refused?.payload['reason'], HUMAN_ONLY_REASON);
+      assert.equal(refused?.payload['reason'], reason);
       assert.equal(refused?.ticket, id);
     });
   }
@@ -1515,6 +1517,27 @@ test('comment_ticket lets Leon comment on a human-step or human-only ticket, wit
     assert.deepEqual(h.comments, [['POUR-1', 'Steps for Kevin: 1. rotate the token']]);
     assert.deepEqual(h.dispatched, []);
     assert.deepEqual(h.updated, []);
+  }
+});
+
+// BULLPEN-176: Leon hands a ticket off to Kevin's foreground agent only on Kevin's ask (owner gate), never from untrusted turns.
+test('hand_off_ticket labels and briefs a ticket only in Kevin\'s own turn, replacing Leon\'s hold', async () => {
+  for (const kind of ['heartbeat', 'kevin_telegram'] as const) {
+    const h = harness();
+    h.setTicketLabels(['design']);
+    placeHold(h.db, new Redactor(), { ticket: 'POUR-1', reason: 'Kevin drives it', actor: 'leon', until: undefined, now: new Date() });
+    h.turn.begin(kind === 'heartbeat' ? { kind } : { kind, messageId: 11, text: 'hand POUR-1 to my laptop agent' });
+    const result = await call(h, 'hand_off_ticket', { ticket: 'POUR-1', why: 'design Kevin drives himself' });
+    h.turn.end();
+    if (kind === 'heartbeat') {
+      assert.match(result.text, /^refused: hand-offs are set only while handling a message from Kevin/);
+      assert.deepEqual([h.updated, h.comments], [[], []]);
+      continue;
+    }
+    assert.match(result.text, /^handed off POUR-1 to Kevin's laptop agent \(its hold was lifted\)/);
+    assert.deepEqual(h.updated.map((update) => update[2]), [{ labels: ['design', 'handoff:foreground'] }]);
+    assert.match(h.comments[0]?.[1] ?? '', /^Foreground hand-off \(Bullpen\)\n\nHand-off from Bullpen: POUR-1/);
+    assert.equal(activeHold(h.db, 'POUR-1', new Date()), undefined);
   }
 });
 

@@ -818,8 +818,12 @@ test('a held ticket is refused, not offered; the wake prompt lists the hold; its
 test('BULLPEN-66: tickets the dependency sweep moved to Ready wake Leon; a failing sweep is logged and the beat goes on', async () => {
   const h = harness();
   h.deps.unblockDependencies = async () => ['BULLPEN-63 (BULLPEN-62 done)'];
+  // BULLPEN-176: a hand-off Kevin's foreground agent closed or reported back on wakes Leon the same way (full beats only).
+  h.deps.handoffs = async () => ['SITE-68 (reported back)'];
   const result = await runHeartbeat(h.deps);
-  assert.deepEqual(result.changes, [{ kind: 'dependency_ready', ref: 'BULLPEN-63 (BULLPEN-62 done)' }]);
+  assert.deepEqual(result.changes, [{ kind: 'dependency_ready', ref: 'BULLPEN-63 (BULLPEN-62 done)' }, { kind: 'handoff_ended', ref: 'SITE-68 (reported back)' }]);
+  assert.deepEqual((await runHeartbeat(h.deps, { only: ['overpour'] })).changes, [{ kind: 'dependency_ready', ref: 'BULLPEN-63 (BULLPEN-62 done)' }]);
+  delete h.deps.handoffs;
   assert.equal(result.wokeLeon, true);
   assert.match(h.prompts[0] ?? '', /dependency_ready: /);
   h.deps.unblockDependencies = async () => {

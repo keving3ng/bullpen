@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
-import { isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
+import { isProtectedTicket, isSelfTicket, protectedProjectOfTicket } from '../dispatch-authority.js';
+import { handoffListText, markHandoff, refreshHandoffs } from '../handoffs.js';
+import { endedHandoffsSince } from '../store/handoffs.js';
 import { directiveLabel, getDirective, linkTicket } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -54,6 +56,17 @@ export const UPDATE_TICKET_SHAPE = {
   status: z.enum(['needs_spec', 'cancelled']).optional(),
   priority: z.number().int().min(URGENT_PRIORITY).max(MAX_PRIORITY).optional().describe(PRIORITY_DESCRIPTION),
 };
+
+/** BULLPEN-176: Leon hands a ticket off to Kevin's foreground agent on Kevin's ask. */
+export const HAND_OFF_TICKET_SHAPE = {
+  ticket: z.string().min(1).describe('Workbench ticket id in a managed project, e.g. SITE-68'),
+  why: z.string().min(1).max(300).describe("Why it goes to Kevin's laptop agent, in Kevin's words (e.g. design work he drives himself)"),
+  done: z.array(z.string().min(1).max(500)).max(10).optional().describe('What is already done that his agent can reach: commits, pushed branches, files, screenshots'),
+  constraints: z.array(z.string().min(1).max(500)).max(10).optional().describe('What his agent must keep to, beyond the defaults'),
+};
+const HANDOFF_NEEDS_KEVIN = "hand-offs are set only while handling a message from Kevin in which he asks for it; a coordinator hands off by itself and Kevin has the button on blocked-ticket questions";
+/** Hand-offs that left Kevin's list this recently are shown under the open ones. */
+const RECENT_HANDOFF_END_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const GET_TICKET_SHAPE = {
   id: z.string().min(1).describe('Workbench ticket id, in any project (e.g. VIVI-74)'),
@@ -255,5 +268,38 @@ export function buildTicketTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [createTicket, updateTicket, listQueue, getTicket, commentTicket];
+  const handOffTicket = defineTool(
+    deps,
+    'hand_off_ticket',
+    "Hand a ticket off to Kevin's foreground (laptop) agent: Bullpen labels it handoff:foreground so nothing dispatches it (your dispatch, the heartbeat, Tess), posts a ready-to-paste brief on it and adds it to his hand-off list. Only while handling Kevin's message asking for it (instead of a hold for work he drives himself). Lifts your own hold on the ticket.",
+    HAND_OFF_TICKET_SHAPE,
+    async (input) => {
+      if (deps.turn.current().kind !== 'kevin_telegram') {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', ticket: input.ticket, payload: { tool: 'hand_off_ticket', reason: HANDOFF_NEEDS_KEVIN } });
+        return `refused: ${HANDOFF_NEEDS_KEVIN}`;
+      }
+      const ticket = await requireManagedTicket(deps, input.ticket);
+      const outcome = await markHandoff({
+        db: deps.db, redactor: deps.redactor, workbench: deps.workbench, now: deps.now ?? (() => new Date()),
+        isProtected: (candidate) => isProtectedTicket(candidate, deps.projects),
+      }, { ticket: ticket.id, setBy: 'leon', why: input.why, done: input.done ?? [], constraints: input.constraints ?? [] });
+      if (!outcome.ok) return `refused: ${outcome.reason}`;
+      const notes = [outcome.liftedHold ? 'its hold was lifted' : undefined, outcome.commented ? undefined : 'the brief comment failed, so the brief is only in list_handoffs'].filter((note) => note !== undefined);
+      return `handed off ${outcome.ticket} to Kevin's laptop agent${notes.length === 0 ? '' : ` (${notes.join('; ')})`}. It is in his hand-off list; do not ping him about it one by one.`;
+    },
+  );
+
+  const listHandoffs = defineTool(
+    deps,
+    'list_handoffs',
+    "Kevin's hand-off list: each ticket handed off to his foreground agent with its ready-to-paste brief, after Bullpen checks Workbench for ones his agent closed or commented on (those leave the list). Use it when he asks for his hand-offs; send the briefs he asks for.",
+    {},
+    async () => {
+      const now = deps.now ?? (() => new Date());
+      await refreshHandoffs({ db: deps.db, redactor: deps.redactor, workbench: deps.workbench, now });
+      return fenceUntrusted('workbench', handoffListText(deps.db, endedHandoffsSince(deps.db, new Date(now().getTime() - RECENT_HANDOFF_END_MS))));
+    },
+  );
+
+  return [createTicket, updateTicket, listQueue, getTicket, commentTicket, handOffTicket, listHandoffs];
 }

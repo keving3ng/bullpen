@@ -2353,3 +2353,29 @@ to Ready. One exception, created only by Kevin's own answer:
   a changed ticket text, another ticket, or a second run finds no grant. A run that fails after taking the grant uses
   it up: Kevin taps again on a new question.
 - Settings outside the repository (Kevin's personal Claude settings, for example) stay a human step in the result.
+
+## Foreground-agent hand-offs (BULLPEN-176)
+
+Some tickets cannot or should not run in Bullpen: code in a docs-only project (AGENTCONFIG-12 in kegclaude), or design
+work Kevin drives himself (SITE-68, SITE-69). A hand-off marks such a ticket for Kevin's foreground (laptop) agent
+instead of a block with "Steps for Kevin" or a Leon hold (src/handoffs.ts, table `handoffs`):
+
+- The Workbench label `handoff:foreground` (src/handoff-label.ts). Like `human-only`, every start path refuses it:
+  Leon's dispatch, the heartbeat's Ready list, the supervisor's guard (`foreground_handoff`) and its claim check. Tess
+  never triages it, the dependency sweep and Kevin's answers never unblock it, and Leon cannot ask about it.
+- A comment starting "Foreground hand-off (Bullpen)" with a brief Kevin pastes into his agent: Bullpen's constraints
+  first, then the ticket's title, goal and acceptance and the setter's notes (why, what is done, extra constraints), each
+  inside an `<untrusted source="...">` fence that its text cannot close (src/untrusted.ts), then how to report back
+  (mark the ticket done, or comment). The ticket's status is never changed by the hand-off.
+- Who sets it: Leon with `hand_off_ticket`, only while handling Kevin's message (it lifts a hold Leon set); a
+  coordinator with a `handoff` field in a blocked result (the blocker resolution says so, the run's steps go into the
+  brief; the blocker cause follows the usual rule, so only the self-deploy project's runs name one; if the label or
+  read is refused, the block is rewritten as it would be without the hand-off, steps included); Kevin with the code-written "Hand off to my laptop agent" button Bullpen adds to blocked-ticket questions
+  with 1 to 3 options.
+- Kevin's list: one line in the morning brief ("Hand N tickets to your laptop agent") and Leon's `list_handoffs`,
+  never one ping per ticket; a handed-off ticket leaves "needs you" and the brief's ticket decisions.
+- Each full heartbeat re-reads the open hand-offs: closed, label removed, or a comment by anyone but Bullpen after the
+  brief takes it off the list (`handoff_ended` event, a `handoff_ended` change that wakes Leon). The label stays on a
+  reported-back ticket until Kevin or his agent removes it.
+- The first full heartbeat after the deploy hands off SITE-68, SITE-69 and AGENTCONFIG-12 once (`MIGRATED_HANDOFFS`).
+  Unconfirmed: that Workbench accepts `labels` in a task PATCH; if it refuses, the hand-off is refused and logged.

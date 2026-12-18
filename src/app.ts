@@ -31,7 +31,9 @@ import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
-import { isProtectedProject, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
+import { isProtectedProject, isProtectedTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
+import { markHandoff, migrateHandoffs, refreshHandoffs } from './handoffs.js';
+import type { HandoffDeps } from './handoffs.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -715,6 +717,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   });
 
   const now = (): Date => new Date();
+  // BULLPEN-176: hand-offs to Kevin's foreground agent are written as Leon (the Workbench label and the brief comment).
+  const handoffDeps: HandoffDeps = { db, redactor, workbench: leonWorkbench, now, isProtected: (ticket) => isProtectedTicket(ticket, config.projects) };
   const policies = secretPolicies(config.canaryMaxAgeDays);
   const secretsDue = createSecretsDue({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, policies });
   // BULLPEN-163: ships unreleased merges to main through Keg's gated self-deploy, after each heartbeat.
@@ -749,6 +753,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     docsGaps: () => supervisor.checkDocsGaps(),
     // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done (full sweeps rate-bounded).
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
+    // BULLPEN-176: the one-time hand-off of tickets Kevin's foreground agent took over, then hand-offs his agent finished.
+    handoffs: async () => {
+      await migrateHandoffs(handoffDeps);
+      return refreshHandoffs({ db, redactor, workbench: leonWorkbench, now });
+    },
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
   });
   late.heartbeat = heartbeat;
@@ -921,10 +930,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'telegram_typing', message } }),
   });
   // BULLPEN-66: Kevin's answer to a ticket question is recorded and, if it resolves the blocker, moves the ticket to Ready, in code.
+  // BULLPEN-176: Kevin's "Hand off to my laptop agent" tap on a blocked-ticket question.
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
     // BULLPEN-175: Kevin's "Allow one code run" tap records a single-use grant.
     grantCodeRun: (input) => grantCodeRunStart(db, input, now()),
+    handOff: async (ticket, why) => {
+      const outcome = await markHandoff(handoffDeps, { ticket, setBy: 'kevin', why });
+      return outcome.ok ? undefined : outcome.reason;
+    },
   });
   const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, typing, ticketAnswers });
 

@@ -1,7 +1,7 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
-import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
+import type { BlockerCause, CoordinatorResult, HandoffNote, Retro } from './result.js';
 import { sleep } from '../async.js';
 
 /**
@@ -21,7 +21,12 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string }
+  | {
+    kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro;
+    /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string;
+    /** BULLPEN-176: handed off to Kevin's foreground agent instead of blocked with steps. */ handoff?: HandoffNote;
+    /** BULLPEN-176: the same block without the hand-off, written instead when the hand-off itself fails. */ unhanded?: BlockedDecision;
+  }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string }
   | Termination;
@@ -56,6 +61,8 @@ const REVIEW_RESOLUTION = { owner: 'agent', action: 'Leon reviews' };
 export const AWAITING_RELEASE_ACTION = 'ships with next self-deploy';
 const AWAITING_RELEASE_RESOLUTION = { owner: 'agent', action: AWAITING_RELEASE_ACTION };
 const USER_STEPS_ACTION = 'Do the numbered steps in user_action, then move the ticket back to Ready';
+/** BULLPEN-176: the resolution of a ticket handed off to Kevin's foreground agent. */
+export const HANDOFF_ACTION = 'Foreground hand-off: paste the brief in the hand-off comment into your laptop agent; it closes the ticket or comments';
 const AWAITING_RELEASE_CAUSE: BlockerCause = 'dependency';
 const DEFAULT_BLOCKED_CAUSE: BlockerCause = 'verification';
 /** Never cause `dependency`: the dependency sweep (src/leon/dependency-unblock.ts) clears those by itself. */
@@ -87,6 +94,16 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   const reason = result.blocker_reason ?? result.summary;
   const retro = result.retro === undefined ? {} : { retro: result.retro };
   const userAction = result.user_action;
+  // BULLPEN-176: any project's run may hand off instead of blocking with steps; its steps go into the brief.
+  if (result.handoff !== undefined) {
+    const { handoff, ...withoutHandoff } = result;
+    const unhanded = decisionFromResult(withoutHandoff, acceptsCause) as BlockedDecision;
+    const done = userAction === undefined ? handoff.done : [...(handoff.done ?? []), `Steps the run named: ${userAction}`];
+    // BULLPEN-176 reviewer finding: a hand-off names no cause of its own; the project's rules (BULLPEN-163) decide it
+    // exactly as for the same block without one, so a run outside the self-deploy project never sets user_input.
+    const cause = unhanded.cause === undefined ? {} : { cause: unhanded.cause };
+    return { kind: 'blocked', reason, ...cause, handoff: { ...handoff, ...(done === undefined ? {} : { done }) }, unhanded, fromCoordinator: true, ...retro };
+  }
   if (!acceptsCause) {
     const withSteps = userAction === undefined ? reason : `${reason}\n\nSteps for Kevin:\n${userAction}`;
     return { kind: 'blocked', reason: withSteps, fromCoordinator: true, ...retro };
@@ -96,8 +113,11 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
   return { kind: 'blocked', reason, cause: result.blocker_cause, fromCoordinator: true, ...retro };
 }
 
+export type BlockedDecision = Extract<Decision, { kind: 'blocked' }>;
+
 /** Who resolves a coordinator's block: Kevin with his steps, the release job for merged work, else Leon. */
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
+  if (decision.handoff !== undefined) return { owner: 'user', action: HANDOFF_ACTION };
   if (decision.userAction !== undefined) return { owner: 'user', action: USER_STEPS_ACTION, user_action: decision.userAction };
   if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;

@@ -35,6 +35,8 @@ import type {
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { CLAIM_UNREACHABLE_OUTCOME, refuseHumanOnlyTicket } from '../dispatch-authority.js';
+import { isHandoffTicket } from '../handoff-label.js';
+import { markHandoff } from '../handoffs.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -69,7 +71,7 @@ import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
-import type { Decision, Termination } from './finalize.js';
+import type { BlockedDecision, Decision, Termination } from './finalize.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
@@ -883,7 +885,8 @@ export class Supervisor {
       return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
     }
     const refusal = refuseHumanOnlyTicket(ticket);
-    return refusal === undefined ? { version: ticket.version, ticket } : { reason: 'human_only', detail: refusal };
+    if (refusal === undefined) return { version: ticket.version, ticket };
+    return { reason: isHandoffTicket(ticket) ? 'foreground_handoff' : 'human_only', detail: refusal };
   }
 
   /**
@@ -3386,8 +3389,10 @@ export class Supervisor {
       const title = run.ticket?.title;
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
+      const handedOff = failure === undefined && decision.kind === 'blocked' && decision.handoff !== undefined && await this.handOff(run, decision);
       // BULLPEN-115: only a coordinator's own blocker_reason counts, never one Bullpen made (setup, live check, push guards, no result).
-      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input') await this.fileCheckForRecurringBlocker(run, decision.reason);
+      // A ticket handed off to Kevin's laptop agent has left Bullpen, so its blocker is not one to fix.
+      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && !handedOff) await this.fileCheckForRecurringBlocker(run, decision.reason);
       await this.recordMicroRetro(run, decision);
       // Logged after the outcome so the run's latest error-ish event is the finalize failure.
       if (failure !== undefined) {
@@ -3397,6 +3402,35 @@ export class Supervisor {
     } finally {
       await this.cleanup(run, decision, finalizeFailed);
     }
+  }
+
+  /**
+   * BULLPEN-176: the run handed its ticket off to Kevin's foreground agent: label it and post the brief (src/handoffs.ts).
+   * The ticket is already blocked with the hand-off resolution. If the hand-off fails, the block is rewritten without
+   * it (reviewer finding: never a "paste the brief" resolution with no brief), and the failure is logged, never thrown.
+   */
+  private async handOff(run: ActiveRun, decision: BlockedDecision): Promise<boolean> {
+    const note = decision.handoff;
+    if (note === undefined) return false;
+    let failed: string;
+    try {
+      const outcome = await markHandoff({
+        db: this.deps.db, redactor: this.deps.redactor, workbench: run.wb, now: this.deps.now,
+        isProtected: (ticket) => isProtectedTicket(ticket, this.deps.config.projects),
+      }, { ticket: run.ticketId, setBy: 'coordinator', why: note.why, done: note.done ?? [], constraints: note.constraints ?? [] });
+      if (outcome.ok) return true;
+      failed = outcome.reason;
+    } catch (error) {
+      failed = errorMessage(error);
+    }
+    this.runEvent(run, 'error', { runId: run.runId, message: `hand-off failed: ${failed}` });
+    if (decision.unhanded === undefined) return false;
+    try {
+      await applyDecisionToWorkbench({ wb: run.wb, ticketId: run.ticketId, claimToken: undefined, redact: (text) => this.deps.redactor.redact(text), retryDelayMs: this.finalizeBackoffMs }, decision.unhanded);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `hand-off fallback block failed: ${errorMessage(error)}` });
+    }
+    return false;
   }
 
   /** Returns the failure message when the Workbench write ultimately failed, else undefined. */
