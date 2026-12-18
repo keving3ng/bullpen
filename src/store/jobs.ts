@@ -4,7 +4,8 @@ import type { FactoryPhase } from '../audit/phase.js';
 import { SHADOW_JUDGE_JOB, SHADOW_JUDGE_SCHEDULE } from '../shadow/settings.js';
 
 export type JobKind =
-  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge';
+  | 'heartbeat' | 'brief' | 'digest' | 'overnight_kickoff' | 'rotation' | 'prompt' | 'audit' | 'blog' | 'triage' | 'shadow_judge'
+  | 'boardroom_asks';
 export type JobDelivery = 'telegram' | 'none';
 export type JobRunStatus = 'ok' | 'skipped' | 'error';
 
@@ -34,6 +35,8 @@ const HEARTBEAT_JOB_NAME = 'heartbeat';
 export const ROTATION_JOB_NAME = 'secret-rotation';
 /** Tess's triage of needs_spec tickets (the job name is stored in live databases, so it keeps the old word): every 30 minutes, paused and resumed by Kevin's /triage off and /triage on. */
 export const TRIAGE_JOB_NAME = 'backlog-triage';
+/** BULLPEN-220: the job that posts open Boardroom Asks (every minute). */
+export const BOARDROOM_ASKS_JOB_NAME = 'boardroom-asks';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
   { name: 'morning-brief', kind: 'brief', schedule: 'days mon,tue,wed,thu,fri,sat 08:00', delivery: 'telegram' },
@@ -44,6 +47,8 @@ const SEED_JOBS: SeedJob[] = [
   { name: SELF_AUDIT_JOB, kind: 'audit', schedule: WEEKLY_AUDIT_SCHEDULE, delivery: 'none' },
   { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
   { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
+  // BULLPEN-220: open Boardroom Asks are posted to Kevin's chat, once per version.
+  { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: 'every 1m', delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchRunReporter, WorkbenchError } from './workbench.js';
+import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchRunReporter, WorkbenchError } from './workbench.js';
 
 interface Recorded {
   url: string;
@@ -399,4 +399,21 @@ test('BULLPEN-222: a retried report that Workbench already holds (409) counts as
 test('BULLPEN-222: any other refusal of a run report is thrown to the caller', async () => {
   const fake = makeFake(400, { error: 'outcome must be succeeded or failed' });
   await assert.rejects(createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent: 'bullpen-x', fetch: fake.fetch }).report(RUN_REPORT), WorkbenchError);
+});
+
+test('BULLPEN-220: the Ask client lists open Asks and approves one with the approve token and Kevin\'s Telegram id', async () => {
+  const listing = makeFake(200, { items: [{ id: 'BR-A91F515D', body: { version: 2, what: 'Raise', why: 'Flat', default_action: 'keep', deadline: 1797600000 } }] });
+  const asks = createWorkbenchAskClient({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: listing.fetch, token: 'approve-1' });
+  assert.deepEqual(await asks.listOpenAsks(), [{ id: 'BR-A91F515D', version: 2, what: 'Raise', why: 'Flat', defaultAction: 'keep', deadline: 1797600000 }]);
+  assert.equal(listing.calls[0]?.headers['Authorization'], 'Bearer approve-1');
+  const approved = makeFake(200, {});
+  const client = createWorkbenchAskClient({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: approved.fetch, token: 'approve-1' });
+  assert.equal(await client.approveAsk('BR-A91F515D', 2, '42'), 'approved');
+  assert.deepEqual(approved.calls[0]?.body, { version: 2, outcome: 'approved', telegram_user_id: '42' });
+});
+
+test('BULLPEN-220: a stale or expired approval (409) is refused, not thrown', async () => {
+  const fake = makeFake(409, { error: 'Ask BR-A91F515D version 2 is stale' });
+  const client = createWorkbenchAskClient({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: fake.fetch });
+  assert.equal(await client.approveAsk('BR-A91F515D', 2, '42'), 'refused');
 });

@@ -25,6 +25,7 @@ test('seed is idempotent and keeps a deactivated seed inactive', () => {
       ['self-audit', 'audit', 'days sat 01:00', 'none'],
       ['self-audit-retry', 'audit', 'days sun,mon 01:00', 'none'],
       ['backlog-triage', 'triage', 'every 30m', 'none'],
+      ['boardroom-asks', 'boardroom_asks', 'every 1m', 'none'],
     ],
   );
   const brief = jobs.find((job) => job.name === 'morning-brief');
@@ -34,7 +35,7 @@ test('seed is idempotent and keeps a deactivated seed inactive', () => {
   const after = listJobs(db, false);
   assert.equal(after.find((job) => job.name === 'morning-brief')?.active, false);
   assert.equal(after.find((job) => job.name === 'heartbeat')?.schedule, 'every 10m');
-  assert.equal(listJobs(db, true).length, 7);
+  assert.equal(listJobs(db, true).length, 8);
   db.close();
 });
 
@@ -76,7 +77,7 @@ test('a Plan A shaped database migrates and then seeds and lists', () => {
     assert.equal(legacy?.kind, 'prompt');
     assert.equal(legacy?.delivery, 'none');
     assert.equal(legacy?.directiveId, undefined);
-    assert.equal(jobs.length, 9);
+    assert.equal(jobs.length, 10);
     db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

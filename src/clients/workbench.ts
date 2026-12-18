@@ -663,3 +663,62 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     },
   };
 }
+
+/** BULLPEN-220: one open Boardroom Ask as Workbench lists it (GET /api/boardroom/asks). */
+export interface OpenBoardroomAsk {
+  id: string;
+  version: number;
+  what: string;
+  why: string;
+  defaultAction: string;
+  deadline: number;
+}
+
+export type BoardroomApproval = 'approved' | 'refused';
+
+export interface WorkbenchAskClient {
+  listOpenAsks(): Promise<OpenBoardroomAsk[]>;
+  /**
+   * Approves an Ask for a press from Kevin's Telegram id (the approve-only token). A version that changed, expired or was
+   * already resolved differently (409) is 'refused': nothing was approved. Other failures throw.
+   */
+  approveAsk(askId: string, version: number, telegramUserId: string): Promise<BoardroomApproval>;
+}
+
+function askOfRecord(record: unknown): OpenBoardroomAsk | undefined {
+  if (!isRecord(record) || typeof record['id'] !== 'string' || !isRecord(record['body'])) return undefined;
+  const body = record['body'];
+  if (typeof body['version'] !== 'number' || typeof body['deadline'] !== 'number') return undefined;
+  return {
+    id: record['id'],
+    version: body['version'],
+    what: String(body['what'] ?? ''),
+    why: String(body['why'] ?? ''),
+    defaultAction: String(body['default_action'] ?? ''),
+    deadline: body['deadline'],
+  };
+}
+
+/** BULLPEN-220: the Ask client, built with the approve-only token. Off WorkbenchClient like the run reporter. */
+export function createWorkbenchAskClient(opts: WorkbenchClientOptions): WorkbenchAskClient {
+  return {
+    async listOpenAsks() {
+      const payload = await workbenchRequest(opts, 'GET', '/api/boardroom/asks');
+      const items = isRecord(payload) && Array.isArray(payload['items']) ? payload['items'] : [];
+      return items.map(askOfRecord).filter((ask): ask is OpenBoardroomAsk => ask !== undefined);
+    },
+    async approveAsk(askId, version, telegramUserId) {
+      try {
+        await workbenchRequest(opts, 'POST', `/api/boardroom/asks/${encodeURIComponent(askId)}/resolve`, {
+          version,
+          outcome: 'approved',
+          telegram_user_id: telegramUserId,
+        });
+        return 'approved';
+      } catch (error) {
+        if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return 'refused';
+        throw error;
+      }
+    },
+  };
+}

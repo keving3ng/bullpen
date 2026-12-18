@@ -23,7 +23,7 @@ import { createKegClient, createKegMinterClient, createKegRequester } from './cl
 import { createKegTicketStartsClient } from './clients/keg-ticket-starts.js';
 import { createGitHubPullOpener, createGitHubPullReader, githubDeploymentProblem, githubUiSmokeProof, repoSlugOf } from './clients/github-pulls.js';
 import { recordingOwnVersions } from './store/ticket-versions.js';
-import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, WorkbenchError } from './clients/workbench.js';
+import { createWorkbenchAskClient, createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchHistoryReader, createWorkbenchRunReporter, WorkbenchError } from './clients/workbench.js';
 import { createAuthCutoverSource, sqliteAuthCutoverStore } from './creator-auth.js';
 import { loadWorkbenchToken } from './workbench-token.js';
 import { HistorySource } from './history/source.js';
@@ -106,6 +106,7 @@ import { meteredQuery } from './usage/model-calls.js';
 import type { ModelWorkload } from './usage/model-calls.js';
 import { perTurnTotals } from './usage/turn-cost.js';
 import { buttonTapText, parseAskTap, recordAskTap } from './messaging/ask-buttons.js';
+import { approveTapReply, createBoardroomAskRunner, loadApproveToken } from './messaging/boardroom-asks.js';
 import { runtimeDigestLine } from './runtime-parts.js';
 import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
@@ -349,6 +350,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const workbenchToken = await loadWorkbenchToken(getSecret, (payload) => {
     appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { ...payload } });
   });
+  // BULLPEN-220: the approve-only token; without it, no Ask is posted and no Approve button acts.
+  const approveToken = await loadApproveToken(getSecret, (message) => {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'approve_token', message } });
+  });
+  const approveAsks = approveToken === undefined ? undefined : createWorkbenchAskClient({ baseUrl: config.workbenchUrl, agent: 'bullpen', fetch: deps.fetch, token: approveToken });
   // BULLPEN-54: every client notes the version Bullpen's own writes leave a ticket at (the autonomous cap's reset).
   const workbenchFor = (agent: string): ReturnType<typeof createWorkbenchClient> =>
     recordingOwnVersions(createWorkbenchClient({ baseUrl: config.workbenchUrl, agent, fetch: deps.fetch, token: workbenchToken }), db, () => new Date());
@@ -888,6 +894,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       audit,
       shadow_judge: shadowJudge,
       triage,
+      boardroom_asks: createBoardroomAskRunner({ db, redactor, asks: approveAsks, notify: (notice) => notifier.notify(notice) }),
       ...blogRunners,
     },
   });
@@ -1046,6 +1053,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       const group = tap.group;
       if (group !== undefined) {
         enqueueCapture('telegram_group_tap', () => handleGroupTap(tap, group));
+        return;
+      }
+      // BULLPEN-220: an Approve button on a Boardroom Ask approves that Ask version, as Kevin, in Workbench.
+      const askReply = approveAsks === undefined ? undefined : await approveTapReply({ asks: approveAsks, ownerTelegramId: config.telegramOwnerId }, tap.data);
+      if (askReply !== undefined) {
+        await notifier.notify({ kind: 'command_reply', text: askReply });
         return;
       }
       // BULLPEN-100: a tapped message is answered: it is never edited after this.

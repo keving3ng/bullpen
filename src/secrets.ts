@@ -28,6 +28,16 @@ export type SecretName =
    * Workbench auth is `off` or `warn`. Main process only (the Workbench client), NEVER given to a coordinator.
    */
   | 'workbench-token'
+  /**
+   * BULLPEN-220: Bullpen's approve-only Workbench token (boardroom_approve). Main process only: it approves Asks for
+   * presses from Kevin's Telegram id and lists open Asks. NEVER given to a coordinator.
+   */
+  | 'workbench-approve-token'
+  /**
+   * BULLPEN-220: the Chief of Staff's own Workbench token (boardroom_write only). Main process only, NEVER given to a
+   * coordinator.
+   */
+  | 'chief-of-staff-workbench-token'
   /** Bearer secret botkit presents on /internal/botkit/*, and nothing else; may be absent until Kevin stores it. */
   | 'botkit-api-token'
   /**
