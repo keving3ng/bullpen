@@ -136,8 +136,8 @@ export interface Notifier {
   kevinWrote(): void;
   /**
    * BULLPEN-183: shows `text` and `buttons` in place of one of Bullpen's messages in Kevin's private chat (the next step of
-   * a question series). Redacted and in plain words like a send. When the edit fails, the old message is deleted (best
-   * effort) and the text is sent as a new message. Returns the id of the message that now shows it (undefined if unknown).
+   * a question series). Redacted and in plain words like a send. When the edit fails, the text is sent as a new message
+   * and then the old one is deleted (best effort); a failed send throws and leaves the old message as it was. Returns the id of the message that now shows it (undefined if unknown).
    */
   replace(messageId: number, text: string, buttons: readonly NoticeButton[]): Promise<number | undefined>;
 }
@@ -581,15 +581,16 @@ async function replaceNow(deps: NotifierDeps, messageId: number, rawText: string
   } catch (cause) {
     appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_replace_edit', message: cause instanceof Error ? cause.message : String(cause) } });
   }
-  // The edit failed (deleted, too old, Telegram down): delete the old message so two steps never show, then send anew.
+  // The edit failed (deleted, too old): send the step anew, and only once it is out delete the old message, so a failed
+  // send leaves the old step (and its buttons) in place.
+  const options: SendOptions = { silent: bandAt(deps.now(), deps.tz) === 'overnight', layout: true };
+  if (buttons.length > 0) options.buttons = buttons;
+  const sent = singleMessageId(await deps.send(text, options));
   try {
     await deps.remove?.(messageId);
   } catch (cause) {
     appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_replace_remove', message: cause instanceof Error ? cause.message : String(cause) } });
   }
-  const options: SendOptions = { silent: bandAt(deps.now(), deps.tz) === 'overnight', layout: true };
-  if (buttons.length > 0) options.buttons = buttons;
-  const sent = singleMessageId(await deps.send(text, options));
   if (sent === null) return undefined;
   // The notice and its decision-queue item now live in the new message.
   deps.db.prepare('UPDATE notices SET message_id = ? WHERE message_id = ? AND topic IS NULL').run(sent, messageId);

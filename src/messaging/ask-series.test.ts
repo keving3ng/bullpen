@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { handleSeriesTap } from './ask-series.js';
+import { createSeriesTapHandler } from './ask-series.js';
 import { createNotifier } from './notifier.js';
 import type { NoticeButton } from './notifier.js';
 import { openDatabase } from '../store/db.js';
@@ -34,7 +34,7 @@ function setup(deliver: 'end' | 'each' = 'end') {
       return [nextId];
     },
     edit: async (messageId, text, opts) => {
-      if (editFails) throw new Error('editMessageText failed: HTTP 400');
+      if (editFails || !shown.has(messageId)) throw new Error('editMessageText failed: HTTP 400');
       calls.push(`edit ${messageId}`);
       shown.set(messageId, { text, buttons: (opts.buttons ?? []).map((button: NoticeButton) => button.data) });
     },
@@ -43,22 +43,22 @@ function setup(deliver: 'end' | 'each' = 'end') {
       shown.delete(messageId);
     },
   });
+  shown.set(7, { text: 'Running dashboard · 1 of 3\nWho uses it?', buttons: [] });
   const askId = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Running dashboard', options: [], series: QUESTIONS, deliver, title: 'Running dashboard' } });
   const delivered: { text: string; messageId: number }[] = [];
-  const deps = { db, redactor, notifier, deliver: (text: string, messageId: number) => delivered.push({ text, messageId }) };
-  const tap = (messageId: number, step: number, choice: number | 'back') => handleSeriesTap(deps, `aqs:${askId}:${step}:${choice}`, messageId);
+  const handle = createSeriesTapHandler({ db, redactor, notifier, deliver: (text, messageId) => delivered.push({ text, messageId }) });
+  const tap = (messageId: number, step: number, choice: number | 'back') => handle(`aqs:${askId}:${step}:${choice}`, messageId);
   return { shown, calls, delivered, tap, askId, setEditFails: (fails: boolean) => { editFails = fails; }, setSendFails: (fails: boolean) => { sendFails = fails; } };
 }
 
 test('BULLPEN-183: a 3-question series edits one message through the questions (Back undoes, a double tap does nothing) and ends as a summary', async () => {
   const t = setup();
-  await t.tap(7, 0, 0);
+  // Two taps on one step at once (a double tap): only the first counts.
+  await Promise.all([t.tap(7, 0, 0), t.tap(7, 0, 1)]);
   assert.deepEqual(t.shown.get(7), {
     text: 'Running dashboard · 2 of 3\n✓ Who uses it? Just me\nWhere do runs come from?',
     buttons: [`aqs:${t.askId}:1:0`, `aqs:${t.askId}:1:1`, `aqs:${t.askId}:1:back`],
   });
-  await t.tap(7, 0, 1);
-  assert.equal(t.shown.get(7)?.text.split('\n')[1], '✓ Who uses it? Just me', 'a second tap on step 1 changes nothing');
   await t.tap(7, 1, 'back');
   assert.equal(t.shown.get(7)?.text, 'Running dashboard · 1 of 3\nWho uses it?');
   for (const [step, choice] of [[0, 1], [1, 0], [2, 1]] as const) await t.tap(7, step, choice);
@@ -87,7 +87,7 @@ test('BULLPEN-183: when the edit fails, the old message is deleted and the step 
   const t = setup();
   t.setEditFails(true);
   await t.tap(7, 0, 0);
-  assert.deepEqual(t.calls, ['remove 7', 'send 101']);
+  assert.deepEqual(t.calls, ['send 101', 'remove 7']);
   assert.deepEqual(t.shown.get(101)?.buttons, [`aqs:${t.askId}:1:0`, `aqs:${t.askId}:1:1`, `aqs:${t.askId}:1:back`]);
   t.setEditFails(false);
   await t.tap(101, 1, 0);

@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { SerialQueue } from '../async.js';
 import type { NoticeButton, Notifier } from './notifier.js';
 import { NO_REPLY } from './notifier.js';
 
@@ -114,7 +115,7 @@ function answersText(series: StoredSeries, answers: readonly string[], event: 'f
  * the answers. A tap on a step that is no longer showing (a double tap, an old copy) is logged and does nothing more.
  * Returns false for data that is no series button.
  */
-export async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: number): Promise<boolean> {
+async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: number): Promise<boolean> {
   const match = TAP_PATTERN.exec(data);
   if (match === null) return false;
   const series = storedSeries(deps.db, Number(match[1]));
@@ -155,4 +156,13 @@ export async function handleSeriesTap(deps: SeriesTapDeps, data: string, message
     deps.deliver(answersText(series, answers, choice === BACK ? 'back' : 'one'), shown ?? messageId, askTap);
   }
   return true;
+}
+
+/**
+ * The tap handler for series buttons. Taps are handled one at a time, so two taps on one step can never both pass the
+ * stale check before either is recorded. Resolves false for data that is no series button.
+ */
+export function createSeriesTapHandler(deps: SeriesTapDeps): (data: string, messageId: number) => Promise<boolean> {
+  const queue = new SerialQueue();
+  return (data, messageId) => (TAP_PATTERN.test(data) ? queue.run(() => handleSeriesTap(deps, data, messageId)) : Promise.resolve(false));
 }
