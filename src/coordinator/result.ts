@@ -31,17 +31,6 @@ export type Choice = z.infer<typeof Choice>;
 /** BULLPEN-182: a picture for the ticket's result (before or after a visible change), a path in the run's worktree. */
 export const ResultPicture = z.object({ path: z.string().min(1).max(300), caption: z.string().min(1).max(120) });
 export type ResultPicture = z.infer<typeof ResultPicture>;
-
-/**
- * BULLPEN-176: a blocked run's hand-off to Kevin's foreground agent, for a blocker that needs a code-capable or
- * interactive session. Bullpen labels the ticket and writes the brief from the ticket and these notes (src/handoffs.ts).
- */
-export const HandoffNote = z.object({
-  why: z.string().min(1).max(300),
-  done: z.array(z.string().min(1).max(500)).max(10).optional(),
-  constraints: z.array(z.string().min(1).max(500)).max(10).optional(),
-});
-export type HandoffNote = z.infer<typeof HandoffNote>;
 const MAX_RESULT_PICTURES = 8;
 
 export const CoordinatorResult = z.object({
@@ -90,8 +79,6 @@ export const CoordinatorResult = z.object({
   pictures: z.array(ResultPicture).min(1).max(MAX_RESULT_PICTURES).optional().catch(undefined),
   /** BULLPEN-130: what slowed the run and what in the harness was wrong or missing. A malformed one is ignored. */
   retro: Retro.optional().catch(undefined),
-  /** BULLPEN-176: a blocked result's hand-off to Kevin's foreground agent. A malformed one is ignored. */
-  handoff: HandoffNote.optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;

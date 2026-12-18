@@ -2,7 +2,6 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { NO_CUTOVER } from '../creator-auth.js';
 import { PROTECTED_WORKBENCH_PROJECTS } from '../dispatch-authority.js';
-import { isHandoffTicket } from '../handoff-label.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
@@ -231,10 +230,8 @@ export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> 
   const gathered = await gatherOpenTickets(deps.workbench);
   logListingFailures(deps, gathered.failures);
   const now = deps.now?.() ?? new Date();
-  // Kevin's holds and hand-offs to his foreground agent (BULLPEN-176): Tess leaves such a ticket alone (it is neither
-  // triaged nor counted as stuck).
-  const candidates = needsSpecCandidates(gathered.projects)
-    .filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined && !isHandoffTicket(candidate.ticket));
+  // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
+  const candidates = needsSpecCandidates(gathered.projects).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
   const batch = oldestBatch(workable, deps.batchSize ?? TRIAGE_BATCH_SIZE, new Set(deps.lowUrgencyProjects ?? []));
   const start: TriageRunSummary = { triaged: 0, skipped: 0, stuck: candidates.length - workable.length, stopped: false };

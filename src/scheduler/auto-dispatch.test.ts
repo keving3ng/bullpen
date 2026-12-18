@@ -12,7 +12,6 @@ import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
-import { HANDOFF_REASON } from '../handoff-label.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
@@ -286,18 +285,18 @@ test('BULLPEN-156: after a failed claim the ticket is not offered again until it
   assert.deepEqual(await verdictAt(old, 4), ['admissible', undefined], 'a failure older than 6 h no longer holds the ticket');
 });
 
-test('BULLPEN-60/176: a Ready ticket labelled human-step, human-only or handoff:foreground, in any project, is refused before the pacer and never admissible', async () => {
+test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any project, is refused before the pacer and never admissible', async () => {
   const s = setup();
   const candidates = await s.run({
     ready: {
-      pour: [{ ...ticket('P-1', 'pour', 0), labels: ['human-step'] }, { ...ticket('P-2', 'pour', 2), labels: ['infra', 'other'] }, { ...ticket('P-3', 'pour', 0), labels: [' Handoff:Foreground '] }],
+      pour: [{ ...ticket('P-1', 'pour', 0), labels: ['human-step'] }, { ...ticket('P-2', 'pour', 2), labels: ['infra', 'other'] }],
       vivi: [{ ...ticket('V-1', 'vivi', 1), labels: ['Human-Only'] }],
     },
   });
   const byTicket = new Map(candidates.map((candidate) => [candidate.ticket, candidate]));
-  for (const [id, reason] of [['P-1', HUMAN_ONLY_REASON], ['V-1', HUMAN_ONLY_REASON], ['P-3', HANDOFF_REASON]] as const) {
+  for (const id of ['P-1', 'V-1']) {
     assert.equal(byTicket.get(id)?.verdict, 'refused', id);
-    assert.equal(byTicket.get(id)?.reason, reason, id);
+    assert.equal(byTicket.get(id)?.reason, HUMAN_ONLY_REASON, id);
     assert.equal(byTicket.get(id)?.directiveId, undefined, id);
   }
   assert.equal(byTicket.get('P-2')?.verdict, 'admissible', 'other labels are unaffected');

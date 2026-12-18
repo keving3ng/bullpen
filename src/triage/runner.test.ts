@@ -345,8 +345,8 @@ test('stuck rule: failed queries and 4xx Workbench refusals count; 5xx outages d
   assert.equal(outage.prompts.length, 4);
 });
 
-test('Tess skips a held ticket (not counted as stuck) and triages it once the hold expires; BULLPEN-176: and a handed-off one', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', 10), task('POUR-2', 20), task('POUR-3', 30, { labels: ['handoff:foreground'] })] } });
+test('Tess skips a held ticket (not counted as stuck) and triages it once the hold expires', async () => {
+  const h = harness({ projects: { pour: [task('POUR-1', 10), task('POUR-2', 20)] } });
   const now = new Date('2026-12-03T19:00:00Z');
   const until = new Date('2026-12-04T04:00:00Z');
   placeHold(h.db, new Redactor(), { ticket: 'POUR-1', reason: 'wait', actor: 'kevin', until, now });
@@ -356,7 +356,6 @@ test('Tess skips a held ticket (not counted as stuck) and triages it once the ho
   h.deps.now = () => until;
   await runTriage(h.deps);
   assert.ok(h.prompts.map(ticketIdIn).includes('POUR-1'));
-  assert.ok(!h.prompts.map(ticketIdIn).includes('POUR-3'), 'a hand-off is never triaged');
 });
 
 // BENCH-85 / BULLPEN-49: after Workbench's auth cutover, a trusted creator name counts only when authenticated or older.
