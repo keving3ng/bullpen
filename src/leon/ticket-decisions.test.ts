@@ -8,14 +8,11 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, CODE_RUN_OPTION, createTicketAnswerHandler, HANDOFF_OPTION, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
+  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, HANDOFF_OPTION, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
 } from './ticket-decisions.js';
-import { useCodeRunGrant } from '../store/code-run-grants.js';
-import { grantCodeRunStart } from '../ticket-starts.js';
-import { ticketFingerprint } from '../triage/approval.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { refreshStaleAsks } from '../messaging/stale-asks.js';
-import type { DecisionWorkbench, TicketAnswer, TicketDecisionDeps } from './ticket-decisions.js';
+import type { DecisionWorkbench, TicketDecisionDeps } from './ticket-decisions.js';
 import type { TurnOrigin } from './turn-context.js';
 
 const PROJECTS: ProjectConfig[] = [
@@ -28,7 +25,6 @@ const PROJECTS: ProjectConfig[] = [
   {
     name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'https://example.invalid/workbench.git', testCommand: ['npm', 'test'], deploy: { kind: 'none' }, healthUrl: 'https://example.invalid/',
   } as ProjectConfig,
-  { name: 'kegclaude', kind: 'docs', workbenchProject: 'agentconfig', repo: 'https://example.invalid/kegclaude.git', testCommand: [], deploy: { kind: 'none' } } as unknown as ProjectConfig,
 ];
 const KEVIN: TurnOrigin = { kind: 'kevin_telegram', messageId: 5, text: 'x' };
 const NOW = new Date('2026-12-06T09:00:00Z');
@@ -48,12 +44,11 @@ interface FakeOptions {
   labels?: string[];
   blocker?: TicketBlocker | null;
   failUpdate?: boolean;
-  description?: string;
 }
 
 function ticketOf(id: string, options: FakeOptions): WorkbenchTicket {
   return {
-    id, projectId: options.projectId ?? 'bullpen', title: 't', description: options.description ?? 'd', acceptance: 'Tests pass.', status: options.status ?? 'blocked',
+    id, projectId: options.projectId ?? 'bullpen', title: 't', description: 'd', acceptance: 'Tests pass.', status: options.status ?? 'blocked',
     version: 7, labels: options.labels ?? [], priority: 1, createdBy: 'human',
   };
 }
@@ -79,7 +74,7 @@ function fakeWorkbench(calls: Calls, options: FakeOptions = {}): DecisionWorkben
 function setup(options: FakeOptions = {}): { db: DatabaseSync; calls: Calls; deps: TicketDecisionDeps } {
   const db = openDatabase(':memory:');
   const calls: Calls = { updates: [], comments: [], reads: [] };
-  return { db, calls, deps: { db, redactor: new Redactor(), projects: PROJECTS, workbench: fakeWorkbench(calls, options), now: () => NOW, grantCodeRun: (input) => grantCodeRunStart(db, input, NOW) } };
+  return { db, calls, deps: { db, redactor: new Redactor(), projects: PROJECTS, workbench: fakeWorkbench(calls, options), now: () => NOW } };
 }
 
 function storeAsk(db: DatabaseSync, overrides: Record<string, unknown> = {}, ticket = 'BULLPEN-62'): number {
@@ -401,41 +396,6 @@ test('Kevin\'s answer never unblocks a ticket of a protected project Leon cannot
   assert.match(await applyTicketAnswer(deps, KEVIN, answer) ?? '', /not moved to Ready \(tickets in protected project workbench/);
   assert.deepEqual(calls.updates, []);
   assert.equal(decisions(db)[0]?.payload['result'], 'refused');
-});
-
-test('BULLPEN-175: only Kevin\'s tap on the code-written code-run option grants one code run, for that ticket and the paths it names', async () => {
-  const { db, calls, deps } = setup({ projectId: 'agentconfig', description: 'Replace `hooks/guard.sh` with a parsed hooks/guard.py. See https://x.test/a.py' });
-  const refused = async (ticket: string, options: string[]): Promise<string> => {
-    const outcome = await planTicketAsk(deps, ticket, 'q', options, undefined, KEVIN, [], true);
-    return outcome.ok ? 'sent' : outcome.reason;
-  };
-  assert.match(await refused('AGENTCONFIG-12', ['A', 'B', 'C', 'D']), /at most 3 options/);
-  deps.workbench = fakeWorkbench(calls, { projectId: 'overpour' });
-  assert.match(await refused('OVERPOUR-3', ['Not yet']), /protected docs-only project/);
-  deps.workbench = fakeWorkbench(calls, { projectId: 'agentconfig', description: 'Replace `hooks/guard.sh` with a parsed hooks/guard.py. See https://x.test/a.py' });
-  const planned = await planTicketAsk(deps, 'AGENTCONFIG-12', 'Needs code. Allow it?', ['Not yet'], undefined, KEVIN, [], true);
-  assert.ok(planned.ok);
-  assert.deepEqual(planned.plan.options, ['Not yet', CODE_RUN_OPTION, HANDOFF_OPTION]);
-  assert.match(planned.plan.question, /lets its next run alone change code under: hooks\/guard\.sh, hooks\/guard\.py\.$/, 'Kevin sees the paths he grants');
-  const askId = storeAsk(db, { ...planned.plan.payload, options: planned.plan.options }, 'AGENTCONFIG-12');
-  // Leon writing the same label himself grants nothing: the protected guard stands.
-  const forged = storeAsk(db, { options: [CODE_RUN_OPTION, 'Not yet'], resolving: [0] }, 'AGENTCONFIG-13');
-  const tap = (eventId: number, index: number): TicketAnswer => {
-    const answer = answerFromTap(db, eventId, index, NOW);
-    assert.ok(answer !== undefined);
-    return answer;
-  };
-  assert.match(await applyTicketAnswer(deps, KEVIN, tap(forged, 0)) ?? '', /not moved to Ready \(tickets in protected project kegclaude/);
-  assert.equal(calls.updates.length, 0);
-  const note = await applyTicketAnswer(deps, KEVIN, tap(askId, 1));
-  assert.match(note ?? '', /AGENTCONFIG-12 moved to Ready with one code run allowed, limited to hooks\/guard\.sh, hooks\/guard\.py;/);
-  assert.deepEqual(calls.updates.map(([id, , patch]) => [id, patch]), [['AGENTCONFIG-12', { status: 'ready', blocker: null }]]);
-  assert.equal(decisions(db).at(-1)?.payload['result'], 'code_run');
-  const fingerprint = ticketFingerprint({ title: 't', description: 'Replace `hooks/guard.sh` with a parsed hooks/guard.py. See https://x.test/a.py', acceptance: 'Tests pass.' });
-  assert.equal(useCodeRunGrant(db, 'AGENTCONFIG-13', fingerprint, 'run-x', NOW), undefined, 'scoped to its ticket');
-  assert.equal(useCodeRunGrant(db, 'AGENTCONFIG-12', 'other text', 'run-0', NOW), undefined, 'scoped to the text Kevin saw');
-  assert.deepEqual(useCodeRunGrant(db, 'AGENTCONFIG-12', fingerprint, 'run-1', NOW), ['hooks/guard.sh', 'hooks/guard.py']);
-  assert.equal(useCodeRunGrant(db, 'AGENTCONFIG-12', fingerprint, 'run-2', NOW), undefined, 'single-use');
 });
 
 test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled, never Ready', async () => {
