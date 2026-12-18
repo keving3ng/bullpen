@@ -67,6 +67,7 @@ import { revertOnMain } from '../release/revert.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
+import { outageOf, recordOutageFailure } from '../outage-retry.js';
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
@@ -1693,7 +1694,13 @@ export class Supervisor {
    */
   private setupFailure(run: ActiveRun, error: unknown): Decision {
     const message = errorMessage(error);
-    if (!isGithubAuthFailure(message)) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
+    if (!isGithubAuthFailure(message)) {
+      // BULLPEN-193: GitHub or the vault was down: still blocked, but Bullpen retries it once that answers, never Kevin.
+      const outage = outageOf(message);
+      if (outage === undefined) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
+      recordOutageFailure(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId, runId: run.runId, service: outage });
+      return { kind: 'setup_failed', message: this.deps.redactor.redact(message), outage };
+    }
     const fallback = run.project.prototype === undefined ? githubTokenSecretOf(run.project) : prototypeRepoCredential(run.project.prototype);
     const secretName = error instanceof GithubCredentialError ? error.secret : fallback;
     recordGithubAuthFailure(this.deps.db, this.deps.redactor, this.deps.now(), { project: run.project.name, ticket: run.ticketId, secretName });

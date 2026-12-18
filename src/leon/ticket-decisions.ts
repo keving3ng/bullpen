@@ -682,12 +682,14 @@ export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; 
  * Plans an ask_kevin question about `ticketId`. Refused for a ticket outside the managed projects, and outside
  * Kevin's conversation while an open question about that ticket is still waiting. Outside Kevin's conversation a
  * P2/P3 question is deferred to the morning brief; P0/P1 (the urgent path) and questions in his conversation go now.
+ * `replacing` (BULLPEN-193): the open ask this one updates in place on Kevin's screen.
  */
 export async function planTicketAsk(
   deps: Pick<TicketDecisionDeps, 'db' | 'projects' | 'now'> & { workbench: Pick<WorkbenchClient, 'getTicketState'> },
   ticketId: string, question: string, options: readonly string[], keepBlocked: readonly string[] | undefined, origin: TurnOrigin,
   closingMarks: readonly ClosingMark[] = [],
   offerCodeRun = false,
+  replacing?: number,
 ): Promise<TicketAskOutcome> {
   let state: TicketState;
   try {
@@ -706,10 +708,11 @@ export async function planTicketAsk(
   }
   const inConversation = origin.kind === 'kevin_telegram';
   const waiting = openTicketAsks(deps.db, deps.now()).find((ask) => ask.ticket === ticket);
-  if (!inConversation && waiting !== undefined) {
+  // BULLPEN-193: asking the same ticket and topic again updates that open question in place: neither refused nor deferred.
+  if (!inConversation && waiting !== undefined && waiting.eventId !== replacing) {
     return { ok: false, reason: `not sent: Kevin already has an open question about ${ticket} (ask ${waiting.eventId}); his answer unblocks it in code, and the morning brief repeats it` };
   }
-  const deferred = !inConversation && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
+  const deferred = !inConversation && replacing === undefined && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
   // First, always: an id further on can be dropped by plainRefs or stand behind another ticket's.
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
   // BULLPEN-175: the code-run button is added here, in code, only where a grant could be recorded; it always resolves the blocker.

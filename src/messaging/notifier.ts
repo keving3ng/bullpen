@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { dropWaiting, enqueue, handleQueueTap, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 
 export type NoticeKind =
@@ -53,9 +53,14 @@ export interface Notice {
   noLinkPreview?: boolean;
   /**
    * BULLPEN-122: the project (or GENERAL_TOPIC) whose topic in Leon's group gets this notice. Sent to Kevin's private
-   * chat when no group is set up (topicReady). A notice in a topic is never edited.
+   * chat when no group is set up (topicReady). BULLPEN-193: a question there is edited like one in his private chat.
    */
   topic?: string;
+  /**
+   * BULLPEN-193: the ref of Kevin's open question this one asks again (same ticket and topic). When that message can
+   * still be edited, it is updated in place with this text and these buttons (result `updated`); otherwise sent as usual.
+   */
+  replacesRef?: string;
   /**
    * BULLPEN-174: what decision a question is about, so phrasings of one decision collapse into one item in Kevin's
    * decision queue (the newest kept): its tickets, and the decision's own short name when the asker gave one.
@@ -79,7 +84,8 @@ export const GENERAL_TOPIC = '#general';
 export type EditResult = 'edited' | 'answered' | 'too_old' | 'failed';
 
 /** `queued`: Telegram kept failing after its retries; the notice is kept and resent once Telegram recovers (BULLPEN-55). */
-export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting';
+/** `updated`: the open question named by `replacesRef` was edited in place; nothing new was sent (BULLPEN-193). */
+export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting' | 'updated';
 
 export interface SendOptions {
   /** Telegram `disable_notification`. */
@@ -150,7 +156,7 @@ export interface NotifierDeps {
   /** Returns the message_id of each bubble delivered (BULLPEN-100); a send that returns none is simply never editable. */
   send: (text: string, opts: SendOptions) => Promise<readonly number[] | void>;
   /** BULLPEN-100: editMessageText, with no buttons unless given (BULLPEN-174: the queue summary's). Absent: nothing is ever edited. */
-  edit?: (messageId: number, text: string, opts: { layout: boolean; buttons?: NoticeButton[] }) => Promise<void>;
+  edit?: (messageId: number, text: string, opts: { layout: boolean; buttons?: NoticeButton[]; topic?: string }) => Promise<void>;
   /** BULLPEN-174: deleteMessage in Kevin's private chat (a queue summary that cannot be edited). */
   remove?: (messageId: number) => Promise<void>;
   /**
@@ -321,6 +327,12 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   // BULLPEN-53: a notice that says what it is about gets its ref from that, never from the caller.
   const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
+  // Labels are redacted and put in plain words like the text.
+  const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
+  if (original.replacesRef !== undefined && await updateInPlace(deps, original.replacesRef, notice, text, buttons ?? [])) {
+    logNotice(deps, notice, 'updated', silent);
+    return 'updated';
+  }
   if (isCapped(notice.kind) && notice.ref !== undefined) {
     if (isDuplicate(deps, notice.kind, notice.ref)) {
       logNotice(deps, notice, 'deduped', silent);
@@ -332,8 +344,6 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
       return 'held';
     }
   }
-  // Labels are redacted and put in plain words like the text.
-  const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
   const pending: PendingSend = { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), deliveredChunks: 0 };
   if (buttons !== undefined) pending.buttons = buttons;
   if (original.noLinkPreview === true) pending.noLinkPreview = true;
@@ -371,6 +381,37 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   if (queueItem?.kind === 'question' && pending.topic === undefined && messageId !== null) markShown(queueHost(deps), queueItem, messageId);
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
+}
+
+/**
+ * BULLPEN-193: edits Kevin's open, unanswered message `oldRef` (private chat or topic, inside the 48 h window) to the new
+ * text and buttons, and moves its notice row and decision-queue item over to the new ref. False when there is no such
+ * message or the edit fails (logged): the caller then sends as usual.
+ */
+async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice, text: string, buttons: NoticeButton[]): Promise<boolean> {
+  const since = new Date(deps.now().getTime() - EDIT_WINDOW_MS).toISOString();
+  const row = deps.db
+    .prepare('SELECT id, kind, message_id, topic FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND settled IS NULL AND ts >= ? ORDER BY id DESC LIMIT 1')
+    .get(oldRef, since);
+  if (row === undefined || deps.edit === undefined || notice.storedText !== undefined) return false;
+  const topic = row['topic'] === null ? undefined : String(row['topic']);
+  try {
+    if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
+    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(notice.kind), buttons, ...(topic === undefined ? {} : { topic }) });
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    // Telegram refuses an edit that changes nothing: the message already asks exactly this.
+    if (!/not modified/i.test(message)) {
+      appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_update', ref: oldRef, message } });
+      return false;
+    }
+  }
+  const newRef = notice.ref ?? oldRef;
+  deps.db.prepare('UPDATE notices SET ref = ?, text = ?, ts = ? WHERE id = ?').run(newRef, text, deps.now().toISOString(), Number(row['id']));
+  const send = JSON.stringify({ layout: PHONE_LAYOUT_KINDS.includes(notice.kind), ...(buttons.length > 0 ? { buttons } : {}) });
+  deps.db.prepare("UPDATE decision_queue SET ref = ?, text = ?, send_state = ? WHERE ref = ? AND state IN ('shown', 'waiting')").run(newRef, text, send, oldRef);
+  appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'notice_edit', payload: { ref: newRef, replaces: oldRef } });
+  return true;
 }
 
 /** BULLPEN-174: the queue item a notice would be, or undefined when it never waits (queue off, other kinds, bypass). */
@@ -548,7 +589,8 @@ async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update:
   try {
     if (deps.edit === undefined) throw new Error('editing is not available');
     if (text.length > MAX_EDIT_LENGTH) throw new Error('edited text too long');
-    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(String(row['kind']) as NoticeKind) });
+    const topic = row['topic'] === null || row['topic'] === undefined ? {} : { topic: String(row['topic']) };
+    await deps.edit(Number(row['message_id']), text, { layout: PHONE_LAYOUT_KINDS.includes(String(row['kind']) as NoticeKind), ...topic });
   } catch (cause) {
     // Never retried: a message that cannot be edited now (deleted, unchanged) will not be editable later.
     settle(deps, id, 'edit_failed');
@@ -562,9 +604,11 @@ async function editOne(deps: NotifierDeps, row: Record<string, unknown>, update:
 
 async function editByRefNow(deps: NotifierDeps, ref: string, update: (sentText: string) => string): Promise<EditResult[]> {
   // BULLPEN-174: a waiting question Kevin never saw just leaves the queue.
-  if (deps.decisionQueue === true && dropWaiting(deps.db, ref)) await refreshSummary(queueHost(deps));
+  // BULLPEN-193: and one on his screen is withdrawn, so the next question no longer waits behind it.
+  if (deps.decisionQueue === true && withdrawQuestion(deps.db, ref)) await refreshSummary(queueHost(deps));
+  // BULLPEN-193: questions in a project topic are edited too (they were left standing before).
   const rows = deps.db
-    .prepare("SELECT id, ts, kind, ref, text, message_id, settled FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND topic IS NULL AND (settled IS NULL OR settled = 'answered') ORDER BY id")
+    .prepare("SELECT id, ts, kind, ref, text, message_id, settled, topic FROM notices WHERE ref = ? AND sent = 1 AND message_id IS NOT NULL AND (settled IS NULL OR settled = 'answered') ORDER BY id")
     .all(ref);
   const results: EditResult[] = [];
   for (const row of rows) results.push(await editOne(deps, row, update));

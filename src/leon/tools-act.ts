@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ACT_STAGE, undoButton } from '../act-undo.js';
 import type { ActAction } from '../act-undo.js';
 import { HOLD_TICKET_PATTERN, holdUntilText, placeHold, resolveHoldUntil } from '../holds.js';
+import { ASK_FIRST_LABELS } from '../ask-first-labels.js';
 import { appendEvent } from '../store/events.js';
 import { activeHold } from '../store/holds.js';
 import { refuseOutsideKevinTurn, refuseVoice } from './tools-holds.js';
@@ -16,8 +17,6 @@ import type { LeonToolDeps } from './tool-kit.js';
  */
 
 const MAX_REASON_LENGTH = 300;
-/** Workbench labels that keep a ticket with Kevin (the same set Keg's start gate uses): Leon asks about these, never acts. */
-export const ASK_FIRST_LABELS: readonly string[] = ['security', 'security-core', 'design-choice', 'decision', 'human', 'human-only', 'human-step'];
 
 export const ACT_AND_TELL_SHAPE = {
   action: z.enum(['hold']).describe('hold: stop a ticket being dispatched'),

@@ -11,8 +11,8 @@ import type { EditResult, Notifier } from './notifier.js';
 
 /**
  * BULLPEN-100: a ticket question Leon sent Kevin that he has not answered, whose ticket has since moved on (finished,
- * cancelled, unblocked elsewhere, blocked on something else, or asked again), is edited in place: a status line is added
- * under the question and its now-dead buttons go. A question Kevin answered stays as it was; one older than Telegram's
+ * cancelled, unblocked elsewhere, blocked on something else, or asked again), is edited in place: a "Withdrawn:" line
+ * (BULLPEN-193) is added under the question and its now-dead buttons go. Questions in a project topic are edited too. A question Kevin answered stays as it was; one older than Telegram's
  * 48 h edit window is left alone. Labels only, no commentary (Kevin's standing style rule).
  */
 
@@ -30,11 +30,12 @@ export interface StaleAskDeps {
 
 /** The status line for a question that no longer stands, or undefined while it still does. */
 export function staleAskLabel(db: DatabaseSync, redactor: Redactor, ask: TicketAsk, state: TicketState): string | undefined {
-  if (isSuperseded(db, ask)) return 'Status: replaced by a newer question';
+  // BULLPEN-193: each label says the question is withdrawn, and why.
+  if (isSuperseded(db, ask)) return 'Withdrawn: replaced by a newer question';
   // Workbench's status is shown only when it is a plain status word; anything else reads "changed".
   const status = /^[a-z_]{1,32}$/.test(state.ticket.status) ? state.ticket.status.replace(/_/g, ' ') : 'changed';
-  if (state.ticket.status !== 'blocked') return `Status: ${status}`;
-  if (ask.blockerReason !== undefined && !sameBlocker(state, ask.blockerReason, redactor)) return 'Status: blocked on something else';
+  if (state.ticket.status !== 'blocked') return `Withdrawn: ticket ${status}`;
+  if (ask.blockerReason !== undefined && !sameBlocker(state, ask.blockerReason, redactor)) return 'Withdrawn: blocked on something else';
   return undefined;
 }
 

@@ -12,7 +12,8 @@ import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.j
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
-import { repeatedAsk } from './repeat-ask.js';
+import { decisionKeyOf, repeatedAsk, sameKeyAsk } from './repeat-ask.js';
+import { outageRetryRefusal } from '../outage-retry.js';
 import { deadlockAskRefusal } from '../coordinator/reviewer-deadlock.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { PacerDecision, UsageStatus } from '../usage/pacer.js';
@@ -65,7 +66,7 @@ export const ASK_KEVIN_SHAPE = {
   ticket: z.string().min(1).max(64).optional()
     .describe('The Workbench ticket this decision is about (e.g. BULLPEN-62), in a managed project. Set it for every question about a blocked ticket: Kevin\'s answer is then recorded on it and, if it resolves the blocker, Bullpen moves the ticket to Ready in code.'),
   decision: z.string().min(1).max(64).optional()
-    .describe('A short name for the decision, the same words every time it comes up (e.g. "retire old overpour copy"). Questions with the same name or ticket collapse into one item in Kevin\'s decision queue, the newest kept.'),
+    .describe('A short name for the decision, the same words every time it comes up (e.g. "retire old overpour copy"). Questions with the same name or ticket collapse into one item in Kevin\'s decision queue, the newest kept; asking again with the same ticket and name updates his open question in place.'),
   urgent: z.boolean().optional()
     .describe('Only for something broken for users right now: it skips Kevin\'s decision queue and rings even overnight. A P0 ticket counts as urgent by itself. Never for routine questions.'),
   keep_blocked: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).max(ASK_MAX_OPTIONS).optional()
@@ -194,6 +195,15 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;
       if (input.offer_code_run === true && input.ticket === undefined) return 'not sent: offer_code_run needs the ticket field';
+      const now = (deps.now ?? (() => new Date()))();
+      // BULLPEN-193: a run that failed only because GitHub or the vault was down is retried by Bullpen, not asked about.
+      const outage = input.ticket === undefined ? undefined : outageRetryRefusal(deps.db, input.ticket, now);
+      if (outage !== undefined) return outage;
+      // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
+      const prefixes = deps.projects.map(ticketPrefixOf);
+      const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
+      // BULLPEN-193: the same ticket and topic asked again updates Kevin's open question in place instead of a new message.
+      const replacing = sameKeyAsk(deps.db, now, input.question, input.ticket, input.decision, ticketsOf);
       let options: readonly string[] = resolved.options;
       let question = input.question;
       let extra: Record<string, unknown> = {};
@@ -202,24 +212,24 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let deferred = false;
       let urgent = input.urgent === true;
       if (input.ticket !== undefined) {
-        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, input.offer_code_run === true);
+        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, input.offer_code_run === true, replacing);
         if (!planned.ok) return planned.reason;
         ({ question, ticket, project, deferred, options } = planned.plan);
         extra = planned.plan.payload;
         if (extra['priority'] === 0) urgent = true;
       }
-      // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
-      const prefixes = deps.projects.map(ticketPrefixOf);
-      const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
-      const repeated = repeatedAsk(deps.db, (deps.now ?? (() => new Date()))(), question, ticket, ticketsOf);
+      const repeated = replacing === undefined ? repeatedAsk(deps.db, now, question, ticket, ticketsOf, input.decision) : undefined;
       if (repeated !== undefined) return `not sent: Kevin already has this question open (ask ${repeated}) and has not replied since; its buttons still work, so wait for his answer`;
       // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
-      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra } };
+      const topic = decisionKeyOf(input.decision);
+      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...(topic === '' ? {} : { decision: topic }) } };
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
       const notice: Notice = options.length === 0 ? { kind: 'question', text: question } : { kind: 'question', text: question, buttons: askButtons(askId, options) };
-      // BULLPEN-100: a ticket question carries its ask's ref, so it is edited in place once the ticket moves on (stale-asks.ts).
-      if (ticket !== undefined) notice.ref = askNoticeRef(askId);
+      // BULLPEN-100: a question carries its ask's ref, so it is edited in place once its ticket moves on (stale-asks.ts)
+      // or (BULLPEN-193) when the same question is asked again.
+      notice.ref = askNoticeRef(askId);
+      if (replacing !== undefined) notice.replacesRef = askNoticeRef(replacing);
       // BULLPEN-122: a question about one project's ticket goes to that project's topic in Leon's group.
       if (project !== undefined) notice.topic = project;
       // BULLPEN-174: outside Kevin's conversation a question waits in his decision queue; same ticket or decision is one item.
@@ -228,6 +238,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (bypass !== undefined) notice.bypassQueue = bypass;
       const result = await deps.notify(notice);
       if (result === 'deduped') return 'not sent: Kevin has this same decision open on his screen; wait for his answer';
+      if (result === 'updated') return 'Kevin\'s open question on the same ticket and topic was updated in place (no new message); its buttons now answer this one, so wait for his answer';
       const queued = result === 'waiting' ? 'queued in Kevin\'s decision queue (he sees it when he taps Ready; do not mention it to him until then); ' : '';
       return ticket === undefined ? (queued === '' ? 'asked' : queued.replace(/; $/, '')) : `${queued === '' ? 'asked; ' : queued}Kevin's answer is recorded on ${ticket} and, if it resolves the blocker, moves it to Ready`;
     },

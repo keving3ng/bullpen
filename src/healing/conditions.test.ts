@@ -15,6 +15,8 @@ import type { HealingGuard, HealingSupervisor, MemoryUsage } from './conditions.
 import { Healer } from './healer.js';
 import type { Condition } from './healer.js';
 import { blockRepeatedTicket, HEALING_THRESHOLDS } from './build.js';
+import type { TicketState } from '../clients/workbench.js';
+import { outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from '../outage-retry.js';
 
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
@@ -599,4 +601,53 @@ test('repeat failure: runs that ended before the self-check started never count'
   });
   assert.deepEqual(await condition.detect(), []);
   assert.equal(blocks.length, 0);
+});
+
+const OUTAGE_NOW = new Date('2026-12-18T15:00:00Z');
+
+test('BULLPEN-193: only a GitHub network or 5xx failure, or the vault being down, counts as an outage', () => {
+  for (const [message, expected] of [
+    ['secret github-token: vault_unavailable', 'vault'], ['unable to access https://github.com/x.git: Could not resolve host: github.com', 'GitHub'],
+    ['unable to access https://github.com/x.git: The requested URL returned error: 503', 'GitHub'], ['secret github-token: vault_secret_missing', undefined],
+    ['secret github-token: vault_auth_failed', undefined], ['Invalid username or token. Authentication failed for https://github.com/x.git', undefined],
+    ['npm ci failed: ETIMEDOUT registry.npmjs.org', undefined],
+  ] as const) assert.equal(outageOf(message), expected, message);
+});
+
+test('BULLPEN-193: a run that failed only because GitHub was down is retried once the health check passes, with no question, at most twice; a security ticket never', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const states = new Map<string, TicketState>();
+  const updates: [string, Record<string, unknown>][] = [];
+  const fail = (ticket: string, runId: string, labels: string[] = []): void => {
+    states.set(ticket, {
+      ticket: { id: ticket, status: 'blocked', labels, version: 3 } as unknown as TicketState['ticket'],
+      blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator: Could not resolve host: github.com. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+    });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId, service: 'GitHub' });
+  };
+  let up = false;
+  const deps = {
+    db, redactor, now: () => OUTAGE_NOW, healthy: async () => up,
+    workbench: {
+      getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
+      updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
+        updates.push([id, patch]);
+        return (states.get(id) ?? assert.fail(id)).ticket;
+      },
+    },
+  };
+  fail('BULLPEN-1', 'run-1');
+  fail('BULLPEN-2', 'run-9', ['security']);
+  assert.match(outageRetryRefusal(db, 'bullpen-1', OUTAGE_NOW) ?? '', /^not sent: BULLPEN-1 failed only because GitHub was down/, 'no Retry? question');
+  assert.deepEqual(await retryOutageFailures(deps), [], 'GitHub still down: nothing moves');
+  up = true;
+  const rounds: string[][] = [];
+  for (const runId of ['run-2', 'run-3', 'run-4']) {
+    rounds.push(await retryOutageFailures(deps));
+    fail('BULLPEN-1', runId);
+  }
+  assert.deepEqual(rounds, [['BULLPEN-1'], ['BULLPEN-1'], []], 'retried twice, then left blocked');
+  assert.deepEqual(updates, [['BULLPEN-1', { status: 'ready', blocker: null }], ['BULLPEN-1', { status: 'ready', blocker: null }]], 'the security ticket is never moved');
+  assert.equal(outageRetryRefusal(db, 'BULLPEN-1', OUTAGE_NOW), undefined, 'after two retries Kevin may be asked');
 });

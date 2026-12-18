@@ -348,9 +348,14 @@ export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { t
   return settled.length > 0;
 }
 
-/** A waiting question whose ticket moved on (stale-asks) leaves the queue unseen. True when one did. */
-export function dropWaiting(db: DatabaseSync, ref: string): boolean {
-  return Number(db.prepare("UPDATE decision_queue SET state = 'dropped' WHERE ref = ? AND state = 'waiting'").run(ref).changes) > 0;
+/**
+ * A question whose ticket moved on (stale-asks) is withdrawn: a waiting one leaves the queue unseen; BULLPEN-193: one
+ * on Kevin's screen no longer holds the next question back. True when either did.
+ */
+export function withdrawQuestion(db: DatabaseSync, ref: string): boolean {
+  const dropped = Number(db.prepare("UPDATE decision_queue SET state = 'dropped' WHERE ref = ? AND state = 'waiting'").run(ref).changes);
+  const withdrawn = Number(db.prepare("UPDATE decision_queue SET state = 'withdrawn' WHERE ref = ? AND state = 'shown'").run(ref).changes);
+  return dropped + withdrawn > 0;
 }
 
 /** Refs of ticket questions still waiting in the queue (stale-asks checks them too). */

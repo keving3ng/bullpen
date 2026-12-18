@@ -109,11 +109,12 @@ export interface Telegram {
   /** Returns the message_id of each bubble this call delivered, in order (BULLPEN-100: kept so a stale message can be edited). */
   send(text: string, opts?: TelegramSendOptions): Promise<number[]>;
   /**
-   * BULLPEN-100: replaces the text of one of the bot's own messages in Kevin's chat (editMessageText) and sets its
+   * BULLPEN-100: replaces the text of one of the bot's own messages in Kevin's chat, or (BULLPEN-193) in `target`'s
+   * group, with editMessageText, and sets its
    * buttons (none when `buttons` is empty or absent, so dead buttons go). One try. Throws on failure (status or error
    * name only, never the URL).
    */
-  edit(messageId: number, text: string, buttons?: TelegramButton[], layout?: boolean): Promise<void>;
+  edit(messageId: number, text: string, buttons?: TelegramButton[], layout?: boolean, target?: TelegramTarget): Promise<void>;
   /** BULLPEN-174: deleteMessage on one of the bot's own messages in Kevin's chat. One try. Throws (status only) on failure. */
   remove(messageId: number): Promise<void>;
   /** The bytes of a file Kevin sent, held in memory only. Throws over `maxBytes` (message never carries the URL). */
@@ -622,7 +623,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       }
       return messageIds;
     },
-    async edit(messageId, rawText, buttons, layout) {
+    async edit(messageId, rawText, buttons, layout, target) {
       // Laid out like the send (Leon-written kinds), and only ever one bubble: an edit replaces exactly one message.
       const chunks = layout === true ? phoneChunks(rawText) : splitMessage(rawText);
       const text = chunks[0] ?? '';
@@ -630,7 +631,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       for (const button of buttons ?? []) {
         if (Buffer.byteLength(button.data) > MAX_CALLBACK_DATA_BYTES) throw new Error(`button data over ${MAX_CALLBACK_DATA_BYTES} bytes`);
       }
-      const body = { chat_id: opts.ownerId, message_id: messageId, text, reply_markup: inlineKeyboard(buttons) };
+      const body = { chat_id: target?.chatId ?? opts.ownerId, message_id: messageId, text, reply_markup: inlineKeyboard(buttons) };
       try {
         await callApi('editMessageText', '', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
       } catch (cause) {

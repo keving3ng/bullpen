@@ -21,7 +21,9 @@ export type EventKind =
   // BULLPEN-161: one finished SDK query's tokens, list-price cost and time (src/usage/model-calls.ts).
   | 'model_call'
   // BULLPEN-211: Kevin's approval, in his own conversation, of a Ready ticket from outside as it reads now.
-  | 'outside_approval';
+  | 'outside_approval'
+  // BULLPEN-193: a run that failed only because GitHub or the vault was down, and its retry once that answers again.
+  | 'outage_retry';
 
 export interface NewEvent {
   actor: string;

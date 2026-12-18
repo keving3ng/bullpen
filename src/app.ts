@@ -67,6 +67,8 @@ import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTop
 import type { TopicDeps } from './messaging/topics.js';
 import { askWithImages } from './messaging/image-ask.js';
 import { runStaleAskSweep } from './messaging/stale-asks.js';
+import { runOutageRetrySweep } from './outage-retry.js';
+import type { OutageService } from './outage-retry.js';
 import type { Notifier } from './messaging/notifier.js';
 import { overflowCapHandler } from './messaging/notice-text.js';
 import { failoverStatusLine, tierSpend } from './usage/failover.js';
@@ -630,7 +632,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     topicGone: (topic, error) => forgetGoneTopic(topicDeps, topic, error),
     edit: async (messageId, text, opts) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
-      await late.telegram.edit(messageId, text, opts.buttons ?? [], opts.layout);
+      // BULLPEN-193: a question in a project topic is edited in Leon's group; a topic that is gone fails the edit.
+      const target = opts.topic === undefined ? undefined : topicTarget(db, opts.topic);
+      if (opts.topic !== undefined && target === undefined) throw new Error('the topic is gone');
+      await late.telegram.edit(messageId, text, opts.buttons ?? [], opts.layout, target);
     },
     remove: async (messageId) => {
       if (late.telegram === undefined) throw new Error('telegram is not started');
@@ -1185,6 +1190,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // BULLPEN-55: notices Telegram refused after its retries are resent every minute until delivered.
   let resending: Promise<void> = Promise.resolve();
   let staleAsks: Promise<void> = Promise.resolve();
+  let outageRetries: Promise<void> = Promise.resolve();
   let shuttingDown: Promise<void> | undefined;
   const healer = buildHealer({
     config,
@@ -1232,6 +1238,9 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       resending = runPendingResend(notifier, abort.signal, loopCrash('notice_resend'));
       // BULLPEN-100: unanswered ticket questions whose ticket moved on are edited in place.
       staleAsks = runStaleAskSweep({ db, redactor, notifier, ticketState: (id) => leonWorkbench.getTicketState(id), now: () => new Date() }, abort.signal, loopCrash('stale_ask'));
+      // BULLPEN-193: a run that failed only because GitHub or the vault was down goes back to Ready once it answers.
+      const healthUrl = (service: OutageService): string => (service === 'GitHub' ? 'https://github.com/' : new URL('/v1/sys/health', config.baoAddr).href);
+      outageRetries = runOutageRetrySweep({ db, redactor, now: () => new Date(), healthy: (service) => httpReachable(healthUrl(service), deps.fetch), workbench: leonWorkbench }, abort.signal, loopCrash('outage_retry'));
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();
@@ -1256,7 +1265,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     abort.abort();
     await waitAtMost(healer?.stop() ?? Promise.resolve(), SHUTDOWN_WAIT_MS);
     await Promise.all(supervisor.activeRuns().map((run) => supervisor.stop(run.runId, SHUTDOWN_REASON)));
-    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, apiSpendCheck]), SHUTDOWN_WAIT_MS);
+    await waitAtMost(Promise.all([polling.settled(), turns, scheduling.settled(), resending, staleAsks, outageRetries, apiSpendCheck]), SHUTDOWN_WAIT_MS);
     // Stops the stream's poll loop and drops its clients before the server closes and the DB is closed.
     eventStream.close();
     await closeServer(server);

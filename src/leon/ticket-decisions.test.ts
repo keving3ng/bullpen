@@ -15,6 +15,7 @@ import { grantCodeRunStart } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { createNotifier } from '../messaging/notifier.js';
 import { refreshStaleAsks } from '../messaging/stale-asks.js';
+import { queueView } from '../messaging/decision-queue.js';
 import type { DecisionWorkbench, TicketAnswer, TicketDecisionDeps } from './ticket-decisions.js';
 import type { TurnOrigin } from './turn-context.js';
 
@@ -493,23 +494,29 @@ test('BULLPEN-178: ask_kevin\'s closing mark closes the ticket as marked, whatev
 });
 
 test('BULLPEN-100: an unanswered ticket question is edited in place once its ticket moves on; an answered or still-waiting one is not', async () => {
+  // BULLPEN-193: the line says the question is withdrawn; one in a project topic is edited too, and an open one no longer holds the queue.
   for (const [name, options, before, label] of [
-    ['finished', { status: 'done' }, undefined, 'Status: done'],
-    ['unblocked elsewhere', { status: 'ready' }, undefined, 'Status: ready'],
+    ['finished', { status: 'done' }, undefined, 'Withdrawn: ticket done'],
+    ['finished, asked in a project topic', { status: 'cancelled' }, 'topic', 'Withdrawn: ticket cancelled'],
+    ['unblocked elsewhere', { status: 'ready' }, undefined, 'Withdrawn: ticket ready'],
     ['still waiting', {}, undefined, undefined],
-    ['blocked on something else', { blocker: { cause: 'user_input', reason: 'Another question', resolutionOwner: 'user' } }, undefined, 'Status: blocked on something else'],
-    ['asked again', {}, 'supersede', 'Status: replaced by a newer question'],
+    ['blocked on something else', { blocker: { cause: 'user_input', reason: 'Another question', resolutionOwner: 'user' } }, undefined, 'Withdrawn: blocked on something else'],
+    ['asked again', {}, 'supersede', 'Withdrawn: replaced by a newer question'],
     ['answered by Kevin', { status: 'ready' }, 'answer', undefined],
   ] as const) {
     const { db, calls, deps } = setup(options);
-    const edits: [number, string][] = [];
-    const notifier = createNotifier({ db, redactor: deps.redactor, tz: 'UTC', now: () => NOW, send: async () => [90], edit: async (id, text) => { edits.push([id, text]); } });
+    const edits: [number, string, string?][] = [];
+    const notifier = createNotifier({
+      db, redactor: deps.redactor, tz: 'UTC', now: () => NOW, send: async () => [90], decisionQueue: true, topicReady: async () => true,
+      edit: async (id, text, opts) => { edits.push(opts.topic === undefined ? [id, text] : [id, text, opts.topic]); },
+    });
     const askId = storeAsk(db);
-    await notifier.notify({ kind: 'question', text: QUESTION, ref: askNoticeRef(askId), buttons: [{ label: 'Container', data: `ask:${askId}:1` }] });
+    await notifier.notify({ kind: 'question', text: QUESTION, ref: askNoticeRef(askId), buttons: [{ label: 'Container', data: `ask:${askId}:1` }], ...(before === 'topic' ? { topic: 'bullpen' } : {}) });
     if (before === 'supersede') storeAsk(db, { question: 'BULLPEN-62: Newer question?' });
     if (before === 'answer') appendEvent(db, deps.redactor, { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-62', payload: { askEventId: askId } });
     await refreshStaleAsks({ db, redactor: deps.redactor, notifier, ticketState: (id) => deps.workbench.getTicketState(id), now: () => NOW });
-    assert.deepEqual(edits, label === undefined ? [] : [[90, `${QUESTION}\n${label}`]], name);
+    assert.deepEqual(edits, label === undefined ? [] : [[90, `${QUESTION}\n${label}`, ...(before === 'topic' ? ['bullpen'] : [])]], name);
     if (before === 'answer') assert.deepEqual(calls.reads, [], 'an answered question never reads its ticket');
+    if (label !== undefined && before !== 'topic') assert.equal(queueView(db).open.length, 0, `${name}: the withdrawn question no longer holds the queue`);
   }
 });

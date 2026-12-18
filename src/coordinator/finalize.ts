@@ -1,6 +1,8 @@
 import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
+import { outageReason } from '../outage-retry.js';
+import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
 
@@ -23,7 +25,7 @@ export type Decision =
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
   | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
-  | { kind: 'setup_failed'; message: string }
+  | { kind: 'setup_failed'; message: string; /** BULLPEN-193: GitHub or the vault was down: Bullpen retries once it answers. */ outage?: OutageService }
   | Termination;
 
 export interface FinalizeTarget {
@@ -103,8 +105,9 @@ function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Re
   return REVIEW_RESOLUTION;
 }
 
-function setupFailureReason(message: string): string {
-  return `Bullpen could not start the coordinator: ${message}`;
+function setupFailureReason(message: string, outage?: OutageService): string {
+  const reason = `Bullpen could not start the coordinator: ${message}`;
+  return outage === undefined ? reason : `${reason}. ${outageReason(outage)}`;
 }
 
 function healingBlockReason(reason: string): string {
@@ -129,7 +132,7 @@ function blockedPatch(cause: string, reason: string, resolution: Record<string, 
 function ticketPatchFor(decision: Decision): Record<string, unknown> | undefined {
   if (decision.kind === 'done') return { status: 'done', blocker: null, result: formatDoneResult(decision.result) };
   if (decision.kind === 'blocked') return blockedPatch(decision.cause ?? DEFAULT_BLOCKED_CAUSE, decision.reason, blockedResolution(decision));
-  if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message));
+  if (decision.kind === 'setup_failed') return blockedPatch('access_environment', setupFailureReason(decision.message, decision.outage));
   if (decision.kind === 'timed_out') return blockedPatch('resource', decision.reason);
   if (decision.kind === 'healing_blocked') return blockedPatch('resource', healingBlockReason(decision.reason));
   return undefined;
@@ -208,7 +211,7 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
 export function outcomeEventFor(decision: Decision): { kind: EventKind; payload: Record<string, unknown> } | undefined {
   if (decision.kind === 'done') return { kind: 'done', payload: { summary: decision.result.summary, evidence: decision.result.evidence } };
   if (decision.kind === 'blocked') return { kind: 'blocked', payload: decision.cause === undefined ? { reason: decision.reason } : { reason: decision.reason, cause: decision.cause } };
-  if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message) } };
+  if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message, decision.outage) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };
   if (decision.kind === 'healing_blocked') return { kind: 'blocked', payload: { reason: healingBlockReason(decision.reason) } };
   if (decision.kind === 'limit_hit') return { kind: 'usage_pause', payload: { resetsAt: decision.resetsAt ?? null } };

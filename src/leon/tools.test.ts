@@ -11,6 +11,7 @@ import type { KegClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { CreateTicketInput, TicketBlocker, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
@@ -702,6 +703,28 @@ test('BULLPEN-53: ask_kevin refuses a question about the same tickets (or in the
     assert.ok(result.startsWith(expected), `${question}: ${result}`);
     assert.equal(h.sent.length, expected === 'asked' ? sent + 1 : sent, question);
   }
+});
+
+test('BULLPEN-193: the same ticket and topic asked twice leaves one open question, updated in place; another topic is its own', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about POUR-1?' });
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'user_input', reason: 'Which way?', resolutionOwner: 'user' });
+  const edits: [number, string, string[]][] = [];
+  let nextId = 70;
+  const notifier = createNotifier({
+    db: h.db, redactor: new Redactor(), tz: 'UTC', now: () => new Date(), send: async () => [nextId += 1], decisionQueue: true,
+    edit: async (id, text, opts) => { edits.push([id, text, (opts.buttons ?? []).map((button) => button.data)]); },
+  });
+  h.deps.notify = (notice) => notifier.notify(notice);
+  const ask = async (question: string, decision: string): Promise<string> => (await call(h, 'ask_kevin', { question, options: ['Split it', 'Ship as is'], ticket: 'POUR-1', decision })).text;
+  assert.match(await ask('Split the timer fix?', 'Timer split'), /^asked/);
+  assert.match(await ask('Split the timer fix before shipping?', 'timer split'), /updated in place/);
+  const asks = events(h.db).filter((event) => event.kind === 'ask');
+  assert.deepEqual(edits, [[71, 'POUR-1: Split the timer fix before shipping?', [`ask:${asks[1]?.id}:0`, `ask:${asks[1]?.id}:1`]]]);
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM notices WHERE kind = 'question'").get()?.['n'], 1, 'one open question');
+  assert.match(await ask('Rename the timer page?', 'timer page name'), /^asked/);
+  assert.equal(nextId, 72, 'another topic on the same ticket is sent as its own question');
 });
 
 test('create_directive kind direct is refused when the turn was not started by Kevin', async () => {
