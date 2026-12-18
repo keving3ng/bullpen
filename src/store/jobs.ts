@@ -37,6 +37,8 @@ export const ROTATION_JOB_NAME = 'secret-rotation';
 export const TRIAGE_JOB_NAME = 'backlog-triage';
 /** BULLPEN-220: the job that posts open Boardroom Asks (every minute). */
 export const BOARDROOM_ASKS_JOB_NAME = 'boardroom-asks';
+/** Scheduler intervals are 5, 10, 15, 20, 30 or 60 minutes; anything else is refused at start. */
+const BOARDROOM_ASKS_SCHEDULE = 'every 5m';
 const SEED_JOBS: SeedJob[] = [
   { name: HEARTBEAT_JOB_NAME, kind: 'heartbeat', schedule: '', delivery: 'none' },
   { name: 'morning-brief', kind: 'brief', schedule: 'days mon,tue,wed,thu,fri,sat 08:00', delivery: 'telegram' },
@@ -48,7 +50,7 @@ const SEED_JOBS: SeedJob[] = [
   { name: 'self-audit-retry', kind: 'audit', schedule: 'days sun,mon 01:00', delivery: 'none' },
   { name: TRIAGE_JOB_NAME, kind: 'triage', schedule: 'every 30m', delivery: 'none' },
   // BULLPEN-220: open Boardroom Asks are posted to Kevin's chat, once per version.
-  { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: 'every 1m', delivery: 'none' },
+  { name: BOARDROOM_ASKS_JOB_NAME, kind: 'boardroom_asks', schedule: BOARDROOM_ASKS_SCHEDULE, delivery: 'none' },
 ];
 const SEED_PROMPT = '';
 
@@ -83,6 +85,8 @@ export function seedBuiltinJobs(db: DatabaseSync, heartbeatMinutes: number): voi
     insert.run(seed.name, seed.kind, schedule, SEED_PROMPT, seed.delivery);
   }
   db.prepare('UPDATE jobs SET schedule = ? WHERE name = ?').run(`every ${heartbeatMinutes}m`, HEARTBEAT_JOB_NAME);
+  // A live row keeps its schedule from the first seed, so the Ask job's interval is rewritten here on every start.
+  db.prepare('UPDATE jobs SET schedule = ? WHERE name = ?').run(BOARDROOM_ASKS_SCHEDULE, BOARDROOM_ASKS_JOB_NAME);
 }
 
 /** Task B15: the opt-in blog job. Its row exists only while BULLPEN_BLOG_SCHEDULE is set. */

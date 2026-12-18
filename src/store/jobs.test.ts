@@ -25,7 +25,7 @@ test('seed is idempotent and keeps a deactivated seed inactive', () => {
       ['self-audit', 'audit', 'days sat 01:00', 'none'],
       ['self-audit-retry', 'audit', 'days sun,mon 01:00', 'none'],
       ['backlog-triage', 'triage', 'every 30m', 'none'],
-      ['boardroom-asks', 'boardroom_asks', 'every 1m', 'none'],
+      ['boardroom-asks', 'boardroom_asks', 'every 5m', 'none'],
     ],
   );
   const brief = jobs.find((job) => job.name === 'morning-brief');
