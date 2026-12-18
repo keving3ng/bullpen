@@ -1,4 +1,3 @@
-import { endHandoff, upsertHandoff } from '../store/handoffs.js';
 import { test } from 'node:test';
 import { runtimeDigestLine } from '../runtime-parts.js';
 import assert from 'node:assert/strict';
@@ -521,10 +520,6 @@ test('a ticket blocked on Kevin before the window still leads the brief and dige
   assert.ok(digestDetail({ db, since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: [], overflowUsd: 0 }).startsWith(`Weekly digest: 1 thing needs you.\n${line}`));
   // Read as no longer blocked in Workbench: dropped.
   assert.match(briefDetail({ ...BASE, db, resolved: new Set(['BULLPEN-8']) }), /^Morning brief: nothing needs you\./);
-  // BULLPEN-176: handed off to Kevin's laptop agent: one hand-off line instead of the block, and no per-ticket line.
-  upsertHandoff(db, { ticket: 'BULLPEN-8', setBy: 'coordinator', setAt: '2026-11-20T06:00:00.000Z', why: 'needs code', brief: 'b' });
-  assert.equal(briefDetail({ ...BASE, db }).split('\n').slice(0, 2).join('\n'), 'Morning brief: 1 thing needs you.\n- Hand 1 ticket to your laptop agent; ask Leon for your hand-offs to get its brief.');
-  endHandoff(db, 'BULLPEN-8', 'reported', BRIEF_NOW);
   // A new run supersedes the block.
   db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES ('2026-11-21T06:00:00.000Z', 'bullpen', 'run_start', 'bullpen', 'BULLPEN-8', '{}')").run();
   assert.match(briefDetail({ ...BASE, db }), /^Morning brief: nothing needs you\./);

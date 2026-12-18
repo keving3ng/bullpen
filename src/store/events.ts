@@ -21,9 +21,7 @@ export type EventKind =
   // BULLPEN-161: one finished SDK query's tokens, list-price cost and time (src/usage/model-calls.ts).
   | 'model_call'
   // BULLPEN-211: Kevin's approval, in his own conversation, of a Ready ticket from outside as it reads now.
-  | 'outside_approval'
-  // BULLPEN-176: a ticket handed off to Kevin's foreground agent, and that hand-off ending (closed or reported back).
-  | 'handoff' | 'handoff_ended';
+  | 'outside_approval';
 
 export interface NewEvent {
   actor: string;

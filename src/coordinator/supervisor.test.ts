@@ -56,7 +56,6 @@ import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './
 import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { HUMAN_ONLY_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
-import { HANDOFF_ACTION } from './finalize.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
 const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
@@ -195,8 +194,8 @@ interface FakeOptions {
   claimLabels?: string[];
   /** getTicket throws (Workbench unreachable). */
   getTicketFails?: boolean;
-  /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable, undefined = that call succeeds); afterwards calls succeed. */
-  updateErrors?: Array<number | undefined>;
+  /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
+  updateErrors?: number[];
   heartbeatDelayMs?: number;
   maxRunMs?: number;
   killGraceMs?: number;
@@ -1102,22 +1101,6 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   const elsewhereBlocker = (elsewhere.wbCalls.find((c) => c.method === 'updateTicket')?.args[2] as Record<string, unknown>)['blocker'] as Record<string, unknown>;
   assert.equal(elsewhereBlocker['cause'], 'verification');
   assert.equal(elsewhereBlocker['reason'], 'needs a DNS record\n\nSteps for Kevin:\n1. Add the record');
-  // BULLPEN-176: a run that needs a code-capable or interactive session hands off instead of blocking with steps. Reviewer
-  // finding: the hand-off keeps the project's cause rules (verification outside the self-deploy project), and when the
-  // label is refused the block is rewritten without it, steps and all.
-  const handoffResult = { status: 'blocked', summary: 'Needs code', evidence: {}, blocker_reason: 'docs-only project', blocker_cause: 'user_input', user_action: '1. Edit the script', handoff: { why: 'code in a docs-only project', done: ['Notes on main'] } };
-  const handoff = makeHarness({ fixture: 'stream-ok.jsonl', result: handoffResult });
-  await dispatchAndWait(handoff);
-  const handoffPatches = handoff.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => c.args[2] as Record<string, unknown>);
-  assert.deepEqual(handoffPatches[0]?.['blocker'], { cause: 'verification', reason: 'docs-only project', resolution: { owner: 'user', action: HANDOFF_ACTION } });
-  assert.deepEqual(handoffPatches.slice(1), [{ labels: ['handoff:foreground'] }]);
-  const brief = String(handoff.wbCalls.find((c) => c.method === 'comment')?.args[1]);
-  assert.match(brief, /^Foreground hand-off \(Bullpen\)[\s\S]*Why Bullpen handed it off \(noted by the Bullpen run that stopped\):\n<untrusted source="coordinator">code in a docs-only project<\/untrusted>[\s\S]*<untrusted source="coordinator">- Notes on main\n- Steps the run named: 1\. Edit the script<\/untrusted>/);
-  const refused = makeHarness({ fixture: 'stream-ok.jsonl', result: handoffResult, updateErrors: [undefined, 422] });
-  await dispatchAndWait(refused);
-  const refusedPatches = refused.wbCalls.filter((c) => c.method === 'updateTicket').map((c) => c.args[2] as Record<string, unknown>);
-  assert.deepEqual(refusedPatches.at(-1)?.['blocker'], { cause: 'verification', reason: 'docs-only project\n\nSteps for Kevin:\n1. Edit the script', resolution: { owner: 'agent', action: 'Leon reviews' } });
-  assert.equal(refused.wbCalls.some((c) => c.method === 'comment' && String(c.args[1]).startsWith('Foreground hand-off')), false);
   // BULLPEN-80: a malformed plain summary never invalidates the result; nothing is stored.
   const plain = makeHarness({ fixture: 'stream-ok.jsonl', result: { status: 'blocked', summary: 'Stuck', evidence: {}, blocker_reason: 'tests fail', plain: 'not an object' } });
   await dispatchAndWait(plain);
@@ -3217,17 +3200,16 @@ test('BENCH-85: the Workbench token is never read for a run and reaches no coord
 });
 
 // BULLPEN-60: a ticket labelled human-step or human-only needs Kevin's hands; the supervisor never claims it.
-// BULLPEN-176: nor one handed off to Kevin's foreground agent.
-for (const [label, reason] of [['human-step', 'human_only'], ['human-only', 'human_only'], [' Human-Only ', 'human_only'], ['handoff:foreground', 'foreground_handoff']] as const) {
+for (const label of ['human-step', 'human-only', ' Human-Only ']) {
   test(`a ticket labelled ${JSON.stringify(label)} is refused before any mint or claim, Kevin's dispatch included`, async () => {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', label] });
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false });
-    assert.deepEqual(guard, { ok: false, reason });
+    assert.deepEqual(guard, { ok: false, reason: 'human_only' });
     assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket']);
     assert.equal(h.spawns.length, 0);
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
     const refusal = h.events().find((e) => e.kind === 'refused');
-    assert.equal(refusal?.payload['reason'], reason);
+    assert.equal(refusal?.payload['reason'], 'human_only');
     assert.equal(refusal?.ticket, TICKET_ID);
   });
 }

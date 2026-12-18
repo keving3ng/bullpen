@@ -57,7 +57,7 @@ export interface HeartbeatSnapshot {
 }
 
 export type HeartbeatChange = {
-  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit' | 'handoff_ended';
+  kind: 'ready_changed' | 'newly_stuck' | 'newly_ended_bad' | 'service_unhealthy' | 'check_failing' | 'secret_due' | 'capped' | 'auto_started' | 'docs_gap' | 'dependency_ready' | 'resource_limit';
   ref: string;
 };
 
@@ -89,11 +89,6 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    * self-deploy it may start runs in the background, so a beat never waits on tests or Keg. Absent: no release job.
    */
   release?: { tick(): Promise<void> };
-  /**
-   * BULLPEN-176: takes hand-offs that Kevin's foreground agent closed or commented on off his list (refreshHandoffs in
-   * src/handoffs.ts) and returns `<id> (<why>)` for each, so Leon hears of it. Full beats only. Absent: none.
-   */
-  handoffs?: () => Promise<string[]>;
 }
 
 /** A run the heartbeat started under directive #0 (BULLPEN-52). */
@@ -179,8 +174,6 @@ const CHANGE_SOURCES: Record<HeartbeatChange['kind'], UntrustedSource | undefine
   docs_gap: 'repo',
   // Ticket ids come from Workbench.
   dependency_ready: 'workbench',
-  // Ticket ids of hand-offs Kevin's foreground agent closed or commented on (BULLPEN-176) come from Bullpen's own list.
-  handoff_ended: 'workbench',
   // The command line and ticket id come from what a coordinator ran.
   resource_limit: 'coordinator',
 };
@@ -779,20 +772,9 @@ async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string
   }
 }
 
-async function runHandoffRefresh(deps: HeartbeatDeps, only: readonly string[] | undefined): Promise<string[]> {
-  if (deps.handoffs === undefined || only !== undefined) return [];
-  try {
-    return await deps.handoffs();
-  } catch (error) {
-    logError(deps, 'handoff_refresh', error);
-    return [];
-  }
-}
-
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   // A project-scoped beat (after a run end) sweeps only its projects.
   const unblocked = await runUnblockDependencies(deps, options.only);
-  const handoffsEnded = await runHandoffRefresh(deps, options.only);
   // Before the Ready queue is read, so a ticket Kevin denied is Blocked by then.
   await deps.ticketStarts.applyAnswers();
   const now = deps.now();
@@ -807,7 +789,6 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
     ...diffSnapshots(previous?.snapshot, next.snapshot),
     ...changesOf('auto_started', toReport.map((run) => `${run.project}:${run.ticket}`)),
     ...changesOf('dependency_ready', unblocked),
-    ...changesOf('handoff_ended', handoffsEnded),
   ];
   const shouldWake = changes.length > 0 || options.alwaysWake === true || hasAdmissibleIn(next.snapshot, options);
   const holds = { holds: listActiveHolds(deps.db, now), tz: deps.tz };
