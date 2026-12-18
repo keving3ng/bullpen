@@ -48,17 +48,10 @@ test('BULLPEN-72: a reading list is kept only for a trial project, trimmed and d
   }
 });
 
-test('priority is never applied: Workbench always has one, so a submitted priority is ignored', () => {
-  const decision = decisionOf(validateDecision({ action: 'ready', priority: 3 }, context({ priority: 0 })));
+test('priority and model_selection are never applied: Workbench always has a priority, so a submitted one is ignored', () => {
+  const decision = decisionOf(validateDecision({ action: 'ready', priority: 3, model_selection: 'haiku implements, opus reviews' }, context({ priority: 0 })));
   assert.deepEqual(decision, { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } });
   assert.equal(validateDecision({ action: 'ready', priority: 7 }, context()).ok, false, 'out-of-range priority is malformed output');
-});
-
-test('work_type is set only when the ticket has no valid one', () => {
-  const kept = decisionOf(validateDecision({ action: 'ready', work_type: 'research' }, context({ workType: 'planned' })));
-  assert.equal(kept.action === 'ready' ? kept.fields.workType : 'x', undefined);
-  const filled = decisionOf(validateDecision({ action: 'ready', work_type: 'research' }, context({ workType: '' })));
-  assert.equal(filled.action === 'ready' ? filled.fields.workType : 'x', 'research');
 });
 
 test('depends_on keeps only other open tickets of the project, upper-cased, deduped, minus existing ones', () => {
@@ -73,11 +66,6 @@ test('duplicate_of must name another open ticket of the same project', () => {
     const validation = validateDecision({ action: 'duplicate', duplicate_of: target }, context());
     assert.deepEqual(validation, { ok: false, reason: 'duplicate_target' }, String(target));
   }
-});
-
-test('a duplicate of a ticket cancelled earlier in the run (no longer open) is refused', () => {
-  const validation = validateDecision({ action: 'duplicate', duplicate_of: 'POUR-2' }, context({}, ['POUR-5', 'POUR-1']));
-  assert.deepEqual(validation, { ok: false, reason: 'duplicate_target' });
 });
 
 test('blocked requires a question and 2-4 options', () => {
@@ -98,12 +86,8 @@ test('malformed model output is invalid, never thrown', () => {
   }
 });
 
-test('model_selection is accepted and not acted on', () => {
-  const decision = decisionOf(validateDecision({ action: 'ready', model_selection: 'haiku implements, opus reviews' }, context()));
-  assert.deepEqual(decision, { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } });
-});
-
-test('duplicate_of must be older than the ticket being cancelled', () => {
+test('duplicate_of must be open (not cancelled earlier in the run) and older than the ticket being cancelled', () => {
+  assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-2' }, context({}, ['POUR-5', 'POUR-1'])), { ok: false, reason: 'duplicate_target' });
   const newer = task({ id: 'POUR-1', createdAt: 500 });
   assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-1' }, context({ createdAt: 100 }, [], [newer])), { ok: false, reason: 'duplicate_target' });
   const sameAge = task({ id: 'POUR-1', createdAt: 100 });
@@ -119,4 +103,23 @@ test('a ticket with external provenance can be neither a duplicate target nor a 
   assert.deepEqual(validateDecision({ action: 'duplicate', duplicate_of: 'POUR-2' }, ctx), { ok: false, reason: 'duplicate_target' });
   const decision = decisionOf(validateDecision({ action: 'ready', depends_on: ['POUR-1', 'POUR-2', 'POUR-3'] }, ctx));
   assert.deepEqual(decision.action === 'ready' ? decision.fields.addDependsOn : [], ['POUR-3']);
+});
+
+test('work_type is set only when missing; BULLPEN-230: an idea goes ready as a proposal unless its question changes what gets built', () => {
+  const asked = { action: 'blocked', question: 'Cover phones too?', options: ['Yes', 'No'] };
+  const cases: Array<[Partial<WorkbenchTaskDetail>, Record<string, unknown>, string, string | undefined]> = [
+    [{ title: 'Idea: a weekly digest of shipped work' }, asked, 'ready', 'proposal'], // the INTAKE-8 shape, blocked before
+    [{ labels: ['Idea'] }, asked, 'ready', 'proposal'],
+    [{ workType: 'proposal' }, { ...asked, changes_what_gets_built: false }, 'ready', undefined],
+    [{}, { ...asked, work_type: 'proposal' }, 'ready', 'proposal'],
+    [{ title: 'Idea: try sqlite-vec', workType: 'research' }, { action: 'ready' }, 'ready', undefined],
+    [{ workType: 'planned' }, { action: 'ready', work_type: 'research' }, 'ready', undefined],
+    [{ workType: '' }, { action: 'ready', work_type: 'research' }, 'ready', 'research'],
+    [{ title: 'Idea: a weekly digest' }, { ...asked, changes_what_gets_built: true }, 'blocked', 'proposal'],
+    [{}, asked, 'blocked', undefined],
+  ];
+  for (const [ticket, raw, action, workType] of cases) {
+    const decision = decisionOf(validateDecision(raw, context(ticket)));
+    assert.deepEqual([decision.action, decision.action === 'duplicate' ? 'x' : decision.fields.workType], [action, workType], JSON.stringify({ ticket, raw }));
+  }
 });

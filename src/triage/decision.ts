@@ -12,6 +12,11 @@ import { hasExternalProvenance } from './provenance.js';
  * for shape and otherwise ignored. Work type: Workbench defaults it to `planned` and rejects anything else,
  * so the "set only when missing" rule below only acts on a malformed record.
  *
+ * BULLPEN-230: idea and proposal tickets (isIdeaTicket) get work_type proposal, replacing Workbench's default
+ * `planned`, and a blocked decision on one is kept only when the model states its answer changes what gets
+ * built (changes_what_gets_built: true); otherwise it becomes ready with no question. Ideas were often
+ * superseded before Kevin answered, so the question was wasted.
+ *
  * Duplicate and dependency targets must be open tickets of the same project without external provenance
  * (outside text must not steer another ticket), and a duplicate's original must be older than the ticket.
  */
@@ -43,6 +48,7 @@ export const SUBMIT_DECISION_SHAPE = {
   work_type: z.enum(TRIAGE_WORK_TYPES).optional(),
   depends_on: z.array(z.string().min(1).max(MAX_TICKET_ID_CHARS)).max(MAX_DEPENDENCIES).optional().describe('Ids of open tickets in this project that must be done first'),
   question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
+  changes_what_gets_built: z.boolean().optional().describe('Required true for blocked on an idea or proposal ticket: the answer changes what gets built. Otherwise the ticket goes ready as a proposal with no question'),
   options: z.array(z.string().min(1).max(MAX_OPTION_CHARS)).min(MIN_OPTIONS).max(MAX_OPTIONS).optional().describe('Required for blocked: 2-4 short answer labels'),
   start_here: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: files and docs the coordinator should read first'),
   skip: z.array(z.string().max(MAX_READING_ENTRY_CHARS)).max(MAX_READING_ENTRIES).optional().describe('Only when asked: generated files, large fixtures and unrelated areas the coordinator need not read'),
@@ -106,8 +112,23 @@ function acceptanceToAdd(context: DecisionContext, parsed: ParsedDecision): stri
   return acceptance === '' ? undefined : acceptance;
 }
 
+const IDEA_WORDS = ['idea', 'proposal'];
+const IDEA_TITLE = /^\s*(?:idea|proposal)\b/i;
+/** Workbench's default work type: an idea ticket carrying it was never classified by a person. */
+const DEFAULT_WORK_TYPE = 'planned';
+
+/** BULLPEN-230: labelled or titled as an idea or proposal, already a proposal, or classified as one by the model. */
+function isIdeaTicket(context: DecisionContext, parsed: ParsedDecision): boolean {
+  const { ticket } = context;
+  if (ticket.workType === 'proposal' || parsed.work_type === 'proposal') return true;
+  if (ticket.labels.some((label) => IDEA_WORDS.includes(label.trim().toLowerCase()))) return true;
+  return IDEA_TITLE.test(ticket.title);
+}
+
 function workTypeToSet(context: DecisionContext, parsed: ParsedDecision): TriageWorkType | undefined {
-  if (isWorkType(context.ticket.workType)) return undefined;
+  const current = context.ticket.workType;
+  if (isIdeaTicket(context, parsed)) return current === '' || current === DEFAULT_WORK_TYPE || !isWorkType(current) ? 'proposal' : undefined;
+  if (isWorkType(current)) return undefined;
   return parsed.work_type;
 }
 
@@ -152,6 +173,7 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   const question = parsed.question?.trim() ?? '';
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
+  if (isIdeaTicket(context, parsed) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
   return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false } };
 }
 
