@@ -12,7 +12,7 @@ import type { WorkbenchProjectSaver } from '../clients/workbench-projects.js';
 import type { ProjectConfig } from '../config.js';
 import { appendEvent } from '../store/events.js';
 import {
-  findPrototype, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets, recordPrototypeTicket, recordTold, savePrototype,
+  adoptLegacyPrototypeTickets, findPrototype, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets, recordPrototypeTicket, recordTold, savePrototype,
   setPrototypeBotStatus, setPrototypeState, wasTold,
 } from '../store/prototypes.js';
 import type { PrototypeStep } from '../store/prototypes.js';
@@ -65,6 +65,8 @@ function addProject(deps: PrototypeSyncDeps, project: ProjectConfig): void {
 
 /** Files the three first tickets, each waiting for the one before. Idempotent per brief. */
 async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
+  const fingerprints = new Map(prototypeTickets(record.name, record.brief).map((text) => [text.step, ticketFingerprint(text)]));
+  adoptLegacyPrototypeTickets(deps.db, record.name, record.brief_hash, fingerprints);
   if (listPrototypeTickets(deps.db, record.name, record.brief_hash).length === prototypeTickets(record.name, record.brief).length) return;
   await deps.saveProject({ id: project.workbenchProject, name: project.name, description: record.brief.does, repoUrl: project.repo });
   let previous: string | undefined;

@@ -130,6 +130,18 @@ export function listPrototypeTickets(db: DatabaseSync, name: string, briefHash: 
     .map((row) => ({ ticket: String(row['ticket']), step: String(row['step']) as PrototypeStep }));
 }
 
+/**
+ * BULLPEN-83: a row from before brief hashes were kept takes the hash of the brief whose text it was filed from: only
+ * a row whose step and fingerprint are in `filed` (the fingerprints of the text that brief gives) is adopted.
+ */
+export function adoptLegacyPrototypeTickets(db: DatabaseSync, name: string, briefHash: string, filed: ReadonlyMap<PrototypeStep, string>): void {
+  const rows = db.prepare('SELECT ticket, step, fingerprint FROM prototype_tickets WHERE name = ? AND brief_hash IS NULL').all(name);
+  const adopt = db.prepare('UPDATE prototype_tickets SET brief_hash = ? WHERE ticket = ? AND brief_hash IS NULL');
+  for (const row of rows) {
+    if (filed.get(String(row['step']) as PrototypeStep) === String(row['fingerprint'])) adopt.run(briefHash, String(row['ticket']));
+  }
+}
+
 /** BULLPEN-83: the tickets Bullpen filed for the prototype from any other brief (or before the hash was kept). */
 export function listOtherBriefTickets(db: DatabaseSync, name: string, briefHash: string): string[] {
   return db.prepare('SELECT ticket FROM prototype_tickets WHERE name = ? AND (brief_hash IS NULL OR brief_hash != ?)')
