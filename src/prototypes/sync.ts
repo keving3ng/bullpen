@@ -12,7 +12,7 @@ import type { WorkbenchProjectSaver } from '../clients/workbench-projects.js';
 import type { ProjectConfig } from '../config.js';
 import { appendEvent } from '../store/events.js';
 import {
-  findPrototype, listPrototypeChanges, listPrototypeTickets, recordPrototypeTicket, recordTold, savePrototype,
+  findPrototype, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets, recordPrototypeTicket, recordTold, savePrototype,
   setPrototypeBotStatus, setPrototypeState, wasTold,
 } from '../store/prototypes.js';
 import type { PrototypeStep } from '../store/prototypes.js';
@@ -106,8 +106,18 @@ async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord
   }
 }
 
-/** Kevin is told once when Bullpen will not go on by itself: the runs are used up, or a first-version ticket was edited. */
+/**
+ * Kevin is told once when Bullpen will not go on by itself: the runs are used up, a first-version ticket was edited,
+ * or tickets filed from an earlier brief are still open (they never start by themselves again).
+ */
 async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
+  const superseded: string[] = [];
+  for (const ticket of listOtherBriefTickets(deps.db, record.name, record.brief_hash)) {
+    if ((await deps.workbench.getTicket(ticket)).status === 'ready') superseded.push(ticket);
+  }
+  if (superseded.length > 0) {
+    await tellOnce(deps, record.name, `superseded:${record.name}:${record.brief_hash}`, `${record.name}: the brief changed, so I will not start ${superseded.length} open steps from the earlier brief by myself (${superseded.join(', ')}). Cancel them, or tell me to start them.`);
+  }
   const changes = listPrototypeChanges(deps.db, record.name);
   const { used, allowed } = automaticRuns(deps.db, project.name, record.name);
   for (const { ticket } of listPrototypeTickets(deps.db, record.name, record.brief_hash)) {

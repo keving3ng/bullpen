@@ -130,6 +130,12 @@ export function listPrototypeTickets(db: DatabaseSync, name: string, briefHash: 
     .map((row) => ({ ticket: String(row['ticket']), step: String(row['step']) as PrototypeStep }));
 }
 
+/** BULLPEN-83: the tickets Bullpen filed for the prototype from any other brief (or before the hash was kept). */
+export function listOtherBriefTickets(db: DatabaseSync, name: string, briefHash: string): string[] {
+  return db.prepare('SELECT ticket FROM prototype_tickets WHERE name = ? AND (brief_hash IS NULL OR brief_hash != ?)')
+    .all(name, briefHash).map((row) => String(row['ticket']));
+}
+
 export function listPrototypeChanges(db: DatabaseSync, name: string): string[] {
   return db.prepare('SELECT ticket FROM prototype_changes WHERE name = ?').all(name).map((row) => String(row['ticket']));
 }

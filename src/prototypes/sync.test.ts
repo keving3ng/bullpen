@@ -120,6 +120,8 @@ test('a first-version ticket starts only while it reads as filed from the brief 
   assert.equal(app.filed.length, 6, 'the new brief gets its own three tickets');
   assert.notEqual(refuseEditedPrototypeTicket(app.db, ticket), undefined, 'filed from a brief Keg no longer holds');
   assert.equal(refuseEditedPrototypeTicket(app.db, app.tickets.get('P-5') as WorkbenchTicket), undefined);
+  await app.sync();
+  assert.deepEqual(app.told.map((notice) => notice.text.includes('P-1, P-2, P-3')), [true], 'Kevin hears once about the old open steps');
   app.list([record('gut-check', { brief: other, brief_hash: briefHash(other), state: 'archived' })]);
   await app.sync();
   assert.notEqual(refuseEditedPrototypeTicket(app.db, app.tickets.get('P-5') as WorkbenchTicket), undefined, 'not while dropped');
