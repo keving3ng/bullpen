@@ -115,7 +115,7 @@ import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner } from './worktree.js';
 import { errorMessage } from '../errors.js';
-import { SerialQueue } from '../async.js';
+import { SerialQueue, sleep } from '../async.js';
 
 export type { ChildProcessLike } from './attempt.js';
 
@@ -176,6 +176,8 @@ export interface SupervisorDeps {
   killGraceMs?: number;
   /** Base backoff between Workbench finalize attempts; default FINALIZE_BACKOFF_MS. */
   finalizeBackoffMs?: number;
+  /** BULLPEN-188: wait before taking back a claim that landed without an answer; default CLAIM_RECOVERY_WAIT_MS. */
+  claimRecoveryWaitMs?: number;
   /** Run dir / token file / ownership operations; default realFsOps. */
   fsOps?: FsOps;
   /** Runs commands as coord (kill-all, recursive removal); default createCoordExec(config.coordUser). */
@@ -372,7 +374,16 @@ const PRIOR_EFFECTS_DIR_PREFIX = 'bullpen-prior-effects-';
 /** BULLPEN-187: each source read before a retry gets this long; a slow one is reported unknown, never waited on. */
 const PRIOR_EFFECTS_TIMEOUT_MS = 60_000;
 const MAX_PRIOR_COMMITS = 20;
-const LEASE_SECONDS = 1800;
+/**
+ * BULLPEN-188: the claim's first lease is short, and the run's first heartbeat (sent at once) renews it to Workbench's
+ * 30 min default. A claim that landed but lost its answer leaves Bullpen without the token; Workbench lets its owner
+ * take it back (with a reason) only once the lease has ended, so a short first lease is what keeps that wait short.
+ */
+const FIRST_LEASE_SECONDS = 120;
+/** BULLPEN-188: how long after a lost claim answer the first lease has surely ended (it began before the answer was lost). */
+const CLAIM_RECOVERY_WAIT_MS = (FIRST_LEASE_SECONDS + 5) * 1000;
+const CLAIM_RECOVERY_REASON =
+  "Bullpen's claim reached Workbench but its answer was lost (a timeout), so Bullpen had no token for its own claim; taking it back now that the first lease has ended";
 const MAX_ATTEMPTS = 2;
 const SUPERVISOR_ACTOR = 'bullpen';
 /** BULLPEN-115: the Workbench agent name the check tickets are filed under. */
@@ -660,6 +671,7 @@ export class Supervisor {
   /** TTL of each credential minted for a run: covers the whole run plus the margin. */
   private readonly kegCredentialTtl: number;
   private readonly killGraceMs: number;
+  private readonly claimRecoveryWaitMs: number;
   private readonly finalizeBackoffMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
@@ -683,6 +695,7 @@ export class Supervisor {
     }
     this.kegCredentialTtl = kegCredentialTtlSeconds(this.maxRunMs);
     this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
+    this.claimRecoveryWaitMs = deps.claimRecoveryWaitMs ?? CLAIM_RECOVERY_WAIT_MS;
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
@@ -1609,7 +1622,7 @@ export class Supervisor {
 
   private async claim(run: ActiveRun): Promise<boolean> {
     try {
-      const claimed = await run.wb.claim(run.ticketId, LEASE_SECONDS);
+      const claimed = await this.claimOrRecover(run);
       run.claimToken = claimed.claimToken;
       run.ticket = claimed.ticket;
       this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(claimed.claimToken, run.runId);
@@ -1624,6 +1637,32 @@ export class Supervisor {
       this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome });
       return false;
     }
+  }
+
+  /**
+   * BULLPEN-188: a claim that failed without an answer (timeout, dropped connection) may have landed. One read of the
+   * ticket: when Workbench shows it claimed by this run's own identity and no Bullpen run holds a token for it, the
+   * claim is taken back through Workbench's recovery route (a claim with a reason) once the short first lease ends.
+   * A definite refusal, a failed read, or a claim held by anyone else: the first error stands, nothing is touched.
+   */
+  private async claimOrRecover(run: ActiveRun): Promise<{ claimToken: string; ticket: WorkbenchTicket }> {
+    try {
+      return await run.wb.claim(run.ticketId, FIRST_LEASE_SECONDS);
+    } catch (error) {
+      if (!isWorkbenchUnreachable(error) || !(await this.claimHeldWithoutToken(run))) throw error;
+      this.runEvent(run, 'warn', { runId: run.runId, message: `claim answer lost but the claim is ours: taking it back in ${Math.round(this.claimRecoveryWaitMs / 1000)} s` });
+      await sleep(this.claimRecoveryWaitMs);
+      return run.wb.claim(run.ticketId, FIRST_LEASE_SECONDS, CLAIM_RECOVERY_REASON);
+    }
+  }
+
+  private async claimHeldWithoutToken(run: ActiveRun): Promise<boolean> {
+    const state = await run.wb.getTicketState(run.ticketId).catch(() => undefined);
+    if (state?.claimActive !== true || state.claimOwner !== run.agent || state.ticket.status !== 'in_progress') return false;
+    const held = this.deps.db
+      .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status != 'ended' AND claim_token IS NOT NULL AND claim_token != ''")
+      .get(run.ticketId, run.runId);
+    return held === undefined;
   }
 
   /**
@@ -1706,6 +1745,8 @@ export class Supervisor {
   private async workClaimed(run: ActiveRun): Promise<void> {
     const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
     heartbeat.unref();
+    // BULLPEN-188: at once, so the short first lease is renewed to the full one before anything slow.
+    this.beat(run);
     try {
       const decision = await this.coordinateUntilDeadline(run);
       await this.deliverRun(run, decision, async () => {

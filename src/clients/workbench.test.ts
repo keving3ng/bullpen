@@ -100,6 +100,8 @@ test('claim returns claimToken from claim_token and the ticket', async () => {
   assert.equal(result.ticket.id, 'T-1');
   assert.equal(fake.calls[0]?.url, 'http://wb.test/api/tasks/T-1/claim');
   assert.deepEqual(fake.calls[0]?.body, { lease_seconds: 1800 });
+  await clientWith(fake).claim('T-1', 120, 'answer lost');
+  assert.deepEqual(fake.calls[1]?.body, { lease_seconds: 120, reason: 'answer lost' }, 'BULLPEN-188: a recovery claim carries its reason');
 });
 
 test('claim without a claim_token in the response throws', async () => {
@@ -263,8 +265,9 @@ test('getTicketState reads the blocker resolution owner and task id (upper-case)
 
 test('getTicketState reads the ticket, its blocker (BULLPEN-163: with the resolution action) and whether a claim is live', async () => {
   const blocker = { cause: 'user_input', reason: 'A or B?', resolution: { owner: 'user', action: 'x', user_action: 'A or B?', task_id: '', url: '' } };
-  const state = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'human', blocker, claim_active: true })).getTicketState('T-1');
+  const state = await clientWith(makeFake(200, { ...TASK_JSON, created_by: 'human', blocker, claim_active: true, claim_owner: 'bullpen-x' })).getTicketState('T-1');
   assert.equal(state.ticket.id, 'T-1');
+  assert.equal(state.claimOwner, 'bullpen-x', 'BULLPEN-188: who holds the claim');
   assert.deepEqual(state.blocker, { cause: 'user_input', reason: 'A or B?', resolutionOwner: 'user', resolutionAction: 'x' });
   assert.equal(state.claimActive, true);
   assert.equal((await clientWith(makeFake(200, { ...TASK_JSON, blocker: null })).getTicketState('T-1')).blocker, undefined);

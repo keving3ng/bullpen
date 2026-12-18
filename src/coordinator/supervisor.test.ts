@@ -174,6 +174,9 @@ interface FakeOptions {
   heartbeatError?: number;
   /** true: Workbench refuses the claim (409); 'unreachable': it never answers (status 0, after the client's retries). */
   claimFails?: boolean | 'unreachable';
+  /** BULLPEN-188: the first claim times out but Workbench took it, for this agent (`self`) or another; then onClaimLanded. */
+  claimLandsUnanswered?: string;
+  onClaimLanded?: () => unknown;
   /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
   auditFails?: boolean;
   /** The claim gets Workbench's 409 project_paused. */
@@ -370,6 +373,7 @@ function requireCompletionAuthority(patch: Record<string, unknown>, claimToken: 
 }
 
 function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates): (agent: string) => WorkbenchClient {
+  let claimHolder: string | undefined;
   return (agent) => {
     const record = (method: string, ...args: unknown[]): void => {
       calls.push({ agent, method, args });
@@ -396,8 +400,14 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
         if (typeof patch['status'] === 'string') states.set(id, { status: patch['status'], blocker: blockerIn(patch) });
         return makeTicket();
       },
-      async claim(id, leaseSeconds) {
-        record('claim', id, leaseSeconds);
+      async claim(id, leaseSeconds, reason) {
+        record('claim', id, leaseSeconds, ...(reason === undefined ? [] : [reason]));
+        if (options.claimLandsUnanswered !== undefined && claimHolder === undefined) {
+          claimHolder = options.claimLandsUnanswered === 'self' ? agent : options.claimLandsUnanswered;
+          options.onClaimLanded?.();
+          throw new WorkbenchError('workbench unreachable: POST /api/tasks/T/claim: The operation was aborted due to timeout', 0, 'unavailable');
+        }
+        if (claimHolder !== undefined && claimHolder !== agent) throw new WorkbenchError('Task has an active claim', 409);
         if (options.claimPaused === true) throw new WorkbenchError('project is paused', 409, 'project_paused');
         if (options.claimFails === true) throw new WorkbenchError('already claimed', 409);
         if (options.claimFails === 'unreachable') throw new WorkbenchError('workbench unreachable: POST /api/tasks/T/claim: The operation was aborted due to timeout', 0, 'unavailable');
@@ -434,7 +444,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       async getTicketState(id) {
         record('getTicketState', id);
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
-        return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker };
+        const claim = claimHolder === undefined ? {} : { claimActive: true, claimOwner: claimHolder };
+        return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker, ...claim };
       },
     };
   };
@@ -808,6 +819,7 @@ function makeHarness(options: FakeOptions): Harness {
     maxRunMs: options.maxRunMs ?? 60_000,
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
+    claimRecoveryWaitMs: 0,
     fsOps: recordingFsOps(fsCalls, options.failKindFor),
     coordExec: recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
@@ -892,7 +904,8 @@ test('happy path → ticket done with evidence, events run_start…done…run_en
     h.wbCalls.every((c) => c.agent === `bullpen-coord-overpour-${TICKET_ID}`),
     true,
   );
-  assert.deepEqual(h.wbCalls.find((c) => c.method === 'claim')?.args, [TICKET_ID, 1800]);
+  // BULLPEN-188: a short first lease, renewed to the full one by a heartbeat at once (well before the 60 s interval).
+  assert.deepEqual([h.wbCalls.find((c) => c.method === 'claim')?.args, h.wbCalls.find((c) => c.method === 'heartbeat')?.args], [[TICKET_ID, 120], [TICKET_ID, CLAIM_TOKEN]]);
   const row = h.runRow(runId);
   assert.equal(row?.['status'], 'done');
   assert.equal(row?.['outcome'], 'done');
@@ -1174,7 +1187,7 @@ test('BULLPEN-187: a retried attempt\'s prompt names the commit, pull request an
 });
 
 test('heartbeat 409 kills the process, outcome lost_claim, no further Workbench writes', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, heartbeatError: 409, heartbeatMs: 20, heartbeatDelayMs: 200 });
   const started = Date.now();
   const runId = await dispatchAndWait(h);
   assert.ok(Date.now() - started < 5_000, 'child was not killed');
@@ -1403,6 +1416,19 @@ test('BULLPEN-214: a claim that never reaches Workbench leaves the ticket Ready,
   assert.match(String(comments[0]?.args[1]), /could not claim this ticket: Workbench did not answer.*aborted due to timeout.*stays Ready/);
 });
 
+test('BULLPEN-188: a claim that timed out but landed is taken back with a reason and worked; one held by anyone else is never touched', async () => {
+  // [case, who the claim landed for, a token Bullpen holds for the ticket (another live row) appears meanwhile, recovered]
+  for (const [name, holder, tokenHeld, recovered] of [['ours', 'self', false, true], ['another agent', 'someone-else', false, false], ['ours, Bullpen holds a token', 'self', true, false]] as const) {
+    const holdToken = (): unknown => h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('old', 'overpour', ?, 0, 'awaiting_deploy', '', 'held', 1)").run(TICKET_ID);
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: holder, ...(tokenHeld ? { onClaimLanded: holdToken } : {}) });
+    const runId = await dispatchAndWait(h);
+    const claims = h.wbCalls.filter((call) => call.method === 'claim').map((call) => String(call.args[2]));
+    const touched = h.wbCalls.some((call) => ['release', 'heartbeat', 'updateTicket'].includes(call.method));
+    const seen = [claims.length, /answer was lost/.test(claims[1] ?? ''), touched, h.spawns.length, h.runRow(runId)?.['outcome']];
+    assert.deepEqual(seen, recovered ? [2, true, true, 1, 'done'] : [1, false, false, 0, 'claim_unreachable'], name);
+  }
+});
+
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {
   const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   const runId = await dispatchAndWait(h);
@@ -1426,6 +1452,7 @@ test('a failed claim ends the run claim_failed without spawning or writing, and 
   const failed = makeHarness({ claimFails: true });
   const runId = await dispatchAndWait(failed);
   assert.deepEqual([failed.runRow(runId)?.['status'], failed.runRow(runId)?.['outcome'], failed.spawns.length], ['ended', 'claim_failed', 0]);
+  assert.deepEqual(failed.wbCalls.filter((c) => c.method === 'claim' || c.method === 'getTicketState').map((c) => c.method), ['claim'], 'BULLPEN-188: a refusal is final, never read back or retried');
   assert.ok(failed.events().some((e) => e.kind === 'error'));
   assert.deepEqual(writes(failed.wbCalls), []);
   assert.equal(failed.auditCalls.length, 1);

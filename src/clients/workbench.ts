@@ -76,6 +76,8 @@ export interface TicketState {
   blocker: TicketBlocker | undefined;
   /** Workbench `claim_active`: a claim lease is live. Undefined (hand-built states) reads as unknown. */
   claimActive?: boolean;
+  /** BULLPEN-188: Workbench `claim_owner`, the agent holding the claim; undefined when unclaimed or not sent. */
+  claimOwner?: string;
 }
 
 /** One comment on a task (a Workbench `comment` event). */
@@ -176,7 +178,8 @@ export interface WorkbenchClient {
   getTicket(id: string): Promise<WorkbenchTicket>;
   createTicket(input: CreateTicketInput): Promise<WorkbenchTicket>;
   updateTicket(id: string, version: number, patch: Record<string, unknown>, claimToken?: string): Promise<WorkbenchTicket>;
-  claim(id: string, leaseSeconds: number): Promise<{ claimToken: string; ticket: WorkbenchTicket }>;
+  /** `reason`: BULLPEN-188, Workbench's recovery of a claim whose lease ended (required unless the same agent resumes it). */
+  claim(id: string, leaseSeconds: number, reason?: string): Promise<{ claimToken: string; ticket: WorkbenchTicket }>;
   heartbeat(id: string, claimToken: string): Promise<void>;
   /** Releases the claim: back to Ready, or to blocked when a `blocker` is given. */
   release(id: string, claimToken: string, reason: string, blocker?: Record<string, unknown>): Promise<void>;
@@ -342,7 +345,11 @@ function blockerFromJson(raw: unknown): TicketBlocker | undefined {
 
 function ticketStateFromJson(raw: unknown): TicketState {
   const claimActive = isRecord(raw) && raw['claim_active'] === true;
-  return { ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined), claimActive };
+  const owner = isRecord(raw) ? stringField(raw, 'claim_owner') : '';
+  return {
+    ticket: ticketFromJson(raw), blocker: blockerFromJson(isRecord(raw) ? raw['blocker'] : undefined), claimActive,
+    ...(owner === '' ? {} : { claimOwner: owner }),
+  };
 }
 
 function commentsFromTaskJson(raw: unknown): WorkbenchComment[] {
@@ -595,8 +602,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
    * shows the ticket still Ready and unclaimed: a claim that landed but lost its answer already holds the lease, so a
    * blind retry would be refused (409). When the check fails or shows a claim, the timeout is final.
    */
-  const claimRetried = async (id: string, leaseSeconds: number): Promise<unknown> => {
-    const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
+  const claimRetried = async (id: string, leaseSeconds: number, reason: string | undefined): Promise<unknown> => {
+    const body = reason === undefined ? { lease_seconds: leaseSeconds } : { lease_seconds: leaseSeconds, reason };
+    const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, body);
     for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
       const outcome = await post().then((payload) => ({ payload }), (error: unknown) => ({ error }));
       if (!('error' in outcome)) return outcome.payload;
@@ -655,8 +663,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     async updateTicket(id, version, patch, claimToken) {
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
     },
-    async claim(id, leaseSeconds) {
-      const payload = await claimRetried(id, leaseSeconds);
+    async claim(id, leaseSeconds, reason) {
+      const payload = await claimRetried(id, leaseSeconds, reason);
       const claimToken = isRecord(payload) ? payload['claim_token'] : undefined;
       if (typeof claimToken !== 'string' || claimToken === '') {
         throw new WorkbenchError('workbench claim response had no claim_token', STATUS_BAD_RESPONSE);
