@@ -226,6 +226,23 @@ CREATE TABLE IF NOT EXISTS session_totals (
   model_usage TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+-- BULLPEN-219: Claude usage rows for Workbench, one per session and ticket; posted_at NULL until Workbench took it
+-- (src/usage/usage-rows.ts). ticket_id NULL is work with no ticket (Workbench's unattributed bucket).
+CREATE TABLE IF NOT EXISTS usage_rows (
+  key TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  ticket_id TEXT,
+  source TEXT NOT NULL,
+  model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL,
+  output_tokens INTEGER NOT NULL,
+  cache_read_tokens INTEGER NOT NULL,
+  cache_write_tokens INTEGER NOT NULL,
+  estimated_cost_usd REAL NOT NULL,
+  recorded_at TEXT NOT NULL,
+  posted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS usage_rows_pending ON usage_rows(posted_at, recorded_at);
 -- BULLPEN-125: the plain note a run writes for Kevin when it finishes a ticket (src/store/writeups.ts).
 CREATE TABLE IF NOT EXISTS run_writeups (
   run_id TEXT PRIMARY KEY,

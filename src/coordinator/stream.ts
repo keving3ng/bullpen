@@ -23,7 +23,9 @@ export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
   /** `costUsd` is the line's `total_cost_usd` (what this claude process spent) when it is a finite amount >= 0. */
-  result?: { isError: boolean; message: string; costUsd: number | undefined; numTurns: number | undefined };
+  result?: { isError: boolean; message: string; costUsd: number | undefined; numTurns: number | undefined; tokens?: ResultTokens };
+  /** BULLPEN-219: the claude process's session id, on any line that carries one. */
+  sessionId?: string;
   /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
   rateLimitError?: boolean;
   /** True when an assistant or result line reports a billing error (error "billing_error", or the credit-balance text). */
@@ -34,6 +36,15 @@ export interface ParsedLine {
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
   toolResultIds: string[];
+}
+
+/** BULLPEN-219: a result line's token totals for the whole claude process, and the models it used. */
+export interface ResultTokens {
+  models: string[];
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
 }
 
 export interface RunCommands {
@@ -193,6 +204,16 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
     costUsd: asCost(line['total_cost_usd']),
     numTurns: asCost(line['num_turns']),
   };
+  const usage = line['usage'];
+  if (isObject(usage)) {
+    parsed.result.tokens = {
+      models: isObject(line['modelUsage']) ? Object.keys(line['modelUsage']) : [],
+      inputTokens: asCount(usage['input_tokens']),
+      outputTokens: asCount(usage['output_tokens']),
+      cacheReadTokens: asCount(usage['cache_read_input_tokens']),
+      cacheWriteTokens: asCount(usage['cache_creation_input_tokens']),
+    };
+  }
   if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR || (isError && CREDIT_TOO_LOW.test(text))) parsed.billingError = true;
 }
@@ -210,6 +231,8 @@ export function parseStreamLine(line: string, commands?: RunCommands): ParsedLin
     parsed.events.push({ kind: 'error', payload: { message: 'stream line is not an object' } });
     return parsed;
   }
+  const sessionId = asString(value['session_id']);
+  if (sessionId !== undefined) parsed.sessionId = sessionId;
   const type = value['type'];
   if (type === 'assistant') parseAssistant(value, commands, parsed);
   else if (type === 'user') parseUser(value, parsed);

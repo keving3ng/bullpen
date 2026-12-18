@@ -126,3 +126,12 @@ test('BULLPEN-222: a result line carries the turns the claude process reported',
   const parsed = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 6 }));
   assert.equal(parsed.result?.numTurns, 6);
 });
+
+test('BULLPEN-219: a result line carries its session and the process token totals for the usage row', () => {
+  const parsed = parseStreamLine(JSON.stringify({
+    type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'sess-9', modelUsage: { 'claude-opus-5-5': {} },
+    usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: 70000, cache_creation_input_tokens: 3000 },
+  }));
+  assert.equal(parsed.sessionId, 'sess-9');
+  assert.deepEqual(parsed.result?.tokens, { models: ['claude-opus-5-5'], inputTokens: 5, outputTokens: 900, cacheReadTokens: 70000, cacheWriteTokens: 3000 });
+});
