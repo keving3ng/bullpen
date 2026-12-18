@@ -147,20 +147,20 @@ test('release posts reason with claim token', async () => {
   assert.deepEqual(fake.calls[0]?.body, { reason: 'done here' });
 });
 
-test('BULLPEN-214: a read that times out is retried within the budget; a claim, a comment or a refused answer is tried once and never retried', async () => {
+test('BULLPEN-214: a read or a claim that times out is retried within the budget; a claim Workbench shows taken, a comment or a refused answer is tried once', async () => {
   type Call = (client: ReturnType<typeof createWorkbenchClient>) => Promise<unknown>;
   const claim: Call = (c) => c.claim('T-1', 1800);
-  // [case, timeouts before an answer, answer status, call, tries made, succeeds]
-  const cases: Array<[string, number, number, Call, number, boolean]> = [
-    ['a claim is not retried after a timeout (the first try may already hold the lease)', 2, 200, claim, 1, false], ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true],
-    ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false],
-    ['a comment is not retried', 99, 200, (c) => c.comment('T-1', 'x'), 1, false], ['a refused claim is not retried', 0, 409, claim, 1, false],
+  // [case, timeouts before an answer, answer status, call, tries made, succeeds, claim_active in the check before a claim retry]
+  const cases: Array<[string, number, number, Call, number, boolean, boolean]> = [
+    ['a claim recovers after a timeout while Workbench shows the ticket Ready and unclaimed', 1, 200, claim, 2, true, false], ['a claim gives up after three tries', 99, 200, claim, 3, false, false],
+    ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true, false], ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false, false],
+    ['a claim is not retried once Workbench shows it claimed (the first try may hold the lease)', 2, 200, claim, 1, false, true], ['a comment is not retried', 99, 200, (c) => c.comment('T-1', 'x'), 1, false, false], ['a refused claim is not retried', 0, 409, claim, 1, false, false],
   ];
-  for (const [name, timeouts, status, call, tries, succeeds] of cases) {
+  for (const [name, timeouts, status, call, tries, succeeds, claimActive] of cases) {
     let calls = 0;
-    const fetchFn = (async () => {
-      calls += 1;
-      if (calls <= timeouts) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    const fetchFn = (async (_url: string, init?: RequestInit) => {
+      if (call === claim && init?.method === 'GET') return new Response(JSON.stringify({ ...TASK_JSON, claim_active: claimActive }), { status: 200 });
+      if ((calls += 1) <= timeouts) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
       return new Response(JSON.stringify({ ...TASK_JSON, claim_token: 'tok', items: [] }), { status });
     }) as typeof fetch;
     const result = call(createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fetchFn, retryDelaysMs: [0, 0] }));
