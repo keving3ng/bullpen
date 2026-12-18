@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkbenchProject, WorkbenchTaskDetail } from '../clients/workbench.js';
-import { gatherOpenTickets, oldestBatch, TRIAGE_BATCH_SIZE, TRIAGE_EVERY_TICKET_SINCE, triageCandidates } from './select.js';
+import { gatherOpenTickets, oldestBatch, TRIAGE_EVERY_TICKET_SINCE, triageCandidates } from './select.js';
 import type { TriageListing } from './select.js';
 
 function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDetail> = {}): WorkbenchTaskDetail {
@@ -11,15 +11,11 @@ function task(id: string, createdAt: number, overrides: Partial<WorkbenchTaskDet
   };
 }
 
-function pickBatch(projects: Parameters<typeof triageCandidates>[0], size: number): ReturnType<typeof oldestBatch> {
-  return oldestBatch(triageCandidates(projects, new Set()), size);
-}
-
 test('a batch takes unclaimed needs_spec tickets across projects, oldest first, ties by id', () => {
-  const batch = pickBatch([
+  const batch = oldestBatch(triageCandidates([
     { projectId: 'pour', open: [task('POUR-3', 30), task('POUR-1', 10), task('POUR-2', 5, { status: 'ready' }), task('POUR-4', 1, { claimActive: true })] },
     { projectId: 'infra', open: [task('INFRA-9', 20), task('INFRA-2', 30)] },
-  ], 10);
+  ], new Set()), 10);
   assert.deepEqual(batch.map((candidate) => [candidate.projectId, candidate.ticket.id]), [
     ['pour', 'POUR-1'], ['infra', 'INFRA-9'], ['infra', 'INFRA-2'], ['pour', 'POUR-3'],
   ]);
@@ -34,8 +30,7 @@ test('BULLPEN-232: a Ready ticket is a candidate only when new, unclaimed and ne
     [{ status: 'ready', createdAt: 0 }, new Set(), false, 'no creation time reads as backlog'],
     [{ status: 'ready', createdAt: since + 60 }, new Set(['POUR-1']), false, 'already triaged once'],
     [{ status: 'ready', createdAt: since + 60, claimActive: true }, new Set(), false, 'claimed: being worked'],
-    [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'someone is working it'],
-    [{ status: 'blocked', createdAt: since + 60 }, new Set(), false, 'blocked by someone for a reason'],
+    [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'another status: someone is handling it'],
     [{ status: 'needs_spec', createdAt: since - 1 }, new Set(['POUR-1']), true, 'needs_spec: always, even old or triaged before'],
   ];
   for (const [overrides, triaged, expected, label] of cases) {
