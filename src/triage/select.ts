@@ -1,8 +1,15 @@
 import type { WorkbenchClient, WorkbenchTaskDetail } from '../clients/workbench.js';
 
-/** At most this many needs_spec tickets are triaged per run. */
+/** At most this many tickets are triaged per run. */
 export const TRIAGE_BATCH_SIZE = 25;
 const NEEDS_SPEC_STATUS = 'needs_spec';
+const READY_STATUS = 'ready';
+/**
+ * BULLPEN-232: every ticket created at or after this moment (epoch seconds; 2026-12-18 07:00 Toronto) goes through
+ * triage once, Ready ones included. Older tickets follow the backfill rule in docs/OPERATIONS.md ("Triage (Tess)"):
+ * only needs_spec ones are triaged, so the existing backlog is never swept up in one run.
+ */
+export const TRIAGE_EVERY_TICKET_SINCE = Date.UTC(2026, 11, 18, 12, 0, 0) / 1000;
 
 export type TriageListing = Pick<WorkbenchClient, 'listProjects' | 'listTasks'>;
 
@@ -40,8 +47,15 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
   return gathered;
 }
 
-function isUnclaimedNeedsSpec(ticket: WorkbenchTaskDetail): boolean {
-  return ticket.status === NEEDS_SPEC_STATUS && !ticket.claimActive;
+/**
+ * A needs_spec ticket is triaged every time it is in needs_spec (Kevin's answers send tickets back there). A Ready
+ * ticket is triaged once, and only when it was created since TRIAGE_EVERY_TICKET_SINCE: other statuses were set by
+ * someone working the ticket, and a claimed ticket is being worked.
+ */
+function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number): boolean {
+  if (ticket.claimActive) return false;
+  if (ticket.status === NEEDS_SPEC_STATUS) return true;
+  return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }
 
 function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
@@ -49,10 +63,13 @@ function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
   return a.ticket.id.localeCompare(b.ticket.id);
 }
 
-/** Every unclaimed needs_spec ticket across all projects. */
-export function needsSpecCandidates(projects: readonly ProjectTickets[]): TriageCandidate[] {
+/**
+ * Every ticket triage should see across all projects: unclaimed needs_spec tickets, and unclaimed Ready tickets
+ * created since `since` that triage never decided on (`triaged`: upper-case ids with a `triage` event).
+ */
+export function triageCandidates(projects: readonly ProjectTickets[], triaged: ReadonlySet<string>, since = TRIAGE_EVERY_TICKET_SINCE): TriageCandidate[] {
   return projects.flatMap((project) => project.open
-    .filter(isUnclaimedNeedsSpec)
+    .filter((ticket) => needsTriage(ticket, triaged, since))
     .map((ticket) => ({ projectId: project.projectId, ticket })));
 }
 
@@ -67,9 +84,4 @@ export function oldestBatch(candidates: readonly TriageCandidate[], size: number
     return oldestFirst(a, b);
   };
   return [...candidates].sort(urgentFirst).slice(0, size);
-}
-
-/** Unclaimed needs_spec tickets across all projects, oldest first (creation time, then id), at most `size`. */
-export function pickBatch(projects: readonly ProjectTickets[], size: number): TriageCandidate[] {
-  return oldestBatch(needsSpecCandidates(projects), size);
 }

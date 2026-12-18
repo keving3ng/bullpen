@@ -125,6 +125,12 @@ export function isStuck(db: DatabaseSync, ticketId: string, version: number): bo
   return Number(row?.['n'] ?? 0) >= STUCK_SKIP_COUNT;
 }
 
+/** BULLPEN-232: upper-case ids of every ticket triage ever decided on (a `triage` event); a Ready one is not triaged again. */
+export function triagedTicketIds(db: DatabaseSync): Set<string> {
+  const rows = db.prepare("SELECT DISTINCT ticket FROM events WHERE kind = 'triage' AND ticket IS NOT NULL").all();
+  return new Set(rows.map((row) => String(row['ticket']).toUpperCase()));
+}
+
 function stringOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }

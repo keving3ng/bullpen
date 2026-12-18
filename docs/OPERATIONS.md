@@ -1158,7 +1158,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
-| `backlog-triage` | `triage` | `every 30m` | Tess triages `needs_spec` tickets (see "Triage (Tess)") |
+| `backlog-triage` | `triage` | `every 30m` | Tess triages `needs_spec` tickets and new Ready tickets (see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
@@ -1475,8 +1475,21 @@ like. Tess, Bullpen's triage worker, writes the missing spec from the ticket and
 to Ready, or blocks it with a question for Kevin when that would mean guessing. "Not now" is P3, not a status.
 (The job keeps its stored name `backlog-triage`.)
 
+- **The rule (BULLPEN-232, Kevin's decision): every new ticket goes through triage.** A ticket created at or
+  after 2026-12-18 07:00 Toronto (`TRIAGE_EVERY_TICKET_SINCE` in `src/triage/select.ts`) is triaged once
+  whether it was filed as `needs_spec` or straight into Ready: an unclaimed Ready ticket with no `triage`
+  event yet is a candidate. A `needs_spec` ticket is a candidate every time it is in `needs_spec`, as before.
+  Tickets in any other status (in progress, blocked, review) or under a live claim are being handled by
+  someone and are left alone; a Ready ticket a coordinator claims before Tess reaches it is not triaged
+  afterwards. A Ready ticket she keeps as it is gets no PATCH (no new version), only her comment
+  `first pass done, left in Ready`.
+- **Backfill rule for the existing backlog:** tickets created before that moment (about 900 since Dec 3,
+  most of them filed straight into Ready) are **not** swept up. Only their `needs_spec` ones are triaged,
+  as before. To send an older ticket through triage, move it to `needs_spec` (Kevin by hand, or Leon's
+  `update_ticket` demotion of a Ready ticket); a ticket with no creation time counts as old. Any wider
+  backfill is a new decision for Kevin and a change of this rule, not a one-off run.
 - **What she does:** every 30 minutes (job `backlog-triage`, kind `triage`) she takes the oldest
-  unclaimed `needs_spec` tickets across **every** Workbench project (not only managed ones), at most 25
+  candidates (above) across **every** Workbench project (not only managed ones), at most 25
   per run (`TRIAGE_BATCH_SIZE`). For each ticket one decision:
   - `ready`: status `ready`, `blocker: null`. The normal answer, with the acceptance Tess wrote when the ticket
     had none; the coordinator settles small questions.

@@ -27,7 +27,7 @@ function alreadyReply(wanted: TriageSwitch): string {
 }
 
 function changedReply(wanted: TriageSwitch, schedule: string): string {
-  if (wanted === 'on') return `Triage is on: Tess triages needs_spec tickets ${schedule}.`;
+  if (wanted === 'on') return `Triage is on: Tess triages needs_spec and new Ready tickets ${schedule}.`;
   return 'Triage is off. Reply /triage on to resume it.';
 }
 

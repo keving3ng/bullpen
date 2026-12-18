@@ -140,10 +140,10 @@ function notesSentence(fields: DecisionFields): string {
   return notes.length === 0 ? 'No fields changed.' : `Also ${notes.join('; ')}.`;
 }
 
-/** The one comment triage leaves on the ticket. */
-export function triageComment(decision: TriageDecision, redact: (text: string) => string): string {
+/** The one comment triage leaves on the ticket. `wasReady`: the ticket was already Ready (BULLPEN-232). */
+export function triageComment(decision: TriageDecision, redact: (text: string) => string, wasReady = false): string {
   if (decision.action === 'duplicate') return `${COMMENT_PREFIX} cancelled as a duplicate of ${decision.duplicateOf}. The original is ${decision.duplicateOf}.`;
-  if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, moved to Ready. ${notesSentence(decision.fields)}`;
+  if (decision.action === 'ready') return `${COMMENT_PREFIX} first pass done, ${wasReady ? 'left in' : 'moved to'} Ready. ${notesSentence(decision.fields)}`;
   const options = decision.options.map((option) => cleanModelText(option, redact)).join(OPTION_SEPARATOR);
   return `${COMMENT_PREFIX} blocked on a question only Kevin can answer: ${cleanModelText(decision.question, redact)} Options: ${options}. ${notesSentence(decision.fields)}`;
 }
@@ -173,6 +173,11 @@ async function commentOrFalse(workbench: TriageWorkbench, id: string, body: stri
   }
 }
 
+/** A Ready ticket whose ready decision changes no field: the PATCH would only restate its status. */
+function isUnchangedReady(ticket: WorkbenchTaskDetail, patch: Patch): boolean {
+  return ticket.status === 'ready' && (ticket.listedBlocker ?? null) === null && patch['status'] === 'ready' && Object.keys(patch).every((key) => key === 'status' || key === 'blocker');
+}
+
 /**
  * PATCHes the ticket under its listed version, then comments once. A version conflict (someone changed the
  * ticket since it was listed) or any other Workbench refusal leaves the ticket for a later run.
@@ -184,12 +189,16 @@ export async function applyDecision(
   redact: (text: string) => string,
 ): Promise<ApplyOutcome> {
   const patch = triagePatch(ticket, decision, redact);
-  let version: number;
-  try {
-    version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
-  } catch (error) {
-    return failureOf(error);
+  const unchanged = isUnchangedReady(ticket, patch);
+  let version = ticket.version;
+  // BULLPEN-232: a Ready ticket that triage leaves as it is gets no PATCH (no new version, no race with a claim); only the comment.
+  if (!unchanged) {
+    try {
+      version = (await workbench.updateTicket(ticket.id, ticket.version, patch)).version;
+    } catch (error) {
+      return failureOf(error);
+    }
   }
-  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact));
-  return { kind: 'applied', fields: changedFields(patch), commented, version };
+  const commented = await commentOrFalse(workbench, ticket.id, triageComment(decision, redact, ticket.status === 'ready'));
+  return { kind: 'applied', fields: unchanged ? [] : changedFields(patch), commented, version };
 }

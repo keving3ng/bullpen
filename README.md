@@ -35,7 +35,7 @@ than install it. Licensed under the MIT license (see `LICENSE`).
   `{project, day}` pairs, so the city and the scoreboard count the same changes.
 - **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
   [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).
-- **Triage:** Tess writes the missing spec for `needs_spec` tickets. See
+- **Triage:** Tess triages every new ticket and writes the missing spec for `needs_spec` tickets. See
   [Triage (Tess)](docs/OPERATIONS.md#triage-tess).
 - **Ticket holds:** `/hold <TICKET>` and `/release <TICKET>` stop and resume dispatch of one ticket. See
   [Ticket holds](docs/OPERATIONS.md#ticket-holds-bullpen-37).
