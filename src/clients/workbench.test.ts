@@ -147,13 +147,13 @@ test('release posts reason with claim token', async () => {
   assert.deepEqual(fake.calls[0]?.body, { reason: 'done here' });
 });
 
-test('BULLPEN-214: a read or claim that times out is retried within the budget, then fails as status 0; other writes and answers are not retried', async () => {
+test('BULLPEN-214: a read that times out is retried within the budget; a claim, a comment or a refused answer is tried once and never retried', async () => {
   type Call = (client: ReturnType<typeof createWorkbenchClient>) => Promise<unknown>;
   const claim: Call = (c) => c.claim('T-1', 1800);
   // [case, timeouts before an answer, answer status, call, tries made, succeeds]
   const cases: Array<[string, number, number, Call, number, boolean]> = [
-    ['claim recovers after two timeouts', 2, 200, claim, 3, true], ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true],
-    ['claim gives up after three tries', 99, 200, claim, 3, false], ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false],
+    ['a claim is not retried after a timeout (the first try may already hold the lease)', 2, 200, claim, 1, false], ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true],
+    ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false],
     ['a comment is not retried', 99, 200, (c) => c.comment('T-1', 'x'), 1, false], ['a refused claim is not retried', 0, 409, claim, 1, false],
   ];
   for (const [name, timeouts, status, call, tries, succeeds] of cases) {

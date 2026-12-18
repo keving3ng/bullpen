@@ -553,8 +553,11 @@ test('BULLPEN-211: Kevin\'s typed or tapped "add to the queue" approves tickets 
     assert.match(await inTurn(origin, 'queue_outside_tickets', { tickets: ['POUR-21'] }), /^refused: /, origin.kind);
   }
   assert.equal(await heartbeatDispatch('POUR-21'), `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'unapproved');
-  for (const [id, tapped] of [['POUR-21', false], ['POUR-22', true]] as const) {
-    assert.match(await inTurn({ kind: 'kevin_telegram', messageId: 2, text: 'Add to the queue', tapped }, 'queue_outside_tickets', { tickets: [id] }), /approved as it reads now/, id);
+  const vague = await inTurn({ kind: 'kevin_telegram', messageId: 2, text: 'add them to the queue' }, 'queue_outside_tickets', { tickets: ['POUR-21'] });
+  assert.match(vague, /does not name it/, 'BULLPEN-211: a vague message approves nothing');
+  assert.equal(await heartbeatDispatch('POUR-21'), `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'vague message: still unapproved');
+  for (const [id, text, tapped] of [['POUR-21', 'Add POUR-21 to the queue', false], ['POUR-22', 'Add to the queue POUR-22', true]] as const) {
+    assert.match(await inTurn({ kind: 'kevin_telegram', messageId: 2, text, tapped }, 'queue_outside_tickets', { tickets: [id] }), /approved as it reads now/, id);
     assert.match(await heartbeatDispatch(id), /^dispatched/, id);
   }
   assert.deepEqual(h.dispatched.map((input) => input.autonomous), [true, true], 'started by the heartbeat, with its brakes');

@@ -537,7 +537,7 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);
-  /** BULLPEN-214: a GET, or the claim, retried with backoff while Workbench is unreachable; any answer is final. */
+  /** BULLPEN-214: a GET retried with backoff while Workbench is unreachable; any answer is final. */
   const retried = async (method: string, path: string, body?: JsonRecord): Promise<unknown> => {
     for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
       const outcome = await request(method, path, body).then((payload) => ({ payload }), (error: unknown) => ({ error }));
@@ -593,7 +593,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
     },
     async claim(id, leaseSeconds) {
-      const payload = await retried('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
+      // Not retried: a claim that reached Workbench but lost its answer already holds the lease, so a retry is refused (409).
+      const payload = await request('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
       const claimToken = isRecord(payload) ? payload['claim_token'] : undefined;
       if (typeof claimToken !== 'string' || claimToken === '') {
         throw new WorkbenchError('workbench claim response had no claim_token', STATUS_BAD_RESPONSE);

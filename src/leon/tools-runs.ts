@@ -10,6 +10,7 @@ import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
+import { namesTicket } from '../usage/override.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import { isFromOutside, recordQueueApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -192,7 +193,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const origin = deps.turn.current();
       if (origin.kind !== 'kevin_telegram' || !isTypedByKevin(origin)) return QUEUE_TURN_REFUSAL;
       const lines: string[] = [];
-      for (const id of new Set(input.tickets.map((ticket) => ticket.trim()))) lines.push(await queueOutsideTicket(deps, id, origin.messageId));
+      for (const id of new Set(input.tickets.map((ticket) => ticket.trim()))) {
+        lines.push(namesTicket(origin.text, id) ? await queueOutsideTicket(deps, id, origin.messageId) : `${id}: not queued (Kevin's message does not name it)`);
+      }
       return lines.join('\n');
     },
   );

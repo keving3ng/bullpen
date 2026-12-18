@@ -185,6 +185,8 @@ export interface TicketAsk {
   closing: Partial<Record<number, ClosingStatus>>;
   /** BULLPEN-175: CODE_RUN_OPTION was added in code (planTicketAsk), so choosing it grants a code run. */
   codeRun: boolean;
+  /** BULLPEN-175: the paths Kevin was shown with the code-run button; the grant records exactly these. */
+  codePaths: string[];
 }
 
 /** BULLPEN-178: ask_kevin's mark that an option closes the ticket, and as what. */
@@ -228,7 +230,9 @@ export function resolvingOptions(options: readonly string[], ticket: string, kee
 function optionAnswer(ask: TicketAsk, source: TicketAnswer['source'], option: string, index: number | undefined, resolves: boolean): TicketAnswer {
   const shownWhole = plainRefs(option).trim() === option.trim();
   // BULLPEN-178: an option Leon marked closing closes as marked (planTicketAsk checked it is shown whole), whatever its words.
-  const marked = index === undefined ? undefined : ask.closing[index];
+  // A hold-like label ('Not yet') never closes on Leon's mark alone; only one that plainly closes the ticket does.
+  const rawMark = index === undefined ? undefined : ask.closing[index];
+  const marked = rawMark !== undefined && (!isHoldOption(option) || closingStatus(option, ask.ticket) !== undefined) ? rawMark : undefined;
   const closes = !resolves ? undefined : marked ?? (shownWhole ? closingStatus(option, ask.ticket) : undefined);
   // A close-like option that cannot close (shown in part, or not plainly this ticket) keeps the ticket blocked.
   if (closes === undefined && MENTIONS_CLOSING.test(option)) return { ask, source, answer: option, resolves: false };
@@ -253,6 +257,7 @@ function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
     handoff: record['handoff'] === true,
     closing: storedClosing(record['closing'], options.length),
     codeRun: record['codeRun'] === true,
+    codePaths: Array.isArray(record['codePaths']) ? record['codePaths'].filter((path): path is string => typeof path === 'string') : [],
   };
 }
 
@@ -461,7 +466,9 @@ function codeRunRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDe
   if (refused !== undefined) return refused;
   if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return 'its blocker changed since the question was asked';
   const scope = codeRunScope(state, deps.projects);
-  return 'refusal' in scope ? scope.refusal : undefined;
+  if ('refusal' in scope) return scope.refusal;
+  // BULLPEN-175: the grant records the paths Kevin was shown; if the ticket's text now names others, the answer is refused.
+  return JSON.stringify(scope.paths) === JSON.stringify(answer.ask.codePaths) ? undefined : 'the files its text names changed since the question was asked';
 }
 
 /**
@@ -472,7 +479,7 @@ async function grantCodeRun(deps: TicketDecisionDeps, state: TicketState, answer
   const scope = codeRunScope(state, deps.projects);
   if ('refusal' in scope) return { result: 'refused', reason: scope.refusal };
   if (deps.grantCodeRun === undefined) return { result: 'refused', reason: 'code-run grants are not wired' };
-  deps.grantCodeRun({ ticket: state.ticket, project: scope.project, paths: scope.paths, askEventId: answer.ask.eventId });
+  deps.grantCodeRun({ ticket: state.ticket, project: scope.project, paths: answer.ask.codePaths, askEventId: answer.ask.eventId });
   let movedToReady = true;
   try {
     await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
@@ -487,7 +494,7 @@ async function grantCodeRun(deps: TicketDecisionDeps, state: TicketState, answer
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
   }
-  return { result: 'code_run', paths: scope.paths, movedToReady };
+  return { result: 'code_run', paths: answer.ask.codePaths, movedToReady };
 }
 
 /**
@@ -752,11 +759,13 @@ export async function planTicketAsk(
   const closing = markedClosing(own, closingMarks, keepBlocked ?? []);
   if (typeof closing === 'string') return { ok: false, reason: `not sent: ${closing}` };
   let shown = named;
+  let codePaths: string[] = [];
   if (offerCodeRun) {
     const scope = codeRunScope(state, deps.projects);
     if ('refusal' in scope) return { ok: false, reason: `not sent: ${scope.refusal}` };
     if (own.length >= MAX_OPTIONS_WITH_CODE_RUN) return { ok: false, reason: `not sent: with offer_code_run, give at most ${MAX_OPTIONS_WITH_CODE_RUN - 1} options; Bullpen adds "${CODE_RUN_OPTION}"` };
     // Kevin sees exactly what his tap grants: the same paths grantCodeRun records (the ticket's text then must still match).
+    codePaths = scope.paths;
     shown = `${named}\n"${CODE_RUN_OPTION}" lets its next run alone change code under: ${scope.paths.join(', ')}.`;
   }
   const withCodeRun = offerCodeRun ? [...own, CODE_RUN_OPTION] : own;
@@ -770,7 +779,10 @@ export async function planTicketAsk(
   };
   if (deferred) payload['deferred'] = true;
   if (offerHandoff) payload['handoff'] = true;
-  if (offerCodeRun) payload['codeRun'] = true;
+  if (offerCodeRun) {
+    payload['codeRun'] = true;
+    payload['codePaths'] = codePaths;
+  }
   if (closing.length > 0) payload['closing'] = closing;
   return { ok: true, plan: { question: shown, ticket, project: project.name, payload, deferred, options: asked } };
 }

@@ -713,7 +713,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     async run(signal) {
       while (!signal.aborted) {
         const ok = await poll(signal);
-        if (!ok) await waitFor(Math.min(backoffMs * 2 ** Math.min(pollFailuresInARow - 1, 16), MAX_POLL_BACKOFF_MS), signal);
+        if (!ok) await waitFor(Math.min(backoffMs * 2 ** Math.min(Math.max(pollFailuresInARow - 1, 0), 16), MAX_POLL_BACKOFF_MS), signal);
       }
     },
     lastPollOkAt() {
