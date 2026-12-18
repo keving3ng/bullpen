@@ -10,14 +10,12 @@ import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
-import { namesTicket } from '../usage/override.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
-import { isFromOutside, recordQueueApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
+import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
-import { isTypedByKevin } from './turn-context.js';
 
 const DEFAULT_RECENT_RUNS = 10;
 const MAX_RECENT_RUNS = 50;
@@ -30,15 +28,6 @@ export const DISPATCH_SHAPE = {
   override_usage: z.boolean().optional()
     .describe('Only when Kevin, in the message you are handling, names this ticket id and says to start it despite the usage limit'),
 };
-
-const MAX_QUEUE_TICKETS = 50;
-
-export const QUEUE_OUTSIDE_TICKETS_SHAPE = {
-  tickets: z.array(z.string().min(1)).min(1).max(MAX_QUEUE_TICKETS)
-    .describe('Workbench ids of the tickets from outside that Kevin, in the message you are handling, said to add to the queue'),
-};
-
-const QUEUE_TURN_REFUSAL = "refused: tickets from outside are queued only while handling Kevin's own typed message or button tap, never a voice transcript";
 
 export const MESSAGE_COORDINATOR_SHAPE = {
   run_id: z.string().min(1),
@@ -114,19 +103,6 @@ function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
   return mayOverrideUsageFor(deps.db, origin, ticket, (deps.now ?? (() => new Date()))());
 }
 
-/** BULLPEN-211: one ticket of Kevin's "add to the queue": his approval of it as it reads now, or why not. */
-async function queueOutsideTicket(deps: LeonToolDeps, id: string, messageId: number): Promise<string> {
-  try {
-    const ticket = await requireManagedTicket(deps, id);
-    if (!isFromOutside(ticket, await deps.authCutover(), deps.selfTrustedCreators)) return `${ticket.id}: not from outside, so it needs no approval`;
-    recordQueueApproval(deps.db, deps.redactor, ticket, messageId);
-    const notReady = ticket.status === 'ready' ? '' : ` (it is ${fenceUntrusted('workbench', ticket.status)}: the heartbeat takes it once it is Ready)`;
-    return `${ticket.id}: approved as it reads now; the heartbeat starts it in its normal cycle${notReady}`;
-  } catch (error) {
-    return `${id}: not queued (${error instanceof Error ? error.message : String(error)})`;
-  }
-}
-
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
   const dispatch = defineTool(
     deps,
@@ -184,22 +160,6 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  const queueOutsideTickets = defineTool(
-    deps,
-    'queue_outside_tickets',
-    'When Kevin, in his own typed message or by tapping an "Add to the queue" button, plainly says to add tickets from outside to the queue: records his approval of each ticket as it reads now, so the heartbeat starts them at its normal pace with every brake (usage, caps, holds, keg-stamper for protected projects). Pass only the tickets he meant; an edit to a ticket\'s text voids its approval. Use it instead of dispatching them one by one.',
-    QUEUE_OUTSIDE_TICKETS_SHAPE,
-    async (input) => {
-      const origin = deps.turn.current();
-      if (origin.kind !== 'kevin_telegram' || !isTypedByKevin(origin)) return QUEUE_TURN_REFUSAL;
-      const lines: string[] = [];
-      for (const id of new Set(input.tickets.map((ticket) => ticket.trim()))) {
-        lines.push(namesTicket(origin.text, id) ? await queueOutsideTicket(deps, id, origin.messageId) : `${id}: not queued (Kevin's message does not name it)`);
-      }
-      return lines.join('\n');
-    },
-  );
-
   const messageCoordinator = defineTool(
     deps,
     'message_coordinator',
@@ -247,5 +207,5 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [dispatch, queueOutsideTickets, messageCoordinator, stopCoordinator, listRuns, recentRuns];
+  return [dispatch, messageCoordinator, stopCoordinator, listRuns, recentRuns];
 }
