@@ -2258,6 +2258,15 @@ Sprint mode (BULLPEN-81) only relaxes the weekly pace line. The five-hour window
 
 `BULLPEN_DEP_CACHE` (on by default; exactly `off` disables) with `BULLPEN_DEPS_UID/GID` set (the image sets 1005, user `coorddeps`) gives each plain coord run whose worktree has a root `package-lock.json` and no `node_modules` a ready `node_modules` before the coordinator starts, and its prompt says so. Measured 2026-12-16 with the real module and npm (three runs each, `npm ls --all` clean after each): bullpen's lockfile (305 packages, 966 MB) went from a cold `npm ci` of 19.7-32.7 s to 1.3-1.7 s for a copy plus `npm rebuild`; the prototype template's (4 packages) from 0.85 s to 0.015 s. Building a snapshot costs about one cold install, once per lockfile.
 
+Before/after evidence (Kevin accepted two measured projects, 2026-12-18): `npm run build && node scripts/bench-dep-cache.mjs <dir> [runs]` times a cold `npm ci` with a fresh HOME against the real module (one build, then hits), and fails unless `npm ls --all` passes after each. Re-run 2026-12-18, same host:
+
+| Project | Before: cold `npm ci` | After: first run (`built`) | After: later runs (`hit`) |
+|---|---|---|---|
+| bullpen (194 top-level, 4 runs) | 24.0, 32.2, 32.7, 35.5 s | 38.0, 40.5 s | 1.43, 1.46, 1.52, 1.69 s |
+| prototype template stand-in (TypeScript + Node types, 3 packages; the template repo is private to coordinators) | 0.88-1.00 s | 0.90-1.03 s | 0.01-0.02 s |
+
+Live prototype runs keep their own install (prototype runs never use the snapshots): there the saving is under a second, not worth sharing a cache across prototype users. The live, per-project number is the `setup_timing` query above (`deps: built` against `deps: hit`).
+
 - One snapshot per project and lockfile under `${data}/dep-cache/<project>/<sha256>/node_modules`, built on the first run that needs it (`deps: built`), then copied (`deps: hit`).
 - Built by `coorddeps` with `npm ci --ignore-scripts` from a copy of the lockfile, so no package code runs; only lockfiles whose every package comes from `registry.npmjs.org` with a sha512 integrity are used (`deps: refused` otherwise, e.g. git or file dependencies, workspaces, private registries), so a snapshot holds exactly what its lockfile pins. Then chowned to root and made read-only to everyone else before it moves into place.
 - No run can write to a snapshot or a build dir, and no download cache is shared: each build has its own, removed with it. Each run gets its own full copy (no hard links or symlinks) and runs install scripts only in that copy (`npm rebuild`), as `npm ci` would have.
