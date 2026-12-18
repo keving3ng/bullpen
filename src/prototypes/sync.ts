@@ -63,14 +63,23 @@ function addProject(deps: PrototypeSyncDeps, project: ProjectConfig): void {
   deps.projects.push(project);
 }
 
-/** Files the three first tickets, each waiting for the one before. Idempotent per brief. */
+/**
+ * Files the three first tickets, each waiting for the one before. Idempotent per brief: a step already filed from
+ * this brief is never filed again, so a pass cut off part way finishes on the next one.
+ */
 async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
-  const fingerprints = new Map(prototypeTickets(record.name, record.brief).map((text) => [text.step, ticketFingerprint(text)]));
-  adoptLegacyPrototypeTickets(deps.db, record.name, record.brief_hash, fingerprints);
-  if (listPrototypeTickets(deps.db, record.name, record.brief_hash).length === prototypeTickets(record.name, record.brief).length) return;
+  const texts = prototypeTickets(record.name, record.brief);
+  adoptLegacyPrototypeTickets(deps.db, record.name, record.brief_hash, new Map(texts.map((text) => [text.step, ticketFingerprint(text)])));
+  const filed = new Map(listPrototypeTickets(deps.db, record.name, record.brief_hash).map((entry) => [entry.step, entry.ticket]));
+  if (texts.every((text) => filed.has(text.step))) return;
   await deps.saveProject({ id: project.workbenchProject, name: project.name, description: record.brief.does, repoUrl: project.repo });
   let previous: string | undefined;
-  for (const text of prototypeTickets(record.name, record.brief)) {
+  for (const text of texts) {
+    const already = filed.get(text.step);
+    if (already !== undefined) {
+      previous = already;
+      continue;
+    }
     const ticket = await deps.workbench.createTicket({
       projectId: project.workbenchProject,
       title: text.title,

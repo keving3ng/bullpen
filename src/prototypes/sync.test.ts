@@ -112,19 +112,19 @@ test('a first-version ticket starts only while it reads as filed from the brief 
   await app.sync();
   const ticket = app.tickets.get('P-2') as WorkbenchTicket, refused = (id: string | WorkbenchTicket) => refuseEditedPrototypeTicket(app.db, typeof id === 'string' ? app.tickets.get(id) as WorkbenchTicket : id) !== undefined;
   assert.deepEqual([refused(ticket), refused({ ...ticket, description: `${ticket.description}\nalso add a login` })], [false, true]);
-  // BULLPEN-83 (reviewer): rows from before the hash was kept adopt it from their own text, so nothing is refiled or told.
-  app.db.exec('UPDATE prototype_tickets SET brief_hash = NULL');
+  // BULLPEN-83 (reviewer): rows from before the hash was kept adopt it from their text; a cut-off pass files only what is missing.
+  app.db.exec("UPDATE prototype_tickets SET brief_hash = NULL; DELETE FROM prototype_tickets WHERE step = 'smoke'");
   await app.sync();
-  assert.deepEqual([app.filed.length, app.told.length, refused(ticket)], [3, 0, false], 'old rows are not refiled');
+  await app.sync();
+  assert.deepEqual([app.filed.slice(3).map((input) => [input.title, input.dependsOn]), app.told.length, refused(ticket)], [[['Check gut-check', ['P-2']]], 0, false]);
   const other = { ...BRIEF, effort: '2 tickets' };
   app.list([record('gut-check', { brief: other, brief_hash: briefHash(other) })]);
   await app.sync();
-  await app.sync();
-  assert.deepEqual([app.filed.length, refused(ticket), refused('P-5')], [6, true, false], 'BULLPEN-83: a new brief from Keg has its own tickets; the old lose the tap');
-  assert.deepEqual(app.told.map((notice) => notice.text.includes('P-1, P-2, P-3')), [true], 'Kevin hears once about the old open steps');
+  assert.deepEqual([app.filed.length, refused(ticket), refused('P-6')], [7, true, false], 'BULLPEN-83: a new brief from Keg has its own tickets; the old lose the tap');
+  assert.deepEqual(app.told.map((notice) => notice.text.includes('P-1, P-2, P-4')), [true], 'Kevin hears once about the old open steps');
   app.list([record('gut-check', { brief: other, brief_hash: briefHash(other), state: 'archived' })]);
   await app.sync();
-  assert.equal(refused('P-5'), true, 'not while dropped');
+  assert.equal(refused('P-6'), true, 'not while dropped');
 });
 
 test('Kevin hears each stage once, the link only with a healthy deploy, and a drop removes the project', async () => {
