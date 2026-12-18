@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, WorkbenchError } from './workbench.js';
+import { createWorkbenchAuditWriter, createWorkbenchAuthInfoReader, createWorkbenchClient, createWorkbenchRunReporter, WorkbenchError } from './workbench.js';
 
 interface Recorded {
   url: string;
@@ -377,4 +377,26 @@ test('BULLPEN-140: the audit writer posts a dispatch (run context, outcome, reas
   assert.deepEqual(fake.calls[1]?.body, { commit_sha: 'abc', branch: 'main', health_status: 'healthy', summary: 's', evidence: 'e', release_id: 'rel' });
   assert.equal(fake.calls[0]?.headers['X-Claim-Token'], undefined);
   assert.equal(fake.calls[1]?.headers['X-Claim-Token'], 'claim-1');
+});
+
+const RUN_REPORT = { runKey: 'run-9', taskId: 'BENCH-1', turns: 4, toolCalls: 7, outcome: 'succeeded' as const, durationSeconds: 12.5, startedAt: 1797000000 };
+
+test('BULLPEN-222: a run report posts the run key, counts, outcome, duration and start to /api/agent-runs', async () => {
+  const fake = makeFake(201, {});
+  await createWorkbenchRunReporter({ baseUrl: 'https://wb.test/', agent: 'bullpen-x', fetch: fake.fetch, token: 'bearer-1' }).report(RUN_REPORT);
+  assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/agent-runs']]);
+  assert.deepEqual(fake.calls[0]?.body, {
+    run_key: 'run-9', task_id: 'BENCH-1', turns: 4, tool_calls: 7, outcome: 'succeeded', duration_seconds: 12.5, started_at: 1797000000,
+  });
+});
+
+test('BULLPEN-222: a retried report that Workbench already holds (409) counts as recorded, not an error', async () => {
+  const fake = makeFake(409, { error: 'This run is already recorded' });
+  await createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent: 'bullpen-x', fetch: fake.fetch }).report(RUN_REPORT);
+  assert.equal(fake.calls.length, 1);
+});
+
+test('BULLPEN-222: any other refusal of a run report is thrown to the caller', async () => {
+  const fake = makeFake(400, { error: 'outcome must be succeeded or failed' });
+  await assert.rejects(createWorkbenchRunReporter({ baseUrl: 'https://wb.test', agent: 'bullpen-x', fetch: fake.fetch }).report(RUN_REPORT), WorkbenchError);
 });

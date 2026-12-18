@@ -23,7 +23,7 @@ export interface ParsedLine {
   events: ParsedEvent[];
   rateLimit?: RateLimitSignal;
   /** `costUsd` is the line's `total_cost_usd` (what this claude process spent) when it is a finite amount >= 0. */
-  result?: { isError: boolean; message: string; costUsd: number | undefined };
+  result?: { isError: boolean; message: string; costUsd: number | undefined; numTurns: number | undefined };
   /** True when an assistant or result line reports a rate-limit error (error "rate_limit" or api_error_status 429). */
   rateLimitError?: boolean;
   /** True when an assistant or result line reports a billing error (error "billing_error", or the credit-balance text). */
@@ -187,7 +187,12 @@ function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
 function parseResult(line: JsonObject, parsed: ParsedLine): void {
   const isError = line['is_error'] === true;
   const text = asString(line['result']) ?? asString(line['subtype']) ?? 'unknown error';
-  parsed.result = { isError, message: text.slice(0, MAX_MESSAGE_CHARS), costUsd: asCost(line['total_cost_usd']) };
+  parsed.result = {
+    isError,
+    message: text.slice(0, MAX_MESSAGE_CHARS),
+    costUsd: asCost(line['total_cost_usd']),
+    numTurns: asCost(line['num_turns']),
+  };
   if (line['api_error_status'] === HTTP_TOO_MANY_REQUESTS || line['error'] === RATE_LIMIT_ERROR) parsed.rateLimitError = true;
   if (line['error'] === BILLING_ERROR || (isError && CREDIT_TOO_LOW.test(text))) parsed.billingError = true;
 }

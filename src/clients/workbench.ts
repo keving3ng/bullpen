@@ -492,6 +492,48 @@ export function createWorkbenchAuditWriter(opts: WorkbenchClientOptions): Workbe
   };
 }
 
+/** BULLPEN-222: one finished Bullpen run, as Workbench's POST /api/agent-runs records it. */
+export interface AgentRunReport {
+  runKey: string;
+  taskId: string;
+  turns: number;
+  toolCalls: number;
+  outcome: 'succeeded' | 'failed';
+  durationSeconds: number;
+  startedAt: number;
+}
+
+export interface WorkbenchRunReporter {
+  /**
+   * Posts one run. A report Workbench already holds (409) counts as recorded, so a retry never double counts. Other
+   * failures throw.
+   */
+  report(report: AgentRunReport): Promise<void>;
+}
+
+/** BULLPEN-222: the run-report writer. Off WorkbenchClient so the client fakes need no new method. */
+export function createWorkbenchRunReporter(opts: WorkbenchClientOptions): WorkbenchRunReporter {
+  return {
+    async report(report) {
+      const body: JsonRecord = {
+        run_key: report.runKey,
+        task_id: report.taskId,
+        turns: report.turns,
+        tool_calls: report.toolCalls,
+        outcome: report.outcome,
+        duration_seconds: report.durationSeconds,
+        started_at: report.startedAt,
+      };
+      try {
+        await workbenchRequest(opts, 'POST', '/api/agent-runs', body);
+      } catch (error) {
+        if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return;
+        throw error;
+      }
+    },
+  };
+}
+
 /** Workbench's largest page of GET /api/events. */
 const EVENT_PAGE_SIZE = 500;
 /** Stops paging a runaway event log: 400 pages is 200,000 events. */

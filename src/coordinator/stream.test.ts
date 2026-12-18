@@ -112,7 +112,7 @@ test('without commands, no test or deploy events are emitted', () => {
 
 test('a result line carries a finite, non-negative total_cost_usd as costUsd; anything else is missing', () => {
   const priced = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 2.5 }));
-  assert.deepEqual(priced.result, { isError: false, message: 'ok', costUsd: 2.5 });
+  assert.deepEqual(priced.result, { isError: false, message: 'ok', costUsd: 2.5, numTurns: undefined });
   // JSON has no Infinity/NaN literal: an overflowing number (1e999) parses to Infinity.
   const cases: Array<[string, number | undefined]> = [['', undefined], [',"total_cost_usd":"9"', undefined], [',"total_cost_usd":-1', undefined],
     [',"total_cost_usd":-0.01', undefined], [',"total_cost_usd":1e999', undefined], [',"total_cost_usd":0', 0]];
@@ -120,4 +120,9 @@ test('a result line carries a finite, non-negative total_cost_usd as costUsd; an
     const parsed = parseStreamLine(`{"type":"result","subtype":"success","is_error":false,"result":"ok"${cost}}`);
     assert.equal(parsed.result?.costUsd, expected, cost);
   }
+});
+
+test('BULLPEN-222: a result line carries the turns the claude process reported', () => {
+  const parsed = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 6 }));
+  assert.equal(parsed.result?.numTurns, 6);
 });

@@ -24,7 +24,14 @@ import type { PrStep, PrWatchRow } from './pr-watch.js';
 import { plainTitle, recordTicketSummary, ticketSummary } from '../store/ticket-summaries.js';
 import { recordWriteup } from '../store/writeups.js';
 import { noteOwnVersion, ownVersion } from '../store/ticket-versions.js';
-import type { CreateTicketInput, TicketState, WorkbenchAudit, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
+import type {
+  CreateTicketInput,
+  TicketState,
+  WorkbenchAudit,
+  WorkbenchClient,
+  WorkbenchRunReporter,
+  WorkbenchTicket,
+} from '../clients/workbench.js';
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { CLAIM_UNREACHABLE_OUTCOME, refuseHumanOnlyTicket } from '../dispatch-authority.js';
@@ -63,6 +70,7 @@ import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubS
 import { fileCheckTicketIfRecurring, isCheckFix, missingCheckNote, ticketWasBlockedBefore } from './check-loop.js';
 import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEventFor } from './finalize.js';
 import type { Decision, Termination } from './finalize.js';
+import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
 import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
@@ -148,6 +156,8 @@ export interface SupervisorDeps {
   workbench: (agent: string) => WorkbenchClient;
   /** BULLPEN-140: writes the dispatch and delivery entries Workbench's audit shows. Absent: none are written. */
   audit?: (agent: string) => WorkbenchAudit;
+  /** BULLPEN-222: posts each finished run to Workbench as `agent`. Absent: no report is posted. */
+  runReport?: (agent: string) => WorkbenchRunReporter;
   getSecret: (name: SecretName) => Promise<string>;
   git: GitRunner;
   /**
@@ -465,6 +475,11 @@ interface ActiveRun {
   /** The current attempt's first result line was seen; later result lines in the attempt are ignored for cost. */
   attemptResultSeen: boolean;
   attemptCostUsd: number | undefined;
+  /** BULLPEN-222: turns and tool calls the run's stream reported so far. */
+  reportTurns: number;
+  reportToolCalls: number;
+  /** BULLPEN-222: when the run started, for its reported duration. */
+  startedAtMs: number;
   /** BULLPEN-172: token usage of the current attempt's assistant messages, to price an attempt that reports no cost. */
   attemptUsage: AttemptUsageMeter;
   /** The run's transcript tee, opened at its first line; shared by both attempts so the 5 MiB cap is per run. */
@@ -1463,6 +1478,9 @@ export class Supervisor {
       costUsd: 0,
       attemptResultSeen: false,
       attemptCostUsd: undefined,
+      reportTurns: 0,
+      reportToolCalls: 0,
+      startedAtMs: this.deps.now().getTime(),
       attemptUsage: new AttemptUsageMeter(),
       transcript: undefined,
       transcriptFailed: false,
@@ -3247,7 +3265,9 @@ export class Supervisor {
     const parsed = parseStreamLine(safeLine, commands);
     const inferred = tracker.observe(parsed, safeLine);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
+    run.reportToolCalls += parsed.events.filter((event) => event.kind === 'tool_use').length;
     if (parsed.result !== undefined && !run.attemptResultSeen) {
+      run.reportTurns += parsed.result.numTurns ?? 0;
       run.attemptResultSeen = true;
       run.attemptCostUsd = parsed.result.costUsd;
     }
@@ -3404,7 +3424,28 @@ export class Supervisor {
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
     this.recordUsageDelta(run);
+    await this.reportRun(run, decision);
     this.endRow(run.runId, status, outcome, endReason);
+  }
+
+  /** BULLPEN-222: posts the finished run's counts to Workbench. Best effort: a failure is an error event, never a stop. */
+  private async reportRun(run: ActiveRun, decision: Decision): Promise<void> {
+    const reporter = this.deps.runReport?.(run.agent);
+    if (reporter === undefined) return;
+    const report = agentRunReport({
+      runId: run.runId,
+      ticketId: run.ticketId,
+      turns: run.reportTurns,
+      toolCalls: run.reportToolCalls,
+      succeeded: decision.kind === 'done',
+      startedAtMs: run.startedAtMs,
+      endedAtMs: this.deps.now().getTime(),
+    });
+    try {
+      await reporter.report(report);
+    } catch (error) {
+      this.contextStageEvent(this.contextOf(run), 'run_report', errorMessage(error));
+    }
   }
 
   /** Enforces the memory quotas of the run's project area and the shared area, as coord. */
