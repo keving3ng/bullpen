@@ -1020,6 +1020,8 @@ test('missing result file → blocked "coordinator produced no valid result"', a
   );
   assert.equal(h.runRow(runId)?.['status'], 'blocked');
   assert.equal(h.events().find((e) => e.kind === 'blocked')?.payload['reason'], 'coordinator produced no valid result');
+  // Factory slowdown fix: the runs row carries the same reason as the blocked event (it was NULL before).
+  assert.equal(h.runRow(runId)?.['reason'], 'coordinator produced no valid result');
 });
 
 test('BULLPEN-54: a dispatch that reads a version past Bullpen\'s own last write logs reset; the run end notes the version', async () => {

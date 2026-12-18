@@ -236,9 +236,23 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     return value;
   }
 
+  async function readSecretOnce(name: SecretName): Promise<string> {
+    return valueFrom(name, await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'GET' }, 'always'));
+  }
+
+  async function readSecretRetryingOnce(name: SecretName): Promise<string> {
+    try {
+      return await readSecretOnce(name);
+    } catch (error) {
+      if (!(error instanceof SecretError && error.code === 'vault_unavailable')) throw error;
+      return readSecretOnce(name);
+    }
+  }
+
+  /** Factory slowdown fix: one transient vault_unavailable (timeout, 5xx, dropped login) gets one more attempt. */
   async function getSecret(name: SecretName): Promise<string> {
     requireValidName(name);
-    const raw = valueFrom(name, await requestWithRelogin(name, `${KV_PREFIX}${name}`, { method: 'GET' }, 'always'));
+    const raw = await readSecretRetryingOnce(name);
     const value = normalizeToken(raw);
     options.redactor.register(raw);
     options.redactor.register(value);

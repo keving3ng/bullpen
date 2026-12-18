@@ -3432,7 +3432,8 @@ export class Supervisor {
     const status = end?.status ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : FINAL_STATUS[decision.kind]);
     const outcome = end?.outcome ?? (finalizeFailed ? FINALIZE_FAILED_STATUS : decision.kind);
     // BULLPEN-152: a requeue says why on the run_end event and the runs row, so Leon can answer "why did that start bounce".
-    const endReason = decision.kind === 'requeued' ? this.deps.redactor.redact(decision.reason) : undefined;
+    // Blocked runs too: their runs.reason was never written, so the reason lived only in the blocked event.
+    const endReason = 'reason' in decision ? this.deps.redactor.redact(decision.reason) : undefined;
     this.runEvent(run, 'run_end', endReason === undefined ? { runId: run.runId, status, outcome } : { runId: run.runId, status, outcome, reason: endReason });
     await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done');
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).

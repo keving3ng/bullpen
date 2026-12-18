@@ -242,16 +242,26 @@ test('a login that never answers times out as vault_unavailable', async () => {
   const signals: (AbortSignal | undefined)[] = [];
   const error = await rejection(makeTimedReader(hangingFetch(signals, false)).getSecret('github-token'));
   assert.equal(error.code, 'vault_unavailable');
-  assert.equal(signals.length, 1);
+  assert.equal(signals.length, 2, "the login is retried once");
   assert.ok(signals[0] instanceof AbortSignal);
 });
 
-test('a read that never answers times out as vault_unavailable', async () => {
+test('a read that never answers times out as vault_unavailable, after one retry', async () => {
   const signals: (AbortSignal | undefined)[] = [];
   const error = await rejection(makeTimedReader(hangingFetch(signals, true)).getSecret('github-token'));
   assert.equal(error.code, 'vault_unavailable');
-  assert.equal(signals.length, 2);
+  assert.equal(signals.length, 3, 'login and read, then the one retry: the read only, the token is cached');
   assert.ok(signals.every((signal) => signal instanceof AbortSignal));
+});
+
+test('Factory slowdown: one transient vault_unavailable (a 503 read) is retried once and the secret is returned', async () => {
+  const { fetch: fakeFetch, requests } = makeFetch((request, index) => {
+    if (request.url.endsWith('/v1/auth/approle/login')) return loginOk();
+    return index === 1 ? json(503, { errors: ['sealed'] }) : readOk();
+  });
+  const value = await makeReader(fakeFetch).getSecret('github-token');
+  assert.equal(value, SECRET_VALUE);
+  assert.equal(requests.filter((r) => r.method === 'GET').length, 2, 'the failed read was retried once');
 });
 
 test('token secrets have all whitespace removed, including a line break from a wrapped paste', async () => {
