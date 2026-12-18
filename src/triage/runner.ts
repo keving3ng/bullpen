@@ -11,6 +11,7 @@ import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import type { DecideTicket } from './agent.js';
 import { applyDecision, cleanDecision } from './apply.js';
+import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
 import { validateDecision } from './decision.js';
 import { isStuck, kevinAnswersFor, recordRun, recordSkipped, recordTriaged, TRIAGE_ACTOR } from './events.js';
@@ -129,9 +130,8 @@ function inReadingListTrial(deps: TriageRunDeps, candidate: TriageCandidate): bo
   return (deps.readingListProjects ?? []).includes(candidate.projectId);
 }
 
-async function promptFor(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<string> {
+async function promptFor(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate, comments: WorkbenchComment[]): Promise<string> {
   const docs = await docsFor(deps, state, candidate.projectId);
-  const comments = await commentsFor(deps, candidate.ticket.id);
   const openTickets = [...openTicketsOf(state, candidate.projectId).values()];
   const kevinAnswers = kevinAnswersFor(deps.db, candidate.ticket.id, candidate.ticket.version, KEVIN_ANSWER_LIMIT);
   const readingList = inReadingListTrial(deps, candidate);
@@ -169,7 +169,13 @@ function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decis
 }
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
-  const result = await deps.decide(await promptFor(deps, state, candidate));
+  const comments = await commentsFor(deps, candidate.ticket.id);
+  // BULLPEN-231: a cancel, stop or withdraw request in the latest comments leaves the ticket alone, before any decision.
+  if (hasCancelRequest(comments)) {
+    recordSkipped(deps.db, deps.redactor, ref(candidate), 'cancel_requested');
+    return 'skipped';
+  }
+  const result = await deps.decide(await promptFor(deps, state, candidate, comments));
   if (result.submitted === undefined) return noDecision(deps, candidate, result.failure);
   const openTickets = openTicketsOf(state, candidate.projectId);
   const context = { ticket: candidate.ticket, openTickets, cutover: state.cutover, readingList: inReadingListTrial(deps, candidate) };

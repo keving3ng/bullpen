@@ -131,12 +131,13 @@ test('each triaged ticket gets one triage event with ids, action and field names
   assert.equal(JSON.stringify(listEvents(h.db, 0, 100)).includes('It exports'), false);
 });
 
-test('invalid model output, a version conflict or one failed model query skips that ticket only', async () => {
+test('invalid model output, no decision, a version conflict or one failed model query skips that ticket only', async () => {
   const ready = { submitted: { action: 'ready' }, failure: undefined };
   const cases: Array<[Omit<HarnessOptions, 'projects'>, Record<string, unknown>]> = [
     [{ decide: (id) => (id === 'POUR-1' ? { submitted: { action: 'duplicate', duplicate_of: 'VIVI-9' }, failure: undefined } : ready) }, { reason: 'invalid_decision', version: 7, detail: 'duplicate_target' }],
     [{ updateError: (id) => (id === 'POUR-1' ? new WorkbenchError('stale', 409, 'stale_version') : undefined) }, { reason: 'version_conflict', version: 7 }],
     [{ decide: (id) => (id === 'POUR-1' ? { submitted: undefined, failure: 'error_max_turns' } : ready) }, { reason: 'query_failed', version: 7 }],
+    [{ decide: (id) => (id === 'POUR-1' ? { submitted: undefined, failure: undefined } : ready) }, { reason: 'no_decision', version: 7 }],
   ];
   for (const [options, skipped] of cases) {
     const h = harness({ projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] }, ...options });
@@ -161,11 +162,6 @@ test('three failed model queries in a row end the run', async () => {
   const h = harness({ projects: { pour: open }, decide: () => ({ submitted: undefined, failure: 'rate limited' }) });
   assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 3, stuck: 0, stopped: true });
   assert.equal(h.prompts.length, MAX_CONSECUTIVE_QUERY_FAILURES);
-});
-
-test('a query that ends without a decision skips the ticket and goes on', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', 1), task('POUR-2', 2)] }, decide: () => ({ submitted: undefined, failure: undefined }) });
-  assert.deepEqual(await runTriage(h.deps), { triaged: 0, skipped: 2, stuck: 0, stopped: false });
 });
 
 test('a blocked decision records the question and options for the brief', async () => {
@@ -283,12 +279,6 @@ test('a ticket cancelled as a duplicate leaves the other-tickets list for the re
   const lastPrompt = h.prompts[2] ?? '';
   assert.equal(lastPrompt.includes('"id":"POUR-2"'), false);
   assert.ok(lastPrompt.includes('"id":"POUR-1"'));
-});
-
-test('the ticket\'s latest comments reach the prompt', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', 1)] }, comments: { 'POUR-1': [{ actor: 'bullpen-triage', body: 'Kevin chose: SQLite' }] } });
-  await runTriage(h.deps);
-  assert.match(h.prompts[0] ?? '', /Kevin chose: SQLite/);
 });
 
 test('a ticket skipped 3 times at one version is left alone until it changes, and counted as stuck', async () => {
@@ -432,4 +422,22 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
   }
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['acceptance']), /Grant the agent more/);
   assert.match(String(h.updates.find((entry) => entry.id === 'POUR-1')?.patch['description']), /Start here:\n- src\//);
+});
+
+test('the latest comments reach the prompt, but a cancel, stop or withdraw request leaves the ticket alone (BULLPEN-231)', async () => {
+  // BULLPEN-231 (PRECIPEBOX086C-4): a human asked for cancellation on Dec 12 and triage still asked a blocked question on Dec 15.
+  const cases: Array<[string, boolean]> = [
+    ['Please cancel this ticket, the recipe box is going away.', true], ['Stop working on this.', true], ['I withdraw this request.', true],
+    ['This should be cancelled.', true], ['cancel', true], ['No longer needed.', true], ['Don\'t cancel this, Kevin chose: SQLite', false],
+    ['The stop button on the timer does not work.', false], ['Triage (Tess): cancelled as a duplicate of PRECIPEBOX086C-1.', false],
+  ];
+  for (const [body, cancels] of cases) {
+    const comments = { 'PRECIPEBOX086C-4': [{ actor: 'kevin', body: 'Older note' }, { actor: 'kevin', body }] };
+    const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', options: ['A', 'B'] }, failure: undefined });
+    const h = harness({ projects: { precipebox086c: [task('PRECIPEBOX086C-4', 1)] }, comments, decide });
+    assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, body);
+    assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 3, `${body}: no question, no write, no query`);
+    if (cancels) assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'cancel_requested', version: 7 }, body);
+    else assert.ok(h.prompts[0]?.includes(body.slice(-20)), body);
+  }
 });

@@ -17,15 +17,16 @@ export const TRIAGE_ACTOR = 'triage';
 export const STUCK_SKIP_COUNT = 3;
 /**
  * Skip reasons that count toward the per-ticket stuck rule: the ticket itself cannot be triaged as it stands.
+ * A cancel request in the comments (BULLPEN-231) counts: the ticket waits for a person, not for triage.
  * A failed query counts too (separately from the run's 3-in-a-row stop); a Workbench error counts only when
  * Workbench refused the write (4xx), never an outage. Version conflicts never count.
  */
-const STUCK_REASONS: readonly TriageSkipReason[] = ['no_decision', 'invalid_decision', 'query_failed'];
+const STUCK_REASONS: readonly TriageSkipReason[] = ['no_decision', 'invalid_decision', 'query_failed', 'cancel_requested'];
 const WORKBENCH_REFUSAL_MIN = 400;
 const WORKBENCH_REFUSAL_MAX = 499;
 
 /** Why a ticket was left in needs_spec this run. Category names only. */
-export type TriageSkipReason = 'no_decision' | 'invalid_decision' | 'version_conflict' | 'workbench_error' | 'query_failed';
+export type TriageSkipReason = 'no_decision' | 'invalid_decision' | 'version_conflict' | 'workbench_error' | 'query_failed' | 'cancel_requested';
 
 export interface TriagedTicket {
   projectId: string;
