@@ -75,6 +75,8 @@ export const ASK_KEVIN_SHAPE = {
     outcome: z.enum(['done', 'cancelled']),
   })).max(ASK_MAX_OPTIONS).optional()
     .describe('With ticket: options that close the ticket if Kevin picks one, each with its outcome: done (the work is delivered or accepted) or cancelled (skipped, kept as is, not wanted). Mark every closing option here instead of relying on its words.'),
+  offer_code_run: z.boolean().optional()
+    .describe('Only with ticket, for a blocked ticket of a protected docs-only project (kegclaude) that needs a code change: Bullpen adds the button "Allow one code run" (give at most 3 options yourself). If Kevin taps it, the next run of that ticket alone may change code under the paths the ticket names, and the ticket goes to Ready in code. A button you write yourself never grants a code run.'),
 };
 
 /** BULLPEN-183: 2 to 5 related questions in one message that steps through them. */
@@ -191,7 +193,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       // BULLPEN-127: with act-then-tell on, a reviewer deadlock is split by the coordinator, never handed to Kevin.
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;
-      const options = resolved.options;
+      if (input.offer_code_run === true && input.ticket === undefined) return 'not sent: offer_code_run needs the ticket field';
+      let options: readonly string[] = resolved.options;
       let question = input.question;
       let extra: Record<string, unknown> = {};
       let ticket: string | undefined;
@@ -199,9 +202,9 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let deferred = false;
       let urgent = input.urgent === true;
       if (input.ticket !== undefined) {
-        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing);
+        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, input.offer_code_run === true);
         if (!planned.ok) return planned.reason;
-        ({ question, ticket, project, deferred } = planned.plan);
+        ({ question, ticket, project, deferred, options } = planned.plan);
         extra = planned.plan.payload;
         if (extra['priority'] === 0) urgent = true;
       }

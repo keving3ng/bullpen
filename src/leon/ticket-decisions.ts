@@ -3,7 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
-import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
+import { namedPaths } from '../coordinator/docs-guard.js';
+import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -26,6 +27,9 @@ import type { TurnOrigin } from './turn-context.js';
  * - Only Kevin's own Telegram turns count. Unblocking is refused for unmanaged projects, human-step/human-only
  *   tickets (BULLPEN-60), blockers whose resolution owner is neither agent nor user, Workbench and kegclaude tickets
  *   (protectedUnblockRefusal), and a blocker that changed since the question was asked.
+ * - BULLPEN-175: a question about a protected docs project's ticket (kegclaude) may offer CODE_RUN_OPTION, added in
+ *   code (offerCodeRun). Kevin choosing it records a single-use code-run grant for that ticket and the paths it names
+ *   (src/store/code-run-grants.ts) and moves the ticket to Ready, the one exception to protectedUnblockRefusal.
  */
 
 const KEVIN_ACTOR = 'kevin';
@@ -127,11 +131,15 @@ export function closingStatus(label: string, ticket: string): ClosingStatus | un
   if (!kinds.includes('close')) return undefined;
   return kinds.includes('keep') ? 'cancelled' : 'done';
 }
+/** BULLPEN-175: Kevin's buttons on one question, the code-run option included. */
+const MAX_OPTIONS_WITH_CODE_RUN = 4;
 /** The question text folded into a ticket's acceptance is cut to this many characters. */
 const MAX_FOLDED_QUESTION = 200;
 /** A typed reply that is a plain approval, after normalisation (lower case, no trailing punctuation, no ticket id). */
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
+/** BULLPEN-175: the code-written option that grants one code run; a label Leon writes himself never grants one. */
+export const CODE_RUN_OPTION = 'Allow one code run';
 /** A whole ticket id: the only ticket a question may be tied to, so code-written notes can name it as is. */
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
 
@@ -143,6 +151,8 @@ export interface TicketDecisionDeps {
   projects: readonly ProjectConfig[];
   workbench: DecisionWorkbench;
   now: () => Date;
+  /** BULLPEN-175: records a code-run grant (grantCodeRunStart in src/ticket-starts.ts, wired in src/app.ts); absent, none is granted. */
+  grantCodeRun?: (input: { ticket: TicketState['ticket']; project: string; paths: string[]; askEventId: number }) => void;
 }
 
 /** A stored ask_kevin question tied to a ticket. */
@@ -159,6 +169,10 @@ export interface TicketAsk {
   askedAt: string;
   /** BULLPEN-178: options Leon marked as closing (ask_kevin `closing`), by index, with the outcome they close as. */
   closing: Partial<Record<number, ClosingStatus>>;
+  /** BULLPEN-175: CODE_RUN_OPTION was added in code (planTicketAsk), so choosing it grants a code run. */
+  codeRun: boolean;
+  /** BULLPEN-175: the paths Kevin was shown with the code-run button; the grant records exactly these. */
+  codePaths: string[];
 }
 
 /** BULLPEN-178: ask_kevin's mark that an option closes the ticket, and as what. */
@@ -227,6 +241,8 @@ function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
     deferred: record['deferred'] === true,
     askedAt: String(row['ts']),
     closing: storedClosing(record['closing'], options.length),
+    codeRun: record['codeRun'] === true,
+    codePaths: Array.isArray(record['codePaths']) ? record['codePaths'].filter((path): path is string => typeof path === 'string') : [],
   };
 }
 
@@ -313,13 +329,16 @@ function foldedAcceptance(acceptance: string, line: string): string {
 
 // ---- applying an answer ------------------------------------------------------------------------------
 
-type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused';
+type DecisionResult = 'ready' | ClosingStatus | 'recorded' | 'refused' | 'code_run';
 
 interface Applied {
   result: DecisionResult;
   reason?: string;
   /** For 'ready': whether the decision was folded into the acceptance (false for protected projects). */
   folded?: boolean;
+  /** For 'code_run': the granted paths, and whether Workbench took the move to Ready. */
+  paths?: string[];
+  movedToReady?: boolean;
 }
 
 function recordDecision(deps: TicketDecisionDeps, answer: TicketAnswer, applied: Applied): void {
@@ -361,13 +380,14 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; this answer does not resolve the blocker, so the ticket stays as it is.`);
     return { result: 'recorded' };
   }
-  const refusal = answerRefusal(state, answer, deps);
+  const refusal = grantsCodeRun(answer) ? codeRunRefusal(state, answer, deps) : answerRefusal(state, answer, deps);
   if (refusal !== undefined) {
     const not = answer.closes === undefined ? 'not moved to Ready' : `not closed as ${answer.closes}`;
     await deps.workbench.comment(state.ticket.id, `${line} Recorded by Bullpen; ${not}: ${refusal}.`);
     return { result: 'refused', reason: refusal };
   }
   if (answer.closes !== undefined) return closeTicket(deps, state, answer.closes, line);
+  if (grantsCodeRun(answer)) return grantCodeRun(deps, state, answer, line);
   // The answer text may be an option label Leon wrote: never fold it into a protected ticket's spec (Bullpen's own tickets
   // included), whose creator the dispatch gate trusts. There the decision is recorded in the comment only.
   // A first-version prototype ticket is also left as filed: its text is what Kevin's tap approved.
@@ -386,6 +406,57 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
   }
   return { result: 'ready', folded: fold };
+}
+
+/** BULLPEN-175: Kevin chose the code-written code-run option of a question that offered it. */
+function grantsCodeRun(answer: TicketAnswer): boolean {
+  return answer.ask.codeRun && answer.resolves && answer.closes === undefined && answer.answer === CODE_RUN_OPTION;
+}
+
+/** The protected docs project a code run may be granted in, or why not (for asking and for Kevin's answer alike). */
+function codeRunScope(state: TicketState, projects: readonly ProjectConfig[]): { paths: string[]; project: string } | { refusal: string } {
+  const project = projects.find((candidate) => candidate.workbenchProject === state.ticket.projectId);
+  if (project === undefined || project.kind !== 'docs' || !isProtectedProject(project)) return { refusal: 'a code run can only be granted on a protected docs-only project\'s ticket' };
+  const paths = namedPaths(`${state.ticket.description}\n${state.ticket.acceptance}`);
+  if (paths.length === 0) return { refusal: 'the ticket names no file or directory for the code change' };
+  return { paths, project: project.name };
+}
+
+/** Why Kevin's code-run answer may not grant the run: the general guard (not the protected one) plus the grant's scope. */
+function codeRunRefusal(state: TicketState, answer: TicketAnswer, deps: TicketDecisionDeps): string | undefined {
+  const refused = unblockRefusal(state, deps.projects);
+  if (refused !== undefined) return refused;
+  if (!sameBlocker(state, answer.ask.blockerReason, deps.redactor)) return 'its blocker changed since the question was asked';
+  const scope = codeRunScope(state, deps.projects);
+  if ('refusal' in scope) return scope.refusal;
+  // BULLPEN-175: the grant records the paths Kevin was shown; if the ticket's text now names others, the answer is refused.
+  return JSON.stringify(scope.paths) === JSON.stringify(answer.ask.codePaths) ? undefined : 'the files its text names changed since the question was asked';
+}
+
+/**
+ * BULLPEN-175: records the single-use grant for the ticket's text as it reads now, then moves it to Ready. When
+ * Workbench refuses the move, the grant stays and Kevin is told the one step left (move the ticket to Ready).
+ */
+async function grantCodeRun(deps: TicketDecisionDeps, state: TicketState, answer: TicketAnswer, line: string): Promise<Applied> {
+  const scope = codeRunScope(state, deps.projects);
+  if ('refusal' in scope) return { result: 'refused', reason: scope.refusal };
+  if (deps.grantCodeRun === undefined) return { result: 'refused', reason: 'code-run grants are not wired' };
+  deps.grantCodeRun({ ticket: state.ticket, project: scope.project, paths: answer.ask.codePaths, askEventId: answer.ask.eventId });
+  let movedToReady = true;
+  try {
+    await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
+  } catch (error) {
+    if (!(error instanceof WorkbenchError)) throw error;
+    movedToReady = false;
+  }
+  const moved = movedToReady ? ' and moved the ticket to Ready' : '; Workbench refused the move to Ready, so Kevin must move it there';
+  try {
+    await deps.workbench.comment(state.ticket.id, `${line} Bullpen recorded one code run for this ticket only, limited to ${scope.paths.join(', ')}${moved}. Its next run uses it up; later runs are documentation only again.`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });
+  }
+  return { result: 'code_run', paths: answer.ask.codePaths, movedToReady };
 }
 
 /**
@@ -423,6 +494,12 @@ function noteFor(answer: TicketAnswer, applied: Applied): string {
     return applied.folded === false
       ? `${ticket} moved to Ready; the decision is recorded in a comment (a protected project's acceptance is never rewritten).`
       : `${ticket} moved to Ready with the decision folded into its acceptance.`;
+  }
+  if (applied.result === 'code_run') {
+    const scope = `one code run allowed, limited to ${(applied.paths ?? []).join(', ')}`;
+    return applied.movedToReady === true
+      ? `${ticket} moved to Ready with ${scope}; its next run uses it up.`
+      : `${ticket}: ${scope}, but Workbench refused the move to Ready. Tell Kevin his one step: move ${ticket} to Ready in Workbench.`;
   }
   if (applied.result === 'done' || applied.result === 'cancelled') return `${ticket} closed as ${applied.result} on Kevin's answer; it will not be dispatched again.`;
   if (applied.result === 'recorded') return `${ticket}: the answer was recorded on the ticket; it does not resolve the blocker, so the ticket stays blocked.`;
@@ -594,7 +671,8 @@ export interface TicketAskPlan {
   payload: Record<string, unknown>;
   /** True when the question waits for the morning brief instead of being sent now. */
   deferred: boolean;
-  /** The options as sent, in order (BULLPEN-178 stores the closing marks against them). */
+  /** The options as sent, in order (BULLPEN-178 stores the closing marks against them); BULLPEN-175 adds
+   *  CODE_RUN_OPTION after Leon's own when a code run is offered. */
   options: readonly string[];
 }
 
@@ -609,6 +687,7 @@ export async function planTicketAsk(
   deps: Pick<TicketDecisionDeps, 'db' | 'projects' | 'now'> & { workbench: Pick<WorkbenchClient, 'getTicketState'> },
   ticketId: string, question: string, options: readonly string[], keepBlocked: readonly string[] | undefined, origin: TurnOrigin,
   closingMarks: readonly ClosingMark[] = [],
+  offerCodeRun = false,
 ): Promise<TicketAskOutcome> {
   let state: TicketState;
   try {
@@ -633,18 +712,34 @@ export async function planTicketAsk(
   const deferred = !inConversation && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
   // First, always: an id further on can be dropped by plainRefs or stand behind another ticket's.
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
-  const own = options;
+  // BULLPEN-175: the code-run button is added here, in code, only where a grant could be recorded; it always resolves the blocker.
+  const own = options.filter((option) => !sameLabel(option, CODE_RUN_OPTION));
   const closing = markedClosing(own, closingMarks, keepBlocked ?? []);
   if (typeof closing === 'string') return { ok: false, reason: `not sent: ${closing}` };
+  let shown = named;
+  let codePaths: string[] = [];
+  if (offerCodeRun) {
+    const scope = codeRunScope(state, deps.projects);
+    if ('refusal' in scope) return { ok: false, reason: `not sent: ${scope.refusal}` };
+    if (own.length >= MAX_OPTIONS_WITH_CODE_RUN) return { ok: false, reason: `not sent: with offer_code_run, give at most ${MAX_OPTIONS_WITH_CODE_RUN - 1} options; Bullpen adds "${CODE_RUN_OPTION}"` };
+    // Kevin sees exactly what his tap grants: the same paths grantCodeRun records (the ticket's text then must still match).
+    codePaths = scope.paths;
+    shown = `${named}\n"${CODE_RUN_OPTION}" lets its next run alone change code under: ${scope.paths.join(', ')}.`;
+  }
+  const asked = offerCodeRun ? [...own, CODE_RUN_OPTION] : own;
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
-    resolving: [...new Set([...resolvingOptions(own, ticket, keepBlocked), ...closing.map((mark) => mark.index)])].sort((a, b) => a - b),
+    resolving: [...new Set([...resolvingOptions(own, ticket, keepBlocked), ...closing.map((mark) => mark.index), ...(offerCodeRun ? [own.length] : [])])].sort((a, b) => a - b),
     priority: state.ticket.priority,
   };
   if (deferred) payload['deferred'] = true;
+  if (offerCodeRun) {
+    payload['codeRun'] = true;
+    payload['codePaths'] = codePaths;
+  }
   if (closing.length > 0) payload['closing'] = closing;
-  return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred, options: own } };
+  return { ok: true, plan: { question: shown, ticket, project: project.name, payload, deferred, options: asked } };
 }
 
 const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();

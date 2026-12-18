@@ -1264,6 +1264,20 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
   assert.match((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched/);
 });
 
+// BULLPEN-175: the code-written button must reach Kevin and the stored ask, or his tap cannot grant the run.
+test('BULLPEN-175: ask_kevin with offer_code_run sends and stores the "Allow one code run" button', async () => {
+  const h = harness(PROTECTED_MANAGED);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about AGENTCONFIG-12?' });
+  h.setTicketProject('agentconfig');
+  h.setTicketStatus('blocked');
+  h.setTicketDescription('Replace `hooks/guard.sh` with a parsed one.');
+  h.setBlocker({ cause: 'needs_code', reason: 'docs-only project', resolutionOwner: 'user' });
+  const result = await call(h, 'ask_kevin', { question: 'It needs a code change. Allow it?', options: ['Not yet', 'Explain more'], ticket: 'AGENTCONFIG-12', offer_code_run: true });
+  assert.match(result.text, /^asked/);
+  assert.deepEqual(h.notices[0]?.buttons?.map((button) => button.label), ['Not yet', 'Explain more', 'Allow one code run']);
+  assert.deepEqual(events(h.db).find((event) => event.kind === 'ask')?.payload['options'], ['Not yet', 'Explain more', 'Allow one code run']);
+});
+
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
   for (const [name, wb, id] of [['workbench', 'bench', 'BENCH-1'], ['kegclaude', 'agentconfig', 'AGENTCONFIG-1']] as const) {
     const h = harness(PROTECTED_MANAGED);

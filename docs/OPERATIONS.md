@@ -2333,3 +2333,23 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 - Past the queue: `urgent` (ask_kevin or notify_kevin, or a P0 ticket; rings even overnight), questions asked in
   Kevin's conversation, and image questions (their pictures are already out). Conversation replies never queue.
 - Leon sees the queue in his status preface and with the `decision_queue` tool. Events: kind `decision_queue`.
+
+## One-off code run on a protected docs-only ticket (BULLPEN-175)
+
+Runs in a protected docs-only project (kegclaude) may change documentation only, and Bullpen never moves such tickets
+to Ready. One exception, created only by Kevin's own answer:
+
+- Leon asks about the blocked ticket with ask_kevin `offer_code_run` (and the ticket). Bullpen refuses the question
+  unless the ticket is a protected docs project's and its description or acceptance names repo-relative paths
+  (`namedPaths` in src/coordinator/docs-guard.ts: backticked or plain path tokens; never a URL, an absolute path, `..`,
+  or a hidden path such as `.claude/` or `.github/`). Bullpen adds the button "Allow one code run" and names the paths
+  in the question, so Kevin sees what his tap grants. A button Leon writes himself grants nothing.
+- Kevin's tap (or typed choice) records a grant in table `code_run_grants` (src/store/code-run-grants.ts): that ticket
+  only, the ticket's text as it read then (its fingerprint) and those paths. Bullpen moves the ticket to Ready; if
+  Workbench refuses, Leon tells Kevin the one step (move it to Ready). The grant also approves that text's start.
+- The ticket's next docs run uses the grant up in one statement (event `code_run_grant`). Its prompt allows code under
+  the paths, and the docs check lets regular files there through (never a symlink, submodule, agent instruction file
+  or hidden path). Protected-project review still blocks the run for Kevin. Later runs are documentation only again;
+  a changed ticket text, another ticket, or a second run finds no grant. A run that fails after taking the grant uses
+  it up: Kevin taps again on a new question.
+- Settings outside the repository (Kevin's personal Claude settings, for example) stay a human step in the result.

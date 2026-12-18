@@ -113,7 +113,7 @@ import { grantOverrideOnTap } from './usage/override-offers.js';
 import { createDependencySweeper } from './leon/dependency-unblock.js';
 import { createTicketAnswerHandler } from './leon/ticket-decisions.js';
 import { createTelegram } from './telegram.js';
-import { createTicketStartGate } from './ticket-starts.js';
+import { createTicketStartGate, grantCodeRunStart } from './ticket-starts.js';
 import { parseTriageTap } from './messaging/triage-buttons.js';
 import type { TriageTap } from './messaging/triage-buttons.js';
 import { runTriageQuery } from './triage/agent.js';
@@ -921,7 +921,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'warn', payload: { stage: 'telegram_typing', message } }),
   });
   // BULLPEN-66: Kevin's answer to a ticket question is recorded and, if it resolves the blocker, moves the ticket to Ready, in code.
-  const ticketAnswers = createTicketAnswerHandler({ db, redactor, projects: config.projects, workbench: leonWorkbench, now });
+  const ticketAnswers = createTicketAnswerHandler({
+    db, redactor, projects: config.projects, workbench: leonWorkbench, now,
+    // BULLPEN-175: Kevin's "Allow one code run" tap records a single-use grant.
+    grantCodeRun: (input) => grantCodeRunStart(db, input, now()),
+  });
   const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, typing, ticketAnswers });
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
