@@ -35,6 +35,11 @@ const SERIES_TAP_COMMAND = 'series_tap';
 const KEVIN_ACTOR = 'kevin';
 const BULLPEN_ACTOR = 'bullpen';
 
+/** True for a series button: Telegram leaves its buttons alone on a tap, since code edits the message to the next step. */
+export function isSeriesTap(data: string): boolean {
+  return TAP_PATTERN.test(data);
+}
+
 /** The buttons of step `step`: its options, then Back from the second step on. */
 export function seriesButtons(eventId: number, step: number, options: readonly string[]): NoticeButton[] {
   const buttons = options.map((label, index) => ({ label, data: `${SERIES_PREFIX}:${eventId}:${step}:${index}` }));
@@ -92,18 +97,21 @@ export interface SeriesTapDeps {
 }
 
 /** What Leon reads once answers are in: fenced (Leon wrote the questions), with the rule that a tap needs no acknowledgement. */
-function answersText(series: StoredSeries, answers: readonly string[], finished: boolean): string {
+function answersText(series: StoredSeries, answers: readonly string[], event: 'finished' | 'one' | 'back'): string {
   const pairs = answers.map((answer, index) => ({ question: series.questions[index]?.question ?? '', answer }));
-  const lead = finished
-    ? `Kevin tapped his answers to all ${series.questions.length} questions of your question series (ask ${series.eventId}). His message already shows them as a summary.`
-    : `Kevin tapped his answer to question ${answers.length} of ${series.questions.length} of your question series (ask ${series.eventId}); the rest are still on his screen.`;
+  const total = series.questions.length;
+  const lead = {
+    finished: `Kevin tapped his answers to all ${total} questions of your question series (ask ${series.eventId}). His message already shows them as a summary.`,
+    one: `Kevin tapped his answer to question ${answers.length} of ${total} of your question series (ask ${series.eventId}); the rest are still on his screen.`,
+    back: `Kevin tapped Back in your question series (ask ${series.eventId}): his answer to question ${answers.length + 1} of ${total} is withdrawn and he is choosing again. His answers that still stand are below.`,
+  }[event];
   const rule = `Do not acknowledge or restate them: reply exactly ${NO_REPLY} unless you did something he should know about or need more from him.`;
   return `${lead} ${rule}\n${fenceUntrusted('leon', JSON.stringify(pairs))}`;
 }
 
 /**
- * Handles a tap on a series button: records it, edits the message to the next step or the summary, and hands Leon the
- * answers. A tap on a step that is no longer showing (a double tap, an old copy) is logged and does nothing more.
+ * Handles a tap on a series button: edits the message to the next step or the summary, records the tap, and hands Leon
+ * the answers. A tap on a step that is no longer showing (a double tap, an old copy) is logged and does nothing more.
  * Returns false for data that is no series button.
  */
 export async function handleSeriesTap(deps: SeriesTapDeps, data: string, messageId: number): Promise<boolean> {
@@ -123,20 +131,28 @@ export async function handleSeriesTap(deps: SeriesTapDeps, data: string, message
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'warn', payload: { stage: 'series_tap_stale', askEventId: series.eventId, step, choice } });
     return true;
   }
-  appendEvent(deps.db, deps.redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: SERIES_TAP_COMMAND, askEventId: series.eventId, step, option: option ?? BACK } });
   const answers = choice === BACK ? before.slice(0, -1) : [...before, option ?? ''];
   const finished = answers.length === series.questions.length;
   const next = finished
     ? { text: seriesSummaryText(series, answers), buttons: [] }
     : { text: seriesStepText(series, answers), buttons: seriesButtons(series.eventId, answers.length, series.questions[answers.length]?.options ?? []) };
-  const shown = await deps.notifier.replace(messageId, next.text, next.buttons);
+  let shown: number | undefined;
+  try {
+    shown = await deps.notifier.replace(messageId, next.text, next.buttons);
+  } catch (cause) {
+    appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', payload: { stage: 'series_step', askEventId: series.eventId, message: cause instanceof Error ? cause.message : String(cause) } });
+    // Before the last answer the tap is not recorded: the step still showing keeps working buttons, so Kevin taps again.
+    if (!finished) return true;
+  }
+  // Recorded only once the next step shows (or, on the last answer, always: the answers are complete without the summary).
+  appendEvent(deps.db, deps.redactor, { actor: KEVIN_ACTOR, kind: 'answer', payload: { command: SERIES_TAP_COMMAND, askEventId: series.eventId, step, option: option ?? BACK } });
   const askTap = { eventId: series.eventId, optionIndex: choice === BACK ? -1 : Number(choice) };
   if (finished) {
     // BULLPEN-100/174: the series is answered only now: one decision-queue item, settled once.
     deps.notifier.markAnswered(shown ?? messageId);
-    deps.deliver(answersText(series, answers, true), shown ?? messageId, askTap);
-  } else if (series.deliver === 'each' && choice !== BACK) {
-    deps.deliver(answersText(series, answers, false), shown ?? messageId, askTap);
+    deps.deliver(answersText(series, answers, 'finished'), shown ?? messageId, askTap);
+  } else if (series.deliver === 'each') {
+    deps.deliver(answersText(series, answers, choice === BACK ? 'back' : 'one'), shown ?? messageId, askTap);
   }
   return true;
 }

@@ -1,5 +1,6 @@
 import { layoutForPhone, phoneBubbles } from './messaging/phone-format.js';
 import { SendFailure } from './messaging/send-failure.js';
+import { isSeriesTap } from './messaging/ask-series.js';
 import type { NewEvent } from './store/events.js';
 import { isRecord } from './errors.js';
 import { sleep } from './async.js';
@@ -465,13 +466,15 @@ export function createTelegram(opts: TelegramOptions): Telegram {
    * Best effort: stops the button's spinner and removes the buttons so a choice is tapped once. BULLPEN-53: each step is
    * retried on a network error, 429 or 5xx, and the buttons are removed even when the spinner could not be stopped.
    */
-  async function acknowledgeTap(callbackId: string, messageId: number | undefined, chatId: number): Promise<void> {
+  async function acknowledgeTap(callbackId: string, messageId: number | undefined, chatId: number, data: string | undefined): Promise<void> {
     try {
       await postWithRetry('answerCallbackQuery', { callback_query_id: callbackId });
     } catch (cause) {
       logError(describeFailure('acknowledgeTap', cause));
     }
-    if (messageId === undefined) return;
+    // BULLPEN-183: a question series keeps its buttons: code edits the message to the next step, and if that fails the
+    // step still showing must stay tappable.
+    if (messageId === undefined || (data !== undefined && isSeriesTap(data))) return;
     try {
       await postWithRetry('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     } catch (cause) {
@@ -481,7 +484,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
 
   async function handleButton(update: TelegramUpdate, callback: { id: string; data: string | undefined }): Promise<void> {
     const group = groupOf(update);
-    await acknowledgeTap(callback.id, update.messageId, group?.chatId ?? opts.ownerId);
+    await acknowledgeTap(callback.id, update.messageId, group?.chatId ?? opts.ownerId, callback.data);
     if (opts.onButton === undefined || callback.data === undefined || update.messageId === undefined) return;
     try {
       await opts.onButton({ data: callback.data, messageId: update.messageId, ...(group === undefined ? {} : { group }) });

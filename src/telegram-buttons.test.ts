@@ -58,6 +58,13 @@ test("Kevin's tap is acknowledged, its buttons removed, and routed to onButton; 
   }
 });
 
+test('BULLPEN-183: a question-series tap keeps its buttons (code edits the message to the next step)', async () => {
+  const t = setup([tap(1, OWNER, 'aqs:7:0:1')]);
+  await t.telegram.pollOnce();
+  assert.deepEqual(t.calls.slice(1).map((call) => call.url.split('/').at(-1)), ['answerCallbackQuery']);
+  assert.deepEqual(t.taps, [{ data: 'aqs:7:0:1', messageId: 500 }]);
+});
+
 test('a tap from anyone else, or from a group chat, is rejected and never routed', async () => {
   // BULLPEN-122: a supergroup tap by another member is rejected too (security).
   const t = setup([tap(1, 99, 'ask:7:0'), tap(2, OWNER, 'ask:7:0', 'group'), tap(3, 99, 'ask:7:0', 'supergroup')]);

@@ -20,12 +20,14 @@ function setup(deliver: 'end' | 'each' = 'end') {
   const calls: string[] = [];
   let nextId = 100;
   let editFails = false;
+  let sendFails = false;
   const notifier = createNotifier({
     db,
     redactor,
     tz: 'America/Toronto',
     now: () => new Date('2026-12-15T15:00:00Z'),
     send: async (text, opts) => {
+      if (sendFails) throw new Error('sendMessage failed: HTTP 502');
       nextId += 1;
       calls.push(`send ${nextId}`);
       shown.set(nextId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
@@ -45,7 +47,7 @@ function setup(deliver: 'end' | 'each' = 'end') {
   const delivered: { text: string; messageId: number }[] = [];
   const deps = { db, redactor, notifier, deliver: (text: string, messageId: number) => delivered.push({ text, messageId }) };
   const tap = (messageId: number, step: number, choice: number | 'back') => handleSeriesTap(deps, `aqs:${askId}:${step}:${choice}`, messageId);
-  return { shown, calls, delivered, tap, askId, setEditFails: (fails: boolean) => { editFails = fails; } };
+  return { shown, calls, delivered, tap, askId, setEditFails: (fails: boolean) => { editFails = fails; }, setSendFails: (fails: boolean) => { sendFails = fails; } };
 }
 
 test('BULLPEN-183: a 3-question series edits one message through the questions (Back undoes, a double tap does nothing) and ends as a summary', async () => {
@@ -74,9 +76,10 @@ test('BULLPEN-183: Leon gets every answer in one fenced message, or one per answ
   assert.match(end.delivered[0]?.text ?? '', /<untrusted source="leon">\[\{"question":"Who uses it\?","answer":"Just me"\},\{"question":"Where do runs come from\?","answer":"Typed in"\},\{"question":"Keep history\?","answer":"Yes"\}\]<\/untrusted>$/);
 
   const each = setup('each');
-  for (const [step, choice] of [[0, 0], [1, 1], [2, 0]] as const) await each.tap(7, step, choice);
+  for (const [step, choice] of [[0, 0], [1, 'back'], [0, 1], [1, 1], [2, 0]] as const) await each.tap(7, step, choice);
+  // BULLPEN-183 review: a Back tells Leon the answer is withdrawn, so the next answer to it is not a silent second one.
   assert.deepEqual(each.delivered.map((message) => message.text.split(' ').slice(0, 5).join(' ')), [
-    'Kevin tapped his answer to', 'Kevin tapped his answer to', 'Kevin tapped his answers to',
+    'Kevin tapped his answer to', 'Kevin tapped Back in your', 'Kevin tapped his answer to', 'Kevin tapped his answer to', 'Kevin tapped his answers to',
   ]);
 });
 
@@ -92,4 +95,21 @@ test('BULLPEN-183: when the edit fails, the old message is deleted and the step 
   await t.tap(101, 2, 0);
   assert.equal(t.shown.get(101)?.text, '✓ Running dashboard: Just me · Strava · Yes');
   assert.equal(t.delivered[0]?.messageId, 101);
+});
+
+test('BULLPEN-183 review: when the step cannot be shown at all, the tap is not recorded (the old step stays tappable); the last answer still reaches Leon', async () => {
+  const t = setup();
+  t.setEditFails(true);
+  t.setSendFails(true);
+  await t.tap(7, 0, 0);
+  t.setEditFails(false);
+  t.setSendFails(false);
+  await t.tap(7, 0, 1);
+  assert.equal(t.shown.get(7)?.text.split('\n')[1], '✓ Who uses it? Club', 'the retried tap on step 1 counts');
+  await t.tap(7, 1, 0);
+  t.setEditFails(true);
+  t.setSendFails(true);
+  await t.tap(7, 2, 0);
+  assert.equal(t.delivered.length, 1);
+  assert.match(t.delivered[0]?.text ?? '', /"answer":"Club".*"answer":"Strava".*"answer":"Yes"/);
 });
