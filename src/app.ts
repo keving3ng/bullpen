@@ -1,3 +1,5 @@
+import { handleSeriesTap } from './messaging/ask-series.js';
+import type { SeriesTapDeps } from './messaging/ask-series.js';
 import { leonSystemPrompt } from './leon/persona.js';
 import { handleUndoTap, isUndoTap } from './act-undo.js';
 import { judgePendingTurns, createShadowJudgeRunner } from './shadow/judge.js';
@@ -1015,6 +1017,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       }
     });
   };
+  const seriesTapDeps: SeriesTapDeps = {
+    db,
+    redactor,
+    notifier,
+    deliver: (text, messageId, askTap) => enqueueMessage({ text, messageId, askTap }),
+  };
   const botPhotoDeps: BotPhotoDeps = {
     db,
     downloadFile: async (fileId, maxBytes) => telegram.downloadFile(fileId, maxBytes),
@@ -1061,6 +1069,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
         await notifier.notify({ kind: 'command_reply', text: askReply });
         return;
       }
+      // BULLPEN-183: a question series steps in code (the message edits to the next question); Leon hears once it is done.
+      if (await handleSeriesTap(seriesTapDeps, tap.data, tap.messageId)) return;
       // BULLPEN-100: a tapped message is answered: it is never edited after this.
       notifier.markAnswered(tap.messageId);
       // BULLPEN-174: Ready and Notices on the decision queue's summary are code: the next item, never a Leon turn.

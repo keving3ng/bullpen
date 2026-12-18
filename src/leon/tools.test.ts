@@ -254,7 +254,7 @@ test('tool list names match exactly', () => {
     'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
     'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
-    'service_status', 'ask_kevin', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
+    'service_status', 'ask_kevin', 'ask_kevin_series', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
     'create_job', 'update_job', 'list_jobs',
     'memory_list', 'memory_read', 'memory_write',
     'triage_status', 'pause_triage',
@@ -622,6 +622,28 @@ test('ask_kevin with options sends one button per option, each naming the stored
     { label: 'Make /data 0755', data: `ask:${ask?.id}:0` },
     { label: 'Use O_PATH', data: `ask:${ask?.id}:1` },
   ]);
+});
+
+test('BULLPEN-183: ask_kevin_series sends one message with the first question and its buttons; a repeat is refused', async () => {
+  const h = harness();
+  const input = {
+    title: 'Running dashboard',
+    questions: [
+      { question: 'Who uses it?', options: ['Just me', 'Club'] },
+      { question: 'Where do runs come from?', options: ['Strava', 'Typed in'] },
+      { question: 'Keep history?', options: ['Yes', 'No'] },
+    ],
+  };
+  assert.match((await call(h, 'ask_kevin_series', input)).text, /^asked as one message/);
+  const ask = events(h.db).find((event) => event.kind === 'ask');
+  assert.equal(h.notices.length, 1);
+  assert.equal(h.notices[0]?.text, 'Running dashboard · 1 of 3\nWho uses it?');
+  assert.deepEqual(h.notices[0]?.buttons, [
+    { label: 'Just me', data: `aqs:${ask?.id}:0:0` },
+    { label: 'Club', data: `aqs:${ask?.id}:0:1` },
+  ]);
+  assert.match((await call(h, 'ask_kevin_series', input)).text, /^not sent: Kevin already has these questions open/);
+  assert.equal(h.notices.length, 1);
 });
 
 test('BULLPEN-53: ask_kevin refuses a question about the same tickets (or in the same words) while one is open', async () => {

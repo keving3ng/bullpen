@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { healthServiceKey, ticketPrefixOf } from '../config.js';
 import { listDirectives, recordDirectDirective } from '../directives.js';
 import { askButtons } from '../messaging/ask-buttons.js';
+import { seriesButtons, seriesStepText } from '../messaging/ask-series.js';
 import { queueView } from '../messaging/decision-queue.js';
 import { resolveAskOptions } from './ask-options.js';
 import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
@@ -74,6 +75,24 @@ export const ASK_KEVIN_SHAPE = {
     outcome: z.enum(['done', 'cancelled']),
   })).max(ASK_MAX_OPTIONS).optional()
     .describe('With ticket: options that close the ticket if Kevin picks one, each with its outcome: done (the work is delivered or accepted) or cancelled (skipped, kept as is, not wanted). Mark every closing option here instead of relying on its words.'),
+};
+
+/** BULLPEN-183: 2 to 5 related questions in one message that steps through them. */
+export const ASK_SERIES_MAX_QUESTIONS = 5;
+const SERIES_TITLE_MAX_CHARS = 60;
+const SERIES_QUESTION_MAX_CHARS = 200;
+
+export const ASK_KEVIN_SERIES_SHAPE = {
+  title: z.string().min(1).max(SERIES_TITLE_MAX_CHARS).optional()
+    .describe('What the questions are about, in two or three words (e.g. "Running dashboard"). Heads the message and its final summary.'),
+  questions: z.array(z.object({
+    question: z.string().min(1).max(SERIES_QUESTION_MAX_CHARS).describe('One short line, no choices listed in it'),
+    options: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).min(2).max(ASK_MAX_OPTIONS).describe('2-4 short answers he taps'),
+  })).min(2).max(ASK_SERIES_MAX_QUESTIONS),
+  deliver: z.enum(['end', 'each']).optional()
+    .describe('end (default): all his answers reach you in one message after the last tap. each: one message per answer, only when you must act on an answer before the next.'),
+  decision: ASK_KEVIN_SHAPE.decision,
+  urgent: ASK_KEVIN_SHAPE.urgent,
 };
 
 export const USAGE_STATUS_SHAPE = {};
@@ -212,6 +231,45 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
+/**
+ * BULLPEN-183: several related questions as one Telegram message. Bullpen steps through them in code (editing the message
+ * on each tap, then into a one-line summary) and hands Leon the answers in one message; no ticket questions (they keep
+ * ask_kevin's ticket handling).
+ */
+function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
+  return defineTool(
+    deps,
+    'ask_kevin_series',
+    'Ask Kevin 2-5 related questions as ONE Telegram message: it shows the first question with its buttons, steps to the next on each tap ("2 of 3"), and ends as a one-line summary of his answers. Use it whenever you have more than one question at once (a new idea\'s questions, several pending decisions), instead of several ask_kevin calls. Every question needs 2-4 options. Send no message before or after it about the questions: the message stands alone, and each tap is acknowledged by the message itself. His answers arrive later as one message starting "Kevin tapped". Not for blocked-ticket questions (ask_kevin with ticket).',
+    ASK_KEVIN_SERIES_SHAPE,
+    async (input) => {
+      const questions = input.questions.map((entry) => ({ question: entry.question, options: [...entry.options] }));
+      // The stored question is every line, so a repeat of the same series is refused like a repeated ask_kevin.
+      const question = [input.title, ...questions.map((entry) => entry.question)].filter((line) => line !== undefined).join(' / ');
+      const prefixes = deps.projects.map(ticketPrefixOf);
+      const ticketsOf = (text: string): string[] => [...new Set(findTicketCodes(text, prefixes))].sort();
+      const repeated = repeatedAsk(deps.db, (deps.now ?? (() => new Date()))(), question, undefined, ticketsOf);
+      if (repeated !== undefined) return `not sent: Kevin already has these questions open (ask ${repeated}) and has not replied since; wait for his answers`;
+      const payload = { question, options: [], series: questions, deliver: input.deliver ?? 'end', ...(input.title === undefined ? {} : { title: input.title }) };
+      const askId = appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'ask', payload });
+      const first = questions[0];
+      const notice: Notice = {
+        kind: 'question',
+        text: seriesStepText({ title: input.title, questions }, []),
+        buttons: seriesButtons(askId, 0, first?.options ?? []),
+        // BULLPEN-174: the whole series is one item in Kevin's decision queue.
+        decision: { tickets: ticketsOf(question), ...(input.decision === undefined ? {} : { key: input.decision }) },
+      };
+      const bypass = queueBypass(deps, input.urgent === true);
+      if (bypass !== undefined) notice.bypassQueue = bypass;
+      const result = await deps.notify(notice);
+      if (result === 'deduped') return 'not sent: Kevin has this same decision open on his screen; wait for his answer';
+      if (result === 'waiting') return 'queued in Kevin\'s decision queue as one item (he sees it when he taps Ready; do not mention it to him until then)';
+      return 'asked as one message; his answers arrive together after the last tap. Say nothing more about these questions now.';
+    },
+  );
+}
+
 /** BULLPEN-101: each ticket with its Workbench title, for a notice's header; a title that cannot be read leaves the code alone. */
 async function headingsFor(deps: LeonToolDeps, ids: readonly string[]): Promise<TicketHeading[]> {
   return Promise.all(ids.map(async (id) => ({ id, title: await titleOrUndefined(deps, id) })));
@@ -310,6 +368,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...buildDirectiveTools(deps),
     buildServiceStatusTool(deps),
     buildAskKevinTool(deps),
+    buildAskKevinSeriesTool(deps),
     buildNotifyKevinTool(deps),
     buildDecisionQueueTool(deps),
     buildUsageStatusTool(deps),

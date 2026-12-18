@@ -134,6 +134,12 @@ export interface Notifier {
   queueTap(data: string, messageId: number): Promise<boolean>;
   /** BULLPEN-174: Kevin wrote in his private chat: an open queued question without buttons counts as answered. */
   kevinWrote(): void;
+  /**
+   * BULLPEN-183: shows `text` and `buttons` in place of one of Bullpen's messages in Kevin's private chat (the next step of
+   * a question series). Redacted and in plain words like a send. When the edit fails, the old message is deleted (best
+   * effort) and the text is sent as a new message. Returns the id of the message that now shows it (undefined if unknown).
+   */
+  replace(messageId: number, text: string, buttons: readonly NoticeButton[]): Promise<number | undefined>;
 }
 
 export interface NotifierDeps {
@@ -565,6 +571,32 @@ async function editByRefNow(deps: NotifierDeps, ref: string, update: (sentText: 
   return results;
 }
 
+async function replaceNow(deps: NotifierDeps, messageId: number, rawText: string, rawButtons: readonly NoticeButton[]): Promise<number | undefined> {
+  const text = plainMessage(deps.redactor.redact(rawText));
+  const buttons = plainLabels(rawButtons.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data }))) ?? [];
+  try {
+    if (deps.edit === undefined) throw new Error('editing is not available');
+    await deps.edit(messageId, text, { layout: true, buttons });
+    return messageId;
+  } catch (cause) {
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_replace_edit', message: cause instanceof Error ? cause.message : String(cause) } });
+  }
+  // The edit failed (deleted, too old, Telegram down): delete the old message so two steps never show, then send anew.
+  try {
+    await deps.remove?.(messageId);
+  } catch (cause) {
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'warn', payload: { stage: 'notice_replace_remove', message: cause instanceof Error ? cause.message : String(cause) } });
+  }
+  const options: SendOptions = { silent: bandAt(deps.now(), deps.tz) === 'overnight', layout: true };
+  if (buttons.length > 0) options.buttons = buttons;
+  const sent = singleMessageId(await deps.send(text, options));
+  if (sent === null) return undefined;
+  // The notice and its decision-queue item now live in the new message.
+  deps.db.prepare('UPDATE notices SET message_id = ? WHERE message_id = ? AND topic IS NULL').run(sent, messageId);
+  deps.db.prepare("UPDATE decision_queue SET message_id = ? WHERE message_id = ? AND state = 'shown'").run(sent, messageId);
+  return sent;
+}
+
 function takeHeldNotices(deps: NotifierDeps): HeldNotices {
   const rows = deps.db.prepare('SELECT id, kind, ref, text FROM notices WHERE held = 1 ORDER BY id').all();
   const ids = rows.map((row) => Number(row['id']));
@@ -620,6 +652,9 @@ export function createNotifier(deps: NotifierDeps): Notifier {
     kevinWrote() {
       if (deps.decisionQueue === true && settleOpen(deps.db, { typed: true })) refreshLater();
     },
+    replace(messageId, text, buttons) {
+      return queue.run(() => replaceNow(deps, messageId, text, buttons));
+    },
   };
 }
 
@@ -647,11 +682,21 @@ export async function runPendingResend(notifier: Pick<Notifier, 'resendPending'>
   }
 }
 
+/** BULLPEN-183: what Leon replies to a tap that needs no answer. Only a tapped turn may be silent: typed text always gets a reply. */
+export const NO_REPLY = 'NO_REPLY';
+
+function isNoReply(reply: string): boolean {
+  const trimmed = reply.trim();
+  return trimmed === '' || trimmed.replace(/[^A-Za-z_]/g, '') === NO_REPLY;
+}
+
 /**
  * Sends a Leon turn's reply to Kevin. Only a turn Kevin started on Telegram has a voice: replies of
  * heartbeat, job and system turns are never sent (they speak through notify_kevin or code-sent notices).
  */
 export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string): Promise<void> {
   if (origin.kind !== 'kevin_telegram') return;
+  // BULLPEN-183: a tap is acknowledged by the edited message itself; Leon stays quiet when it needs nothing more.
+  if (origin.tapped === true && isNoReply(reply)) return;
   await notifier.notify({ kind: 'conversation_reply', text: reply });
 }

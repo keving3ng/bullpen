@@ -65,6 +65,20 @@ test('system reply never reaches telegram', async () => {
   assert.equal(t.db.prepare('SELECT kind FROM notices').get()?.['kind'], 'conversation_reply');
 });
 
+test('BULLPEN-183: Leon\'s NO_REPLY after a tap sends nothing; typed text always gets its reply', async () => {
+  const cases: [TurnOrigin, string, number][] = [
+    [{ kind: 'kevin_telegram', messageId: 9, text: 'Kevin tapped', tapped: true }, 'NO_REPLY', 0],
+    [{ kind: 'kevin_telegram', messageId: 9, text: 'Kevin tapped', tapped: true }, ' NO_REPLY.\n', 0],
+    [{ kind: 'kevin_telegram', messageId: 9, text: 'Kevin tapped', tapped: true }, 'Started the build.', 1],
+    [{ kind: 'kevin_telegram', messageId: 9, text: 'ok' }, 'NO_REPLY', 1],
+  ];
+  for (const [origin, reply, expected] of cases) {
+    const t = setup();
+    await deliverTurnReply(t.notifier, origin, reply);
+    assert.equal(t.sent.length, expected, JSON.stringify([origin, reply]));
+  }
+});
+
 test('exception deduped within 24h', async () => {
   const t = setup();
   assert.equal(await t.notifier.notify(exception('POUR-1')), 'sent');

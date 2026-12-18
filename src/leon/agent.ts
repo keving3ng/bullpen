@@ -211,7 +211,9 @@ async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: str
 export const KEVIN_REPLY_FORMAT_REMINDER =
   'Reply format (Kevin reads this on his phone): first line is the answer in under 12 words. Then "- " bullets, one fact each, '
   + 'under 15 words. Blank line between sections. No **bold** or headings. Anything he must decide goes last under "Decision:", '
-  + 'and for a choice call ask_kevin with the choices in its options field (buttons), never listed in the question text.';
+  + 'and for a choice call ask_kevin with the choices in its options field (buttons), never listed in the question text; '
+  + 'several questions at once go in one ask_kevin_series, with no message about them before or after. '
+  + 'After a tap ("Kevin tapped") that needs nothing more, reply exactly NO_REPLY: the tapped message is his acknowledgement.';
 
 function newestEventId(db: DatabaseSync): number {
   return Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events').get()?.['id'] ?? 0);

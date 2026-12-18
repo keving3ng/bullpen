@@ -1,0 +1,48 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>
+body{margin:0;font:15px -apple-system,Segoe UI,Roboto,sans-serif;background:#d7e3c9}
+.wrap{display:flex;flex-wrap:wrap;gap:24px;padding:16px;justify-content:center}
+.col{flex:1 1 330px;max-width:420px}
+h2{font-size:15px;margin:4px 0 10px;color:#234}
+.state{font-size:12px;color:#456;margin:10px 0 4px}
+.b{background:#fff;border-radius:12px;padding:8px 11px;margin:4px 0;max-width:88%;white-space:pre-line;box-shadow:0 1px 1px #0002}
+.me{background:#e1fec6;margin-left:auto}
+.btns{display:flex;flex-direction:column;gap:3px;max-width:88%}
+.btn{background:#5d8a4c99;color:#fff;text-align:center;border-radius:8px;padding:7px;font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:3px;max-width:88%}
+.dim{opacity:.45}
+.mark{font-size:12px;color:#a33;margin:2px 0 6px}
+</style></head><body><div class="wrap" id="root"></div>
+<script>
+const show=(new URLSearchParams(location.search).get('show')||'a,b,c,before').split(',');
+const B=(t,c='')=>`<div class="b ${c}">${t}</div>`;
+const btns=(l)=>`<div class="btns">${l.map(x=>`<div class="btn">${x}</div>`).join('')}</div>`;
+const S=(t)=>`<div class="state">${t}</div>`;
+const panels={
+before:`<h2>Before (today): 8 messages for 3 answers</h2>
+${B('Who uses the running dashboard?')}${btns(['Just me','Club'])}
+${B('Where do runs come from?')}${btns(['Strava','Typed in'])}
+${B('Keep history?')}${btns(['Yes','No'])}
+${B('Tap your answers to the three questions above.')}<div class="mark">↑ preamble</div>
+${B('Just me','me')}${B('Got it, just you. Two questions left.')}<div class="mark">↑ per-tap acknowledgement</div>
+${B('Strava','me')}${B('Strava it is. One question left.')}
+${B('Yes','me')}${B('Thanks! Summary: just you, Strava, keep history. Drafting the brief.')}`,
+a:`<h2>Option A (chosen): one message steps through</h2>
+${S('Sent')}${B('Running dashboard · 1 of 3\nWho uses it?')}${btns(['Just me','Club'])}
+${S('After tapping "Just me": same message, edited')}${B('Running dashboard · 2 of 3\n✓ Who uses it? Just me\nWhere do runs come from?')}${btns(['Strava','Typed in','← Back'])}
+${S('After tapping "Strava"')}${B('Running dashboard · 3 of 3\n✓ Who uses it? Just me\n✓ Where do runs come from? Strava\nKeep history?')}${btns(['Yes','No','← Back'])}
+${S('After the last tap: one-line summary, no buttons')}${B('✓ Running dashboard: Just me · Strava · Yes')}
+${S('Leon: nothing (NO_REPLY), or one line only if he did something')}`,
+b:`<h2>Option B: one form, all questions at once</h2>
+${S('Sent')}${B('Running dashboard\n1. Who uses it?\n2. Where do runs come from?\n3. Keep history?')}
+<div class="grid">${['1: Just me','1: Club','2: Strava','2: Typed in','3: Yes','3: No'].map(x=>`<div class="btn">${x}</div>`).join('')}</div>
+${S('After two taps')}${B('Running dashboard\n✓ Who uses it? Just me\n✓ Where do runs come from? Strava\n3. Keep history?')}
+<div class="grid">${['3: Yes','3: No'].map(x=>`<div class="btn">${x}</div>`).join('')}</div>
+${S('Done')}${B('✓ Running dashboard: Just me · Strava · Yes')}`,
+c:`<h2>Option C: separate questions, no acknowledgements</h2>
+${B('Who uses the running dashboard?')}${btns(['Just me','Club'])}
+${B('Where do runs come from?')}${btns(['Strava','Typed in'])}
+${B('Keep history?')}${btns(['Yes','No'])}
+${S('Taps: no Leon reply, but still 3 messages and 3 pings')}`};
+document.getElementById('root').innerHTML=show.map(k=>`<div class="col">${panels[k]}</div>`).join('');
+</script></body></html>
