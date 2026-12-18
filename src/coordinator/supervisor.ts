@@ -729,6 +729,8 @@ export class Supervisor {
   /** Throws on a ticket id that is not `[A-Za-z0-9_-]+` (ticket ids become path segments). */
   async dispatch(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     if (!TICKET_ID_PATTERN.test(input.ticket)) throw new Error(`invalid ticket id: ${input.ticket}`);
+    // BULLPEN-189: the GitHub re-check is awaited outside the queue, so a slow GitHub answer holds only this dispatch.
+    await this.recheckGithubAuth(input);
     return this.dispatching.run(() => this.dispatchNow(input));
   }
 
@@ -755,7 +757,7 @@ export class Supervisor {
     }
     // BULLPEN-151: GitHub rejected a credential this project's setup uses: a start would claim, fail its setup in
     // seconds and go back to Ready. Every dispatch path ends here (Leon's, Kevin's, the heartbeat's), not only auto-starts.
-    const authPause = await this.githubAuthRefusal(input);
+    const authPause = this.githubAuthRefusal(input);
     if (authPause !== undefined) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: GITHUB_AUTH_PAUSED, detail: authPause, ...request } });
       return { ok: false, reason: GITHUB_AUTH_PAUSED };
@@ -1021,23 +1023,24 @@ export class Supervisor {
   }
 
   /**
-   * BULLPEN-151: why a start of this project must wait for a replaced GitHub credential, or undefined. Kevin's own
-   * turn re-probes first (when a probe is wired), so a token he just replaced does not keep his start waiting.
+   * BULLPEN-151: Kevin's own turn re-probes a paused credential this project uses (when a probe is wired), so a token
+   * he just replaced does not keep his start waiting. Runs before the dispatch queue (BULLPEN-189).
    */
-  private async githubAuthRefusal(input: DispatchRequest): Promise<string | undefined> {
+  private async recheckGithubAuth(input: DispatchRequest): Promise<void> {
+    const recheck = this.deps.recheckGithubCredentials;
+    if (input.autonomous || recheck === undefined || this.githubAuthRefusal(input) === undefined) return;
+    try {
+      await recheck();
+    } catch (error) {
+      this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'github_auth_recheck', message: errorMessage(error) } });
+    }
+  }
+
+  /** BULLPEN-151: why a start of this project must wait for a replaced GitHub credential, or undefined. */
+  private githubAuthRefusal(input: DispatchRequest): string | undefined {
     const project = this.deps.config.projects.find((candidate) => candidate.name === input.project);
     if (project === undefined) return undefined;
-    const covered = (): boolean => pauseCovers(pausedGithubSecrets(this.deps.db, this.deps.now()), githubSecretsUsedBy(project));
-    if (!covered()) return undefined;
-    const recheck = this.deps.recheckGithubCredentials;
-    if (!input.autonomous && recheck !== undefined) {
-      try {
-        await recheck();
-      } catch (error) {
-        this.event('error', { project: input.project, ticket: input.ticket, payload: { stage: 'github_auth_recheck', message: errorMessage(error) } });
-      }
-      if (!covered()) return undefined;
-    }
+    if (!pauseCovers(pausedGithubSecrets(this.deps.db, this.deps.now()), githubSecretsUsedBy(project))) return undefined;
     return githubAuthPauseReason(this.deps.db, this.deps.now()) ?? 'GitHub rejected a token this project uses';
   }
 

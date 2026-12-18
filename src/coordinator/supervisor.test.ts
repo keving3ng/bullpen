@@ -1823,6 +1823,21 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
   await first.sup.whenIdle(started.runId ?? '');
 });
 
+test('BULLPEN-189: a slow GitHub re-check for one project holds only that project; the same ticket still starts once', async () => {
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourGithubTokenSecret: 'github-token-infra', recheckGithubCredentials: async () => { await held; recordGithubAuthAccepted(h.db, new Redactor()); } });
+  recordGithubAuthFailure(h.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token-infra' });
+  const kevin = { directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
+  const sameTicket = [0, 1].map(() => h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, ...kevin }));
+  const other = await Promise.race([h.sup.dispatch({ project: 'second', ticket: 'POUR-2', ...kevin }), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2_000).unref())]);
+  assert.equal(other?.ok, true, 'project B started while project A\'s GitHub check was held open');
+  release();
+  const results = await Promise.all(sameTicket);
+  assert.deepEqual(results.map((result) => result.ok).sort(), [false, true], 'two dispatches of one ticket: exactly one starts');
+  for (const result of [other, ...results]) await h.sup.whenIdle(result?.runId ?? '');
+});
+
 test('BULLPEN-162: a GitHub auth failure at setup names the secret the failing fetch used, in the event, the reason and Leon\'s notice', async () => {
   const vault = (name: string): [string, string] => [`kv/projects/bullpen/${name}`, `vault secret kv/projects/bullpen/${name}`];
   for (const [repo, kegCliToken, prototype, [secret, named]] of [[KEG_CLI_REPO, true, false, vault('github-keg-cli-token')], [KEG_CLI_REPO, false, false, vault('github-token')], [PROJECT_REPO, true, false, vault('github-token')], [PROJECT_REPO, true, true, ['keg-prototype-repo-token:films', 'the Keg-minted repo token of prototype films']]] as const) { // a prototype's token is Keg's, not the vault's
