@@ -39,7 +39,7 @@ function fakeWorkbench(options: { updateError?: Error; commentError?: Error } = 
 
 const READY: TriageDecision = { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: ['POUR-1'] } };
 const BLOCKED: TriageDecision = {
-  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [] }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
+  action: 'blocked', fields: { acceptance: undefined, workType: 'research', addDependsOn: [], complexity: 4 }, question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false,
 };
 const DUPLICATE: TriageDecision = { action: 'duplicate', duplicateOf: 'POUR-1' };
 
@@ -49,11 +49,11 @@ test('ready: status ready, marked acceptance, dependencies merged with the exist
   assert.equal('priority' in patch, false);
 });
 
-test('blocked: status blocked with a user_input blocker whose user_action is the question', () => {
+test('blocked: status blocked with a user_input blocker whose user_action is the question; BULLPEN-233: complexity written', () => {
   assert.deepEqual(triagePatch(task(), BLOCKED, IDENTITY), {
     status: 'blocked',
     blocker: { cause: 'user_input', reason: 'Postgres or SQLite?', resolution: { owner: 'user', action: 'Answer the triage question', user_action: 'Postgres or SQLite?' } },
-    work_type: 'research',
+    work_type: 'research', complexity: 4,
   });
 });
 
@@ -79,7 +79,7 @@ test('applyDecision PATCHes under the listed version, then comments exactly once
 
 test('applyDecision reports the changed field names for each action', async () => {
   assert.deepEqual(await applyDecision(fakeWorkbench(), task(), READY, IDENTITY), { kind: 'applied', fields: ['status', 'acceptance', 'depends_on'], commented: true, version: 5 });
-  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'blocker'], commented: true, version: 5 });
+  assert.deepEqual(await applyDecision(fakeWorkbench(), task(), BLOCKED, IDENTITY), { kind: 'applied', fields: ['status', 'work_type', 'complexity', 'blocker'], commented: true, version: 5 });
 });
 
 test('a version conflict skips the ticket and posts no comment', async () => {
@@ -105,7 +105,7 @@ test('the comment says what triage did', () => {
     'Triage (Tess): first pass done, moved to Ready. Also added acceptance criteria (marked as added by triage); added dependencies POUR-1.',
   );
   assert.equal(triageComment({ action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [] } }, IDENTITY), 'Triage (Tess): first pass done, moved to Ready. No fields changed.');
-  assert.match(triageComment(BLOCKED, IDENTITY), /Postgres or SQLite\? Options: Postgres \/ SQLite\. Also set work type research\.$/);
+  assert.match(triageComment(BLOCKED, IDENTITY), /Postgres or SQLite\? Options: Postgres \/ SQLite\. Also set work type research; set complexity 4\.$/);
 });
 
 test('the question and options are flattened to one line; acceptance keeps its lines', () => {

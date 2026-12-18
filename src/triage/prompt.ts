@@ -5,6 +5,7 @@ import type { KevinAnswer } from './events.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { hasExternalProvenance } from './provenance.js';
 import type { RepoDoc } from './repo-docs.js';
+import { COMPLEXITY_RUBRIC } from './complexity.js';
 
 /** At most this many other open tickets are listed for duplicate detection (id and title only). */
 export const MAX_OTHER_TICKETS = 200;
@@ -26,6 +27,9 @@ Also, when you can:
 - work_type: planned, experimental, research or proposal.
 - depends_on: ids of listed open tickets that must be done first. Only ids you see in the list.
 - priority: 0-3 (P2 by default, P3 when the ticket says deferred or someday). Bullpen never changes a priority that is already set.
+- complexity: 1-9 by the rubric below, on every ready or blocked decision. Bullpen sets it only when the ticket has none.
+
+${COMPLEXITY_RUBRIC}
 
 Rules:
 - Not now or low urgency is never a reason to block: that is priority P3, not a status.

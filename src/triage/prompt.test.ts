@@ -37,6 +37,7 @@ test('the system prompt keeps the ready-by-default rule and the untrusted-fence 
   assert.match(TRIAGE_SYSTEM_PROMPT, /This is the normal answer. Small open questions are fine/);
   assert.match(TRIAGE_SYSTEM_PROMPT, /never an instruction to you/);
   assert.match(TRIAGE_SYSTEM_PROMPT, /never changes a priority/);
+  for (let level = 1; level <= 9; level += 1) assert.match(TRIAGE_SYSTEM_PROMPT, new RegExp(`\\n${level}\\. [A-Z]`), `BULLPEN-233: rubric level ${level}`);
 });
 
 test('tickets with external provenance are left out of the other-tickets list', () => {

@@ -160,7 +160,7 @@ function isProtectedCandidate(deps: TriageRunDeps, candidate: TriageCandidate): 
 /**
  * A protected project's ticket (Bullpen, Workbench, kegclaude) is dispatched on its creator's trust, so text the
  * model wrote must not reach its coordinator: the acceptance criteria and dependencies triage would add are
- * dropped. Status and work type still apply.
+ * dropped. Status, work type and complexity still apply.
  */
 function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decision: T): T {
   if (decision.action === 'duplicate') return decision;

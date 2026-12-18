@@ -22,7 +22,7 @@ const VERSION_CONFLICT_CODES: readonly string[] = ['stale_version', 'version_req
 export type TriageWorkbench = Pick<WorkbenchClient, 'updateTicket' | 'comment'>;
 
 /** Workbench field names this triage changed (for the event; never their values). */
-export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'depends_on' | 'blocker' | 'cancellation';
+export type ChangedField = 'status' | 'description' | 'acceptance' | 'work_type' | 'complexity' | 'depends_on' | 'blocker' | 'cancellation';
 
 export type ApplyOutcome =
   /** `version` is the ticket's Workbench version right after triage's PATCH (a comment does not change it). */
@@ -103,6 +103,7 @@ function fieldPatch(ticket: WorkbenchTaskDetail, fields: DecisionFields, redact:
   if (readingList !== undefined) patch['description'] = withReadingList(ticket.description, readingList);
   if (fields.acceptance !== undefined) patch['acceptance'] = `${TRIAGE_ACCEPTANCE_MARKER}\n${cleanAcceptance(fields.acceptance, redact)}`;
   if (fields.workType !== undefined) patch['work_type'] = fields.workType;
+  if (fields.complexity !== undefined) patch['complexity'] = fields.complexity;
   // Workbench replaces the whole dependency list, so the ticket's own dependencies are always kept.
   if (fields.addDependsOn.length > 0) patch['depends_on'] = [...ticket.dependsOn, ...fields.addDependsOn];
   return patch;
@@ -131,6 +132,7 @@ function fieldNotes(fields: DecisionFields): string[] {
   if (fields.readingList !== undefined) notes.push('added a reading list to the description (hints only)');
   if (fields.acceptance !== undefined) notes.push('added acceptance criteria (marked as added by triage)');
   if (fields.workType !== undefined) notes.push(`set work type ${fields.workType}`);
+  if (fields.complexity !== undefined) notes.push(`set complexity ${fields.complexity}`);
   if (fields.addDependsOn.length > 0) notes.push(`added dependencies ${fields.addDependsOn.join(', ')}`);
   return notes;
 }
@@ -149,7 +151,7 @@ export function triageComment(decision: TriageDecision, redact: (text: string) =
 }
 
 function changedFields(patch: Patch): ChangedField[] {
-  const order: ChangedField[] = ['status', 'description', 'acceptance', 'work_type', 'depends_on', 'blocker', 'cancellation'];
+  const order: ChangedField[] = ['status', 'description', 'acceptance', 'work_type', 'complexity', 'depends_on', 'blocker', 'cancellation'];
   return order.filter((field) => field in patch && patch[field] !== null);
 }
 

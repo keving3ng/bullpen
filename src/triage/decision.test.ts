@@ -25,13 +25,14 @@ function decisionOf(validation: DecisionValidation): TriageDecision {
   return validation.decision;
 }
 
-test('a ready decision keeps the model acceptance only when the ticket has none', () => {
+test('a ready decision keeps the model acceptance and complexity only when the ticket has none', () => {
   const withNone = decisionOf(validateDecision({ action: 'ready', acceptance: '  Exports a CSV  ' }, context()));
   assert.deepEqual(withNone, { action: 'ready', fields: { acceptance: 'Exports a CSV', workType: undefined, addDependsOn: [] } });
   const withSome = decisionOf(validateDecision({ action: 'ready', acceptance: 'Something else' }, context({ acceptance: 'Kevin wrote this' })));
   assert.equal(withSome.action === 'ready' ? withSome.fields.acceptance : 'x', undefined);
   const blank = decisionOf(validateDecision({ action: 'ready', acceptance: '   ' }, context()));
   assert.equal(blank.action === 'ready' ? blank.fields.acceptance : 'x', undefined);
+  for (const [current, expected] of [[undefined, 6], [3, undefined]] as const) assert.deepEqual(decisionOf(validateDecision({ action: 'ready', complexity: 6 }, context(current === undefined ? {} : { complexity: current }))), { action: 'ready', fields: { acceptance: undefined, workType: undefined, addDependsOn: [], ...(expected === undefined ? {} : { complexity: expected }) } }, `BULLPEN-233: ticket complexity ${String(current)}`);
 });
 
 test('BULLPEN-72: a reading list is kept only for a trial project, trimmed and deduped, and dropped when empty', () => {
