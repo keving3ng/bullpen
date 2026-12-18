@@ -13,7 +13,7 @@ const PROTOTYPE_PREFIX = 'proto-';
 const REPO_ORG = 'keg-protos';
 const WORKBENCH_NAME_CHARS = 11;
 const WORKBENCH_HASH_CHARS = 4;
-const KEG_DEPLOY_COMMAND = ['../jonas-config/scripts/keg', 'deploy'];
+const KEG_DEPLOY_COMMAND = ['../jonas-config/scripts/manta', 'deploy'];
 
 /** "p" + the name without hyphens (cut) + a hash: a valid Workbench id that cannot be one of Kevin's projects'. */
 export function workbenchProjectFor(name: string): string {
