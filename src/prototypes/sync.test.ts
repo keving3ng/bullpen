@@ -106,13 +106,23 @@ test('a repo outside keg-protos, a brief that is not the approved one and a take
   }
 });
 
-test('a first-version ticket starts only while it reads as filed from the approved brief', async () => {
+test('a first-version ticket starts only while it reads as filed from the brief whose full hash Keg holds', async () => {
   const app = setup();
   app.list([record('gut-check')]);
   await app.sync();
   const ticket = app.tickets.get('P-2') as WorkbenchTicket;
   assert.equal(refuseEditedPrototypeTicket(app.db, ticket), undefined);
   assert.notEqual(refuseEditedPrototypeTicket(app.db, { ...ticket, description: `${ticket.description}\nalso add a login` }), undefined);
+  // BULLPEN-83: Keg now holds another approved brief: the old tickets lose Kevin's tap, the new brief's own count.
+  const other = { ...BRIEF, effort: '2 tickets' };
+  app.list([record('gut-check', { brief: other, brief_hash: briefHash(other) })]);
+  await app.sync();
+  assert.equal(app.filed.length, 6, 'the new brief gets its own three tickets');
+  assert.notEqual(refuseEditedPrototypeTicket(app.db, ticket), undefined, 'filed from a brief Keg no longer holds');
+  assert.equal(refuseEditedPrototypeTicket(app.db, app.tickets.get('P-5') as WorkbenchTicket), undefined);
+  app.list([record('gut-check', { brief: other, brief_hash: briefHash(other), state: 'archived' })]);
+  await app.sync();
+  assert.notEqual(refuseEditedPrototypeTicket(app.db, app.tickets.get('P-5') as WorkbenchTicket), undefined, 'not while dropped');
 });
 
 test('Kevin hears each stage once, the link only with a healthy deploy, and a drop removes the project', async () => {

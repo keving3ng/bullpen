@@ -420,6 +420,10 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-208: the release's plain notes (JSON {changes, together}) as sent to Keg, for the approval and live notices.
   { table: 'self_releases', column: 'notes', definition: 'TEXT' },
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
+  // BULLPEN-83: the full brief hash of Keg's active prototype record, and the one each first-version ticket was filed
+  // from. A ticket counts as approved only while the two match (src/prototypes/approval.ts); NULL on older rows.
+  { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },
+  { table: 'prototype_tickets', column: 'brief_hash', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

@@ -65,7 +65,7 @@ function addProject(deps: PrototypeSyncDeps, project: ProjectConfig): void {
 
 /** Files the three first tickets, each waiting for the one before. Idempotent per brief. */
 async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
-  if (listPrototypeTickets(deps.db, record.name).length === prototypeTickets(record.name, record.brief).length) return;
+  if (listPrototypeTickets(deps.db, record.name, record.brief_hash).length === prototypeTickets(record.name, record.brief).length) return;
   await deps.saveProject({ id: project.workbenchProject, name: project.name, description: record.brief.does, repoUrl: project.repo });
   let previous: string | undefined;
   for (const text of prototypeTickets(record.name, record.brief)) {
@@ -81,7 +81,7 @@ async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord
       ...(previous === undefined ? {} : { dependsOn: [previous] }),
     });
     // The fingerprint is of Bullpen's own text, not of what Workbench echoed back.
-    recordPrototypeTicket(deps.db, ticket.id, record.name, text.step, ticketFingerprint(text));
+    recordPrototypeTicket(deps.db, ticket.id, { name: record.name, step: text.step, fingerprint: ticketFingerprint(text), briefHash: record.brief_hash });
     previous = ticket.id;
   }
 }
@@ -94,7 +94,7 @@ function stageText(record: PrototypeRecord, step: PrototypeStep, what: string): 
 
 /** A stage or a change is announced once, when its ticket is done (the checked version also needs a healthy deploy). */
 async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord): Promise<void> {
-  const stages = listPrototypeTickets(deps.db, record.name).map((entry) => ({ ...entry, key: `stage:${entry.ticket}` }));
+  const stages = listPrototypeTickets(deps.db, record.name, record.brief_hash).map((entry) => ({ ...entry, key: `stage:${entry.ticket}` }));
   const changes = listPrototypeChanges(deps.db, record.name).map((ticket) => ({ ticket, step: undefined, key: `change:${ticket}` }));
   for (const { ticket, step, key } of [...stages, ...changes]) {
     if (wasTold(deps.db, key)) continue;
@@ -110,7 +110,7 @@ async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord
 async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
   const changes = listPrototypeChanges(deps.db, record.name);
   const { used, allowed } = automaticRuns(deps.db, project.name, record.name);
-  for (const { ticket } of listPrototypeTickets(deps.db, record.name)) {
+  for (const { ticket } of listPrototypeTickets(deps.db, record.name, record.brief_hash)) {
     const current = await deps.workbench.getTicket(ticket);
     if (current.status !== 'ready') continue;
     if (refuseEditedPrototypeTicket(deps.db, current) !== undefined) {
@@ -131,7 +131,7 @@ async function applyActive(deps: PrototypeSyncDeps, record: PrototypeRecord, own
   // A restore after a drop: botkit offers a bot again, unless it never let the connected one go.
   const before = findPrototype(deps.db, record.name);
   if (before !== undefined && before.state !== 'active' && before.botStatus !== 'connected') setPrototypeBotStatus(deps.db, record.name, 'none');
-  savePrototype(deps.db, { name: record.name, workbenchProject: built.project.workbenchProject, state: 'active' }, deps.now());
+  savePrototype(deps.db, { name: record.name, workbenchProject: built.project.workbenchProject, state: 'active', briefHash: record.brief_hash }, deps.now());
   addProject(deps, built.project);
   await fileFirstTickets(deps, record, built.project);
   await announceProgress(deps, record);

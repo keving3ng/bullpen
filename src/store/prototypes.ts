@@ -9,6 +9,8 @@ export interface Prototype {
   workbenchProject: string;
   state: PrototypeState;
   botStatus: PrototypeBotStatus;
+  /** BULLPEN-83: the full hash of the brief in Keg's last active record (NULL on rows from before it was kept). */
+  briefHash: string | undefined;
 }
 
 /** BULLPEN-179: a button botkit shows under a message; a tap comes back to Bullpen as a reply whose text is `reply`. */
@@ -29,14 +31,16 @@ function toPrototype(row: Record<string, unknown>): Prototype {
     workbenchProject: String(row['workbench_project']),
     state: String(row['state']) as PrototypeState,
     botStatus: String(row['bot_status']) as PrototypeBotStatus,
+    briefHash: typeof row['brief_hash'] === 'string' ? row['brief_hash'] : undefined,
   };
 }
 
-/** Adds the prototype, or updates its project and state; its bot status is left alone. */
-export function savePrototype(db: DatabaseSync, prototype: Omit<Prototype, 'botStatus'>, now: Date): void {
-  db.prepare(`INSERT INTO prototypes (name, workbench_project, state, created_at) VALUES (?, ?, ?, ?)
-    ON CONFLICT(name) DO UPDATE SET workbench_project = excluded.workbench_project, state = excluded.state`)
-    .run(prototype.name, prototype.workbenchProject, prototype.state, now.toISOString());
+/** Adds the prototype, or updates its project, state and brief hash; its bot status is left alone. */
+export function savePrototype(db: DatabaseSync, prototype: Omit<Prototype, 'botStatus' | 'briefHash'> & { briefHash?: string }, now: Date): void {
+  db.prepare(`INSERT INTO prototypes (name, workbench_project, state, created_at, brief_hash) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET workbench_project = excluded.workbench_project, state = excluded.state,
+      brief_hash = excluded.brief_hash`)
+    .run(prototype.name, prototype.workbenchProject, prototype.state, now.toISOString(), prototype.briefHash ?? null);
 }
 
 export function findPrototype(db: DatabaseSync, name: string): Prototype | undefined {
@@ -95,23 +99,34 @@ export function isPrototypeChange(db: DatabaseSync, ticket: string): boolean {
 
 export type PrototypeStep = 'plan' | 'build' | 'smoke';
 
-export function recordPrototypeTicket(db: DatabaseSync, ticket: string, name: string, step: PrototypeStep, fingerprint: string): void {
-  db.prepare('INSERT OR REPLACE INTO prototype_tickets (ticket, name, step, fingerprint) VALUES (?, ?, ?, ?)').run(ticket, name, step, fingerprint);
+export interface PrototypeTicket {
+  name: string;
+  step: PrototypeStep;
+  /** The fingerprint of the text Bullpen filed from the approved brief. */
+  fingerprint: string;
+  /** BULLPEN-83: the full hash of the brief it was filed from (undefined on rows from before it was kept). */
+  briefHash: string | undefined;
 }
 
-/** The fingerprint of the text Bullpen filed from the approved brief. */
-export function prototypeTicketFingerprint(db: DatabaseSync, ticket: string): string | undefined {
-  const row = db.prepare('SELECT fingerprint FROM prototype_tickets WHERE ticket = ?').get(ticket);
-  return row === undefined ? undefined : String(row['fingerprint']);
+export function recordPrototypeTicket(db: DatabaseSync, ticket: string, filed: PrototypeTicket): void {
+  db.prepare('INSERT OR REPLACE INTO prototype_tickets (ticket, name, step, fingerprint, brief_hash) VALUES (?, ?, ?, ?, ?)')
+    .run(ticket, filed.name, filed.step, filed.fingerprint, filed.briefHash ?? null);
 }
 
-export function findPrototypeTicket(db: DatabaseSync, ticket: string): { name: string; step: PrototypeStep } | undefined {
-  const row = db.prepare('SELECT name, step FROM prototype_tickets WHERE ticket = ?').get(ticket);
-  return row === undefined ? undefined : { name: String(row['name']), step: String(row['step']) as PrototypeStep };
+export function findPrototypeTicket(db: DatabaseSync, ticket: string): PrototypeTicket | undefined {
+  const row = db.prepare('SELECT name, step, fingerprint, brief_hash FROM prototype_tickets WHERE ticket = ?').get(ticket);
+  if (row === undefined) return undefined;
+  return {
+    name: String(row['name']),
+    step: String(row['step']) as PrototypeStep,
+    fingerprint: String(row['fingerprint']),
+    briefHash: typeof row['brief_hash'] === 'string' ? row['brief_hash'] : undefined,
+  };
 }
 
-export function listPrototypeTickets(db: DatabaseSync, name: string): { ticket: string; step: PrototypeStep }[] {
-  return db.prepare('SELECT ticket, step FROM prototype_tickets WHERE name = ?').all(name)
+/** The tickets Bullpen filed for the prototype from the brief with this hash. */
+export function listPrototypeTickets(db: DatabaseSync, name: string, briefHash: string): { ticket: string; step: PrototypeStep }[] {
+  return db.prepare('SELECT ticket, step FROM prototype_tickets WHERE name = ? AND brief_hash = ?').all(name, briefHash)
     .map((row) => ({ ticket: String(row['ticket']), step: String(row['step']) as PrototypeStep }));
 }
 
