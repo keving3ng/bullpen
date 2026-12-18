@@ -18,7 +18,7 @@ import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
-import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
+import { EXTERNAL_UNAPPROVED_REASON, recordOutsideApproval } from '../triage/approval.js';
 import {
   buildWakePrompt, createHeartbeatRunners, diffSnapshots, heartbeatAfterRunEnd, runHeartbeat,
 } from './heartbeat.js';
@@ -838,6 +838,23 @@ test('BULLPEN-69: a Ready ticket from outside without Kevin\'s approval wakes Le
   const prompt = buildWakePrompt([], next);
   assert.match(prompt, /Ready but from outside[^\n]*\n- [^\n]*POUR-9/);
   assert.match(prompt, /Admissible Ready tickets[^\n]*\n- \(none\)/);
+});
+
+test('BULLPEN-211: a Ready ticket from outside that Kevin added to the queue is auto-started; unapproved or edited since, it is not', async () => {
+  const external: WorkbenchTicket = { ...ticket('P-1', 'pour'), externalSource: true };
+  const cases: ReadonlyArray<readonly [string, WorkbenchTicket | undefined, WorkbenchTicket, string[]]> = [
+    ['unapproved', undefined, external, []],
+    ['approved as it reads now', external, { ...external, version: 4 }, ['P-1']],
+    ['edited after approval', external, { ...external, description: 'edited' }, []],
+  ];
+  for (const [label, approved, ready, started] of cases) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    if (approved !== undefined) recordOutsideApproval(h.db, h.redactor, approved, { via: 'typed', messageId: 1 });
+    h.world.ready = { pour: [ready] };
+    await runHeartbeat(h.deps);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), started, label);
+  }
 });
 
 test('BULLPEN-70: a command the resource guard stopped wakes Leon once, fenced as coordinator text; the SIGKILL follow-up does not', async () => {

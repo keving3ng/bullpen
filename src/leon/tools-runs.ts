@@ -11,10 +11,11 @@ import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
-import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
+import { recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
 import { defineTool, LEON_ACTOR, requireManagedTicket, resolveProject } from './tool-kit.js';
+import { isTypedByKevin } from './turn-context.js';
 import type { LeonToolDeps } from './tool-kit.js';
 
 const DEFAULT_RECENT_RUNS = 10;
@@ -28,6 +29,16 @@ export const DISPATCH_SHAPE = {
   override_usage: z.boolean().optional()
     .describe('Only when Kevin, in the message you are handling, names this ticket id and says to start it despite the usage limit'),
 };
+
+const MAX_QUEUE_TICKETS = 50;
+
+export const ADD_TO_QUEUE_SHAPE = {
+  tickets: z.array(z.string().min(1)).min(1).max(MAX_QUEUE_TICKETS)
+    .describe('Workbench ids of the Ready tickets from outside that Kevin, in the message you are handling, said to add to the queue'),
+};
+
+/** BULLPEN-211: only Kevin's own typed message or button tap approves a ticket from outside; a transcript may be misheard. */
+export const ADD_TO_QUEUE_TURN_REFUSAL = 'only Kevin\'s own typed message or button tap in this turn can add tickets from outside to the queue (not a voice message, the heartbeat or a job)';
 
 export const MESSAGE_COORDINATOR_SHAPE = {
   run_id: z.string().min(1),
@@ -103,11 +114,49 @@ function mayOverride(deps: LeonToolDeps, ticket: string): boolean {
   return mayOverrideUsageFor(deps.db, origin, ticket, (deps.now ?? (() => new Date()))());
 }
 
+const READY_QUEUE_STATUS = 'ready';
+
+/** BULLPEN-211: one ticket's line in add_to_queue's reply; records Kevin's approval of a Ready ticket from outside as it reads now. */
+async function addOneToQueue(deps: LeonToolDeps, id: string, approval: { via: 'typed' | 'tap'; messageId: number }): Promise<string> {
+  let ticket: WorkbenchTicket;
+  try {
+    ticket = await requireManagedTicket(deps, id);
+  } catch (error) {
+    return `${id}: not added (${error instanceof Error ? error.message : String(error)})`;
+  }
+  if (ticket.status !== READY_QUEUE_STATUS) return `${ticket.id}: not added (it is ${fenceUntrusted('workbench', ticket.status)}, not Ready)`;
+  const humanRefusal = refuseHumanOnlyTicket(ticket);
+  if (humanRefusal !== undefined) return `${ticket.id}: not added (${humanRefusal})`;
+  if (refuseUnapprovedExternalTicket(deps.db, ticket, await deps.authCutover(), deps.selfTrustedCreators) === undefined) {
+    return `${ticket.id}: already in the queue (not from outside, or Kevin already approved it as it reads now)`;
+  }
+  recordOutsideApproval(deps.db, deps.redactor, ticket, approval);
+  return `${ticket.id}: added; the heartbeat starts it in its normal cycle while its text stays as it is now`;
+}
+
 export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
+  const addToQueue = defineTool(
+    deps,
+    'add_to_queue',
+    'Record Kevin\'s approval of Ready tickets from outside so the heartbeat starts them in its normal cycle (every brake still applies), instead of dispatching them by hand. Only while handling his own typed message or his tap on an "Add to the queue" button that plainly says to queue or work those tickets. The approval holds for each ticket as it reads now: an edit to its text needs his approval again.',
+    ADD_TO_QUEUE_SHAPE,
+    async (input) => {
+      const origin = deps.turn.current();
+      if (!isTypedByKevin(origin) || origin.kind !== 'kevin_telegram') {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'add_to_queue', reason: ADD_TO_QUEUE_TURN_REFUSAL } });
+        return `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`;
+      }
+      const approval = { via: origin.tapped === true ? 'tap' as const : 'typed' as const, messageId: origin.messageId };
+      const lines: string[] = [];
+      for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) lines.push(await addOneToQueue(deps, id, approval));
+      return lines.join('\n');
+    },
+  );
+
   const dispatch = defineTool(
     deps,
     'dispatch',
-    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it. A ticket in a protected project (bullpen, workbench, kegclaude) starts only once Kevin approved it in keg-stamper, or in his own conversation; Bullpen asks him by itself, so never remind him.',
+    'Start a coordinator on a ticket. The ticket id must carry the project\'s prefix (overpour takes POUR-n, bullpen BULLPEN-n). The work must trace to a directive; the dispatcher refuses otherwise. A ticket from outside that Kevin has not approved starts only in his own conversation, after he plainly says to work it; when he says to add such tickets to the queue (or taps "Add to the queue"), use add_to_queue instead of dispatching them one by one. A ticket in a protected project (bullpen, workbench, kegclaude) starts only once Kevin approved it in keg-stamper, or in his own conversation; Bullpen asks him by itself, so never remind him.',
     DISPATCH_SHAPE,
     async (input) => {
       const project = resolveProject(deps.projects, input.project);
@@ -207,5 +256,5 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     },
   );
 
-  return [dispatch, messageCoordinator, stopCoordinator, listRuns, recentRuns];
+  return [dispatch, addToQueue, messageCoordinator, stopCoordinator, listRuns, recentRuns];
 }

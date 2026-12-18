@@ -36,6 +36,7 @@ import type { LeonToolDeps } from './tools.js';
 import { CREATE_TICKET_SHAPE, ticketIdempotencyKey } from './tools-tickets.js';
 import type { TurnOrigin } from './turn-context.js';
 import { TurnContext } from './turn-context.js';
+import { ADD_TO_QUEUE_TURN_REFUSAL } from './tools-runs.js';
 
 const PROJECTS: ProjectConfig[] = [
   {
@@ -69,6 +70,7 @@ interface Harness {
   setUpdateFails(fails: boolean): void;
   setTicketPriority(priority: number): void;
   setTicketCreator(creator: string): void;
+  setTicketDescription(description: string): void;
   /** BENCH-85: created_by_authenticated / created_at on the ticket getTicket returns. */
   setTicketAuth(fields: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'>): void;
   updated: unknown[][];
@@ -111,6 +113,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketProject = 'pour';
   let ticketPriority = 2;
   let ticketCreator = 'human';
+  let ticketDescription = '';
   let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'> = {};
   let ticketLabels: string[] = [];
   let blocker: TicketBlocker | undefined;
@@ -121,7 +124,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, ...ticketAuth }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, description: ticketDescription, ...ticketAuth }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'POUR-100', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
@@ -208,6 +211,9 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     setTicketCreator: (creator) => {
       ticketCreator = creator;
     },
+    setTicketDescription: (description) => {
+      ticketDescription = description;
+    },
     setTicketAuth: (fields) => {
       ticketAuth = fields;
     },
@@ -252,7 +258,7 @@ test('tool list names match exactly', () => {
   const names = harness().tools.map((definition) => definition.name);
   assert.deepEqual(names, [
     'create_ticket', 'update_ticket', 'list_queue', 'get_ticket', 'comment_ticket', 'release_blocked_ticket',
-    'dispatch', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
+    'dispatch', 'add_to_queue', 'message_coordinator', 'stop_coordinator', 'list_runs', 'recent_runs',
     'create_directive', 'list_directives',
     'service_status', 'ask_kevin', 'ask_kevin_series', 'notify_kevin', 'decision_queue', 'usage_status', 'self_deploy_status',
     'create_job', 'update_job', 'list_jobs',
@@ -535,6 +541,37 @@ test('BULLPEN-69: an unapproved ticket from outside is dispatched only in Kevin\
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' });
   h.turn.end();
   assert.equal(h.dispatched.length, 1);
+});
+
+test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside to the queue, as they read now', async () => {
+  const heartbeatDispatch = async (h: Harness): Promise<string> => {
+    h.turn.begin({ kind: 'heartbeat' });
+    const result = (await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text;
+    h.turn.end();
+    return result;
+  };
+  const cases: ReadonlyArray<readonly [TurnOrigin, string]> = [
+    [{ kind: 'heartbeat' }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
+    [{ kind: 'kevin_telegram', messageId: 1, text: 'add POUR-21 to the queue', voice: true }, `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`],
+    [{ kind: 'kevin_telegram', messageId: 2, text: 'add the audit fixes to the queue' }, 'POUR-21: added'],
+    [{ kind: 'kevin_telegram', messageId: 3, text: 'Add to the queue', tapped: true }, 'POUR-21: added'],
+  ];
+  for (const [origin, reply] of cases) {
+    const h = harness();
+    h.setTicketCreator('github-sync');
+    h.turn.begin(origin);
+    assert.ok((await call(h, 'add_to_queue', { tickets: ['pour-21'] })).text.startsWith(reply), JSON.stringify(origin));
+    h.turn.end();
+    const added = reply.endsWith('added');
+    assert.equal((await heartbeatDispatch(h)).startsWith('dispatched'), added, JSON.stringify(origin));
+    if (!added) continue;
+    h.setTicketDescription('edited after approval');
+    assert.equal(await heartbeatDispatch(h), `refused: ${EXTERNAL_UNAPPROVED_REASON}`, 'an edit voids the approval');
+    h.setTicketStatus('blocked');
+    h.turn.begin(origin);
+    assert.match((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text, /not added .*not Ready/, 'only Ready tickets');
+    h.turn.end();
+  }
 });
 
 test('dispatch refuses directive #0 unless the ticket is Ready', async () => {
