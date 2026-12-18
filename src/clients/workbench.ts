@@ -153,8 +153,7 @@ export interface WorkbenchClientOptions {
 
 /**
  * BULLPEN-214: a read or claim that could not reach Workbench is tried twice more, after 2 s and then 5 s, so the
- * budget is three tries (at most 3 × REQUEST_TIMEOUT_MS + 7 s). A claim is retried only while Workbench still shows
- * the ticket Ready and unclaimed. Writes other than the claim are never retried here.
+ * budget is three tries (at most 3 × REQUEST_TIMEOUT_MS + 7 s). Writes other than the claim are never retried here.
  */
 export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
@@ -590,26 +589,6 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     }
     return request(method, path, body);
   };
-  /**
-   * BULLPEN-214: a claim that could not reach Workbench is retried with the same backoff, but only after Workbench
-   * shows the ticket still Ready and unclaimed: a claim that landed but lost its answer already holds the lease, so a
-   * blind retry would be refused (409). When the check fails or shows a claim, the timeout is final.
-   */
-  const claimRetried = async (id: string, leaseSeconds: number): Promise<unknown> => {
-    const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
-    for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
-      const outcome = await post().then((payload) => ({ payload }), (error: unknown) => ({ error }));
-      if (!('error' in outcome)) return outcome.payload;
-      if (!isWorkbenchUnreachable(outcome.error)) throw outcome.error;
-      await sleep(delay);
-      if (!(await stillClaimable(id))) throw outcome.error;
-    }
-    return post();
-  };
-  const stillClaimable = async (id: string): Promise<boolean> => {
-    const state = await request('GET', taskPath(id)).then(ticketStateFromJson, () => undefined);
-    return state !== undefined && state.claimActive !== true && state.ticket.status === 'ready';
-  };
 
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
   const documentPath = (id: string): string => `/api/documents/${encodeURIComponent(id)}`;
@@ -656,7 +635,8 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
     },
     async claim(id, leaseSeconds) {
-      const payload = await claimRetried(id, leaseSeconds);
+      // Not retried: a claim that reached Workbench but lost its answer already holds the lease, so a retry is refused (409).
+      const payload = await request('POST', `${taskPath(id)}/claim`, { lease_seconds: leaseSeconds });
       const claimToken = isRecord(payload) ? payload['claim_token'] : undefined;
       if (typeof claimToken !== 'string' || claimToken === '') {
         throw new WorkbenchError('workbench claim response had no claim_token', STATUS_BAD_RESPONSE);
