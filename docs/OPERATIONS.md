@@ -1501,7 +1501,7 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   - Ready and blocked tickets may also get: acceptance criteria (only when the ticket has none; they
     start with the line `Added by triage (Tess):`), `work_type` (only when missing) and dependencies
     (only open, non-external tickets of the same project; the ticket's existing dependencies are kept).
-  - **Complexity (BULLPEN-233):** Tess scores every ready or blocked ticket 1-9 with the anchored rubric in
+  - **Complexity (BULLPEN-233):** Tess scores every ready or blocked ticket 1-10 with the anchored rubric in
     `docs/complexity-rubric.md` (prompt text `COMPLEXITY_RUBRIC` in `src/triage/complexity.ts`). Bullpen writes it
     as Workbench `complexity` only when the ticket has none, and says so in the triage comment. A ticket from
     outside gets no score (the provenance rule drops all model fields).

@@ -1,6 +1,6 @@
 # Complexity rubric (BULLPEN-233)
 
-Tess (triage) scores each ticket's complexity from 1 to 9 with this rubric and Bullpen writes the score to
+Tess (triage) scores each ticket's complexity from 1 to 10 with this rubric and Bullpen writes the score to
 Workbench only when the ticket has none. The prompt text is `COMPLEXITY_RUBRIC` in `src/triage/complexity.ts`;
 change it and this page together.
 
@@ -23,8 +23,9 @@ left out): files changed and lines added plus deleted, tests and docs included.
 | 7 Large change | Over 30 files or over ~1200 lines, or expect several review rounds before it can ship. | BULLPEN-159 usage failover chain (38, 1341); BULLPEN-129 Leon's turns priced one by one (24, 1500, 3 commits); BULLPEN-49 auth cutover reading (26, 859, 4 commits: level 6 plus the trust bump) |
 | 8 New runtime or infrastructure | A new OS user, container, network, build or CI setup together with the code that uses it, or a step only Kevin can do on the host. Usually over ~2000 lines. | BULLPEN-62 guarded coordinator user for denied paths (27, 2712, 7 commits); BULLPEN-104 lint, knip, CI and test timeouts (23, 3468); BULLPEN-70 resource guard worker (18, 2322, 7 commits) |
 | 9 Architecture across services | Changes how Bullpen, Workbench, Keg and the host work together, a migration with a staged rollout, or a new service. Too big for one run: acceptance says how to split it. | BULLPEN-82/83 prototype runs with their own user, clones, memory and per-run tokens from Keg's list (48, 1863); BULLPEN-163 ship continuously: release job, Keg and Workbench review states (35, 2588) |
+| 10 Beyond one architecture change | More work than a level 9 covers, such as several level-9 efforts that must ship together. Split it into tickets before scoring; score 10 only when no sensible split exists. | None yet. Level 10 is a new level; add an example when a ticket is scored there. |
 
-**Bumps**, one level each, never past 8:
+**Bumps**, one level each, never past 9:
 
 - the change decides a trust, auth, owner or security gate, or how untrusted content is handled;
 - it needs a matching change in another repo.

@@ -47,7 +47,7 @@ export const SUBMIT_DECISION_SHAPE = {
   acceptance: z.string().max(MAX_ACCEPTANCE_CHARS).optional().describe('Acceptance criteria; used only when the ticket has none'),
   priority: z.number().int().min(MIN_PRIORITY).max(MAX_PRIORITY).optional().describe('0-3; Bullpen never changes a priority already set'),
   work_type: z.enum(TRIAGE_WORK_TYPES).optional(),
-  complexity: z.number().int().min(MIN_COMPLEXITY).max(MAX_COMPLEXITY).optional().describe('1-9 by the complexity rubric; Bullpen sets it only when the ticket has none'),
+  complexity: z.number().int().min(MIN_COMPLEXITY).max(MAX_COMPLEXITY).optional().describe('1-10 by the complexity rubric; Bullpen sets it only when the ticket has none'),
   depends_on: z.array(z.string().min(1).max(MAX_TICKET_ID_CHARS)).max(MAX_DEPENDENCIES).optional().describe('Ids of open tickets in this project that must be done first'),
   question: z.string().max(MAX_QUESTION_CHARS).optional().describe('Required for blocked: one short question for Kevin'),
   changes_what_gets_built: z.boolean().optional().describe('Required true for blocked on an idea or proposal ticket: the answer changes what gets built. Otherwise the ticket goes ready as a proposal with no question'),

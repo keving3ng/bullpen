@@ -6,9 +6,9 @@
  */
 
 export const MIN_COMPLEXITY = 1;
-export const MAX_COMPLEXITY = 9;
+export const MAX_COMPLEXITY = 10;
 
-export const COMPLEXITY_RUBRIC = `Complexity rubric (1-9): score the work the change needs, not the length of the ticket. Estimate what the change touches, pick the lowest level whose definition fits it, then apply the bumps.
+export const COMPLEXITY_RUBRIC = `Complexity rubric (1-10): score the work the change needs, not the length of the ticket. Estimate what the change touches, pick the lowest level whose definition fits it, then apply the bumps.
 1. Trivial: wording, a doc line or one config value. 1-2 files, under ~20 changed lines, no new behaviour to test.
 2. Small fix: one behaviour in one function, with its test. 2-4 files, under ~60 lines. No schema, config or deploy change.
 3. Contained change: one rule in one module, with its test and a docs line. 3-6 files, ~50-150 lines.
@@ -18,4 +18,5 @@ export const COMPLEXITY_RUBRIC = `Complexity rubric (1-9): score the work the ch
 7. Large change: over 30 files or over ~1200 lines, or expect several review rounds before it can ship.
 8. New runtime or infrastructure: a new OS user, container, network, build or CI setup together with the code that uses it, or a step only Kevin can do on the host. Usually over ~2000 lines.
 9. Architecture across services: changes how Bullpen, Workbench, Keg and the host work together, a migration with a staged rollout, or a new service. Too big for one run: say in acceptance how to split it.
-Bumps, one level each, never past 8: the change decides a trust, auth, owner or security gate, or how untrusted content is handled; it needs a matching change in another repo.`;
+10. Beyond one architecture change: more work than a level 9 covers, such as several level-9 efforts that must ship together. Split it into tickets before scoring. Score 10 only when no sensible split exists.
+Bumps, one level each, never past 9: the change decides a trust, auth, owner or security gate, or how untrusted content is handled; it needs a matching change in another repo.`;

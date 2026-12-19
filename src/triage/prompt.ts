@@ -27,7 +27,7 @@ Also, when you can:
 - work_type: planned, experimental, research or proposal.
 - depends_on: ids of listed open tickets that must be done first. Only ids you see in the list.
 - priority: 0-3 (P2 by default, P3 when the ticket says deferred or someday). Bullpen never changes a priority that is already set.
-- complexity: 1-9 by the rubric below, on every ready or blocked decision. Bullpen sets it only when the ticket has none.
+- complexity: 1-10 by the rubric below, on every ready or blocked decision. Bullpen sets it only when the ticket has none.
 
 ${COMPLEXITY_RUBRIC}
 
