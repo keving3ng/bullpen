@@ -237,15 +237,17 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     // than queueWaitMs for its turn gives it up and installs on its own, so a few cold builds never stall other runs.
     let started = false;
     let gaveUp = false;
-    const deadline = AbortSignal.timeout(deps.queueWaitMs ?? DEPS_QUEUE_WAIT_MS);
+    // A plain (ref'd) timer: it keeps the process alive while the run waits, and is cleared once the run's turn comes.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const waited = new Promise<DepsResult>((resolve) => {
-      deadline.addEventListener('abort', () => {
+      timer = setTimeout(() => {
         if (started) return;
         gaveUp = true;
         resolve(QUEUE_BUSY);
-      }, { once: true });
+      }, deps.queueWaitMs ?? DEPS_QUEUE_WAIT_MS);
     });
     const result = tail.then(() => {
+      clearTimeout(timer);
       if (gaveUp) return QUEUE_BUSY;
       started = true;
       return ready(input);
