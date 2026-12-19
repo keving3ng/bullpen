@@ -119,7 +119,7 @@ export async function retryOutageFailures(deps: OutageRetryDeps): Promise<string
   const health = new Map<OutageService, Promise<boolean>>();
   const moved: string[] = [];
   for (const each of pendingRetries(deps.db, deps.now())) {
-    if (!health.has(each.service)) health.set(each.service, deps.healthy(each.service).catch(() => false));
+    if (!health.has(each.service)) health.set(each.service, Promise.resolve().then(() => deps.healthy(each.service)).catch(() => false));
     if (!(await health.get(each.service))) continue;
     // Workbench may be down too: logged, and the next pass tries again.
     const done = await retryOne(deps, each).catch((error: unknown) => {

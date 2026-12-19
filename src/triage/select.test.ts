@@ -67,3 +67,18 @@ test('oldestBatch puts low-urgency (docs) projects after every other project, ol
   assert.deepEqual(oldestBatch(candidates, 3, low).map((candidate) => candidate.ticket.id), ['POUR-1', 'POUR-9', 'TV-1']);
   assert.deepEqual(oldestBatch(candidates, 10).map((candidate) => candidate.ticket.id), ['TV-1', 'TV-2', 'POUR-1', 'POUR-9'], 'no low-urgency set: oldest first');
 });
+
+test('BULLPEN-232: with Ready triage switched on, a Ready ticket from the cutover on is triaged once; the other rules still hold', () => {
+  const since = TRIAGE_EVERY_TICKET_SINCE;
+  const cases: Array<[Partial<WorkbenchTaskDetail>, ReadonlySet<string>, boolean, string]> = [
+    [{ status: 'ready', createdAt: since + 60 }, new Set(), true, 'new Ready ticket: triaged'],
+    [{ status: 'ready', createdAt: since + 60 }, new Set(['POUR-1']), false, 'already triaged once'],
+    [{ status: 'ready', createdAt: since - 1 }, new Set(), false, 'backlog: created before the cutover'],
+    [{ status: 'ready', createdAt: since + 60, claimActive: true }, new Set(), false, 'claimed: being worked'],
+    [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'another status: someone is handling it'],
+  ];
+  for (const [overrides, triaged, expected, label] of cases) {
+    const candidates = triageCandidates([{ projectId: 'pour', open: [task('pour-1', 0, overrides)] }], triaged, since, true);
+    assert.equal(candidates.length === 1, expected, label);
+  }
+});

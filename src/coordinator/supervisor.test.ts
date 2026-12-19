@@ -1428,7 +1428,7 @@ test('BULLPEN-188: a claim that timed out but landed is taken back with a reason
     const claims = h.wbCalls.filter((call) => call.method === 'claim').map((call) => String(call.args[2]));
     const touched = h.wbCalls.some((call) => ['release', 'heartbeat', 'updateTicket'].includes(call.method));
     const seen = [claims.length, /answer was lost/.test(claims[1] ?? ''), touched, h.spawns.length, h.runRow(runId)?.['outcome']];
-    assert.deepEqual(seen, recovered ? [2, true, true, 1, 'done'] : [1, false, false, 0, 'claim_unreachable'], name);
+    assert.deepEqual(seen, recovered ? [2, true, true, 1, 'done'] : [1, false, false, 0, holder === 'self' ? 'claim_unreachable' : 'claim_failed'], name);
   }
 });
 

@@ -1,0 +1,110 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { openDatabase } from './store/db.js';
+import { Redactor } from './store/redact.js';
+import type { TicketState } from './clients/workbench.js';
+import { outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from './outage-retry.js';
+
+const OUTAGE_NOW = new Date('2026-12-18T15:00:00Z');
+
+test('BULLPEN-193: only a GitHub network or 5xx failure, or the vault being down, counts as an outage', () => {
+  for (const [message, expected] of [
+    ['secret github-token: vault_unavailable', 'vault'], ['unable to access https://github.com/x.git: Could not resolve host: github.com', 'GitHub'],
+    ['unable to access https://github.com/x.git: The requested URL returned error: 503', 'GitHub'], ['secret github-token: vault_secret_missing', undefined],
+    ['secret github-token: vault_auth_failed', undefined], ['Invalid username or token. Authentication failed for https://github.com/x.git', undefined],
+    ['npm ci failed: ETIMEDOUT registry.npmjs.org', undefined],
+  ] as const) assert.equal(outageOf(message), expected, message);
+});
+
+test('BULLPEN-193: a blocked ticket in a protected project is never moved back to Ready by the outage retry', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const states = new Map<string, TicketState>();
+  const updates: [string, Record<string, unknown>][] = [];
+  const ticket = 'BENCH-7';
+  states.set(ticket, {
+    ticket: { id: ticket, projectId: 'bench', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'],
+    blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+  });
+  recordOutageFailure(db, redactor, { project: 'bench', ticket, runId: 'run-1', service: 'GitHub' });
+  const deps = {
+    db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: (ticket: TicketState['ticket']) => ticket.projectId === 'bench',
+    workbench: {
+      getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
+      updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
+        updates.push([id, patch]);
+        return (states.get(id) ?? assert.fail(id)).ticket;
+      },
+    },
+  };
+  assert.deepEqual(await retryOutageFailures(deps), [], 'a protected project ticket stays blocked');
+  assert.deepEqual(updates, [], 'no update is written');
+});
+
+test('BULLPEN-193: a run that failed only because GitHub was down is retried once the health check passes, with no question, at most twice; a security ticket never', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const states = new Map<string, TicketState>();
+  const updates: [string, Record<string, unknown>][] = [];
+  const fail = (ticket: string, runId: string, labels: string[] = []): void => {
+    states.set(ticket, {
+      ticket: { id: ticket, status: 'blocked', labels, version: 3 } as unknown as TicketState['ticket'],
+      blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator: Could not resolve host: github.com. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+    });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId, service: 'GitHub' });
+  };
+  let up = false;
+  const deps = {
+    db, redactor, now: () => OUTAGE_NOW, healthy: async () => up, isProtectedTicket: () => false,
+    workbench: {
+      getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
+      updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
+        updates.push([id, patch]);
+        return (states.get(id) ?? assert.fail(id)).ticket;
+      },
+    },
+  };
+  fail('BULLPEN-1', 'run-1');
+  fail('BULLPEN-2', 'run-9', ['security']);
+  assert.match(outageRetryRefusal(db, 'bullpen-1', OUTAGE_NOW) ?? '', /^not sent: BULLPEN-1 failed only because GitHub was down/, 'no Retry? question');
+  assert.deepEqual(await retryOutageFailures(deps), [], 'GitHub still down: nothing moves');
+  up = true;
+  const rounds: string[][] = [];
+  for (const runId of ['run-2', 'run-3', 'run-4']) {
+    rounds.push(await retryOutageFailures(deps));
+    fail('BULLPEN-1', runId);
+  }
+  assert.deepEqual(rounds, [['BULLPEN-1'], ['BULLPEN-1'], []], 'retried twice, then left blocked');
+  assert.deepEqual(updates, [['BULLPEN-1', { status: 'ready', blocker: null }], ['BULLPEN-1', { status: 'ready', blocker: null }]], 'the security ticket is never moved');
+  assert.equal(outageRetryRefusal(db, 'BULLPEN-1', OUTAGE_NOW), undefined, 'after two retries Kevin may be asked');
+});
+
+test('BULLPEN-238: a health check that throws counts as down and never stops the other services\' retries', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const states = new Map<string, TicketState>();
+  const updates: string[] = [];
+  for (const [ticket, service] of [['BULLPEN-5', 'vault'], ['BULLPEN-6', 'GitHub']] as const) {
+    states.set(ticket, {
+      ticket: { id: ticket, projectId: 'bullpen', status: 'blocked', labels: [], version: 1 } as unknown as TicketState['ticket'],
+      blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason(service === 'vault' ? 'vault' : 'GitHub')}`, resolutionOwner: 'user' },
+    });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId: `run-${ticket}`, service: service === 'vault' ? 'vault' : 'GitHub' });
+  }
+  const deps = {
+    db, redactor, now: () => OUTAGE_NOW, isProtectedTicket: () => false,
+    healthy: async (service: 'vault' | 'GitHub') => {
+      if (service === 'vault') throw new TypeError('Invalid URL: baoAddr is unset');
+      return true;
+    },
+    workbench: {
+      getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
+      updateTicket: async (id: string, _version: number, _patch: Record<string, unknown>) => {
+        updates.push(id);
+        return (states.get(id) ?? assert.fail(id)).ticket;
+      },
+    },
+  };
+  assert.deepEqual(await retryOutageFailures(deps), ['BULLPEN-6'], 'the GitHub ticket still moves back to Ready');
+  assert.deepEqual(updates, ['BULLPEN-6'], 'the vault ticket stays blocked while its health check throws');
+});

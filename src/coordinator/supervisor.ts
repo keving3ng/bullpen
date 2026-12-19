@@ -394,6 +394,10 @@ const FIRST_RENEW_TRIES = 3;
 const FIRST_RENEW_RETRY_MS = 20_000;
 /** BULLPEN-188: how long after a lost claim answer the first lease has surely ended (it began before the answer was lost). */
 const CLAIM_RECOVERY_WAIT_MS = (FIRST_LEASE_SECONDS + 5) * 1000;
+/** A lost claim answer that Workbench shows held by another agent is a refusal: no recovery and no 'stays Ready' comment. */
+function lostClaimError(state: 'ours' | 'other' | 'none', error: unknown, ticketId: string): unknown {
+  return state === 'other' ? new WorkbenchError(`ticket ${ticketId} is claimed by another agent after a lost claim answer`, HTTP_CONFLICT) : error;
+}
 const CLAIM_RECOVERY_REASON =
   "Bullpen's claim reached Workbench but its answer was lost (a timeout), so Bullpen had no token for its own claim; taking it back now that the first lease has ended";
 const MAX_ATTEMPTS = 2;
@@ -1671,20 +1675,30 @@ export class Supervisor {
     try {
       return await run.wb.claim(run.ticketId, FIRST_LEASE_SECONDS);
     } catch (error) {
-      if (!isWorkbenchUnreachable(error) || !(await this.claimHeldWithoutToken(run))) throw error;
+      if (!isWorkbenchUnreachable(error)) throw error;
+      const first = await this.lostClaimState(run);
+      if (first !== 'ours') throw lostClaimError(first, error, run.ticketId);
       this.runEvent(run, 'warn', { runId: run.runId, message: `claim answer lost but the claim is ours: taking it back in ${Math.round(this.claimRecoveryWaitMs / 1000)} s` });
       await sleep(this.claimRecoveryWaitMs);
+      // Read again after the wait: a run may have started for the ticket meanwhile and taken a token.
+      const second = await this.lostClaimState(run);
+      if (second !== 'ours') throw lostClaimError(second, error, run.ticketId);
       return run.wb.claim(run.ticketId, FIRST_LEASE_SECONDS, CLAIM_RECOVERY_REASON);
     }
   }
 
-  private async claimHeldWithoutToken(run: ActiveRun): Promise<boolean> {
+  /**
+   * 'ours': Workbench shows this run's agent holding the ticket, and no Bullpen run holds a token for it.
+   * 'other': Workbench shows another agent holding it. 'none': anything else, or the read failed.
+   */
+  private async lostClaimState(run: ActiveRun): Promise<'ours' | 'other' | 'none'> {
     const state = await run.wb.getTicketState(run.ticketId).catch(() => undefined);
-    if (state?.claimActive !== true || state.claimOwner !== run.agent || state.ticket.status !== 'in_progress') return false;
+    if (state?.claimActive !== true || state.ticket.status !== 'in_progress') return 'none';
+    if (state.claimOwner !== run.agent) return 'other';
     const held = this.deps.db
       .prepare("SELECT 1 FROM runs WHERE ticket = ? AND id != ? AND status != 'ended' AND claim_token IS NOT NULL AND claim_token != ''")
       .get(run.ticketId, run.runId);
-    return held === undefined;
+    return held === undefined ? 'ours' : 'none';
   }
 
   /**

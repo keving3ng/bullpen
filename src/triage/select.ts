@@ -57,10 +57,10 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
  * ticket is triaged only when TRIAGE_READY_TICKETS is on, then once, and only when it was created since
  * TRIAGE_EVERY_TICKET_SINCE. Other statuses were set by someone working the ticket, and a claimed ticket is being worked.
  */
-function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number): boolean {
+function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number, readyTickets: boolean): boolean {
   if (ticket.claimActive) return false;
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
-  return TRIAGE_READY_TICKETS && ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
+  return readyTickets && ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }
 
 function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
@@ -72,9 +72,9 @@ function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
  * Every ticket triage should see across all projects: unclaimed needs_spec tickets, and (with TRIAGE_READY_TICKETS)
  * unclaimed Ready tickets created since `since` that triage never decided on (`triaged`: upper-case ids with a `triage` event).
  */
-export function triageCandidates(projects: readonly ProjectTickets[], triaged: ReadonlySet<string>, since = TRIAGE_EVERY_TICKET_SINCE): TriageCandidate[] {
+export function triageCandidates(projects: readonly ProjectTickets[], triaged: ReadonlySet<string>, since = TRIAGE_EVERY_TICKET_SINCE, readyTickets = TRIAGE_READY_TICKETS): TriageCandidate[] {
   return projects.flatMap((project) => project.open
-    .filter((ticket) => needsTriage(ticket, triaged, since))
+    .filter((ticket) => needsTriage(ticket, triaged, since, readyTickets))
     .map((ticket) => ({ projectId: project.projectId, ticket })));
 }
 

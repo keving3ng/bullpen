@@ -107,7 +107,8 @@ function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Re
 
 function setupFailureReason(message: string, outage?: OutageService): string {
   const reason = `Bullpen could not start the coordinator: ${message}`;
-  return outage === undefined ? reason : `${reason}. ${outageReason(outage)}`;
+  // The outage marker leads, so a long setup error cannot cut it off and hide the retry from outage-retry.ts.
+  return outage === undefined ? reason : `${outageReason(outage)}. ${reason}`;
 }
 
 function healingBlockReason(reason: string): string {
