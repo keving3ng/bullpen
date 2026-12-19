@@ -605,14 +605,25 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
   const claimRetried = async (id: string, leaseSeconds: number, reason: string | undefined): Promise<unknown> => {
     const body = reason === undefined ? { lease_seconds: leaseSeconds } : { lease_seconds: leaseSeconds, reason };
     const post = (): Promise<unknown> => request('POST', `${taskPath(id)}/claim`, body);
+    // BULLPEN-236: once an answer was lost, a refusal on a later try may be the first try landing late (the ticket
+    // now shows claimed by us, with no token). That is reported as unreachable, so the caller takes the recovery route.
+    let answerLost: Error | undefined;
+    const refusedAfterLoss = (error: unknown): unknown => {
+      if (answerLost === undefined || isWorkbenchUnreachable(error)) return error;
+      const detail = error instanceof Error ? error.message : String(error);
+      return new WorkbenchError(`workbench claim may have landed after a lost answer (${answerLost.message}): ${detail}`, STATUS_UNREACHABLE, 'unavailable');
+    };
     for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
       const outcome = await post().then((payload) => ({ payload }), (error: unknown) => ({ error }));
       if (!('error' in outcome)) return outcome.payload;
-      if (!isWorkbenchUnreachable(outcome.error)) throw outcome.error;
+      if (!isWorkbenchUnreachable(outcome.error)) throw refusedAfterLoss(outcome.error);
+      answerLost = outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
       await sleep(delay);
       if (!(await stillClaimable(id))) throw outcome.error;
     }
-    return post();
+    return post().catch((error: unknown) => {
+      throw refusedAfterLoss(error);
+    });
   };
   const stillClaimable = async (id: string): Promise<boolean> => {
     const state = await request('GET', taskPath(id)).then(ticketStateFromJson, () => undefined);

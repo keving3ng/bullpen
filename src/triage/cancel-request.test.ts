@@ -17,6 +17,9 @@ test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording d
     ['the timer is stopped after the first tick', false],
     ['the socket is closed too early', false],
     ["don't cancel this one", false],
+    ['stop it from retrying', false],
+    ['please stop working on this', true],
+    ['cancel this ticket', true],
   ];
   for (const [body, expected] of cases) {
     assert.equal(hasCancelRequest([comment(body)]), expected, body);

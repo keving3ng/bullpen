@@ -157,6 +157,7 @@ test('BULLPEN-214: a read or a claim that times out is retried within the budget
     ['a claim recovers after a timeout while Workbench shows the ticket Ready and unclaimed', 1, 200, claim, 2, true, false], ['a claim gives up after three tries', 99, 200, claim, 3, false, false],
     ['listing recovers after one', 1, 200, (c) => c.listTasks('pour', 'active'), 2, true, false], ['read gives up after three tries', 99, 200, (c) => c.getTicket('T-1'), 3, false, false],
     ['a claim is not retried once Workbench shows it claimed (the first try may hold the lease)', 2, 200, claim, 1, false, true], ['a comment is not retried', 99, 200, (c) => c.comment('T-1', 'x'), 1, false, false], ['a refused claim is not retried', 0, 409, claim, 1, false, false],
+    ['a claim refused after a lost answer is reported as unreachable, so the caller checks whether it landed', 1, 409, claim, 2, false, false],
   ];
   for (const [name, timeouts, status, call, tries, succeeds, claimActive] of cases) {
     let calls = 0;

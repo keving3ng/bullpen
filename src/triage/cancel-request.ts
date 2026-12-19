@@ -16,7 +16,8 @@ const TARGET = String.raw`(?:this|it|that|the\s+(?:ticket|task|work|request|issu
 
 const REQUEST_PATTERNS: readonly RegExp[] = [
   // "cancel this", "please stop it", "withdraw the ticket", "stop working on this"
-  new RegExp(String.raw`\b${VERB}\s+(?:work(?:ing)?\s+on\s+)?${TARGET}\b`, 'i'),
+  // BULLPEN-231: "stop it from retrying" describes a bug; a target followed by a clause word is not an order to stop.
+  new RegExp(String.raw`\b${VERB}\s+(?:work(?:ing)?\s+on\s+)?${TARGET}\b(?!\s+(?:from|when|if|after|while|so|because|and|to|on|with|in|at|for)\b)`, 'i'),
   // "please cancel", "pls withdraw"
   new RegExp(String.raw`\b(?:please|pls|plz)\s+${VERB}\b`, 'i'),
   // "this should be cancelled", "can it be withdrawn", "consider this withdrawn"
