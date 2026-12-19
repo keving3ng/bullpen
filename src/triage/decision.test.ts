@@ -112,7 +112,7 @@ test('work_type is set only when missing; BULLPEN-230: an idea goes ready as a p
     [{ title: 'Idea: a weekly digest of shipped work' }, asked, 'ready', 'proposal'], // the INTAKE-8 shape, blocked before
     [{ labels: ['Idea'] }, asked, 'ready', 'proposal'],
     [{ workType: 'proposal' }, { ...asked, changes_what_gets_built: false }, 'ready', undefined],
-    [{}, { ...asked, work_type: 'proposal' }, 'ready', undefined], // BULLPEN-230: the model's word alone never sets proposal
+    [{}, { ...asked, work_type: 'proposal' }, 'blocked', undefined], // BULLPEN-230: the model's word alone neither sets proposal nor skips the question
     [{ title: 'Idea: try sqlite-vec', workType: 'research' }, { action: 'ready' }, 'ready', undefined],
     [{ workType: 'planned' }, { action: 'ready', work_type: 'research' }, 'ready', undefined],
     [{ workType: '' }, { action: 'ready', work_type: 'research' }, 'ready', 'research'],

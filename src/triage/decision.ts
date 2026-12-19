@@ -13,7 +13,7 @@ import { MAX_COMPLEXITY, MIN_COMPLEXITY } from './complexity.js';
  * for shape and otherwise ignored. Work type: Workbench defaults it to `planned` and rejects anything else,
  * so the "set only when missing" rule below only acts on a malformed record.
  *
- * BULLPEN-230: idea and proposal tickets (isIdeaTicket) get work_type proposal, replacing Workbench's default
+ * BULLPEN-230: idea and proposal tickets (the ticket's own signals, isIdeaSignalled) get work_type proposal, replacing Workbench's default
  * `planned`, and a blocked decision on one is kept only when the model states its answer changes what gets
  * built (changes_what_gets_built: true); otherwise it becomes ready with no question. Ideas were often
  * superseded before Kevin answered, so the question was wasted.
@@ -128,11 +128,6 @@ function isIdeaSignalled(ticket: WorkbenchTaskDetail): boolean {
   return IDEA_TITLE.test(ticket.title);
 }
 
-/** An idea, by the ticket's signals or the model's classification (which only decides whether it goes ready). */
-function isIdeaTicket(context: DecisionContext, parsed: ParsedDecision): boolean {
-  return isIdeaSignalled(context.ticket) || parsed.work_type === 'proposal';
-}
-
 function workTypeToSet(context: DecisionContext, parsed: ParsedDecision): TriageWorkType | undefined {
   const current = context.ticket.workType;
   if (isIdeaSignalled(context.ticket)) return current === '' || current === DEFAULT_WORK_TYPE || !isWorkType(current) ? 'proposal' : undefined;
@@ -182,7 +177,7 @@ function blockedDecision(context: DecisionContext, parsed: ParsedDecision): Deci
   const question = parsed.question?.trim() ?? '';
   const options = (parsed.options ?? []).map((option) => option.trim()).filter((option) => option !== '');
   if (question === '' || options.length < MIN_OPTIONS) return { ok: false, reason: 'missing_question' };
-  if (isIdeaTicket(context, parsed) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
+  if (isIdeaSignalled(context.ticket) && parsed.changes_what_gets_built !== true) return { ok: true, decision: { action: 'ready', fields: fieldsOf(context, parsed) } };
   return { ok: true, decision: { action: 'blocked', fields: fieldsOf(context, parsed), question, options, provenance: false } };
 }
 

@@ -15,8 +15,6 @@ import type { HealingGuard, HealingSupervisor, MemoryUsage } from './conditions.
 import { Healer } from './healer.js';
 import type { Condition } from './healer.js';
 import { blockRepeatedTicket, HEALING_THRESHOLDS } from './build.js';
-import type { TicketState } from '../clients/workbench.js';
-import { outageOf } from '../outage-retry.js';
 
 const MINUTE = 60_000;
 const MIB = 1024 * 1024;
