@@ -3,8 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
-import { namedPaths } from '../coordinator/docs-guard.js';
-import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
+import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -639,7 +638,6 @@ export async function planTicketAsk(
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
   const closing = markedClosing(options, closingMarks, keepBlocked ?? []);
   if (typeof closing === 'string') return { ok: false, reason: `not sent: ${closing}` };
-  const shown = named;
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
@@ -648,7 +646,7 @@ export async function planTicketAsk(
   };
   if (deferred) payload['deferred'] = true;
   if (closing.length > 0) payload['closing'] = closing;
-  return { ok: true, plan: { question: shown, ticket, project: project.name, payload, deferred, options } };
+  return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred, options } };
 }
 
 const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();

@@ -213,7 +213,6 @@ test('an approved ticket is started with the approved fingerprint', async () => 
   assert.equal(result.started?.[0]?.ticket, 'BULLPEN-1');
 });
 
-
 test('one open question per project, and an approved ticket goes ahead of asking about a more urgent one', async () => {
   const w = world();
   w.add('BULLPEN-1', 'bullpen');

@@ -3532,7 +3532,6 @@ test('protected docs project (kegclaude): any change on main is blocked for Kevi
   assert.deepEqual(warn?.payload['paths'], ['workspace-router.md']);
 });
 
-
 test('protected docs project with nothing changed on main stays done', async () => {
   let listings = 0;
   const h = makeHarness({

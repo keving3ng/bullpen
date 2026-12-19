@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { NO_CUTOVER } from '../creator-auth.js';
-import { PROTECTED_WORKBENCH_PROJECTS } from '../dispatch-authority.js';
+import { PROTECTED_WORKBENCH_PROJECTS, SELF_TRUSTED_CREATORS } from '../dispatch-authority.js';
 import type { AuthCutover } from '../creator-auth.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import { appendEvent } from '../store/events.js';
@@ -24,9 +24,9 @@ import type { ProjectListingFailure, ProjectTickets, TriageCandidate, TriageList
 import { errorMessage } from '../errors.js';
 
 /**
- * Tess's run (the `backlog-triage` job): the oldest unclaimed needs_spec tickets, and new Ready tickets not yet
- * triaged (BULLPEN-232, select.ts), across every Workbench project, one model query each, decisions validated and applied by code. A ticket that fails in any way
- * stays as it is for a later run; one ticket's failure never stops the others. Only
+ * Tess's run (the `backlog-triage` job): the oldest unclaimed needs_spec tickets across every Workbench project (new Ready tickets
+ * are skipped, BULLPEN-232, select.ts), one model query each, decisions validated and applied by code. A ticket that
+ * fails in any way stays as it is for a later run; one ticket's failure never stops the others. Only
  * MAX_CONSECUTIVE_QUERY_FAILURES failed model queries in a row end the run (the service is then most
  * likely down or rate limited). A ticket skipped STUCK_SKIP_COUNT times at one version is left alone
  * until it changes (events.ts), and the pacer is asked again every PACER_RECHECK_EVERY tickets.
@@ -171,7 +171,7 @@ function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decis
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const comments = await commentsFor(deps, candidate.ticket.id);
   // BULLPEN-231: a cancel, stop or withdraw request in the latest comments leaves the ticket alone, before any decision.
-  if (hasCancelRequest(comments)) {
+  if (hasCancelRequest(comments, candidate.ticket, SELF_TRUSTED_CREATORS)) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'cancel_requested');
     return 'skipped';
   }

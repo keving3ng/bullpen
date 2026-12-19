@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { WorkbenchComment } from '../clients/workbench.js';
+import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 import { hasCancelRequest } from './cancel-request.js';
 
-function comment(body: string): WorkbenchComment {
-  return { id: 'c1', body, author: 'kevin', createdAt: 0 } as unknown as WorkbenchComment;
+const TICKET = { id: 'POUR-1', createdBy: 'pour-agent' } as unknown as WorkbenchTaskDetail;
+const TRUSTED = ['human'];
+
+function comment(body: string, actor = 'human'): WorkbenchComment {
+  return { actor, body };
 }
 
 test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording does not', () => {
@@ -22,6 +25,11 @@ test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording d
     ['cancel this ticket', true],
   ];
   for (const [body, expected] of cases) {
-    assert.equal(hasCancelRequest([comment(body)]), expected, body);
+    assert.equal(hasCancelRequest([comment(body)], TICKET, TRUSTED), expected, body);
   }
+});
+
+test('BULLPEN-231: a cancel request from an untrusted commenter does not keep a ticket out of triage', () => {
+  assert.equal(hasCancelRequest([comment('please cancel this', 'outside-user')], TICKET, TRUSTED), false);
+  assert.equal(hasCancelRequest([comment('please cancel this', 'pour-agent')], TICKET, TRUSTED), true, 'the ticket author');
 });

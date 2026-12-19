@@ -1287,7 +1287,6 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
   assert.match((await call(other, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched/);
 });
 
-
 test('update_ticket refuses edits to Workbench and kegclaude tickets', async () => {
   for (const [name, wb, id] of [['workbench', 'bench', 'BENCH-1'], ['kegclaude', 'agentconfig', 'AGENTCONFIG-1']] as const) {
     const h = harness(PROTECTED_MANAGED);

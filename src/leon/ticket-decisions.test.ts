@@ -372,7 +372,6 @@ test('Kevin\'s answer never unblocks a ticket of a protected project Leon cannot
   assert.equal(decisions(db)[0]?.payload['result'], 'refused');
 });
 
-
 test('BULLPEN-78: an answer that closes the ticket ends it as done or cancelled, never Ready', async () => {
   // [option Kevin taps, the status Workbench is sent (undefined: no update)]
   const cases: Array<[string, string | undefined]> = [

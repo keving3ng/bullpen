@@ -1158,7 +1158,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
-| `backlog-triage` | `triage` | `every 30m` | Tess triages `needs_spec` tickets and new Ready tickets (see "Triage (Tess)") |
+| `backlog-triage` | `triage` | `every 30m` | Tess triages `needs_spec` tickets; Ready tickets skip triage (see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
@@ -1475,7 +1475,7 @@ like. Tess, Bullpen's triage worker, writes the missing spec from the ticket and
 to Ready, or blocks it with a question for Kevin when that would mean guessing. "Not now" is P3, not a status.
 (The job keeps its stored name `backlog-triage`.)
 
-- **The rule (BULLPEN-232, changed 2026-12-19 by Kevin's "Skip triage"): Ready tickets skip triage.** Tess no
+- **The rule (BULLPEN-232, changed 2026-12-18 by Kevin's "Skip triage"): Ready tickets skip triage.** Tess no
   longer looks at tickets filed straight into Ready (`TRIAGE_READY_TICKETS` in `src/triage/select.ts` is `false`;
   flip it to bring them back). A `needs_spec` ticket is a candidate every time it is in `needs_spec`, as before.
   Tickets in any other status (in progress, blocked, review) or under a live claim are being handled by
@@ -2362,5 +2362,5 @@ through the queue (src/messaging/decision-queue.ts, tables `decision_queue` and 
 ## Protected docs-only tickets (BULLPEN-175, reverted)
 
 Runs in a protected docs-only project (kegclaude) may change documentation only, and Bullpen never moves such tickets
-to Ready. A one-tap code-run grant was built under BULLPEN-175 and then reverted (Kevin, 2026-12-19): no tap grants code
+to Ready. A one-tap code-run grant was built under BULLPEN-175 and then reverted (Kevin, 2026-12-18): no tap grants code
 changes, no grant approves a start, and no run takes grant paths. Re-enabling needs a gated design and Kevin's approval.

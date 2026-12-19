@@ -122,16 +122,21 @@ const IDEA_TITLE = /^\s*(?:idea|proposal)\b/i;
 const DEFAULT_WORK_TYPE = 'planned';
 
 /** BULLPEN-230: labelled or titled as an idea or proposal, already a proposal, or classified as one by the model. */
-function isIdeaTicket(context: DecisionContext, parsed: ParsedDecision): boolean {
-  const { ticket } = context;
-  if (ticket.workType === 'proposal' || parsed.work_type === 'proposal') return true;
+/** BULLPEN-230: the ticket's own signals only (its work type, labels, title). The model's word never sets a work type. */
+function isIdeaSignalled(ticket: WorkbenchTaskDetail): boolean {
+  if (ticket.workType === 'proposal') return true;
   if (ticket.labels.some((label) => IDEA_WORDS.includes(label.trim().toLowerCase()))) return true;
   return IDEA_TITLE.test(ticket.title);
 }
 
+/** An idea, by the ticket's signals or the model's classification (which only decides whether it goes ready). */
+function isIdeaTicket(context: DecisionContext, parsed: ParsedDecision): boolean {
+  return isIdeaSignalled(context.ticket) || parsed.work_type === 'proposal';
+}
+
 function workTypeToSet(context: DecisionContext, parsed: ParsedDecision): TriageWorkType | undefined {
   const current = context.ticket.workType;
-  if (isIdeaTicket(context, parsed)) return current === '' || current === DEFAULT_WORK_TYPE || !isWorkType(current) ? 'proposal' : undefined;
+  if (isIdeaSignalled(context.ticket)) return current === '' || current === DEFAULT_WORK_TYPE || !isWorkType(current) ? 'proposal' : undefined;
   if (isWorkType(current)) return undefined;
   return parsed.work_type;
 }

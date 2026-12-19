@@ -444,7 +444,7 @@ test('the latest comments reach the prompt, but a cancel, stop or withdraw reque
     ['The stop button on the timer does not work.', false], ['Triage (Tess): cancelled as a duplicate of PRECIPEBOX086C-1.', false],
   ];
   for (const [body, cancels] of cases) {
-    const comments = { 'PRECIPEBOX086C-4': [{ actor: 'kevin', body: 'Older note' }, { actor: 'kevin', body }] };
+    const comments = { 'PRECIPEBOX086C-4': [{ actor: 'human', body: 'Older note' }, { actor: 'human', body }] };
     const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', options: ['A', 'B'] }, failure: undefined });
     const h = harness({ projects: { precipebox086c: [task('PRECIPEBOX086C-4', 1)] }, comments, decide });
     assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, body);

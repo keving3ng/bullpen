@@ -5,13 +5,13 @@ export const TRIAGE_BATCH_SIZE = 25;
 const NEEDS_SPEC_STATUS = 'needs_spec';
 const READY_STATUS = 'ready';
 /**
- * BULLPEN-232: every ticket created at or after this moment (epoch seconds; 2026-12-18 07:00 Toronto) goes through
- * triage once, Ready ones included. Older tickets follow the backfill rule in docs/OPERATIONS.md ("Triage (Tess)"):
- * only needs_spec ones are triaged, so the existing backlog is never swept up in one run.
+ * BULLPEN-232: tickets created at or after this moment (epoch seconds; 2026-12-18 07:00 Toronto) are triaged when they
+ * are needs_spec. Ready tickets skip triage (TRIAGE_READY_TICKETS). Older tickets follow the backfill rule in
+ * docs/OPERATIONS.md ("Triage (Tess)"), so the existing backlog is never swept up in one run.
  */
 export const TRIAGE_EVERY_TICKET_SINCE = Date.UTC(2026, 11, 18, 12, 0, 0) / 1000;
 /**
- * Kevin chose "Skip triage" (2026-12-19): new Ready tickets go straight into the queue, with no model complexity check.
+ * Kevin chose "Skip triage" (2026-12-18): new Ready tickets go straight into the queue, with no model complexity check.
  * The code path stays for a later gate; flip this to bring Ready tickets back through triage.
  */
 export const TRIAGE_READY_TICKETS = false;

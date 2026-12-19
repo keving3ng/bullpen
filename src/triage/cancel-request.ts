@@ -1,4 +1,4 @@
-import type { WorkbenchComment } from '../clients/workbench.js';
+import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench.js';
 
 /**
  * BULLPEN-231: a ticket whose latest comments ask for it to be cancelled, stopped or withdrawn is left alone by
@@ -38,7 +38,18 @@ function asksToCancel(body: string): boolean {
   return body.split(/(?<=[.!?\n])\s*/).some((sentence) => !NEGATED.test(sentence) && REQUEST_PATTERNS.some((pattern) => pattern.test(sentence)));
 }
 
-/** True when any of the ticket's latest comments asks for it to be cancelled, stopped or withdrawn. */
-export function hasCancelRequest(comments: readonly WorkbenchComment[]): boolean {
-  return comments.some((comment) => asksToCancel(comment.body));
+/**
+ * BULLPEN-231: only the ticket's own author or a trusted actor (the built-in trusted creators, dispatch-authority.ts)
+ * can ask for a cancel. Any other commenter cannot keep a ticket out of triage.
+ */
+function isTrustedCommenter(comment: WorkbenchComment, ticket: WorkbenchTaskDetail, trusted: readonly string[]): boolean {
+  return comment.actor === ticket.createdBy || trusted.includes(comment.actor);
+}
+
+/**
+ * True when any of the ticket's latest comments from a trusted commenter asks for it to be cancelled, stopped or withdrawn.
+ * `trusted`: the built-in trusted creators (dispatch-authority.ts), passed in by the runner.
+ */
+export function hasCancelRequest(comments: readonly WorkbenchComment[], ticket: WorkbenchTaskDetail, trusted: readonly string[]): boolean {
+  return comments.some((comment) => isTrustedCommenter(comment, ticket, trusted) && asksToCancel(comment.body));
 }
