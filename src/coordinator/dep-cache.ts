@@ -15,6 +15,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { abortAfter } from '../async.js';
 import type { CoordUser } from '../config.js';
 import { errorMessage } from '../errors.js';
 import type { FsOps } from '../fs-ops.js';
@@ -237,17 +238,17 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     // than queueWaitMs for its turn gives it up and installs on its own, so a few cold builds never stall other runs.
     let started = false;
     let gaveUp = false;
-    // A plain (ref'd) timer: it keeps the process alive while the run waits, and is cleared once the run's turn comes.
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A ref'd deadline: it keeps the process alive while the run waits, and is cancelled once the run's turn comes.
+    const deadline = abortAfter(deps.queueWaitMs ?? DEPS_QUEUE_WAIT_MS);
     const waited = new Promise<DepsResult>((resolve) => {
-      timer = setTimeout(() => {
+      deadline.abort.signal.addEventListener('abort', () => {
         if (started) return;
         gaveUp = true;
         resolve(QUEUE_BUSY);
-      }, deps.queueWaitMs ?? DEPS_QUEUE_WAIT_MS);
+      }, { once: true });
     });
     const result = tail.then(() => {
-      clearTimeout(timer);
+      deadline.cancel();
       if (gaveUp) return QUEUE_BUSY;
       started = true;
       return ready(input);
