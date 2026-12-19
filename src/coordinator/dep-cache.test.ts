@@ -127,8 +127,7 @@ test('BULLPEN-236 (release reviewer on BULLPEN-94): a run that waits too long be
   const first = f.ready(runOf(f.worktree('cold', lock)));
   const waiting = f.worktree('waiting', lock);
   assert.deepEqual(await f.ready(runOf(waiting)), { outcome: 'refused', reason: 'the dependency cache was busy with other runs' });
-  release();
-  assert.equal((await first).outcome, 'built');
+  release(); assert.equal((await first).outcome, 'built');
   await f.ready(runOf(f.worktree('after', lock)));
   assert.equal(realFsOps.kind(join(waiting, 'node_modules')), 'missing', 'the run that gave up never gets a copy later');
 });

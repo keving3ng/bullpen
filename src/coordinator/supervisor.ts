@@ -182,6 +182,8 @@ export interface SupervisorDeps {
   finalizeBackoffMs?: number;
   /** BULLPEN-188: wait before taking back a claim that landed without an answer; default CLAIM_RECOVERY_WAIT_MS. */
   claimRecoveryWaitMs?: number;
+  /** BULLPEN-236: wait between tries at renewing the first lease; default FIRST_RENEW_RETRY_MS. */
+  firstRenewRetryMs?: number;
   /** Run dir / token file / ownership operations; default realFsOps. */
   fsOps?: FsOps;
   /** Runs commands as coord (kill-all, recursive removal); default createCoordExec(config.coordUser). */
@@ -384,6 +386,12 @@ const MAX_PRIOR_COMMITS = 20;
  * take it back (with a reason) only once the lease has ended, so a short first lease is what keeps that wait short.
  */
 const FIRST_LEASE_SECONDS = 120;
+/**
+ * BULLPEN-236 (release reviewer on BULLPEN-188): the renewal of the short first lease is tried this many times, this far
+ * apart, so one passing Workbench error cannot let the lease lapse during setup (the next interval beat is 10 min away).
+ */
+const FIRST_RENEW_TRIES = 3;
+const FIRST_RENEW_RETRY_MS = 20_000;
 /** BULLPEN-188: how long after a lost claim answer the first lease has surely ended (it began before the answer was lost). */
 const CLAIM_RECOVERY_WAIT_MS = (FIRST_LEASE_SECONDS + 5) * 1000;
 const CLAIM_RECOVERY_REASON =
@@ -678,6 +686,7 @@ export class Supervisor {
   private readonly killGraceMs: number;
   private readonly claimRecoveryWaitMs: number;
   private readonly finalizeBackoffMs: number;
+  private readonly firstRenewRetryMs: number;
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
   private readonly depsReadier: DepsReadier | undefined;
@@ -701,6 +710,7 @@ export class Supervisor {
     this.kegCredentialTtl = kegCredentialTtlSeconds(this.maxRunMs);
     this.killGraceMs = deps.killGraceMs ?? KILL_GRACE_MS;
     this.claimRecoveryWaitMs = deps.claimRecoveryWaitMs ?? CLAIM_RECOVERY_WAIT_MS;
+    this.firstRenewRetryMs = deps.firstRenewRetryMs ?? FIRST_RENEW_RETRY_MS;
     this.finalizeBackoffMs = deps.finalizeBackoffMs ?? FINALIZE_BACKOFF_MS;
     this.fs = deps.fsOps ?? realFsOps;
     this.exec = deps.coordExec ?? createCoordExec(deps.config.coordUser);
@@ -1637,7 +1647,7 @@ export class Supervisor {
       run.ticket = claimed.ticket;
       this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(claimed.claimToken, run.runId);
       // BULLPEN-236: renew the short first lease at once, so the setup before workClaimed cannot outlive it.
-      this.beat(run);
+      this.renewFirstLease(run);
       return true;
     } catch (error) {
       if (isProjectPausedError(error)) return this.skipPausedProject(run);
@@ -3414,22 +3424,40 @@ export class Supervisor {
   /** Starts one heartbeat unless one is already in flight; the promise is kept so finalize can await it. */
   private beat(run: ActiveRun): void {
     if (run.heartbeatInFlight !== undefined || run.termination !== undefined) return;
-    run.heartbeatInFlight = this.sendHeartbeat(run).finally(() => {
+    run.heartbeatInFlight = this.sendHeartbeat(run).then(() => undefined).finally(() => {
       run.heartbeatInFlight = undefined;
     });
   }
 
-  /** Never throws: a 409 terminates the run as lost_claim, anything else is logged. */
-  private async sendHeartbeat(run: ActiveRun): Promise<void> {
+  /**
+   * BULLPEN-236: the first heartbeat, in flight like any beat, tried again after a passing error while the short first
+   * lease still runs.
+   */
+  private renewFirstLease(run: ActiveRun): void {
+    const renew = async (): Promise<void> => {
+      for (let attempt = 1; attempt <= FIRST_RENEW_TRIES; attempt += 1) {
+        if ((await this.sendHeartbeat(run)) || run.termination !== undefined) return;
+        if (attempt < FIRST_RENEW_TRIES) await sleep(this.firstRenewRetryMs);
+      }
+    };
+    run.heartbeatInFlight = renew().finally(() => {
+      run.heartbeatInFlight = undefined;
+    });
+  }
+
+  /** Never throws; true when Workbench renewed the lease. A 409 terminates the run as lost_claim, anything else is logged. */
+  private async sendHeartbeat(run: ActiveRun): Promise<boolean> {
     try {
       await run.wb.heartbeat(run.ticketId, run.claimToken);
+      return true;
     } catch (error) {
       if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) {
         run.leaseLost = true;
         this.terminate(run, { kind: 'lost_claim' });
-        return;
+        return false;
       }
       this.runEvent(run, 'error', { runId: run.runId, message: `heartbeat failed: ${errorMessage(error)}` });
+      return false;
     }
   }
 

@@ -821,6 +821,7 @@ function makeHarness(options: FakeOptions): Harness {
     killGraceMs: options.killGraceMs ?? 2_000,
     finalizeBackoffMs: 1,
     claimRecoveryWaitMs: 0,
+    firstRenewRetryMs: 1,
     fsOps: recordingFsOps(fsCalls, options.failKindFor),
     coordExec: recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
@@ -1214,9 +1215,10 @@ test('a 409 landing after stop still wins: outcome lost_claim, zero Workbench wr
 });
 
 test('other heartbeat errors are logged and the run continues', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 150, heartbeatError: 503, heartbeatMs: 20 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 150, heartbeatError: 503 });
   const runId = await dispatchAndWait(h);
   assert.ok(h.events().some((e) => e.kind === 'error' && String(e.payload['message']).includes('heartbeat')));
+  assert.equal(h.wbCalls.filter((c) => c.method === 'heartbeat').length, 3, 'BULLPEN-236 (reviewer on BULLPEN-188): the first renewal is retried');
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 

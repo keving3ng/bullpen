@@ -12,22 +12,29 @@ import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench
 const TRIAGE_COMMENT_PREFIX = 'Triage (Tess):';
 const VERB = String.raw`(?:cancel|stop|withdraw|close|drop|abandon|kill|scrap)`;
 const DONE_VERB = String.raw`(?:cancell?ed|stopped|withdrawn|closed|dropped|abandoned|killed|scrapped)`;
-const TARGET = String.raw`(?:this|it|that|the\s+(?:ticket|task|work|request|issue))`;
+const TARGET = String.raw`(?:(?:this|that)(?:\s+(?:ticket|task|one))?|it|the\s+(?:ticket|task|work|request|issue))`;
+/**
+ * BULLPEN-236 (release reviewer on BULLPEN-231): a request ends its sentence ("cancel this.", "this is cancelled now"),
+ * so bug-report wording that goes on ("drop the request body", "it was closed unexpectedly") never counts.
+ */
+const END = String.raw`(?:\s+(?:now|please|then|too|thanks))?\s*[.!]?\s*$`;
+const SUBJECT = String.raw`(?:this|it|that|the\s+ticket|ticket|task)`;
+/** "If the cache is full, drop it": a condition describes behaviour, it is not an order. */
+const CONDITION = /^\s*(?:if|when|whenever|unless|once|after|before|while)\b/i;
 
 const REQUEST_PATTERNS: readonly RegExp[] = [
-  // "cancel this", "please stop it", "withdraw the ticket", "stop working on this"
-  // BULLPEN-231: "stop it from retrying" describes a bug; a target followed by a clause word is not an order to stop.
-  new RegExp(String.raw`\b${VERB}\s+(?:work(?:ing)?\s+on\s+)?${TARGET}\b(?!\s+(?:from|when|if|after|while|so|because|and|to|on|with|in|at|for)\b)`, 'i'),
-  // "please cancel", "pls withdraw"
-  new RegExp(String.raw`\b(?:please|pls|plz)\s+${VERB}\b`, 'i'),
-  // "this should be cancelled", "can it be withdrawn", "consider this withdrawn"
-  new RegExp(String.raw`\b(?:should|must|can|could|please)\s+(?:be|have\s+been)\s+${DONE_VERB}\b`, 'i'),
-  // "this is cancelled", "it was withdrawn", "the ticket has been dropped": the subject is the ticket, not a thing it describes
-  new RegExp(String.raw`\b(?:this|it|that|ticket|task)\s+(?:is|was|has\s+been|have\s+been)\s+${DONE_VERB}\b`, 'i'),
-  new RegExp(String.raw`\bconsider\s+${TARGET}\s+${DONE_VERB}\b`, 'i'),
+  // "cancel this", "please stop it", "withdraw the ticket", "please stop working on this", "please cancel"
+  new RegExp(String.raw`\b${VERB}\s+(?:work(?:ing)?\s+on\s+)?${TARGET}${END}`, 'i'),
+  new RegExp(String.raw`\b(?:please|pls|plz)\s+${VERB}(?:\s+(?:work(?:ing)?\s+on\s+)?${TARGET})?${END}`, 'i'),
+  // "this should be cancelled", "can it be withdrawn"
+  new RegExp(String.raw`\b(?:should|must|can|could|please)\s+(?:be|have\s+been)\s+${DONE_VERB}${END}`, 'i'),
+  // "this is cancelled now", "the ticket has been dropped": the subject is the ticket, not a thing it describes
+  new RegExp(String.raw`\b${SUBJECT}\s+(?:is|was|has\s+been|have\s+been)\s+${DONE_VERB}${END}`, 'i'),
+  new RegExp(String.raw`\bconsider\s+${TARGET}\s+${DONE_VERB}${END}`, 'i'),
   // "cancel." or "Cancel" as the whole comment
   new RegExp(String.raw`^\s*${VERB}\s*[.!]?\s*$`, 'i'),
-  new RegExp(String.raw`\bno\s+longer\s+(?:needed|wanted|relevant|required)\b`, 'i'),
+  // "No longer needed.", "this is no longer needed", never "the old flag is no longer needed"
+  new RegExp(String.raw`^\s*(?:${SUBJECT}\s+(?:is\s+)?)?no\s+longer\s+(?:needed|wanted|relevant|required)${END}`, 'i'),
   new RegExp(String.raw`\b(?:i|we)\s+withdraw\b`, 'i'),
 ];
 
@@ -35,7 +42,9 @@ const NEGATED = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s
 
 function asksToCancel(body: string): boolean {
   if (body.trimStart().startsWith(TRIAGE_COMMENT_PREFIX)) return false;
-  return body.split(/(?<=[.!?\n])\s*/).some((sentence) => !NEGATED.test(sentence) && REQUEST_PATTERNS.some((pattern) => pattern.test(sentence)));
+  // Each clause is tested alone ("Please cancel this ticket, the app is going away"); a sentence with a negation or under a condition never counts.
+  return body.split(/(?<=[.!?\n])\s*/).some((sentence) => !NEGATED.test(sentence) && !CONDITION.test(sentence)
+    && sentence.split(/[,;]\s*/).some((clause) => REQUEST_PATTERNS.some((pattern) => pattern.test(clause))));
 }
 
 /**
