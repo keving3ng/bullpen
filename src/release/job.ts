@@ -492,7 +492,7 @@ export class ReleaseJob {
     const release = { ...this.newRelease(plan), startedAt: this.deps.now().toISOString() };
     recordFinal(this.deps.db, release, reason);
     this.event('deploy', { stage: 'release_already_decided', release: release.id, selfDeployId: decided.id, state: decided.state });
-    if (decided.state !== SUCCEEDED) await this.noticeFailed(plan.head, plan.tickets, reason);
+    if (decided.state !== SUCCEEDED) await this.noticeFailed(plan.tickets, reason);
     return true;
   }
 
@@ -929,14 +929,15 @@ export class ReleaseJob {
       ...deferral,
     });
     this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets, ...detail });
-    if (state === 'failed') await this.noticeFailed(row.head, row.tickets, reason);
+    if (state === 'failed') await this.noticeFailed(row.tickets, reason);
   }
 
   /** One notice per main commit (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. */
-  private async noticeFailed(head: string, tickets: readonly string[], reason: string): Promise<void> {
+  private async noticeFailed(tickets: readonly string[], reason: string): Promise<void> {
+    // Keyed on the reason, not the commit: an unchanged refusal on each new merge is one notice, not one per merge.
     await this.noticeOnce({
       kind: 'job_report',
-      ref: `release:${head}:failed`,
+      ref: `release:failed:${reason}`,
       tickets: tickets.map((id) => ({ id })),
       text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}. Bullpen will not retry this commit; it releases again once main moves.`,
     });
