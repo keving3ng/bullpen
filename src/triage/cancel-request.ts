@@ -20,7 +20,10 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
   // "please cancel", "pls withdraw"
   new RegExp(String.raw`\b(?:please|pls|plz)\s+${VERB}\b`, 'i'),
   // "this should be cancelled", "can it be withdrawn", "consider this withdrawn"
-  new RegExp(String.raw`\b(?:be|been|is|consider\s+${TARGET})\s+${DONE_VERB}\b`, 'i'),
+  new RegExp(String.raw`\b(?:should|must|can|could|to|please)\s+(?:be|have\s+been)\s+${DONE_VERB}\b`, 'i'),
+  // "this is cancelled", "it was withdrawn", "the ticket has been dropped": the subject is the ticket, not a thing it describes
+  new RegExp(String.raw`\b(?:this|it|that|ticket|task)\s+(?:is|was|has\s+been|have\s+been)\s+${DONE_VERB}\b`, 'i'),
+  new RegExp(String.raw`\bconsider\s+${TARGET}\s+${DONE_VERB}\b`, 'i'),
   // "cancel." or "Cancel" as the whole comment
   new RegExp(String.raw`^\s*${VERB}\s*[.!]?\s*$`, 'i'),
   new RegExp(String.raw`\bno\s+longer\s+(?:needed|wanted|relevant|required)\b`, 'i'),

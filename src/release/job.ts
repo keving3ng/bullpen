@@ -934,10 +934,12 @@ export class ReleaseJob {
 
   /** One notice per main commit (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. */
   private async noticeFailed(tickets: readonly string[], reason: string): Promise<void> {
-    // Keyed on the reason, not the commit: an unchanged refusal on each new merge is one notice, not one per merge.
+    // Keyed on the reason and the tickets: the same refusal for the same tickets is one notice, while a refusal that
+    // holds other tickets still reaches Kevin.
+    const ticketKey = [...tickets].sort().join(',');
     await this.noticeOnce({
       kind: 'job_report',
-      ref: `release:failed:${reason}`,
+      ref: `release:failed:${reason}:${ticketKey}`,
       tickets: tickets.map((id) => ({ id })),
       text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}. Bullpen will not retry this commit; it releases again once main moves.`,
     });

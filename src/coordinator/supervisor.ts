@@ -1630,6 +1630,8 @@ export class Supervisor {
       run.claimToken = claimed.claimToken;
       run.ticket = claimed.ticket;
       this.deps.db.prepare('UPDATE runs SET claim_token = ? WHERE id = ?').run(claimed.claimToken, run.runId);
+      // BULLPEN-236: renew the short first lease at once, so the setup before workClaimed cannot outlive it.
+      this.beat(run);
       return true;
     } catch (error) {
       if (isProjectPausedError(error)) return this.skipPausedProject(run);
