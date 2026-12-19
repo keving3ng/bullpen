@@ -1,4 +1,5 @@
 import type { ServerResponse } from 'node:http';
+import { usageByTicket } from '../usage/usage-rows.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
@@ -40,6 +41,8 @@ const HTTP_UNAVAILABLE = 503;
 const ERROR_STAGE = 'web_api';
 /** /api/runs is cached this long: it is the heaviest read and the UI may poll it. */
 export const RUNS_CACHE_MS = 5_000;
+/** The Usage tab's per-ticket Claude usage covers this many days. */
+const CLAUDE_USAGE_DAYS = 7;
 
 /** What the read API reads. Every source is data Bullpen already holds: no request waits on a network call. */
 export interface ApiDeps {
@@ -222,7 +225,8 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/queue', queueRoute],
   ['/api/directives', directivesRoute],
   ['/api/jobs', jobsRoute],
-  ['/api/usage', (_query, deps) => ok({ ...deps.usage(), apiCredit: deps.apiCredit() })],
+  // BULLPEN-219: Claude usage per ticket over the last week, with no-ticket work as `unattributed` and estimated dollars.
+  ['/api/usage', (_query, deps) => ok({ ...deps.usage(), apiCredit: deps.apiCredit(), claudeUsage: usageByTicket(deps.db, deps.now(), CLAUDE_USAGE_DAYS) })],
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],

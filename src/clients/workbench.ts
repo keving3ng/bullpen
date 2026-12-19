@@ -1,3 +1,4 @@
+import type { UsageRowPoster } from '../usage/usage-rows.js';
 import { isRecord } from '../errors.js';
 import { sleep } from '../async.js';
 
@@ -539,6 +540,42 @@ export function createWorkbenchRunReporter(opts: WorkbenchClientOptions): Workbe
         if (error instanceof WorkbenchError && error.status === HTTP_CONFLICT) return;
         throw error;
       }
+    },
+  };
+}
+
+/** A row Workbench read and will never take (bad shape, too large). A 404 is not one: the endpoint may not be live yet. */
+const USAGE_ROW_REFUSALS = new Set([400, 413, 422]);
+
+/** BULLPEN-219: the Claude usage row writer (POST /api/usage-rows). Off WorkbenchClient so the client fakes need no new method. */
+export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): UsageRowPoster {
+  return {
+    async post(row) {
+      const body: JsonRecord = {
+        idempotency_key: row.key,
+        session_id: row.sessionId,
+        task_id: row.ticketId,
+        source: row.source,
+        machine: AUDIT_MACHINE,
+        model: row.model,
+        input_tokens: row.inputTokens,
+        output_tokens: row.outputTokens,
+        cache_read_input_tokens: row.cacheReadTokens,
+        cache_creation_input_tokens: row.cacheWriteTokens,
+        estimated_cost_usd: row.estimatedCostUsd,
+        recorded_at: row.recordedAt,
+      };
+      try {
+        await workbenchRequest(opts, 'POST', '/api/usage-rows', body);
+      } catch (error) {
+        if (!(error instanceof WorkbenchError)) throw error;
+        // The key is already held: a retry or a second report of the same session and ticket, never counted twice.
+        if (error.status === HTTP_CONFLICT) return 'taken';
+        // Workbench read the row and said no: sending it again gets the same answer, so it must not hold up the rest.
+        if (USAGE_ROW_REFUSALS.has(error.status)) return 'refused';
+        throw error;
+      }
+      return 'taken';
     },
   };
 }

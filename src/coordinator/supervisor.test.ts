@@ -55,6 +55,7 @@ import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './
 import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
 import { HUMAN_ONLY_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
+import { createUsageRowSink } from '../usage/usage-rows.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
 const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
@@ -800,6 +801,7 @@ function makeHarness(options: FakeOptions): Harness {
     config,
     workbench: fakeWorkbench(wbCalls, options, ticketStates),
     audit: () => audit,
+    usageRows: createUsageRowSink({ db, poster: undefined }),
     getSecret: async (name: SecretName) => {
       const reads = (secretReads.get(name) ?? 0) + 1;
       secretReads.set(name, reads);
@@ -2490,6 +2492,10 @@ test('BULLPEN-172: an overflow attempt with no reported cost is charged its stre
   const silentGuard = await silent.sup.dispatch(AUTONOMOUS);
   await silent.sup.whenIdle(silentGuard.runId ?? '');
   assert.deepEqual(overflowPayloads(silent).at(-1), { runId: silentGuard.runId, provider: 'anthropic', costUsd: NO_USAGE_FLOOR_USD }, 'no usage seen: the small floor');
+  // BULLPEN-219: each attempt is one usage row keyed by its session and the ticket; without a result line, its streamed tokens.
+  const usageRow = (h: Harness): unknown[] => h.db.prepare('SELECT key, ticket_id, source, cache_read_tokens > 0 AS cached, round(estimated_cost_usd, 4) AS usd FROM usage_rows').all().map((row) => Object.values(row));
+  assert.deepEqual(usageRow(killed), [['sess-fixture-172:' + TICKET_ID, TICKET_ID, 'coordinator', 1, 0.6521]]);
+  assert.deepEqual(usageRow(silent), [['sess-fixture-1:' + TICKET_ID, TICKET_ID, 'coordinator', 0, 0]]);
 });
 
 test('only the first result line of an attempt is charged', async () => {

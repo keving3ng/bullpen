@@ -973,6 +973,34 @@ Tables: `usage_windows` (the latest reading per window) and `pacer_state` (the s
 row). Both are created at startup. `runs.usage_delta` is added to existing volumes by a guarded
 `ALTER TABLE`.
 
+## Claude usage rows for Workbench (BULLPEN-219)
+
+Bullpen's own SDK queries and the coordinators it starts on Jonas keep no Claude Code logs under
+`~/.claude`, so Bullpen reports their usage itself (`src/usage/usage-rows.ts`).
+
+- One row per coordinator attempt (one claude process, one session), keyed `<session_id>:<ticket>`. The
+  tokens are the result line's `modelUsage` summed over every model (as its `total_cost_usd` is; top-level
+  `usage` only when `modelUsage` is missing); an attempt killed before its result line uses its streamed
+  per-message tokens (output counts there are placeholders) and their priced estimate.
+- One row per finished SDK query of Leon's chat, triage, the audit, the blog drafter, the live check, the
+  message router and the shadow judge, with no ticket (Workbench's unattributed bucket), keyed
+  `<session_id>:unattributed:<result uuid>`: Leon's session is resumed across turns, so each turn is its own row.
+- Rows are stored in `usage_rows` first, then posted to `POST /api/usage-rows` as agent `bullpen` with
+  `idempotency_key`, `session_id`, `task_id` (null when unattributed), `source` (`coordinator` or the SDK
+  workload), `machine` (`jonas`), `model`, the raw `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
+  `cache_creation_input_tokens`, `estimated_cost_usd` and `recorded_at`.
+- The key is the idempotency key on both sides: storing a key again keeps the first row, and a 409 from
+  Workbench counts as posted, so a retried post or a claim moved to another run never counts a session twice.
+  A failed post (Workbench down, or a 404 while the endpoint is not live) ends the round and leaves the row
+  pending for the next one (each new row starts one; startup starts one too). A 400, 413 or 422 marks the row
+  `refused_at` so it never holds up the rows behind it. A round drains the whole backlog, 50 rows per read. Each
+  failure is logged once as a `warn` event with stage `usage_rows` (again after a post goes through), and a
+  failure to log it never fails the run or Leon's reply. Rows older than 30 days are deleted; pending ones
+  dropped that way are logged.
+- Dollars are list-price estimates (the SDK's `total_cost_usd`, or the BULLPEN-172 token pricing), never a bill.
+- The web Usage tab shows the last 7 days by ticket, with no-ticket work as "Unattributed (no ticket)" and every
+  amount marked "(est.)".
+
 ## Usage failover chain (BULLPEN-159)
 
 When the subscription has no room for a start, Bullpen falls over in this order:

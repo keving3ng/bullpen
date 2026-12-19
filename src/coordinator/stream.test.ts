@@ -126,3 +126,17 @@ test('BULLPEN-222: a result line carries the turns the claude process reported',
   const parsed = parseStreamLine(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 6 }));
   assert.equal(parsed.result?.numTurns, 6);
 });
+
+test('BULLPEN-219: a result line carries its session and the process token totals over every model, as its cost does', () => {
+  const line = (extra: object): string => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'done', session_id: 'sess-9',
+    usage: { input_tokens: 5, output_tokens: 900, cache_read_input_tokens: 70000, cache_creation_input_tokens: 3000 }, ...extra });
+  const modelUsage = {
+    'claude-opus-5-5': { inputTokens: 5, outputTokens: 900, cacheReadInputTokens: 70000, cacheCreationInputTokens: 3000 },
+    'claude-haiku-5-5': { inputTokens: 40, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 500 },
+  };
+  assert.equal(parseStreamLine(line({ modelUsage })).sessionId, 'sess-9');
+  // A Haiku helper's tokens count too: the top-level usage covers only the main loop.
+  assert.deepEqual(parseStreamLine(line({ modelUsage })).result?.tokens,
+    { models: ['claude-opus-5-5', 'claude-haiku-5-5'], inputTokens: 45, outputTokens: 1000, cacheReadTokens: 70000, cacheWriteTokens: 3500 });
+  assert.deepEqual(parseStreamLine(line({})).result?.tokens, { models: [], inputTokens: 5, outputTokens: 900, cacheReadTokens: 70000, cacheWriteTokens: 3000 }, 'no modelUsage: the top-level usage');
+});
