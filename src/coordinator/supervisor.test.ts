@@ -3533,7 +3533,8 @@ test('protected docs project (kegclaude): any change on main is blocked for Kevi
   assert.deepEqual(warn?.payload['paths'], ['workspace-router.md']);
 });
 
-test('BULLPEN-175: Kevin\'s code-run grant lets the next run of its ticket change the paths it names, and is used up', async () => {
+// BULLPEN-175 reverted (2026-12-19): skipped until the grant is gated.
+test.skip('BULLPEN-175: Kevin\'s code-run grant lets the next run of its ticket change the paths it names, and is used up', async () => {
   const h = docsHarness(['hooks/guard.py', 'README.md'], { workbenchProject: 'agentconfig' });
   const fingerprint = ticketFingerprint(makeTicket());
   recordCodeRunGrant(h.db, { ticket: TICKET_ID, project: 'overpour', fingerprint, paths: ['hooks/'] }, 1, new Date());

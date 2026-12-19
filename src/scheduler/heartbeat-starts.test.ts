@@ -214,7 +214,8 @@ test('an approved ticket is started with the approved fingerprint', async () => 
   assert.equal(result.started?.[0]?.ticket, 'BULLPEN-1');
 });
 
-test('BULLPEN-175: Kevin\'s code-run grant approves the start of its own ticket\'s text, with no keg-stamper question', async () => {
+// BULLPEN-175 reverted (2026-12-19): skipped until the grant is gated.
+test.skip('BULLPEN-175: Kevin\'s code-run grant approves the start of its own ticket\'s text, with no keg-stamper question', async () => {
   const w = world();
   w.add('AGENTCONFIG-1', 'agentconfig', { priority: 1 });
   w.add('AGENTCONFIG-2', 'agentconfig');

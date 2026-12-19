@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isStartNotFound, isStartPending } from './clients/keg-ticket-starts.js';
 import type { KegTicketStartsClient, TicketStart } from './clients/keg-ticket-starts.js';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
-import { hasOpenCodeRunGrant, recordCodeRunGrant } from './store/code-run-grants.js';
+import { recordCodeRunGrant } from './store/code-run-grants.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
 import { closeTicketStart, findOpenTicketStart, isTicketStartRecorded, listUnansweredTicketStarts, markTicketStartApproved, recordTicketStart } from './store/ticket-starts.js';
@@ -128,7 +128,6 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
 
   return {
     async status(ticket) {
-      if (hasOpenCodeRunGrant(db, ticket.id, ticketFingerprint(ticket))) return 'approved';
       const row = findOpenTicketStart(db, ticket.id, ticketFingerprint(ticket));
       if (row === undefined) return 'unasked';
       try {

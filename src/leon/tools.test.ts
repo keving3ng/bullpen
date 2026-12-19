@@ -1288,7 +1288,8 @@ test('BULLPEN-74: Leon starts a protected ticket only with a current keg-stamper
 });
 
 // BULLPEN-175: the code-written button must reach Kevin and the stored ask, or his tap cannot grant the run.
-test('BULLPEN-175: ask_kevin with offer_code_run sends and stores the "Allow one code run" button', async () => {
+// BULLPEN-175 reverted (2026-12-19): skipped until the grant is gated.
+test.skip('BULLPEN-175: ask_kevin with offer_code_run sends and stores the "Allow one code run" button', async () => {
   const h = harness(PROTECTED_MANAGED);
   h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about AGENTCONFIG-12?' });
   h.setTicketProject('agentconfig');

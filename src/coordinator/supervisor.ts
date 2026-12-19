@@ -83,6 +83,9 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import { useCodeRunGrant } from '../store/code-run-grants.js';
+
+/** BULLPEN-175 reverted (Kevin, 2026-12-19): one tap grants no code change. Flip only with a gated design. */
+const CODE_RUN_GRANTS_ENABLED = false;
 import type { RawChange } from './docs-guard.js';
 import {
   COORD_DIR_MODE, coordinatorAgent, GUARDED_REPOS_DIR_MODE, guardedReposDirFor, prototypeReposDirFor, reposDirOf, seedBundleFor, toolSeedBundleFor, KEG_TOKEN_FILE_MODE, kegTokenFileFor, reposDirFor,
@@ -2473,7 +2476,8 @@ export class Supervisor {
    * and only for the ticket text the grant covers. Later runs of the ticket are documentation only again.
    */
   private takeCodeRunGrant(run: ActiveRun): void {
-    if (run.ticket === undefined) return;
+    // BULLPEN-175 reverted: no grant gives a run code paths.
+    if (run.ticket === undefined || !CODE_RUN_GRANTS_ENABLED) return;
     const paths = useCodeRunGrant(this.deps.db, run.ticketId, ticketFingerprint(run.ticket), run.runId, this.deps.now());
     if (paths === undefined) return;
     run.codeRunPaths = paths;

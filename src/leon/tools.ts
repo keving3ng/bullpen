@@ -212,7 +212,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       let deferred = false;
       let urgent = input.urgent === true;
       if (input.ticket !== undefined) {
-        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, input.offer_code_run === true, replacing);
+        const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, false, replacing); // BULLPEN-175 reverted: one tap no longer grants code changes
         if (!planned.ok) return planned.reason;
         ({ question, ticket, project, deferred, options } = planned.plan);
         extra = planned.plan.payload;
