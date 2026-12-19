@@ -531,25 +531,18 @@ test('BULLPEN-201: tickets stuck on the old per-ticket release questions close w
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-95', 'done'], ['BULLPEN-127', 'done']]);
 });
 
-test('BULLPEN-185: the release_failed event of a change the reviewer blocked carries its findings, redacted and bounded', async () => {
-  const output = `ok 1 - a test\nreviewer important: the quote check passes on one word, key minted-secret\nreviewer minor: ${'x'.repeat(9000)}\nself-deploy failed: the reviewer blocked the change`;
-  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output } });
-  await h.beats(1);
-  const recorded = listEvents(h.db, 0, 50).find((event) => event.payload['stage'] === 'release_failed');
-  const findings = String(recorded?.payload['findings']);
-  assert.match(findings, /^reviewer important: the quote check passes on one word, key \S+\nreviewer minor: x/);
-  assert.ok(!findings.includes('minted-secret'), 'redacted');
-  assert.ok(findings.length <= 4000);
-});
-
 test('BULLPEN-236: a refused release stores its blocking findings for Leon, names them to Kevin, and a finding that blocks twice files a fix ticket', async () => {
-  const refused = (lines: string[]): ReleaseRunOutcome => ({ step: 'self-deploy', code: 5, output: [...lines, 'reviewer minor: a nit', 'self-deploy failed: the reviewer blocked the change'].join('\n') });
+  const refused = (lines: string[]): ReleaseRunOutcome => ({ step: 'self-deploy', code: 5, output: ['ok 1 - a test', ...lines, `reviewer minor: ${'x'.repeat(9000)}`, 'self-deploy failed: the reviewer blocked the change'].join('\n') });
   const options: Setup = { accepted: false, outcome: refused(['reviewer important [BULLPEN-94]: src/coordinator/dep-cache.ts: setup waits in one queue', 'reviewer critical: the token minted-secret is logged']) };
   const h = setup(options);
   await h.beats(1);
   const stored = JSON.parse(String(h.db.prepare('SELECT findings FROM self_releases WHERE head = ?').get(HEAD)?.['findings'])) as Array<Record<string, string>>;
   assert.deepEqual(stored.map((finding) => [finding['severity'], finding['ticket']]), [['important', 'BULLPEN-94'], ['critical', undefined]], 'blocking findings only, with their ticket');
   assert.ok(!JSON.stringify(stored).includes('minted-secret'), 'redacted');
+  // BULLPEN-185: the release_failed event carries every finding line, redacted and bounded.
+  const event = String(listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_failed')?.payload['findings']);
+  assert.match(event, /^reviewer important \[BULLPEN-94\]: .*\nreviewer critical: the token \S+ is logged\nreviewer minor: x/);
+  assert.ok(!event.includes('minted-secret') && event.length <= 4000);
   assert.equal(h.sent.length, 1);
   assert.match(h.sent[0] ?? '', /The reviewer found 2 problems: 1\. in BULLPEN-94's change: a file: setup waits in one queue\. 2\. the token \S+ is logged\. Bullpen will not retry/);
   assert.equal(h.filed.length, 0, 'a first refusal files nothing');
