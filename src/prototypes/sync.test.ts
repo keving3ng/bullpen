@@ -82,8 +82,10 @@ test('an approved prototype becomes a fixed-shape project with three chained tic
   const [, project, ...rest] = app.projects;
   assert.equal(rest.length, 0);
   assert.deepEqual(
-    [project?.name, project?.repo, project?.testCommand, project?.deploy.kind, project?.healthUrl, project?.deniedPaths, project?.githubTokenSecret],
-    ['proto-gut-check', 'https://github.com/keg-protos/gut-check.git', ['npm', 'test'], 'keg', undefined, undefined, undefined],
+    [project?.name, project?.repo, project?.testCommand, project?.deploy, project?.healthUrl, project?.deniedPaths, project?.githubTokenSecret],
+    // BULLPEN-214: prototype deploys run the Manta deploy script.
+    ['proto-gut-check', 'https://github.com/keg-protos/gut-check.git', ['npm', 'test'],
+      { kind: 'keg', kegService: 'proto-gut-check', deployCommand: ['../jonas-config/scripts/manta', 'deploy'] }, undefined, undefined, undefined],
   );
   assert.equal(project?.workbenchProject, workbenchProjectFor('gut-check'));
   assert.match(workbenchProjectFor('gut-check'), /^p[a-z0-9]{1,15}$/);

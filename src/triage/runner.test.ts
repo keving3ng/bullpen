@@ -13,6 +13,7 @@ import { Redactor } from '../store/redact.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import type { TriageQueryResult } from './agent.js';
 import type { RepoDoc } from './repo-docs.js';
+import { hasCancelRequest } from './cancel-request.js';
 import { createTriageRunner, MAX_CONSECUTIVE_QUERY_FAILURES, runTriage } from './runner.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from './select.js';
 import type { TriageRunDeps } from './runner.js';
@@ -452,4 +453,35 @@ test('the latest comments reach the prompt, but a cancel, stop or withdraw reque
     if (cancels) assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'cancel_requested', version: 7 }, body);
     else assert.ok(h.prompts[0]?.includes(body.slice(-20)), body);
   }
+});
+
+const CANCEL_TICKET = { id: 'POUR-1', createdBy: 'pour-agent' } as unknown as WorkbenchTaskDetail;
+const CANCEL_TRUSTED = ['human'];
+
+function cancelComment(body: string, actor = 'human'): WorkbenchComment {
+  return { actor, body };
+}
+
+test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording does not', () => {
+  const cases: Array<[string, boolean]> = [
+    ['please cancel this', true],
+    ['this should be cancelled', true],
+    ['this is cancelled now', true],
+    ['cancel', true],
+    ['the connection is dropped on retry', false],
+    ['the timer is stopped after the first tick', false],
+    ['the socket is closed too early', false],
+    ["don't cancel this one", false],
+    ['stop it from retrying', false],
+    ['please stop working on this', true],
+    ['cancel this ticket', true],
+  ];
+  for (const [body, expected] of cases) {
+    assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);
+  }
+});
+
+test('BULLPEN-231: a cancel request from an untrusted commenter does not keep a ticket out of triage', () => {
+  assert.equal(hasCancelRequest([cancelComment('please cancel this', 'outside-user')], CANCEL_TICKET, CANCEL_TRUSTED), false);
+  assert.equal(hasCancelRequest([cancelComment('please cancel this', 'pour-agent')], CANCEL_TICKET, CANCEL_TRUSTED), true, 'the ticket author');
 });
