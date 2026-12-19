@@ -573,6 +573,13 @@ BULLPEN-x": the ticket the reviewer named, else the release's anchor), once per 
 `release_finding_filed`); it never goes into a message to Kevin. Blocking findings still go back to the held tickets
 as before.
 
+**Refused releases (BULLPEN-236).** When the reviewer refuses a whole-main release, its blocking findings (severity,
+the ticket the reviewer named, one line each, redacted) are stored on the release (`self_releases.findings`). Leon
+reads them with `self_deploy_status`, and the "did not go live" notice names up to three of them. A blocking finding
+that already refused an earlier release in the last 14 days (same ticket and the same file it names, else the same
+words) is filed once as a fix ticket in Bullpen's project (`ready`, priority 1, label `release-finding`, "Release
+blocked twice on BULLPEN-x", event `release_blocker_filed`), instead of waiting for main to move.
+
 ### Kevin's approval: the high-risk list (BULLPEN-201)
 
 Kevin's approval is needed only for these categories; everything else ships once the tests and the reviewer pass and
@@ -2298,6 +2305,7 @@ Live prototype runs keep their own install (prototype runs never use the snapsho
 - Built by `coorddeps` with `npm ci --ignore-scripts` from a copy of the lockfile, so no package code runs; only lockfiles whose every package comes from `registry.npmjs.org` with a sha512 integrity are used (`deps: refused` otherwise, e.g. git or file dependencies, workspaces, private registries), so a snapshot holds exactly what its lockfile pins. Then chowned to root and made read-only to everyone else before it moves into place.
 - No run can write to a snapshot or a build dir, and no download cache is shared: each build has its own, removed with it. Each run gets its own full copy (no hard links or symlinks) and runs install scripts only in that copy (`npm rebuild`), as `npm ci` would have.
 - Guarded and prototype runs never use it. A failed build, copy or rebuild (`deps: failed`, `depsReason`) removes the run's copy and the coordinator installs as before.
+- Refused (the run installs on its own, with no "dependencies ready" note) when the project's own package.json has install scripts (`npm rebuild` would not run them), or when the run waited 2 minutes behind other runs' cache work (BULLPEN-236, release reviewer findings).
 - Disk (Jonas's Docker space, INFRA-78): the two most recently used snapshots per project are kept (bullpen's is about 1 GB) and nothing else. To reclaim space, delete `${data}/dep-cache`; it is rebuilt on demand.
 
 ## GitHub credential probe (BULLPEN-153)

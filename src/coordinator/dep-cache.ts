@@ -42,6 +42,14 @@ const INTEGRITY_PREFIX = 'sha512-';
 const SAFE_NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 const LOCKFILE_VERSIONS: readonly unknown[] = [2, 3];
 const REASON_MAX_CHARS = 200;
+/**
+ * The root package's own lifecycle scripts: `npm ci` runs them but `npm rebuild` does not, so a project with any is
+ * refused a snapshot and installs as before (release reviewer finding on BULLPEN-94).
+ */
+const ROOT_INSTALL_SCRIPTS: readonly string[] = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
+/** How long a run waits behind other runs' cache work before it installs on its own (release reviewer finding on BULLPEN-94). */
+export const DEPS_QUEUE_WAIT_MS = 2 * 60_000;
+const QUEUE_BUSY: DepsResult = { outcome: 'refused', reason: 'the dependency cache was busy with other runs' };
 
 /**
  * - `none`: no root `package-lock.json`, or `node_modules` is already there: nothing done.
@@ -81,10 +89,25 @@ export interface DepCacheDeps {
   bullpenExec: CoordExec;
   /** As the run's user: the copy into the worktree, `npm rebuild`, and removing a failed copy. */
   runExec: CoordExec;
+  /** How long a run waits for its turn; default DEPS_QUEUE_WAIT_MS. */
+  queueWaitMs?: number;
 }
 
 export function depCacheDirFor(dataDir: string): string {
   return join(dataDir, CACHE_DIR_NAME);
+}
+
+/** The root package.json's own install scripts, which `npm rebuild` would not run; unreadable JSON counts as none. */
+function rootInstallScripts(manifest: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(manifest);
+  } catch {
+    return [];
+  }
+  const scripts = typeof parsed === 'object' && parsed !== null ? (parsed as { scripts?: unknown }).scripts : undefined;
+  if (typeof scripts !== 'object' || scripts === null) return [];
+  return ROOT_INSTALL_SCRIPTS.filter((name) => typeof (scripts as Record<string, unknown>)[name] === 'string');
 }
 
 /** Why no snapshot may be built from this lockfile, or undefined; `scripts` when a package has install scripts. */
@@ -188,6 +211,8 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     const manifest = fs.readFile(join(input.worktreeDir, MANIFEST), MAX_MANIFEST_BYTES);
     const checked = lockfileRefusal(lockfile);
     if ('refusal' in checked) return { outcome: 'refused', reason: checked.refusal };
+    const rootScripts = rootInstallScripts(manifest);
+    if (rootScripts.length > 0) return { outcome: 'refused', reason: `package.json has its own install scripts (${rootScripts.join(', ')})` };
     fs.mkdir(root, PUBLIC_DIR_MODE);
     const projectDir = join(root, input.project);
     fs.mkdir(projectDir, PUBLIC_DIR_MODE);
@@ -208,10 +233,27 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
   }
 
   return (input) => {
-    // One at a time: builds share the deps user (its kill-all) and prunes must not race a copy.
-    const result = tail.then(() => ready(input)).catch((error: unknown): DepsResult => ({ outcome: 'failed', reason: errorMessage(error).slice(0, REASON_MAX_CHARS) }));
+    // One at a time: builds share the deps user (its kill-all) and prunes must not race a copy. A run that waits longer
+    // than queueWaitMs for its turn gives it up and installs on its own, so a few cold builds never stall other runs.
+    let started = false;
+    let gaveUp = false;
+    let timer: NodeJS.Timeout | undefined;
+    const waited = new Promise<DepsResult>((resolve) => {
+      timer = setTimeout(() => {
+        if (started) return;
+        gaveUp = true;
+        resolve(QUEUE_BUSY);
+      }, deps.queueWaitMs ?? DEPS_QUEUE_WAIT_MS);
+      timer.unref();
+    });
+    const result = tail.then(() => {
+      clearTimeout(timer);
+      if (gaveUp) return QUEUE_BUSY;
+      started = true;
+      return ready(input);
+    }).catch((error: unknown): DepsResult => ({ outcome: 'failed', reason: errorMessage(error).slice(0, REASON_MAX_CHARS) }));
     tail = result;
-    return result;
+    return Promise.race([result, waited]);
   };
 }
 

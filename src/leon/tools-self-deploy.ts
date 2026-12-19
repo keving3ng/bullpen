@@ -2,6 +2,7 @@ import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { parkedSelfDeploys } from '../coordinator/awaiting-deploy.js';
+import { refusedReleases } from '../release/store.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { defineTool } from './tool-kit.js';
 import type { LeonToolDeps } from './tool-kit.js';
@@ -42,7 +43,7 @@ export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinit
   return defineTool(
     deps,
     'self_deploy_status',
-    "Read Keg's record of Bullpen's own self-deploys (newest first: state, ticket, commit, release, health watch, approved), and which tickets Bullpen still holds parked for Kevin's keg-stamper approval. Read-only. Check it before telling Kevin a self-deploy is still waiting for him.",
+    "Read Keg's record of Bullpen's own self-deploys (newest first: state, ticket, commit, release, health watch, approved), which tickets Bullpen still holds parked for Kevin's keg-stamper approval, and what the release reviewer found when it refused a whole-main release. Read-only. Check it before telling Kevin a self-deploy is still waiting for him.",
     SELF_DEPLOY_STATUS_SHAPE,
     async (input) => {
       const now = deps.now?.() ?? new Date();
@@ -56,6 +57,9 @@ export function buildSelfDeployStatusTool(deps: LeonToolDeps): SdkMcpToolDefinit
         fenceUntrusted('keg', JSON.stringify(rows.map(rowForLeon))),
         'Parked in Bullpen, waiting for Kevin\'s keg-stamper approval (empty: none):',
         fenceUntrusted('coordinator', JSON.stringify(parked)),
+        // BULLPEN-236: what the release reviewer found when it refused a whole-main release (severity, ticket, one line).
+        'Whole-main releases the reviewer refused, with its blocking findings (empty: none):',
+        fenceUntrusted('events', JSON.stringify(refusedReleases(deps.db, since).filter((release) => input.ticket === undefined || release.tickets.includes(input.ticket.trim().toUpperCase())))),
       ].join('\n');
     },
   );

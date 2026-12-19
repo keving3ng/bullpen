@@ -636,8 +636,11 @@ export async function planTicketAsk(
   const deferred = !inConversation && replacing === undefined && state.ticket.priority >= DEFERRED_FROM_PRIORITY;
   // First, always: an id further on can be dropped by plainRefs or stand behind another ticket's.
   const named = new RegExp(`^${escapeRegExp(ticket)}[\\s:]`, 'i').test(question) ? question : `${ticket}: ${question}`;
-  const closing = markedClosing(options, closingMarks, keepBlocked ?? []);
+  const closing = markedClosing(options, closingMarks, keepBlocked ?? [], ticket);
   if (typeof closing === 'string') return { ok: false, reason: `not sent: ${closing}` };
+  // BULLPEN-236 (release reviewer on BULLPEN-178): Kevin sees, in code's words, how each marked option closes the ticket.
+  const outcomes = closing.map((mark) => `"${options[mark.index] ?? ''}" closes ${ticket} as ${mark.outcome}.`);
+  const asked = outcomes.length === 0 ? named : `${named}\n${outcomes.join(' ')}`;
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
@@ -646,7 +649,7 @@ export async function planTicketAsk(
   };
   if (deferred) payload['deferred'] = true;
   if (closing.length > 0) payload['closing'] = closing;
-  return { ok: true, plan: { question: named, ticket, project: project.name, payload, deferred, options } };
+  return { ok: true, plan: { question: asked, ticket, project: project.name, payload, deferred, options } };
 }
 
 const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -655,7 +658,7 @@ const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === 
  * BULLPEN-178: Leon's closing marks as option indexes, or why they are refused: each must name one of the options,
  * shown whole on its button (a tap must never close on text Kevin did not see), and not one Leon also kept blocked.
  */
-function markedClosing(options: readonly string[], marks: readonly ClosingMark[], keepBlocked: readonly string[]): Array<{ index: number; outcome: ClosingStatus }> | string {
+function markedClosing(options: readonly string[], marks: readonly ClosingMark[], keepBlocked: readonly string[], ticket: string): Array<{ index: number; outcome: ClosingStatus }> | string {
   const found: Array<{ index: number; outcome: ClosingStatus }> = [];
   for (const mark of marks) {
     const index = options.findIndex((option) => sameLabel(option, mark.option));
@@ -663,6 +666,10 @@ function markedClosing(options: readonly string[], marks: readonly ClosingMark[]
     if (option === undefined) return `closing names "${mark.option.slice(0, 40)}", which is not one of the options`;
     if (keepBlocked.some((kept) => sameLabel(kept, option))) return `"${option}" is both closing and keep_blocked`;
     if (plainRefs(option).trim() !== option.trim()) return `the closing option "${option}" would not be shown whole on its button; reword it`;
+    // BULLPEN-236 (release reviewer on BULLPEN-178): a mark never overrides what the option's own words plainly say.
+    const said = closingStatus(option, ticket);
+    if (said !== undefined && said !== mark.outcome) return `"${option}" says to close as ${said}, not ${mark.outcome}`;
+    if (isHoldOption(option) && said === undefined) return `"${option}" reads as a hold, so it cannot close the ticket`;
     found.push({ index, outcome: mark.outcome });
   }
   return found;

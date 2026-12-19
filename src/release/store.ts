@@ -168,3 +168,43 @@ export function retryAfter(db: DatabaseSync, nowIso: string): string | undefined
   const until = optionalText(raw?.['until']);
   return until !== undefined && until > nowIso ? until : undefined;
 }
+
+/** BULLPEN-236: one blocking finding of a refused release, as Leon reads it and the failure notice names it. */
+export interface StoredFinding {
+  severity: string;
+  /** The ticket whose change caused it, when the reviewer named one. */
+  ticket?: string;
+  /** One line, already redacted and bounded. */
+  text: string;
+}
+
+function findingsOf(raw: unknown): StoredFinding[] {
+  if (typeof raw !== 'string' || raw === '') return [];
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.flatMap((item: unknown) => {
+    if (typeof item !== 'object' || item === null) return [];
+    const { severity, ticket, text } = item as Record<string, unknown>;
+    if (typeof severity !== 'string' || typeof text !== 'string') return [];
+    return [typeof ticket === 'string' ? { severity, ticket, text } : { severity, text }];
+  });
+}
+
+/** BULLPEN-236: records what the reviewer found on a release it refused. */
+export function recordFindings(db: DatabaseSync, id: string, findings: readonly StoredFinding[]): void {
+  db.prepare('UPDATE self_releases SET findings = ? WHERE id = ?').run(JSON.stringify(findings), id);
+}
+
+/** BULLPEN-236: a refused release as Leon reads it. */
+export interface RefusedRelease {
+  head: string;
+  endedAt: string;
+  tickets: string[];
+  findings: StoredFinding[];
+}
+
+/** BULLPEN-236: releases the reviewer refused that ended at or after `sinceIso`, newest first; `exceptId` left out. */
+export function refusedReleases(db: DatabaseSync, sinceIso: string, exceptId = ''): RefusedRelease[] {
+  const rows = db.prepare("SELECT head, ended_at, tickets, findings FROM self_releases WHERE findings IS NOT NULL AND ended_at >= ? AND id != ? ORDER BY ended_at DESC").all(sinceIso, exceptId);
+  return rows.map((raw) => ({ head: String(raw['head']), endedAt: String(raw['ended_at']), tickets: idList(raw['tickets']), findings: findingsOf(raw['findings']) }));
+}

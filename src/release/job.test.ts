@@ -542,6 +542,27 @@ test('BULLPEN-185: the release_failed event of a change the reviewer blocked car
   assert.ok(findings.length <= 4000);
 });
 
+test('BULLPEN-236: a refused release stores its blocking findings for Leon, names them to Kevin, and a finding that blocks twice files a fix ticket', async () => {
+  const refused = (lines: string[]): ReleaseRunOutcome => ({ step: 'self-deploy', code: 5, output: [...lines, 'reviewer minor: a nit', 'self-deploy failed: the reviewer blocked the change'].join('\n') });
+  const options: Setup = { accepted: false, outcome: refused(['reviewer important [BULLPEN-94]: src/coordinator/dep-cache.ts: setup waits in one queue', 'reviewer critical: the token minted-secret is logged']) };
+  const h = setup(options);
+  await h.beats(1);
+  const stored = JSON.parse(String(h.db.prepare('SELECT findings FROM self_releases WHERE head = ?').get(HEAD)?.['findings'])) as Array<Record<string, string>>;
+  assert.deepEqual(stored.map((finding) => [finding['severity'], finding['ticket']]), [['important', 'BULLPEN-94'], ['critical', undefined]], 'blocking findings only, with their ticket');
+  assert.ok(!JSON.stringify(stored).includes('minted-secret'), 'redacted');
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0] ?? '', /The reviewer found 2 problems: 1\. in BULLPEN-94's change: a file: setup waits in one queue\. 2\. the token \S+ is logged\. Bullpen will not retry/);
+  assert.equal(h.filed.length, 0, 'a first refusal files nothing');
+  // Main moves; the reviewer words the same finding (same ticket, same file) differently and adds a new one.
+  h.clock.head = NEXT_HEAD;
+  options.outcome = refused(['reviewer important [BULLPEN-94]: src/coordinator/dep-cache.ts: cold builds stall other runs', 'reviewer important [BULLPEN-95]: src/y.ts: new problem']);
+  await h.beats(1);
+  assert.equal(h.runs.length, 2);
+  assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.priority, ticket.labels.join(), ticket.title.split(':')[0]]), [['ready', 1, 'release-finding', 'Release blocked twice on BULLPEN-94']]);
+  assert.match(h.filed[0]?.description ?? '', /Finding: src\/coordinator\/dep-cache\.ts: cold builds stall other runs$/);
+  assert.ok(h.stages().includes('release_blocker_filed'));
+});
+
 test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; a freeze waits 6 h; Keg-busy never counts', async () => {
   const cases: Array<[string, ReleaseRunOutcome, number, number]> = [
     ['reviewer outage every time', { step: 'self-deploy', code: 1, output: 'self-deploy failed: the reviewer could not run: API 529' }, MAX_DEFERRED_TRIES, 1],

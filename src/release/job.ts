@@ -50,8 +50,8 @@ import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, retryAfter, setCredentialId } from './store.js';
-import type { EndedReleaseState, ReleaseRow } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import type { EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
 
@@ -102,8 +102,18 @@ const RELEASE_AGENT = 'bullpen-release';
 const MAX_FINDINGS_CHARS = 4000;
 /** How `npm run self-deploy` prints a finding (`printFindings`, src/selfdeploy/run.ts), with its ticket since BULLPEN-201. */
 const FINDING_LINE = /^reviewer [a-z]+(?: \[[A-Z0-9_-]+\])?: /m;
-/** A minor finding's line, with the ticket that caused it when the reviewer named one. */
-const MINOR_FINDING_LINE = /^reviewer minor(?: \[([A-Z0-9_-]+)\])?: (.+)$/gm;
+/** A finding's line: its severity, the ticket that caused it when the reviewer named one, and its text. */
+const FINDING_LINES = /^reviewer (critical|important|minor)(?: \[([A-Z0-9_-]+)\])?: (.+)$/gm;
+const BLOCKING_SEVERITIES: readonly string[] = ['critical', 'important'];
+/** BULLPEN-236: how many blocking findings a refusal records and names in Kevin's notice, and how long each line may be. */
+const MAX_STORED_FINDINGS = 10;
+const MAX_NOTICE_FINDINGS = 3;
+const FINDING_LINE_CHARS = 200;
+const BLOCKER_FIX_PRIORITY = 1;
+/** BULLPEN-236: a blocking finding is the same as an earlier one when it names the same ticket and the same file. */
+const FINDING_PATH = /[\w@-]+(?:\/[\w.@-]+)*\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|html|css|sql)\b|Dockerfile|keg\.json/;
+/** How far back a refusal looks for the same blocking finding. */
+const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 /** Bounds on what one release hands the plain-notes writer (env size) and files as finding tickets. */
 const MAX_PLAIN_COMMITS = 5;
 const MAX_PLAIN_TEXT_CHARS = 300;
@@ -222,9 +232,41 @@ function reviewerFindings(output: string): string | undefined {
   return start === -1 ? undefined : output.slice(start, start + MAX_FINDINGS_CHARS).trim();
 }
 
-/** BULLPEN-208: the reviewer's minor findings in self-deploy's (already redacted) output, with the ticket each names. */
-function minorFindings(output: string): Array<{ ticket: string | undefined; text: string }> {
-  return [...output.matchAll(MINOR_FINDING_LINE)].map((match) => ({ ticket: match[1], text: (match[2] ?? '').trim() })).filter((finding) => finding.text !== '');
+/** BULLPEN-208, BULLPEN-236: the reviewer's findings in self-deploy's (already redacted) output, with the ticket each names. */
+function parsedFindings(output: string): StoredFinding[] {
+  return [...output.matchAll(FINDING_LINES)].flatMap((match) => {
+    const text = (match[3] ?? '').trim();
+    if (text === '') return [];
+    const severity = match[1] ?? 'important';
+    return [match[2] === undefined ? { severity, text } : { severity, ticket: match[2], text }];
+  });
+}
+
+function oneLine(text: string, limit: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= limit ? flat : `${flat.slice(0, limit - 1)}…`;
+}
+
+/** BULLPEN-236: the blocking findings of a refused release, bounded, as they are stored for Leon. */
+function blockingFindings(output: string): StoredFinding[] {
+  return parsedFindings(output)
+    .filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity))
+    .slice(0, MAX_STORED_FINDINGS)
+    .map((finding) => ({ ...finding, text: oneLine(finding.text, FINDING_LINE_CHARS) }));
+}
+
+/** BULLPEN-236: what makes two blocking findings the same: the ticket and the file they name, else their words. */
+function findingKey(finding: StoredFinding): string {
+  const where = FINDING_PATH.exec(finding.text)?.[0] ?? finding.text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return `${finding.ticket ?? ''}|${where}`;
+}
+
+/** BULLPEN-236: the refusal's findings named in plain words for Kevin's notice. */
+function findingsSentence(findings: readonly StoredFinding[]): string {
+  if (findings.length === 0) return '';
+  const named = findings.slice(0, MAX_NOTICE_FINDINGS).map((finding, at) => `${at + 1}. ${finding.ticket === undefined ? '' : `in ${finding.ticket}'s change: `}${finding.text.replace(/[.!?]?$/, '.')}`);
+  const more = findings.length > MAX_NOTICE_FINDINGS ? ` (and ${findings.length - MAX_NOTICE_FINDINGS} more)` : '';
+  return ` The reviewer found ${findings.length === 1 ? 'one problem' : `${findings.length} problems`}${more}: ${named.join(' ')}`;
 }
 
 /** BULLPEN-208: the recorded notes with any sentence that is not plain replaced, so a notice never shows one. */
@@ -682,9 +724,15 @@ export class ReleaseJob {
     if (outcome.step === 'self-deploy' && outcome.code === EXIT_CHANGE_REFUSED) {
       // BULLPEN-185: this commit is never retried, so what the reviewer found goes on its release_failed event.
       const findings = reviewerFindings(output);
+      // BULLPEN-236: the blocking findings are kept on the release row for Leon, and one that blocked before is filed.
+      const blocking = blockingFindings(output);
+      if (blocking.length > 0) {
+        recordFindings(this.deps.db, row.id, blocking);
+        await this.fileRepeatedFindings(row, plan, blocking);
+      }
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
       if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
-      await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings });
+      await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings }, blocking);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -733,12 +781,47 @@ export class ReleaseJob {
   }
 
   /**
+   * BULLPEN-236: a blocking finding that already refused an earlier release (same ticket and file, see findingKey) does
+   * not wait for main to move: it is filed once as a fix ticket in Bullpen's project (Workbench's idempotency key is the
+   * finding's key), linked to the ticket that caused it, or the release's anchor. A failure to file is logged.
+   */
+  private async fileRepeatedFindings(row: ReleaseRow, plan: Plan, blocking: readonly StoredFinding[]): Promise<void> {
+    const since = new Date(this.deps.now().getTime() - REPEAT_WINDOW_MS).toISOString();
+    const earlier = new Set(refusedReleases(this.deps.db, since, row.id).flatMap((release) => release.findings.map(findingKey)));
+    const repeated = new Map(blocking.filter((finding) => earlier.has(findingKey(finding))).map((finding) => [findingKey(finding), finding]));
+    for (const [key, finding] of repeated) {
+      const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
+      const digest = createHash('sha256').update(key).digest('hex').slice(0, 24);
+      try {
+        const filed = await this.deps.workbench.createTicket({
+          projectId: this.deps.workbenchProject,
+          title: `Release blocked twice on ${cause}: ${oneLine(finding.text, FINDING_TITLE_CHARS)}`,
+          description: [
+            `The release reviewer refused main's release again on the same ${finding.severity} finding (last at ${row.head}), so every ticket on main waits on it.`,
+            `Linked to ${cause}. Fix it on main; if it is a false positive, say why in the commit subject the reviewer reads.`,
+            '',
+            `Finding: ${finding.text}`,
+          ].join('\n'),
+          acceptance: `- The finding is fixed on main, or the reviewer no longer reports it.\n- The next whole-main release is not refused for it.\n- Related: ${cause}.`,
+          labels: [FINDING_LABEL],
+          status: 'ready',
+          priority: BLOCKER_FIX_PRIORITY,
+          idempotencyKey: `release-blocker-${digest}`,
+        });
+        this.event('deploy', { stage: 'release_blocker_filed', release: row.id, cause, filed: filed.id });
+      } catch (error) {
+        this.event('error', { stage: 'release_blocker_file', release: row.id, cause, message: errorMessage(error) });
+      }
+    }
+  }
+
+  /**
    * BULLPEN-208: a minor finding is for agents, never Kevin: each one of a release Keg accepted is filed as a ticket in
    * Bullpen's project, linked to the ticket that caused it (or the release's anchor when the reviewer could not tell),
    * for the queue to fix. Filed once per release head and finding (Workbench's idempotency key); a failure is logged.
    */
   private async fileMinorFindings(row: ReleaseRow, plan: Plan, output: string): Promise<void> {
-    for (const finding of minorFindings(output).slice(0, MAX_FINDING_TICKETS)) {
+    for (const finding of parsedFindings(output).filter((found) => found.severity === 'minor').slice(0, MAX_FINDING_TICKETS)) {
       const cause = finding.ticket !== undefined && plan.tickets.includes(finding.ticket) ? finding.ticket : plan.anchor;
       const digest = createHash('sha256').update(`${row.head}\n${finding.text}`).digest('hex').slice(0, 24);
       const brief = finding.text.length <= FINDING_TITLE_CHARS ? finding.text : `${finding.text.slice(0, FINDING_TITLE_CHARS - 1)}…`;
@@ -921,6 +1004,7 @@ export class ReleaseJob {
     reason: string,
     deferral?: { retryAfter: string; countsTowardCap: boolean },
     detail: { findings?: string } = {},
+    blocking: readonly StoredFinding[] = [],
   ): Promise<void> {
     endRelease(this.deps.db, row.id, {
       state,
@@ -929,11 +1013,11 @@ export class ReleaseJob {
       ...deferral,
     });
     this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets, ...detail });
-    if (state === 'failed') await this.noticeFailed(row.tickets, reason);
+    if (state === 'failed') await this.noticeFailed(row.tickets, reason, blocking);
   }
 
-  /** One notice per main commit (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. */
-  private async noticeFailed(tickets: readonly string[], reason: string): Promise<void> {
+  /** One notice per failure reason and tickets (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. BULLPEN-236: it names the reviewer's blocking findings. */
+  private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {
     // Keyed on the reason and the tickets: the same refusal for the same tickets is one notice, while a refusal that
     // holds other tickets still reaches Kevin.
     const ticketKey = [...tickets].sort().join(',');
@@ -941,7 +1025,7 @@ export class ReleaseJob {
       kind: 'job_report',
       ref: `release:failed:${reason}:${ticketKey}`,
       tickets: tickets.map((id) => ({ id })),
-      text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}. Bullpen will not retry this commit; it releases again once main moves.`,
+      text: `The release of ${tickets.join(', ')} did not go live, so those tickets stay open: ${reason}.${findingsSentence(blocking)} Bullpen will not retry this commit; it releases again once main moves.`,
     });
   }
 

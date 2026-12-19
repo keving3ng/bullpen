@@ -361,7 +361,8 @@ CREATE TABLE IF NOT EXISTS self_releases (
   reason TEXT,
   ended_at TEXT,
   notes TEXT,
-  reviewed_files TEXT
+  reviewed_files TEXT,
+  findings TEXT
 );
 -- BULLPEN-201: Keg's bullpen self-deploys as Bullpen saw them, for the approval rate (Kevin's taps per release, 30 days).
 -- asked_kevin is sticky: a self-deploy Keg held for his tap counts as asked even once it ends superseded.
@@ -441,6 +442,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-208: the release's plain notes (JSON {changes, together}) as sent to Keg, for the approval and live notices.
   { table: 'self_releases', column: 'notes', definition: 'TEXT' },
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
+  // BULLPEN-236: the blocking findings of a release the reviewer refused (JSON list of severity, ticket, text).
+  { table: 'self_releases', column: 'findings', definition: 'TEXT' },
   // BULLPEN-83: the full brief hash of Keg's active prototype record, and the one each first-version ticket was filed
   // from. A ticket counts as approved only while the two match (src/prototypes/approval.ts); NULL on older rows.
   { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },

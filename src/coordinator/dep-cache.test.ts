@@ -28,7 +28,7 @@ interface Fixture {
 }
 
 /** The fake `npm ci` writes node_modules/pkg/index.js (mode 0666) and a .bin symlink; npm rebuild is recorded. */
-function fixture(options: { ciCode?: number; rebuildCode?: number } = {}): Fixture {
+function fixture(options: { ciCode?: number; rebuildCode?: number; ciGate?: Promise<void>; queueWaitMs?: number } = {}): Fixture {
   const root = mkdtempSync(join(tmpdir(), 'bullpen-deps-'));
   const dataDir = join(root, 'data');
   mkdirSync(dataDir);
@@ -37,6 +37,7 @@ function fixture(options: { ciCode?: number; rebuildCode?: number } = {}): Fixtu
   const depsExec: DepsExec = async (args, cwd, env) => {
     depsCalls.push({ args, env });
     if (args[0] !== 'npm') return OK;
+    await options.ciGate;
     mkdirSync(join(cwd, 'node_modules', 'pkg'), { recursive: true });
     mkdirSync(join(cwd, 'node_modules', '.bin'));
     writeFileSync(join(cwd, 'node_modules', 'pkg', 'index.js'), 'v1');
@@ -50,7 +51,7 @@ function fixture(options: { ciCode?: number; rebuildCode?: number } = {}): Fixtu
     runNpm.push(args);
     return { ...OK, code: options.rebuildCode ?? 0 };
   };
-  const ready = createDepsReadier({ dataDir, fs: realFsOps, depsUser: SELF, owner: SELF, depsExec, bullpenExec: real, runExec });
+  const ready = createDepsReadier({ dataDir, fs: realFsOps, depsUser: SELF, owner: SELF, depsExec, bullpenExec: real, runExec, ...(options.queueWaitMs === undefined ? {} : { queueWaitMs: options.queueWaitMs }) });
   let count = 0;
   const worktree = (name: string, lock: string): string => {
     count += 1;
@@ -112,6 +113,24 @@ test('BULLPEN-94: only lockfiles that pin every package to a registry tarball an
   symlinkSync(join(linked, 'real-lock.json'), join(linked, 'package-lock.json'));
   assert.deepEqual(await f.ready(runOf(linked)), { outcome: 'none' }, 'a symlinked lockfile is never read');
   assert.equal(npmCis(f).length, 0);
+  // BULLPEN-236 (release reviewer on BULLPEN-94): npm rebuild never runs the root's own scripts, so such a project installs itself.
+  const own = f.worktree('own', lockfile({ 'node_modules/pkg': PKG }));
+  writeFileSync(join(own, 'package.json'), '{"name":"app","scripts":{"test":"x","postinstall":"patch-package"}}');
+  assert.deepEqual(await f.ready(runOf(own)), { outcome: 'refused', reason: 'package.json has its own install scripts (postinstall)' });
+  assert.equal(npmCis(f).length, 0);
+});
+
+test('BULLPEN-236 (release reviewer on BULLPEN-94): a run that waits too long behind another run\'s cold build installs on its own', async () => {
+  let release = (): void => undefined;
+  const f = fixture({ ciGate: new Promise((resolve) => { release = resolve; }), queueWaitMs: 20 });
+  const lock = lockfile({ 'node_modules/pkg': PKG });
+  const first = f.ready(runOf(f.worktree('cold', lock)));
+  const waiting = f.worktree('waiting', lock);
+  assert.deepEqual(await f.ready(runOf(waiting)), { outcome: 'refused', reason: 'the dependency cache was busy with other runs' });
+  release();
+  assert.equal((await first).outcome, 'built');
+  await f.ready(runOf(f.worktree('after', lock)));
+  assert.equal(realFsOps.kind(join(waiting, 'node_modules')), 'missing', 'the run that gave up never gets a copy later');
 });
 
 test('BULLPEN-94: install scripts run only in the run\'s own copy, as the run user with its HOME, and only when the lockfile has some', async () => {

@@ -443,13 +443,17 @@ test('BULLPEN-178: ask_kevin\'s closing mark closes the ticket as marked, whatev
     const { db, calls, deps } = setup({ projectId: 'overpour' });
     const plan = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Leave the map', 'Ship it', 'Not yet'], undefined, KEVIN, marks);
     assert.ok(plan.ok);
+    // BULLPEN-236 (release reviewer on BULLPEN-178): the question shows Kevin each marked option's outcome in code's words.
+    assert.equal(plan.plan.question, 'POUR-4: Which?\n"Leave the map" closes POUR-4 as cancelled. "Ship it" closes POUR-4 as done.');
     const askId = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', ticket: 'POUR-4', payload: { ...plan.plan.payload, question: plan.plan.question, options: plan.plan.options } });
     await applyTicketAnswer(deps, KEVIN, answerFromTap(db, askId, index, NOW) ?? assert.fail());
     assert.equal(calls.updates[0]?.[2]['status'], expected, `option ${index}`);
   }
   const { db, deps } = setup({ projectId: 'overpour' });
-  for (const [option, keepBlocked, reason] of [['Other', undefined, /not one of the options/], ['Ship it', ['ship it'], /both closing and keep_blocked/], ['Drop app.ts', undefined, /not be shown whole/]] as const) {
-    const refused = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Ship it', 'Drop app.ts'], keepBlocked, KEVIN, [{ option, outcome: 'done' }]);
+  for (const [option, keepBlocked, reason] of [['Other', undefined, /not one of the options/], ['Ship it', ['ship it'], /both closing and keep_blocked/], ['Drop app.ts', undefined, /not be shown whole/],
+    // BULLPEN-236 (release reviewer on BULLPEN-178): a mark never contradicts the option's words or closes on a hold.
+    ['Cancel it', undefined, /says to close as cancelled, not done/], ['Not yet', undefined, /reads as a hold/]] as const) {
+    const refused = await planTicketAsk(deps, 'POUR-4', 'Which?', ['Ship it', 'Drop app.ts', 'Cancel it', 'Not yet'], keepBlocked, KEVIN, [{ option, outcome: 'done' }]);
     assert.match(refused.ok ? '' : refused.reason, reason, option);
   }
   // Kevin's own words in reply close too, though they read hold-like.
