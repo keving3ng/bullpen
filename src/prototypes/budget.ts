@@ -13,12 +13,12 @@ export const FOLLOW_UP_RUNS = 4;
 export const PROTOTYPE_BUDGET_REASON = 'this prototype used its automatic runs; Kevin must ask for a change or start it himself';
 export const PROTOTYPE_BUSY_REASON = 'another prototype is building; they build one at a time';
 
-/** Automatic runs since Kevin's latest change to this prototype (all of them before his first). */
+/** Automatic runs since Kevin's latest change to this prototype (all of them before his first); runs he started himself never count (BULLPEN-84). */
 export function automaticRuns(db: DatabaseSync, project: string, name: string): { used: number; allowed: number } {
   const last = db.prepare('SELECT MAX(at) AS at FROM prototype_changes WHERE name = ?').get(name)?.['at'];
   const row = db
     .prepare(`SELECT COUNT(*) AS n FROM runs WHERE project = ? AND started_at >= ?
-      AND ticket NOT IN (SELECT ticket FROM prototype_changes)
+      AND ticket NOT IN (SELECT ticket FROM prototype_changes) AND COALESCE(started_by, 'auto') <> 'tap'
       AND COALESCE(outcome, '') NOT IN (${UNSTARTED_RUN_OUTCOMES.map(() => '?').join(', ')})`)
     .get(project, typeof last === 'string' ? last : '', ...UNSTARTED_RUN_OUTCOMES);
   return { used: Number(row?.['n'] ?? 0), allowed: typeof last === 'string' ? FOLLOW_UP_RUNS : FIRST_VERSION_RUNS };

@@ -1487,8 +1487,8 @@ export class Supervisor {
     const startedAt = this.deps.now().toISOString();
     // The minted credential's id is durable with the row, so a restart can still revoke it.
     this.deps.db
-      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1)")
-      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null);
+      .prepare("INSERT INTO runs (id, project, ticket, directive, status, worktree, started_at, keg_credential_id, cost_complete, started_by) VALUES (?, ?, ?, ?, 'running', ?, ?, ?, 1, ?)")
+      .run(runId, project.name, ticketId, directive.id, paths.workDir, startedAt, credential.mintedId ?? null, request.autonomous ? 'auto' : 'tap');
     const agent = coordinatorAgent(project.name, ticketId);
     const run: ActiveRun = {
       runId,

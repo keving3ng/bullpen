@@ -448,6 +448,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // from. A ticket counts as approved only while the two match (src/prototypes/approval.ts); NULL on older rows.
   { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },
   { table: 'prototype_tickets', column: 'brief_hash', definition: 'TEXT' },
+  // BULLPEN-84: who started the run: 'auto' (Bullpen by itself) or 'tap' (Kevin). Only 'auto' runs spend a prototype's
+  // run budget; NULL on older rows, which count as automatic.
+  { table: 'runs', column: 'started_by', definition: 'TEXT' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

@@ -14,15 +14,16 @@ const REAL = project('overpour');
 test('automatic prototype runs stop at 6, then at 4 per round after Kevin\'s change, which always starts', () => {
   const db = openDatabase(':memory:');
   let next = 0;
-  const run = (ticket: string, at: string, outcome = 'done') =>
-    db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, outcome) VALUES (?, ?, ?, 0, ?, ?, ?)')
-      .run(`run-${next++}`, GUT.name, ticket, 'ended', at, outcome);
+  const run = (ticket: string, at: string, outcome = 'done', startedBy: string | null = 'auto') =>
+    db.prepare('INSERT INTO runs (id, project, ticket, directive, status, started_at, outcome, started_by) VALUES (?, ?, ?, 0, ?, ?, ?, ?)')
+      .run(`run-${next++}`, GUT.name, ticket, 'ended', at, outcome, startedBy);
   const refusal = (ticket: string, active: string[] = []) => refusePrototypeStart(db, GUT, ticket, active, [GUT, OTHER, REAL]);
 
   for (let i = 0; i < 5; i++) run('GUT-1', '2026-12-08T01:00:00.000Z');
   run('GUT-1', '2026-12-08T01:00:00.000Z', 'claim_failed');
+  run('GUT-1', '2026-12-08T01:00:00.000Z', 'done', 'tap'); // BULLPEN-84: a run Kevin started himself spends no budget
   assert.equal(refusal('GUT-2'), undefined);
-  run('GUT-2', '2026-12-08T01:00:00.000Z');
+  run('GUT-2', '2026-12-08T01:00:00.000Z', 'done', null); // rows from before started_by count as automatic
   assert.equal(refusal('GUT-3'), PROTOTYPE_BUDGET_REASON);
 
   recordPrototypeChange(db, 'GUT-4', 'gut', new Date('2026-12-08T02:00:00.000Z'));
