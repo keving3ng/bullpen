@@ -15,6 +15,7 @@ import { Redactor } from '../store/redact.js';
 import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
 import type { ReleaseJobDeps } from './job.js';
 import { releaseTitle } from './plan.js';
+import { insertRelease, markSubmitted } from './store.js';
 import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { ReleaseRunOutcome } from './workspace.js';
@@ -61,6 +62,8 @@ interface Setup {
   /** Whether `npm run self-deploy` recorded Keg's 202 for this release. */
   accepted?: boolean;
   status?: Partial<SelfDeployStatus>;
+  /** Keg has no self-deploy by the id submitted (404). */
+  selfDeployGone?: boolean;
   /** Ticket ids Workbench does not have (404). */
   unknown?: string[];
   /** Workbench reads fail with a 503 while this is true. */
@@ -153,7 +156,7 @@ function setup(options: Setup = {}) {
     keg: {
       liveCommit: async () => ('base' in options ? options.base : BASE),
       selfDeploys: async () => (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [],
-      selfDeploy: async (id) => ({ id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: clock.head, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
+      selfDeploy: async (id) => (options.selfDeployGone === true ? Promise.reject(new KegError('not found', 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: clock.head, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
       mint: async (anchor) => {
         // Like Keg's real mint: no credential for a ticket Workbench does not have.
         if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
@@ -665,4 +668,15 @@ test('BULLPEN-208: minor findings become tickets linked to their cause and never
     assert.deepEqual(h.filed.map((ticket) => [ticket.projectId, ticket.status, ticket.description.split(':')[0]]), [['bullpen', 'needs_spec', 'Linked to BULLPEN-95'], ['bullpen', 'needs_spec', 'Linked to BULLPEN-94']], state);
     assert.match(h.filed[0]?.description ?? '', /Finding: the helper name is vague in src\/x\.ts$/);
   }
+});
+
+test('BULLPEN-236: a submitted release whose self-deploy Keg no longer has ends abandoned, and the next beat tries the commit again', async () => {
+  const h = setup({ selfDeployGone: true });
+  insertRelease(h.db, { id: 'rel-lost', startedAt: START.toISOString(), head: HEAD, tickets: ['T-1'], anchor: 'T-1', closable: ['T-1'], untrusted: [] });
+  markSubmitted(h.db, 'rel-lost', 'sd-lost');
+  await h.beats(1);
+  assert.equal(h.db.prepare("SELECT state FROM self_releases WHERE id = 'rel-lost'").get()?.['state'], 'abandoned', 'the lost row is no longer open');
+  assert.equal(h.minted.length, 0, 'the beat that ends it starts nothing');
+  await h.beats(1);
+  assert.ok(h.minted.length > 0, 'the next beat tries the commit again');
 });

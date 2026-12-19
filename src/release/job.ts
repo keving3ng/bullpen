@@ -38,6 +38,7 @@ import { KEG_STAMP_BOT, KEG_STAMP_BOT_URL, parkNoticeRef } from '../messaging/se
 import { FAILED_STATES, failureReason, PENDING_APPROVAL, SUCCEEDED } from '../selfdeploy/await-outcome.js';
 import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CODES } from '../selfdeploy/run.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
+import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
@@ -874,8 +875,22 @@ export class ReleaseJob {
       await this.end(row, 'abandoned', 'Bullpen restarted before Keg accepted the release');
       return;
     }
-    const status = await this.deps.keg.selfDeploy(selfDeployId);
-    await this.decide(row, selfDeployId, status);
+    const status = await this.statusOrGone(row, selfDeployId);
+    if (status !== undefined) await this.decide(row, selfDeployId, status);
+  }
+
+  /**
+   * Keg's status of a submitted self-deploy. When Keg no longer has it (404), the release ends `abandoned` so the next
+   * beat tries the commit again; otherwise a row stuck `submitted` would hold every later release. Other errors throw.
+   */
+  private async statusOrGone(row: ReleaseRow, selfDeployId: string): Promise<SelfDeployStatus | undefined> {
+    try {
+      return await this.deps.keg.selfDeploy(selfDeployId);
+    } catch (error) {
+      if (!(error instanceof KegError) || error.status !== HTTP_NOT_FOUND) throw error;
+      await this.end(row, 'abandoned', `self-deploy ${selfDeployId} is gone from Keg (not found); the commit is tried again`);
+      return undefined;
+    }
   }
 
   private async decide(row: ReleaseRow, selfDeployId: string, status: SelfDeployStatus): Promise<void> {
