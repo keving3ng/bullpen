@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { WorkbenchClient } from './clients/workbench.js';
+import type { TicketState, WorkbenchClient } from './clients/workbench.js';
 import { ASK_FIRST_LABELS } from './ask-first-labels.js';
 import { reportSafely, sleepUnlessAborted } from './async.js';
 import { appendEvent } from './store/events.js';
@@ -23,7 +23,7 @@ const BLOCKED_STATUS = 'blocked';
 
 const VAULT_DOWN = /\bvault_unavailable\b/;
 const GITHUB_NAMED = /github/i;
-const NETWORK_DOWN = /could not resolve host|failed to connect|connection (?:timed out|reset|refused)|operation timed out|returned error: 5\d\d|\b50[0234]\b|service unavailable|bad gateway|gateway time-?out|early eof|remote end hung up unexpectedly|\beconnreset\b|\betimedout\b|\beconnrefused\b|\benotfound\b|\beai_again\b/i;
+const NETWORK_DOWN = /could not resolve host|failed to connect|connection (?:timed out|reset|refused)|operation timed out|returned error: 5\d\d|(?:http|status)(?: code)?:? ?50[0234]\b|service unavailable|bad gateway|gateway time-?out|early eof|remote end hung up unexpectedly|\beconnreset\b|\betimedout\b|\beconnrefused\b|\benotfound\b|\beai_again\b/i;
 
 /**
  * The service whose outage alone explains a setup failure, or undefined. The vault by its own code (never a missing
@@ -84,6 +84,8 @@ export interface OutageRetryDeps {
   /** The health check: true when the service answers again. Must settle. */
   healthy: (service: OutageService) => Promise<boolean>;
   workbench: Pick<WorkbenchClient, 'getTicketState' | 'updateTicket'>;
+  /** True when the ticket's project is protected (dispatch-authority.ts): Bullpen never moves its tickets. Wired in src/app.ts. */
+  isProtectedTicket: (ticket: TicketState['ticket']) => boolean;
 }
 
 function settle(deps: OutageRetryDeps, pending: PendingRetry, action: 'retried' | 'skipped', extra: Record<string, unknown>): void {
@@ -96,6 +98,10 @@ async function retryOne(deps: OutageRetryDeps, each: PendingRetry): Promise<bool
   const kept = state.ticket.labels.map((label) => label.toLowerCase()).find((label) => ASK_FIRST_LABELS.includes(label));
   if (kept !== undefined) {
     settle(deps, each, 'skipped', { why: `label ${kept} stays with Kevin` });
+    return false;
+  }
+  if (deps.isProtectedTicket(state.ticket)) {
+    settle(deps, each, 'skipped', { why: 'a protected project stays with Kevin' });
     return false;
   }
   if (state.ticket.status !== BLOCKED_STATUS || state.blocker?.reason.includes(outageReason(each.service)) !== true) {

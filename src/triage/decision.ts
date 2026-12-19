@@ -121,7 +121,6 @@ const IDEA_TITLE = /^\s*(?:idea|proposal)\b/i;
 /** Workbench's default work type: an idea ticket carrying it was never classified by a person. */
 const DEFAULT_WORK_TYPE = 'planned';
 
-/** BULLPEN-230: labelled or titled as an idea or proposal, already a proposal, or classified as one by the model. */
 /** BULLPEN-230: the ticket's own signals only (its work type, labels, title). The model's word never sets a work type. */
 function isIdeaSignalled(ticket: WorkbenchTaskDetail): boolean {
   if (ticket.workType === 'proposal') return true;

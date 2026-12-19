@@ -54,8 +54,8 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
 
 /**
  * A needs_spec ticket is triaged every time it is in needs_spec (Kevin's answers send tickets back there). A Ready
- * ticket is triaged once, and only when it was created since TRIAGE_EVERY_TICKET_SINCE: other statuses were set by
- * someone working the ticket, and a claimed ticket is being worked.
+ * ticket is triaged only when TRIAGE_READY_TICKETS is on, then once, and only when it was created since
+ * TRIAGE_EVERY_TICKET_SINCE. Other statuses were set by someone working the ticket, and a claimed ticket is being worked.
  */
 function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number): boolean {
   if (ticket.claimActive) return false;
@@ -69,8 +69,8 @@ function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {
 }
 
 /**
- * Every ticket triage should see across all projects: unclaimed needs_spec tickets, and unclaimed Ready tickets
- * created since `since` that triage never decided on (`triaged`: upper-case ids with a `triage` event).
+ * Every ticket triage should see across all projects: unclaimed needs_spec tickets, and (with TRIAGE_READY_TICKETS)
+ * unclaimed Ready tickets created since `since` that triage never decided on (`triaged`: upper-case ids with a `triage` event).
  */
 export function triageCandidates(projects: readonly ProjectTickets[], triaged: ReadonlySet<string>, since = TRIAGE_EVERY_TICKET_SINCE): TriageCandidate[] {
   return projects.flatMap((project) => project.open

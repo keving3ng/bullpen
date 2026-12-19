@@ -31,7 +31,7 @@ import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
-import { isProtectedProject, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
+import { isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -1238,7 +1238,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       staleAsks = runStaleAskSweep({ db, redactor, notifier, ticketState: (id) => leonWorkbench.getTicketState(id), now: () => new Date() }, abort.signal, loopCrash('stale_ask'));
       // BULLPEN-193: a run that failed only because GitHub or the vault was down goes back to Ready once it answers.
       const healthUrl = (service: OutageService): string => (service === 'GitHub' ? 'https://github.com/' : new URL('/v1/sys/health', config.baoAddr).href);
-      outageRetries = runOutageRetrySweep({ db, redactor, now: () => new Date(), healthy: (service) => httpReachable(healthUrl(service), deps.fetch), workbench: leonWorkbench }, abort.signal, loopCrash('outage_retry'));
+      outageRetries = runOutageRetrySweep({ db, redactor, now: () => new Date(), healthy: (service) => httpReachable(healthUrl(service), deps.fetch), workbench: leonWorkbench, isProtectedTicket: (ticket) => protectedProjectOfTicket(ticket, config.projects) !== undefined }, abort.signal, loopCrash('outage_retry'));
       await listen(server, deps.port);
       // Keg checks for runs awaiting a self-deploy start only now, so they never hold up /healthz.
       supervisor.startBackgroundChecks();

@@ -208,6 +208,7 @@ const MIN_PRIORITY = 0;
 const MAX_PRIORITY = 3;
 const DEFAULT_PRIORITY = 2;
 const STATUS_UNREACHABLE = 0;
+const STATUS_CONFLICT = 409;
 const STATUS_BAD_RESPONSE = 502;
 /** Workbench's largest page for GET /api/tasks. */
 const TASK_PAGE_SIZE = 500;
@@ -609,7 +610,9 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     // now shows claimed by us, with no token). That is reported as unreachable, so the caller takes the recovery route.
     let answerLost: Error | undefined;
     const refusedAfterLoss = (error: unknown): unknown => {
-      if (answerLost === undefined || isWorkbenchUnreachable(error)) return error;
+      // Only a conflict on the claim itself can mean the first try landed; a paused project or another refusal is its own answer.
+      const conflict = error instanceof WorkbenchError && error.status === STATUS_CONFLICT && error.code !== PROJECT_PAUSED_CODE;
+      if (answerLost === undefined || isWorkbenchUnreachable(error) || !conflict) return error;
       const detail = error instanceof Error ? error.message : String(error);
       return new WorkbenchError(`workbench claim may have landed after a lost answer (${answerLost.message}): ${detail}`, STATUS_UNREACHABLE, 'unavailable');
     };

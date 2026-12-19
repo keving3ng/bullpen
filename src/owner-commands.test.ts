@@ -427,7 +427,7 @@ test('/triage off pauses and /triage on resumes the backlog-triage job, each log
   assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Triage is off. Reply /triage on to resume it.');
   assert.equal(triageActive(db), false);
   assert.equal(await handleOwnerCommand(db, redactor, '/triage off'), 'Triage is already off.');
-  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Triage is on: Tess triages needs_spec and new Ready tickets every 30m.');
+  assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Triage is on: Tess triages needs_spec tickets every 30m.');
   assert.equal(triageActive(db), true);
   assert.equal(await handleOwnerCommand(db, redactor, '/triage on'), 'Triage is already on.');
   const answers = listEvents(db, 0, 20).filter((event) => event.kind === 'answer');

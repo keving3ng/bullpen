@@ -614,6 +614,31 @@ test('BULLPEN-193: only a GitHub network or 5xx failure, or the vault being down
   ] as const) assert.equal(outageOf(message), expected, message);
 });
 
+test('BULLPEN-193: a blocked ticket in a protected project is never moved back to Ready by the outage retry', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const states = new Map<string, TicketState>();
+  const updates: [string, Record<string, unknown>][] = [];
+  const ticket = 'BENCH-7';
+  states.set(ticket, {
+    ticket: { id: ticket, projectId: 'bench', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'],
+    blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+  });
+  recordOutageFailure(db, redactor, { project: 'bench', ticket, runId: 'run-1', service: 'GitHub' });
+  const deps = {
+    db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: (ticket: TicketState['ticket']) => ticket.projectId === 'bench',
+    workbench: {
+      getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
+      updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
+        updates.push([id, patch]);
+        return (states.get(id) ?? assert.fail(id)).ticket;
+      },
+    },
+  };
+  assert.deepEqual(await retryOutageFailures(deps), [], 'a protected project ticket stays blocked');
+  assert.deepEqual(updates, [], 'no update is written');
+});
+
 test('BULLPEN-193: a run that failed only because GitHub was down is retried once the health check passes, with no question, at most twice; a security ticket never', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
@@ -628,7 +653,7 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
   };
   let up = false;
   const deps = {
-    db, redactor, now: () => OUTAGE_NOW, healthy: async () => up,
+    db, redactor, now: () => OUTAGE_NOW, healthy: async () => up, isProtectedTicket: () => false,
     workbench: {
       getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
       updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
