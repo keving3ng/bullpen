@@ -1475,10 +1475,9 @@ like. Tess, Bullpen's triage worker, writes the missing spec from the ticket and
 to Ready, or blocks it with a question for Kevin when that would mean guessing. "Not now" is P3, not a status.
 (The job keeps its stored name `backlog-triage`.)
 
-- **The rule (BULLPEN-232, Kevin's decision): every new ticket goes through triage.** A ticket created at or
-  after 2026-12-18 07:00 Toronto (`TRIAGE_EVERY_TICKET_SINCE` in `src/triage/select.ts`) is triaged once
-  whether it was filed as `needs_spec` or straight into Ready: an unclaimed Ready ticket with no `triage`
-  event yet is a candidate. A `needs_spec` ticket is a candidate every time it is in `needs_spec`, as before.
+- **The rule (BULLPEN-232, changed 2026-12-19 by Kevin's "Skip triage"): Ready tickets skip triage.** Tess no
+  longer looks at tickets filed straight into Ready (`TRIAGE_READY_TICKETS` in `src/triage/select.ts` is `false`;
+  flip it to bring them back). A `needs_spec` ticket is a candidate every time it is in `needs_spec`, as before.
   Tickets in any other status (in progress, blocked, review) or under a live claim are being handled by
   someone and are left alone; a Ready ticket a coordinator claims before Tess reaches it is not triaged
   afterwards. A Ready ticket she keeps as it is gets no PATCH (no new version), only her comment

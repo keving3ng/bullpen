@@ -4,7 +4,6 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import assert from 'node:assert/strict';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
-import { recordCodeRunGrant, useCodeRunGrant } from '../store/code-run-grants.js';
 import { MUTED_PUSH_STAGE, mutePushes } from '../store/push-mutes.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -3533,18 +3532,6 @@ test('protected docs project (kegclaude): any change on main is blocked for Kevi
   assert.deepEqual(warn?.payload['paths'], ['workspace-router.md']);
 });
 
-// BULLPEN-175 reverted (2026-12-19): skipped until the grant is gated.
-test.skip('BULLPEN-175: Kevin\'s code-run grant lets the next run of its ticket change the paths it names, and is used up', async () => {
-  const h = docsHarness(['hooks/guard.py', 'README.md'], { workbenchProject: 'agentconfig' });
-  const fingerprint = ticketFingerprint(makeTicket());
-  recordCodeRunGrant(h.db, { ticket: TICKET_ID, project: 'overpour', fingerprint, paths: ['hooks/'] }, 1, new Date());
-  await dispatchAndWait(h, false);
-  assert.match(h.spawns[0]?.args[1] ?? '', /Kevin granted this run alone one code run\. .*under these paths only: `hooks\/`/);
-  const write = JSON.stringify(finalTicketWrite(h));
-  assert.match(write, /protected docs project overpour: main changed hooks\/guard\.py, README\.md .*Kevin must review/);
-  assert.doesNotMatch(write, /not documentation/);
-  assert.equal(useCodeRunGrant(h.db, TICKET_ID, fingerprint, 'later', new Date()), undefined, 'single-use: the run used it');
-});
 
 test('protected docs project with nothing changed on main stays done', async () => {
   let listings = 0;

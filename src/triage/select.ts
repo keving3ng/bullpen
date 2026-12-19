@@ -10,6 +10,11 @@ const READY_STATUS = 'ready';
  * only needs_spec ones are triaged, so the existing backlog is never swept up in one run.
  */
 export const TRIAGE_EVERY_TICKET_SINCE = Date.UTC(2026, 11, 18, 12, 0, 0) / 1000;
+/**
+ * Kevin chose "Skip triage" (2026-12-19): new Ready tickets go straight into the queue, with no model complexity check.
+ * The code path stays for a later gate; flip this to bring Ready tickets back through triage.
+ */
+export const TRIAGE_READY_TICKETS = false;
 
 export type TriageListing = Pick<WorkbenchClient, 'listProjects' | 'listTasks'>;
 
@@ -55,7 +60,7 @@ export async function gatherOpenTickets(workbench: TriageListing): Promise<Gathe
 function needsTriage(ticket: WorkbenchTaskDetail, triaged: ReadonlySet<string>, since: number): boolean {
   if (ticket.claimActive) return false;
   if (ticket.status === NEEDS_SPEC_STATUS) return true;
-  return ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
+  return TRIAGE_READY_TICKETS && ticket.status === READY_STATUS && ticket.createdAt >= since && !triaged.has(ticket.id.toUpperCase());
 }
 
 function oldestFirst(a: TriageCandidate, b: TriageCandidate): number {

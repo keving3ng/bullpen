@@ -8,7 +8,6 @@ import type { DispatchRequest, RunSummary } from '../coordinator/supervisor.js';
 import { createDirective, linkTicket, seedDirectiveZero, setDirectiveActive } from '../directives.js';
 import { placeHold } from '../holds.js';
 import { openDatabase } from '../store/db.js';
-import { recordCodeRunGrant } from '../store/code-run-grants.js';
 import { Redactor } from '../store/redact.js';
 import { createTicketStartGate, START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -214,17 +213,6 @@ test('an approved ticket is started with the approved fingerprint', async () => 
   assert.equal(result.started?.[0]?.ticket, 'BULLPEN-1');
 });
 
-// BULLPEN-175 reverted (2026-12-19): skipped until the grant is gated.
-test.skip('BULLPEN-175: Kevin\'s code-run grant approves the start of its own ticket\'s text, with no keg-stamper question', async () => {
-  const w = world();
-  w.add('AGENTCONFIG-1', 'agentconfig', { priority: 1 });
-  w.add('AGENTCONFIG-2', 'agentconfig');
-  recordCodeRunGrant(w.db, { ticket: 'AGENTCONFIG-2', project: 'kegclaude', fingerprint: 'stale text', paths: ['a/'] }, 1, NOW);
-  recordCodeRunGrant(w.db, { ticket: 'AGENTCONFIG-1', project: 'kegclaude', fingerprint: ticketFingerprint({ title: 'title AGENTCONFIG-1', description: 'd', acceptance: 'a' }), paths: ['a/'] }, 1, NOW);
-  await w.beat();
-  assert.deepEqual(tickets(w), ['AGENTCONFIG-1']);
-  assert.deepEqual(w.asked(), []);
-});
 
 test('one open question per project, and an approved ticket goes ahead of asking about a more urgent one', async () => {
   const w = world();

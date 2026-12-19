@@ -21,11 +21,11 @@ test('a batch takes unclaimed needs_spec tickets across projects, oldest first, 
   ]);
 });
 
-test('BULLPEN-232: a Ready ticket is a candidate only when new, unclaimed and never triaged; the backlog is not swept up', () => {
+test('BULLPEN-232: Ready tickets skip triage (Kevin chose "Skip triage"); needs_spec tickets are still triaged', () => {
   const since = TRIAGE_EVERY_TICKET_SINCE;
   const cases: Array<[Partial<WorkbenchTaskDetail>, ReadonlySet<string>, boolean, string]> = [
-    [{ status: 'ready', createdAt: since }, new Set(), true, 'created at the cutover'],
-    [{ status: 'ready', createdAt: since + 60 }, new Set(), true, 'created after the cutover'],
+    [{ status: 'ready', createdAt: since }, new Set(), false, 'created at the cutover: Ready tickets skip triage'],
+    [{ status: 'ready', createdAt: since + 60 }, new Set(), false, 'created after the cutover: Ready tickets skip triage'],
     [{ status: 'ready', createdAt: since - 1 }, new Set(), false, 'backlog: created before the cutover'],
     [{ status: 'ready', createdAt: 0 }, new Set(), false, 'no creation time reads as backlog'],
     [{ status: 'ready', createdAt: since + 60 }, new Set(['POUR-1']), false, 'already triaged once'],

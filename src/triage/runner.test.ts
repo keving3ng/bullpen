@@ -110,18 +110,15 @@ test('every Workbench project is triaged, oldest first, and claimed or non-needs
   assert.deepEqual(h.docsAsked, ['pour', 'infra'], 'docs are read once per project per run');
 });
 
-test('BULLPEN-232: a new Ready ticket is triaged once; one left as it is gets only the comment, no PATCH', async () => {
+test('BULLPEN-232 (Kevin chose "Skip triage"): a new Ready ticket is not triaged; a new needs_spec ticket still is', async () => {
   const fresh = TRIAGE_EVERY_TICKET_SINCE + 60;
   const h = harness({
-    projects: { pour: [task('POUR-1', fresh, { status: 'ready' }), task('POUR-2', fresh + 1, { status: 'ready' }), task('POUR-3', 1, { status: 'ready' })] },
-    decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'ready', acceptance: 'It exports' } : { action: 'ready' }, failure: undefined }),
+    projects: { pour: [task('POUR-1', fresh, { status: 'ready' }), task('POUR-2', fresh + 1, { status: 'needs_spec' })] },
+    decide: () => ({ submitted: { action: 'ready', acceptance: 'It exports' }, failure: undefined }),
   });
-  assert.deepEqual(await runTriage(h.deps), { triaged: 2, skipped: 0, stuck: 0, stopped: false });
-  assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2'], 'only the ticket that gained acceptance is PATCHed; the backlog ticket POUR-3 is untouched');
-  assert.deepEqual(h.comments.map((comment) => [comment.id, comment.body.startsWith('Triage (Tess): first pass done, left in Ready.')]), [['POUR-1', true], ['POUR-2', true]]);
-  assert.deepEqual(events(h.db, 'triage').map((event) => [event.ticket, event.payload['fields'], event.payload['version']]), [['POUR-1', [], 7], ['POUR-2', ['status', 'acceptance'], 7]]);
-  await runTriage(h.deps);
-  assert.equal(h.prompts.length, 2, 'a Ready ticket triaged once is not queried again');
+  assert.deepEqual(await runTriage(h.deps), { triaged: 1, skipped: 0, stuck: 0, stopped: false });
+  assert.deepEqual(h.updates.map((update) => update.id), ['POUR-2'], 'only the needs_spec ticket is triaged and PATCHed');
+  assert.deepEqual(h.prompts.length, 1, 'the new Ready ticket is never queried');
 });
 
 test('a run triages at most the batch size (25 by default)', async () => {
