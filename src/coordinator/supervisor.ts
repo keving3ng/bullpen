@@ -1757,8 +1757,6 @@ export class Supervisor {
   private async workClaimed(run: ActiveRun): Promise<void> {
     const heartbeat = setInterval(() => this.beat(run), this.deps.heartbeatMs);
     heartbeat.unref();
-    // BULLPEN-188: at once, so the short first lease is renewed to the full one before anything slow.
-    this.beat(run);
     try {
       const decision = await this.coordinateUntilDeadline(run);
       await this.deliverRun(run, decision, async () => {
