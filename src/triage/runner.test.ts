@@ -40,7 +40,7 @@ interface HarnessOptions {
   decide?: (ticketId: string) => TriageQueryResult;
   updateError?: (id: string) => Error | undefined;
   batchSize?: number;
-  comments?: Record<string, WorkbenchComment[]>;
+  comments?: Record<string, WorkbenchComment[] | Error>;
   mayContinue?: () => Promise<boolean>;
   cutover?: AuthCutover;
 }
@@ -69,7 +69,7 @@ function harness(options: HarnessOptions): Harness {
       h.comments.push({ id, body });
     },
     async listComments(id): Promise<WorkbenchComment[]> {
-      return options.comments?.[id] ?? [];
+      const comments = options.comments?.[id] ?? []; return comments instanceof Error ? Promise.reject(comments) : comments;
     },
   };
   h.deps = {
@@ -438,20 +438,20 @@ test('triage never writes acceptance into a protected project\'s ticket (built-i
 });
 
 test('the latest comments reach the prompt, but a cancel, stop or withdraw request leaves the ticket alone (BULLPEN-231)', async () => {
-  // BULLPEN-231 (PRECIPEBOX086C-4): a human asked for cancellation on Dec 12 and triage still asked a blocked question on Dec 15.
-  const cases: Array<[string, boolean]> = [
+  // BULLPEN-231 (PRECIPEBOX086C-4): a human asked for cancellation on Dec 12 and triage still asked a blocked question on Dec 15. Unread comments (Error) may hold one too.
+  const cases: Array<[string | Error, boolean]> = [
     ['Please cancel this ticket, the recipe box is going away.', true], ['Stop working on this.', true], ['I withdraw this request.', true],
     ['This should be cancelled.', true], ['cancel', true], ['No longer needed.', true], ['Don\'t cancel this, Kevin chose: SQLite', false],
-    ['The stop button on the timer does not work.', false], ['Triage (Tess): cancelled as a duplicate of PRECIPEBOX086C-1.', false],
+    ['The stop button on the timer does not work.', false], ['Triage (Tess): cancelled as a duplicate of PRECIPEBOX086C-1.', false], [new Error('503'), true],
   ];
   for (const [body, cancels] of cases) {
-    const comments = { 'PRECIPEBOX086C-4': [{ actor: 'human', body: 'Older note' }, { actor: 'human', body }] };
+    const comments = { 'PRECIPEBOX086C-4': body instanceof Error ? body : [{ actor: 'human', body: 'Older note' }, { actor: 'human', body }] };
     const decide = (): TriageQueryResult => ({ submitted: { action: 'blocked', question: 'Which layout?', options: ['A', 'B'] }, failure: undefined });
     const h = harness({ projects: { precipebox086c: [task('PRECIPEBOX086C-4', 1)] }, comments, decide });
-    assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, body);
-    assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 3, `${body}: no question, no write, no query`);
-    if (cancels) assert.deepEqual(events(h.db, 'triage_skipped')[0]?.payload, { reason: 'cancel_requested', version: 7 }, body);
-    else assert.ok(h.prompts[0]?.includes(body.slice(-20)), body);
+    assert.equal((await runTriage(h.deps)).skipped, cancels ? 1 : 0, String(body));
+    assert.equal(h.updates.length + h.comments.length + h.prompts.length, cancels ? 0 : 3, `${String(body)}: no question, no write, no query`);
+    if (cancels) assert.equal(events(h.db, 'triage_skipped')[0]?.payload['reason'], body instanceof Error ? 'workbench_error' : 'cancel_requested', String(body));
+    else assert.ok(h.prompts[0]?.includes(String(body).slice(-20)), String(body));
   }
 });
 

@@ -117,12 +117,13 @@ async function docsFor(deps: TriageRunDeps, state: RunState, projectId: string):
 }
 
 /** The ticket's latest comments; a failed read means none (the ticket is still triaged). */
-async function commentsFor(deps: TriageRunDeps, ticketId: string): Promise<WorkbenchComment[]> {
+/** BULLPEN-231: undefined when the comments cannot be read, so no decision is made without checking them for a cancel request. */
+async function commentsFor(deps: TriageRunDeps, ticketId: string): Promise<WorkbenchComment[] | undefined> {
   try {
     return await deps.workbench.listComments(ticketId, TRIAGE_COMMENT_LIMIT);
   } catch (error) {
     logError(deps, 'triage_comments', error, { ticket: ticketId });
-    return [];
+    return undefined;
   }
 }
 
@@ -170,6 +171,11 @@ function withoutTriageText<T extends ReturnType<typeof enforceProvenance>>(decis
 
 async function triageOne(deps: TriageRunDeps, state: RunState, candidate: TriageCandidate): Promise<TicketResult> {
   const comments = await commentsFor(deps, candidate.ticket.id);
+  // BULLPEN-231: unread comments may hold a cancel request, so the ticket waits for the next run (no status: not stuck).
+  if (comments === undefined) {
+    recordSkipped(deps.db, deps.redactor, ref(candidate), 'workbench_error', 'comments unreadable');
+    return 'skipped';
+  }
   // BULLPEN-231: a cancel, stop or withdraw request in the latest comments leaves the ticket alone, before any decision.
   if (hasCancelRequest(comments, candidate.ticket, SELF_TRUSTED_CREATORS)) {
     recordSkipped(deps.db, deps.redactor, ref(candidate), 'cancel_requested');
