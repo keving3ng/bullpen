@@ -15,6 +15,8 @@ import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
+import { refuseUntriagedTicket } from '../triage/events.js';
+import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { isSubscriptionUsageRefusal } from '../usage/failover.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 
@@ -116,7 +118,8 @@ async function refusalBeforeDirective(
   if (selfRefusal !== undefined) return selfRefusal;
   const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
   if (externalRefusal !== undefined) return externalRefusal;
-  return refuseUnclaimableTicket(ticket, openSubtickets) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now());
+  return refuseUnclaimableTicket(ticket, openSubtickets) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now())
+    ?? refuseUntriagedTicket(deps.db, ticket, deps.now(), TRIAGE_EVERY_TICKET_SINCE);
 }
 
 /** One ready ticket's verdict: refused or capped with the reason, or admissible when the pacer allows it. */

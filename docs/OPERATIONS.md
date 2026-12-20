@@ -1193,7 +1193,7 @@ Seeded at every start (`INSERT OR IGNORE`; only the heartbeat schedule is refres
 | `secret-rotation` | `rotation` | `daily 03:30` | See "Secret age and rotation" |
 | `self-audit` | `audit` | `days sat 01:00` | See "Self-audit" |
 | `self-audit-retry` | `audit` | `days sun,mon 01:00` | Retries a self-audit the pacer deferred (see "Self-audit") |
-| `backlog-triage` | `triage` | `every 30m` | Tess triages `needs_spec` tickets; Ready tickets skip triage (see "Triage (Tess)") |
+| `backlog-triage` | `triage` | `every 30m` | Tess triages every new ticket (`needs_spec` and new Ready ones; see "Triage (Tess)") |
 | `blog-draft` (opt-in) | `blog` | `BULLPEN_BLOG_SCHEDULE` | Only while that variable is set; see "Leon's blog" |
 
 Leon's `prompt` jobs are described in "Scheduled jobs (Leon)".
@@ -1510,18 +1510,23 @@ like. Tess, Bullpen's triage worker, writes the missing spec from the ticket and
 to Ready, or blocks it with a question for Kevin when that would mean guessing. "Not now" is P3, not a status.
 (The job keeps its stored name `backlog-triage`.)
 
-- **The rule (BULLPEN-232, changed 2026-12-18 by Kevin's "Skip triage"): Ready tickets skip triage.** Tess no
-  longer looks at tickets filed straight into Ready (`TRIAGE_READY_TICKETS` in `src/triage/select.ts` is `false`;
-  flip it to bring them back). A `needs_spec` ticket is a candidate every time it is in `needs_spec`, as before.
-  Tickets in any other status (in progress, blocked, review) or under a live claim are being handled by
-  someone and are left alone; a Ready ticket a coordinator claims before Tess reaches it is not triaged
-  afterwards. A Ready ticket she keeps as it is gets no PATCH (no new version), only her comment
-  `first pass done, left in Ready`.
-- **Backfill rule for the existing backlog:** tickets created before that moment (about 900 since Dec 3,
-  most of them filed straight into Ready) are **not** swept up. Only their `needs_spec` ones are triaged,
-  as before. To send an older ticket through triage, move it to `needs_spec` (Kevin by hand, or Leon's
-  `update_ticket` demotion of a Ready ticket); a ticket with no creation time counts as old. Any wider
-  backfill is a new decision for Kevin and a change of this rule, not a one-off run.
+- **The rule (BULLPEN-232, Kevin's decision, on since 2026-12-20 01:00 Toronto): every new ticket goes through
+  triage.** Every open ticket created from that moment on (`TRIAGE_EVERY_TICKET_SINCE` in `src/triage/select.ts`)
+  is a candidate: a `needs_spec` ticket every time it is in `needs_spec`, as before, and a Ready ticket once (a
+  `triage` event marks it done). Tickets in any other status (in progress, blocked, review) or under a live claim
+  are being handled by someone and are left alone. A Ready ticket she keeps as it is gets no PATCH (no new
+  version), only her comment `first pass done, left in Ready`.
+- **Dispatch waits for her:** auto-dispatch does not start a new Ready ticket (refusal `awaiting_triage`) until
+  Tess has triaged it, for at most an hour after it was created (`TRIAGE_WAIT_SECONDS` in `src/triage/events.ts`),
+  so a paused or failing triage never stalls the queue. After that hour it is offered as usual and Tess still
+  triages it later if it is still unclaimed in Ready.
+- **Backfill rule for the existing backlog:** tickets created before that moment are **not** swept up. On
+  2026-12-20 about 900 tickets created since Dec 3 had never passed through triage (most filed straight into
+  Ready, including those filed between 2026-12-18 and 2026-12-20 while Ready tickets skipped triage). Only their
+  `needs_spec` ones are triaged, as before. To send an older ticket through triage, move it to `needs_spec`
+  (Kevin by hand, or Leon's `update_ticket` demotion of a Ready ticket); a ticket with no creation time counts as
+  old. Any wider backfill is a new decision for Kevin and a change of this rule, not a one-off run; even then each
+  run takes at most `TRIAGE_BATCH_SIZE` tickets, so it can never be swept up in one run.
 - **What she does:** every 30 minutes (job `backlog-triage`, kind `triage`) she takes the oldest
   candidates (above) across **every** Workbench project (not only managed ones), at most 25
   per run (`TRIAGE_BATCH_SIZE`). For each ticket one decision:

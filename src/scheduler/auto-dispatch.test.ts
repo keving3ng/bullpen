@@ -13,6 +13,7 @@ import { Redactor } from '../store/redact.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
 import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
+import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { readyCandidates } from './auto-dispatch.js';
 import type { ReadyCandidate } from './auto-dispatch.js';
 
@@ -31,7 +32,7 @@ interface Setup {
   db: DatabaseSync;
   redactor: Redactor;
   admitted: number[];
-  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; githubAuthSecret?: string; apiCreditReady?: boolean }): Promise<ReadyCandidate[]>;
+  run(options?: { missing?: string[]; ready?: Record<string, WorkbenchTicket[]>; open?: Record<string, WorkbenchTicket[]>; active?: RunSummary[]; decision?: (priority: number) => PacerDecision; only?: string[]; projects?: ProjectConfig[]; cutover?: AuthCutover; paused?: string[]; githubAuthFailedAt?: Date; githubAuthSecret?: string; apiCreditReady?: boolean; now?: Date }): Promise<ReadyCandidate[]>;
 }
 
 function setup(): Setup {
@@ -77,7 +78,7 @@ function setup(): Setup {
         supervisor: { activeRuns: () => options.active ?? [], apiCreditReady: async () => options.apiCreditReady ?? false },
         pacer: { admit: async (input) => { admitted.push(input.priority); return decision(input.priority); } },
         hasKegToken: async (service) => !(options.missing ?? []).includes(service),
-        now: () => NOW,
+        now: () => options.now ?? NOW,
         selfTrustedCreators: [],
         authCutover: async () => options.cutover ?? {},
         ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined },
@@ -245,6 +246,22 @@ test('a held Ready ticket is refused with the hold reason, before the pacer; an 
   assert.equal(s.admitted.length, 0);
   placeHold(s.db, s.redactor, { ticket: 'P-1', reason: 'until now', actor: 'kevin', until: NOW, now: NOW });
   assert.equal((await s.run())[0]?.verdict, 'admissible');
+});
+
+test('BULLPEN-232: a new Ready ticket waits for triage before it is started, at most an hour; the backlog never waits', async () => {
+  const since = TRIAGE_EVERY_TICKET_SINCE;
+  const cases: Array<[number, number, boolean, string | undefined, string]> = [
+    [since + 60, since + 120, false, 'awaiting_triage', 'new and not triaged yet: waits, before the pacer'],
+    [since + 60, since + 120, true, undefined, 'triaged: offered'],
+    [since + 60, since + 60 + 3600, false, undefined, 'an hour without triage: offered anyway'],
+    [since - 1, since + 120, false, undefined, 'backlog: never waits'],
+  ];
+  for (const [createdAt, nowSeconds, triaged, reason, label] of cases) {
+    const s = setup();
+    if (triaged) appendEvent(s.db, s.redactor, { actor: 'triage', kind: 'triage', project: 'pour', ticket: 'P-1', payload: { action: 'ready' } });
+    const [candidate] = await s.run({ ready: { pour: [{ ...ticket('P-1', 'pour', 2), createdAt }] }, now: new Date(nowSeconds * 1000) });
+    assert.deepEqual([candidate?.verdict, candidate?.reason, s.admitted.length], reason === undefined ? ['admissible', undefined, 1] : ['refused', reason, 0], label);
+  }
 });
 
 test('BULLPEN-156: a Ready ticket Workbench would refuse to claim is refused before the pacer with the reason; a finished subticket does not hold its parent', async () => {

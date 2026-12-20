@@ -125,6 +125,22 @@ export function isStuck(db: DatabaseSync, ticketId: string, version: number): bo
   return Number(row?.['n'] ?? 0) >= STUCK_SKIP_COUNT;
 }
 
+/** BULLPEN-232: how long a new Ready ticket waits for triage before dispatch starts it anyway (triage runs every 30 min). */
+export const TRIAGE_WAIT_SECONDS = 60 * 60;
+export const AWAITING_TRIAGE_REASON = 'awaiting_triage';
+
+/**
+ * BULLPEN-232: a Ready ticket created since the cutover waits for Tess's first pass before dispatch starts it, so every
+ * new ticket goes through triage. The wait ends after TRIAGE_WAIT_SECONDS, so a paused or failing triage never stalls
+ * the queue. Backlog tickets (created before the cutover, or with no creation time) never wait.
+ */
+export function refuseUntriagedTicket(db: DatabaseSync, ticket: { id: string; createdAt?: number }, now: Date, since: number): string | undefined {
+  const createdAt = ticket.createdAt ?? 0;
+  if (createdAt <= 0 || createdAt < since || now.getTime() / 1000 - createdAt >= TRIAGE_WAIT_SECONDS) return undefined;
+  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage' AND upper(ticket) = ? LIMIT 1").get(ticket.id.toUpperCase());
+  return row === undefined ? AWAITING_TRIAGE_REASON : undefined;
+}
+
 /** BULLPEN-232: upper-case ids of every ticket triage ever decided on (a `triage` event); a Ready one is not triaged again. */
 export function triagedTicketIds(db: DatabaseSync): Set<string> {
   const rows = db.prepare("SELECT DISTINCT ticket FROM events WHERE kind = 'triage' AND ticket IS NOT NULL").all();

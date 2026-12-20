@@ -21,11 +21,11 @@ test('a batch takes unclaimed needs_spec tickets across projects, oldest first, 
   ]);
 });
 
-test('BULLPEN-232: Ready tickets skip triage (Kevin chose "Skip triage"); needs_spec tickets are still triaged', () => {
+test('BULLPEN-232: every new open ticket is triaged, Ready ones included, once; the backlog and worked tickets are not', () => {
   const since = TRIAGE_EVERY_TICKET_SINCE;
   const cases: Array<[Partial<WorkbenchTaskDetail>, ReadonlySet<string>, boolean, string]> = [
-    [{ status: 'ready', createdAt: since }, new Set(), false, 'created at the cutover: Ready tickets skip triage'],
-    [{ status: 'ready', createdAt: since + 60 }, new Set(), false, 'created after the cutover: Ready tickets skip triage'],
+    [{ status: 'ready', createdAt: since }, new Set(), true, 'Ready, created at the cutover: triaged'],
+    [{ status: 'ready', createdAt: since + 60 }, new Set(), true, 'Ready, created after the cutover: triaged'],
     [{ status: 'ready', createdAt: since - 1 }, new Set(), false, 'backlog: created before the cutover'],
     [{ status: 'ready', createdAt: 0 }, new Set(), false, 'no creation time reads as backlog'],
     [{ status: 'ready', createdAt: since + 60 }, new Set(['POUR-1']), false, 'already triaged once'],
@@ -66,19 +66,4 @@ test('oldestBatch puts low-urgency (docs) projects after every other project, ol
   assert.deepEqual(oldestBatch(candidates, 10, low).map((candidate) => candidate.ticket.id), ['POUR-1', 'POUR-9', 'TV-1', 'TV-2']);
   assert.deepEqual(oldestBatch(candidates, 3, low).map((candidate) => candidate.ticket.id), ['POUR-1', 'POUR-9', 'TV-1']);
   assert.deepEqual(oldestBatch(candidates, 10).map((candidate) => candidate.ticket.id), ['TV-1', 'TV-2', 'POUR-1', 'POUR-9'], 'no low-urgency set: oldest first');
-});
-
-test('BULLPEN-232: with Ready triage switched on, a Ready ticket from the cutover on is triaged once; the other rules still hold', () => {
-  const since = TRIAGE_EVERY_TICKET_SINCE;
-  const cases: Array<[Partial<WorkbenchTaskDetail>, ReadonlySet<string>, boolean, string]> = [
-    [{ status: 'ready', createdAt: since + 60 }, new Set(), true, 'new Ready ticket: triaged'],
-    [{ status: 'ready', createdAt: since + 60 }, new Set(['POUR-1']), false, 'already triaged once'],
-    [{ status: 'ready', createdAt: since - 1 }, new Set(), false, 'backlog: created before the cutover'],
-    [{ status: 'ready', createdAt: since + 60, claimActive: true }, new Set(), false, 'claimed: being worked'],
-    [{ status: 'in_progress', createdAt: since + 60 }, new Set(), false, 'another status: someone is handling it'],
-  ];
-  for (const [overrides, triaged, expected, label] of cases) {
-    const candidates = triageCandidates([{ projectId: 'pour', open: [task('pour-1', 0, overrides)] }], triaged, since, true);
-    assert.equal(candidates.length === 1, expected, label);
-  }
 });
