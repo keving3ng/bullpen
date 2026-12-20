@@ -45,17 +45,9 @@ export function protectedUnauthenticatedReason(name: string): string {
   return `tickets in protected project ${name} created after Workbench's auth cutover need a creator Workbench authenticated`;
 }
 
-/**
- * Projects the heartbeat never auto-starts (BULLPEN-65), by Bullpen name and by Workbench id: Workbench is Bullpen's
- * authorization source, so its tickets run only when Leon dispatches one on purpose (or Kevin asks), even once Kevin
- * approved the start in keg-stamper. Every other gate (trust, approval, holds, cap, pacer) still applies to that dispatch.
- */
-export const NO_AUTO_START_PROJECTS: readonly string[] = ['workbench'];
-export const NO_AUTO_START_WORKBENCH_PROJECTS: readonly string[] = ['bench'];
-
-/** True for a project the heartbeat must never auto-start (see NO_AUTO_START_PROJECTS). */
-export function isAutoStartExcluded(project: Pick<ProjectConfig, 'name' | 'workbenchProject'>): boolean {
-  return NO_AUTO_START_PROJECTS.includes(project.name) || NO_AUTO_START_WORKBENCH_PROJECTS.includes(project.workbenchProject);
+/** Workbench gets a separate release handoff even if its Bullpen entry is renamed. */
+export function isWorkbenchProject(project: Pick<ProjectConfig, 'name' | 'workbenchProject'>): boolean {
+  return project.name === 'workbench' || project.workbenchProject === 'bench';
 }
 
 /** True for a project in PROTECTED_PROJECTS, by Bullpen name or Workbench id. */

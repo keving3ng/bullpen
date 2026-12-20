@@ -3355,6 +3355,33 @@ function docsHarness(changed: string[] | 'fail', options: { extraRefAfter?: stri
   });
 }
 
+test('BULLPEN-287: Workbench runtime pushes wait for separate release approval even with live checks off', async () => {
+  const head = 'b'.repeat(40);
+  for (const [path, status, remote] of [
+    ['workbench/static/app.js', 'blocked', head], ['docs/agent-loop.md', 'blocked', head],
+    ['tests/test_routes.py', 'done', head], ['README.md', 'blocked', 'c'.repeat(40)],
+  ] as const) {
+    let listings = 0;
+    const h = makeHarness({
+      ...PROTECTED_RUN, overpourDeploy: { kind: 'none' }, liveCheckOff: true,
+      result: { ...DONE_RESULT, evidence: { ...DONE_RESULT.evidence, commit: head } },
+      gitResult: (args) => {
+        if (args[0] === 'ls-remote') return { code: 0, stdout: `${++listings === 1 ? 'a'.repeat(40) : remote}\trefs/heads/main\n` };
+        if (args.includes('log')) return { code: 0, stdout: rawDiff([path]) };
+        return undefined;
+      },
+    });
+    await dispatchAndWait(h, false);
+    const patch = finalTicketWrite(h)?.args[2] as Record<string, unknown>;
+    assert.equal(patch['status'], status, path);
+    if (remote !== head) assert.match(JSON.stringify(patch['blocker']), /verify the Workbench change/);
+    else if (status === 'blocked') {
+      assert.match(JSON.stringify(patch['blocker']), new RegExp('Manta.*' + head));
+      assert.equal((patch['blocker'] as { resolution: { owner: string } }).resolution.owner, 'external_party', 'agent-owned blocks automatically requeue after 24h');
+    }
+  }
+});
+
 function finalTicketWrite(h: Harness): WbCall | undefined {
   return writes(h.wbCalls).filter((call) => call.method === 'updateTicket').at(-1);
 }

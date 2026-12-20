@@ -4,7 +4,7 @@ import { healthServiceKey } from '../config.js';
 import type { ProjectConfig } from '../config.js';
 import type { RunSummary, Supervisor } from '../coordinator/supervisor.js';
 import { getDirective } from '../directives.js';
-import { isAutoDispatchCapped, isAutoStartExcluded, isProtectedProject, READY_QUEUE_DIRECTIVE_ID, UNCLAIMABLE_REASONS } from '../dispatch-authority.js';
+import { isAutoDispatchCapped, isWorkbenchProject, isProtectedProject, READY_QUEUE_DIRECTIVE_ID, UNCLAIMABLE_REASONS } from '../dispatch-authority.js';
 import { holdUntilText, refuseHeldTicket } from '../holds.js';
 import type { HasKegToken } from '../keg-token-presence.js';
 import type { Leon } from '../leon/agent.js';
@@ -665,9 +665,10 @@ function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date):
  * the late re-check refuses. Stops at the first admissible ticket under a directive other than #0, which
  * is left to Leon (as is everything below it).
  */
-function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: string, now: Date): ReadyCandidate | undefined {
+function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig, now: Date): ReadyCandidate | undefined {
   for (const candidate of state.snapshot.ready) {
-    if (candidate.project !== project || candidate.verdict !== 'admissible') continue;
+    if (candidate.project !== project.name || candidate.verdict !== 'admissible') continue;
+    if (isWorkbenchProject(project) && candidate.start?.trusted !== true) continue;
     if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return undefined;
     if (lateRefusal(deps, candidate, now) === undefined) return candidate;
   }
@@ -693,7 +694,7 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
 
 /**
  * Starts, for each idle repo, its top runnable Ready ticket under directive #0 (in a protected repo, one whose start
- * Kevin approved in keg-stamper; never Workbench's, see isAutoStartExcluded). `projects` are exactly
+ * Manta approved for the current text). `projects` are exactly
  * the ones this beat checked (collectState ran a Workbench check for each, busy ones included), so a
  * `workbench:<project>` failure count is this beat's: runCheck deletes it on success. Such a repo
  * (stale candidates) is skipped. The candidate list already applied the self-ticket trust rule,
@@ -710,11 +711,9 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   for (const project of projects) {
     // Re-read for each repo: a dispatch awaited for an earlier repo, or a Leon turn, may have changed them.
     if (getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active !== true) break;
-    // BULLPEN-65: Workbench's tickets are left to Leon, approved or not.
-    if (isAutoStartExcluded(project)) continue;
     const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);
     if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
-    const top = pickAutoStart(deps, state, project.name, deps.now());
+    const top = pickAutoStart(deps, state, project, deps.now());
     if (top === undefined) continue;
     const startedRun = await dispatchAutoStart(deps, dispatcher, project, top);
     if (startedRun !== undefined) started.push(startedRun);
@@ -723,7 +722,7 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
 }
 
 /**
- * BULLPEN-126, with BULLPEN_TRUSTED_STARTS on: the top ticket Keg approves without a tap, asked for while another start waits
+ * BULLPEN-126 and BULLPEN-287: the top ticket Keg approves without a tap, asked for while another start waits
  * for Kevin's answer (never while an approved one is due to run). If Keg would not auto-approve it, it answers 409 and nothing changes.
  */
 function trustedStartWhileWaiting(startable: ReadyCandidate[]): ReadyCandidate | undefined {
@@ -740,7 +739,9 @@ function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project:
     (candidate) => candidate.project === project && candidate.start !== undefined && lateRefusal(deps, candidate, now) === undefined,
   );
   if (!startable.some((candidate) => candidate.start?.status !== 'unasked')) return startable[0];
-  return deps.trustedStarts === true ? trustedStartWhileWaiting(startable) : undefined;
+  // The candidate carries the opt-in. A waiting manual decision must not stall ordinary Workbench starts.
+  const workbench = deps.projects.some((entry) => entry.name === project && isWorkbenchProject(entry));
+  return trustedStartWhileWaiting(workbench ? startable.filter((candidate) => candidate.start?.trusted) : startable);
 }
 
 /** Asks Kevin in keg-stamper about the next ticket of each idle protected repo this beat checked (BULLPEN-74). */

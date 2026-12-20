@@ -23,7 +23,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; /** BULLPEN-193: GitHub or the vault was down: Bullpen retries once it answers. */ outage?: OutageService }
   | Termination;
@@ -100,6 +100,7 @@ export function decisionFromResult(result: CoordinatorResult | undefined, accept
 
 /** Who resolves a coordinator's block: Kevin with his steps, the release job for merged work, else Leon. */
 function blockedResolution(decision: Extract<Decision, { kind: 'blocked' }>): Record<string, unknown> {
+  if (decision.releaseCommit !== undefined) return { owner: 'external_party', action: `Operator: prepare Manta plan for Workbench ${decision.releaseCommit} and request Kevin's release approval` };
   if (decision.userAction !== undefined) return { owner: 'user', action: USER_STEPS_ACTION, user_action: decision.userAction };
   if (decision.cause === AWAITING_RELEASE_CAUSE) return AWAITING_RELEASE_RESOLUTION;
   return REVIEW_RESOLUTION;

@@ -84,7 +84,8 @@ function fakeKegFetch(starts: KegStart[], keg: World['keg'], tickets: Map<string
     const same = starts.find((start) => start.task_id === body.task_id && start.fingerprint === body.fingerprint && ['pending', 'approved'].includes(start.state));
     if (same !== undefined) return json(200, same);
     // Keg's INFRA-123 rule, when the fake Keg has it on: an authenticated trusted creator is approved with no tap and no queue.
-    const auto = keg.auto === true && ['human', 'claude-mac'].includes(ticket.createdBy) && ticket.createdByAuthenticated === true;
+    const auto = keg.auto === true && (['human', 'claude-mac'].includes(ticket.createdBy) || (ticket.projectId === 'bench' && ticket.createdBy === 'codex-mac')) &&
+      ticket.createdByAuthenticated === true && !ticket.labels.includes('security');
     if (auto) {
       const approved = { id: `start-${starts.length + 1}`, task_id: ticket.id, project_id: ticket.projectId, fingerprint: body.fingerprint, state: 'approved' };
       starts.push(approved);
@@ -449,27 +450,33 @@ test('a ticket under another directive is asked about too, and once approved is 
   assert.match(w.prompts.at(-1)?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-1/);
 });
 
-test('BULLPEN-65: the heartbeat never starts a Workbench (BENCH) ticket, even approved; Leon is offered it', async () => {
+test('BULLPEN-287: a pending Workbench security decision does not stall an ordinary authenticated start', async () => {
   const w = world();
-  w.add('BENCH-1', 'bench');
-  w.add('BULLPEN-1', 'bullpen');
+  w.keg.auto = true;
+  w.deps.selfTrustedCreators = ['codex-mac'];
+  const creator = { createdBy: 'codex-mac', createdByAuthenticated: true };
+  w.add('BENCH-1', 'bench', { ...creator, labels: ['security'] });
   await w.beat();
-  w.tap('BENCH-1', 'approved');
-  w.tap('BULLPEN-1', 'approved');
+  w.add('BENCH-2', 'bench', creator);
   for (let i = 0; i < 3; i += 1) await w.beat();
-  assert.deepEqual(tickets(w), ['BULLPEN-1'], 'only the Bullpen ticket is started');
-  assert.ok(w.prompts.some((prompt) => /BENCH-1/.test(prompt.split('Admissible Ready tickets')[1] ?? '')), 'Leon is offered BENCH-1');
-  assert.equal(w.starts.filter((start) => start.task_id === 'BENCH-1').length, 1, 'Kevin is asked once');
+  assert.deepEqual(w.asked(), ['BENCH-1', 'BENCH-2']);
+  assert.deepEqual(tickets(w), ['BENCH-2']);
+  assert.equal(w.dispatched[0]?.approvedFingerprint, w.starts.find((start) => start.task_id === 'BENCH-2')?.fingerprint);
 });
 
-test('BULLPEN-65: a renamed Workbench entry (Workbench id bench) is never auto-started either', async () => {
+test('BULLPEN-287: a renamed Workbench still needs approval and rechecks held labels', async () => {
   const w = world();
   w.deps.projects = [{ name: 'wb', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } }];
-  w.add('BENCH-1', 'bench');
+  w.add('BENCH-1', 'bench', { createdByAuthenticated: true });
   await w.beat();
-  w.tap('BENCH-1', 'approved');
-  for (let i = 0; i < 2; i += 1) await w.beat();
   assert.deepEqual(w.dispatched, []);
+  w.tap('BENCH-1', 'approved');
+  w.edit('BENCH-1', { labels: ['security'] });
+  await w.beat();
+  assert.deepEqual(w.dispatched, []);
+  w.edit('BENCH-1', { labels: [] });
+  await w.beat();
+  assert.deepEqual(tickets(w), ['BENCH-1']);
 });
 
 test('BULLPEN-126: with the flag on, a trusted-creator ticket is asked for and starts with no tap while another start waits; an untrusted one still queues', async () => {

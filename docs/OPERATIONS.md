@@ -224,12 +224,15 @@ instructions. For all three:
 Workbench (BULLPEN-65) is managed with three extra limits, because it is Bullpen's authorization source:
 - dispatch: the self-ticket trust rule applies to every `bench` ticket (trusted creator, and after Workbench's auth
   cutover one Workbench authenticated), keyed on the Workbench id so a renamed entry is still covered;
-- start: the heartbeat never auto-starts its tickets, even approved ones; Leon dispatches one only on purpose
-  (with Kevin's keg-stamper approval outside Kevin's own turn), or Kevin asks for it;
-- deploy: its deploy kind is `none`. Bullpen never deploys, restarts or rolls back the Keg service `workbench`, and a
-  run's `done` means pushed to main, not live. Only Kevin deploys it, through Keg. Moving it to Keg's gated self-deploy
-  (Kevin's approval in keg-stamper) would need Kevin to add `bullpen` as a deployer of `workbench` in the Keg catalog
-  first, then a `keg` deploy entry here. Until then the deploy stays with Kevin.
+- The heartbeat may start ordinary Workbench tickets created by an authenticated `human`, `claude-mac` or
+  `codex-mac` once Manta approves the current ticket text (BULLPEN-287). Human-held labels stay out of
+  automatic dispatch. An unrelated manual approval can wait while an eligible start is requested.
+- Deployment stays with a separate operator. Bullpen cannot mint Workbench deployment credentials.
+  A runtime push leaves the ticket blocked with the main commit and an external operator as owner, outside the 24-hour retry sweep. The operator checks scope, builds and
+  plans that revision through Manta, and asks Kevin to approve that specific image and plan. Re-plan and
+  request new consent if the scope or image changes. Leave a denied or expired plan blocked without retries.
+  Record release ID, image, commit, /readyz and behavior evidence before closing. Test and documentation
+  changes outside the shipped app can finish after a verified push. The bundled agent loop ships with the app.
 Its gate is `npm test` (stdlib unittest plus node). Coordinators never touch Workbench's data or its auth
 configuration (`WORKBENCH_AUTH_MODE`, the admin password hash). kegclaude is a docs project, so the docs-only check above also applies, and it never touches the
 agent instruction files.
@@ -1308,10 +1311,8 @@ it may start runs in the background.
     counts the refused tickets by these reason codes. Share of runs ending `claim_failed` in a day:
     `SELECT ROUND(100.0 * SUM(outcome = 'claim_failed') / COUNT(*), 1) FROM runs WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
   - `/revoke 0`: nothing is started while #0 is inactive.
-  In the protected projects (`bullpen`, `workbench`, `kegclaude`) a ticket is admissible only once Kevin
-  approved its start in keg-stamper (see "Starting protected tickets"). The heartbeat never auto-starts a `workbench`
-  ticket (Workbench id `bench`), approved or not (BULLPEN-65, `isAutoStartExcluded`): Leon is offered it and dispatches
-  it only on purpose. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
+  Protected projects require a current Manta start approval. Workbench also requires the
+  authenticated, unheld creator check above. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is
   skipped (its candidates are stale). A supervisor refusal is logged (`refused`) and the ticket stays
   admissible for Leon; a throw is logged as an `error` (`stage: auto_start`).
@@ -1344,9 +1345,7 @@ keg-stamper, or when he asks Leon for it in his own Telegram turn (BULLPEN-74; K
   autonomous cap, a run that ended without `done` in the last 24 h). A usage-limit refusal alone does not stop the
   question. One question is open per project; nobody reminds Kevin. Questions are sent at any hour.
 - **Approved.** The next beat starts the ticket like any other project's, with every brake. It goes ahead of asking
-  about another ticket there. A ticket linked to a directive other than #0 is left to Leon, as elsewhere. A
-  `workbench` (BENCH) ticket is never started by the beat (BULLPEN-65): once approved it is offered to Leon, who
-  dispatches it on purpose (still with the approved fingerprint) or leaves it.
+  about another ticket there. A ticket linked to a directive other than #0 is left to Leon, as elsewhere.
 - **Denied.** The next beat sets the ticket Blocked ("Denied by Kevin in keg-stamper"), once per denial. Moved back to
   Ready, it is asked about again. If its text changed after the question, it is not blocked: Kevin is asked again.
 - **No answer.** The ticket stays Ready and does not start.
@@ -2272,7 +2271,7 @@ With it on:
 
 Keg decides every start approval. Since INFRA-123 (live) Keg approves a protected project's ticket by rule, with no tap, when Workbench shows an authenticated creator `human` or `claude-mac` and no label that keeps it with a human, and records it with `decided_by=auto` and the rule. Bullpen already reads that approval like a tap (`ticketStarts.status`), so the start itself needed no change. What this flag changes is Bullpen's queue and voice.
 
-**Off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** It stays off after BULLPEN-163 turned the other new flags on: it starts trusted-creator tickets without Kevin's tap, loosening an approval gate, so only Kevin turns it on. Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
+**Outside Workbench, off by default (`BULLPEN_TRUSTED_STARTS`, exactly `on` enables).** It stays off after BULLPEN-163 turned the other new flags on: it starts trusted-creator tickets without Kevin's tap, loosening an approval gate, so only Kevin turns it on. Off: the heartbeat asks about one start at a time per project, and Leon's prompt is the unchanged base prompt. To turn it on, add `"BULLPEN_TRUSTED_STARTS": "on"` to bullpen's `env` in `services/keg-config/catalog.json` (jonas-config) and let Keg apply the config; remove the line to turn it off.
 
 On:
 

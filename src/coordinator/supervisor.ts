@@ -75,7 +75,8 @@ import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEven
 import type { Decision, Termination } from './finalize.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
-import { isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
+import { hasHumanHold } from '../trusted-start.js';
+import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
@@ -108,7 +109,7 @@ import { readChoiceImages } from './choice-images.js';
 import type { ProposalRequest, RepoProposalInput, RepoProposalOutcome } from './repo-proposal.js';
 import type { Choice, CoordinatorResult, ResultPicture } from './result.js';
 import { isEnrolled } from './live-check-proofs.js';
-import { needsLiveCheck, pagesToCapture } from './live-check.js';
+import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
 import type { ResultTokens, RunOutcome } from './stream.js';
@@ -1580,6 +1581,10 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
+      if (run.approvedFingerprint !== undefined && isWorkbenchProject(run.project) && run.ticket !== undefined && hasHumanHold(run.ticket)) {
+        await this.refuseHumanOnlyClaim(run, 'Workbench ticket now has a human-held label');
+        return;
+      }
       await this.workClaimed(run);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `supervisor failure: ${errorMessage(error)}` });
@@ -1841,7 +1846,9 @@ export class Supervisor {
       else await this.deliverPullRequest(run, delivered);
       return;
     }
-    const live = delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
+    const live = delivered.kind === 'done' && isWorkbenchProject(run.project)
+      ? await this.workbenchHandoff(run, delivered)
+      : delivered.kind === 'done' && this.liveCheckApplies(run.project) ? await this.checkLiveRun(run, delivered) : delivered;
     const checked = live.kind === 'done' ? await this.showResultPictures(run, await this.flagMissingCheck(run, live)) : live;
     const final: Decision = (await endHeartbeat()) ? { kind: 'lost_claim' } : checked;
     await this.finish(run, final);
@@ -1997,7 +2004,8 @@ export class Supervisor {
 
   /** Before the coordinator starts: main's head (the path list's base) and the before screenshot. Never throws. */
   private async recordLiveBaseline(run: ActiveRun): Promise<void> {
-    if (!this.liveCheckApplies(run.project)) return;
+    const checkLive = this.liveCheckApplies(run.project);
+    if (!checkLive && !isWorkbenchProject(run.project)) return;
     // A prototype's repo is read only with its own Keg-issued token, never Bullpen's GitHub token: no base, so the checker runs.
     if (run.project.prototype !== undefined) {
       await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesToCapture(run.project, run.ticket, this.deps.config.screenshotDiffRoutes));
@@ -2009,7 +2017,7 @@ export class Supervisor {
       // No base: the check then runs the checker whatever the change (never skips it).
       this.runEvent(run, 'warn', { runId: run.runId, stage: 'live_check_base', message: errorMessage(error) });
     }
-    await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesToCapture(run.project, run.ticket, this.deps.config.screenshotDiffRoutes));
+    if (checkLive) await this.deps.liveCheck?.captureBefore(run.runId, run.project, pagesToCapture(run.project, run.ticket, this.deps.config.screenshotDiffRoutes));
   }
 
   // ---- BULLPEN-115: a blocker that comes back gets a check ticket; a fix with no check is flagged --------------------
@@ -2099,6 +2107,22 @@ export class Supervisor {
     } catch {
       return false;
     }
+  }
+
+  /** BULLPEN-287: a push is evidence for the operator, never a Workbench runtime release. */
+  private async workbenchHandoff(run: ActiveRun, decision: Extract<Decision, { kind: 'done' }>): Promise<Decision> {
+    const commit = decision.result.evidence.commit?.trim().toLowerCase();
+    // Verify the actual pushed head. An earlier docs commit cannot attest to a later runtime change.
+    const main = await this.mainHead(run.project).catch(() => undefined);
+    const paths = main === commit ? await this.liveChangedPaths(run.project, run.liveBase, commit) : undefined;
+    if (!commit || !paths?.length) {
+      return { kind: 'blocked', cause: 'verification', reason: 'Could not verify the Workbench change on main. Check the pushed revision before release.' };
+    }
+    if (!needsChecker(paths) && !paths.some((path) => path === 'docs/agent-loop.md' || path.startsWith('workbench/'))) return decision;
+    return {
+      kind: 'blocked', cause: 'verification', releaseCommit: commit,
+      reason: `Workbench needs a separate Manta release for ${commit}. An operator must verify scope, build and plan this exact revision, obtain Kevin's approval for that image, then record the release, /readyz and behavior checks. Keep blocked if denied, expired or changed.`,
+    };
   }
 
   /** The live run's check; workClaimed keeps its claim alive meanwhile. */

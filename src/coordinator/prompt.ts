@@ -3,7 +3,7 @@ import { repoSlugOf, slugText } from '../clients/github-pulls.js';
 import type { ProjectConfig } from '../config.js';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { Directive } from '../directives.js';
-import { isProtectedProject, SELF_PROJECT } from '../dispatch-authority.js';
+import { isWorkbenchProject, isProtectedProject, SELF_PROJECT } from '../dispatch-authority.js';
 import { MAX_AREA_BYTES, MAX_FILE_BYTES, MAX_FILES } from '../memory/areas.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { AWAITING_RELEASE_ACTION } from './finalize.js';
@@ -108,6 +108,10 @@ function deployAndVerifySteps(project: ProjectConfig): string {
   if (project.deploy.kind === 'push') {
     const verify = project.healthUrl === undefined ? 'There is no health URL to verify.' : `Once CI finishes, you may check: ${project.healthUrl}`;
     return `5. Merging to main is the deploy; do not run a deploy command.\n6. ${verify} ${NO_KEG_EVIDENCE}`;
+  }
+  if (isWorkbenchProject(project)) {
+    return `5. This project has no deploy; do not run a deploy command.
+6. Report the full pushed main SHA in evidence.commit. Bullpen will hold runtime changes for a Manta operator to prepare a release for Kevin's approval. Never claim a push is live. ${NO_KEG_EVIDENCE}`;
   }
   return `5. This project has no deploy; do not run a deploy command.\n6. There is nothing to verify live. ${NO_KEG_EVIDENCE}`;
 }

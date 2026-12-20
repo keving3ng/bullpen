@@ -38,7 +38,7 @@ export interface ReadyCandidate {
    * Protected projects only (BULLPEN-74), on a ticket that passed every check but the pacer: Kevin's keg-stamper
    * decision on the text with this fingerprint.
    */
-  start?: { fingerprint: string; status: StartStatus; /** BULLPEN-126: set only with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */ trusted?: true };
+  start?: { fingerprint: string; status: StartStatus; /** BULLPEN-126: set for Workbench or with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */ trusted?: true };
 }
 
 export interface ReadyCandidateDeps {
@@ -144,7 +144,7 @@ async function candidateFor(
   }
   const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
-  const trusted = deps.trustedStarts === true && isTrustedCreatorStart(ticket);
+  const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket), ...(trusted ? { trusted: true as const } : {}) } : undefined;
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };

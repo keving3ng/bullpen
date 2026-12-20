@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { ProjectsFileError, projectsFilePath, readProjectsFile } from './projects-file.js';
-import { isAutoStartExcluded, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
+import { isWorkbenchProject, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 
 // Made-up list in the real file's shape, with the protected projects the gate names (BULLPEN-118: the real list is outside the repo).
 const PROJECTS_JSON = readFileSync(new URL('../test/fixtures/projects.json', import.meta.url), 'utf8');
@@ -55,9 +55,9 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
   assert.deepEqual(projects.filter((project) => project.readingList === true).map((project) => project.name), ['sample-app']);
   // Workbench never deploys from Bullpen (Kevin deploys it through Keg); kegclaude is docs with no gate.
   const workbench = projects.find((project) => project.name === 'workbench');
-  // BULLPEN-65: only Kevin deploys Workbench (deploy kind none), and it is the only project the heartbeat never auto-starts.
+  // BULLPEN-65: only Kevin deploys Workbench (deploy kind none), even when the heartbeat starts the coding work.
   assert.deepEqual(workbench?.deploy, { kind: 'none' });
-  assert.deepEqual(projects.filter(isAutoStartExcluded).map((project) => project.name), ['workbench']);
+  assert.deepEqual(projects.filter(isWorkbenchProject).map((project) => project.name), ['workbench']);
   // The protected projects in the list match the gate's lists (src/dispatch-authority.ts).
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
