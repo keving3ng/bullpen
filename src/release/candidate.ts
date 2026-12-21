@@ -117,6 +117,21 @@ async function commitsOf(git: Step, base: string): Promise<MainCommitInfo[]> {
   });
 }
 
+/** One commit of a pass: picked, skipped (it names a held ticket only), or the tickets that must be held too. */
+async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo, held: ReadonlySet<string>): Promise<'picked' | 'skipped' | string[]> {
+  if (input.alreadyLive.includes(commit.sha) || commit.subject === JOIN_SUBJECT) return 'skipped';
+  const tickets = releaseTickets([commit.subject]);
+  if (tickets.some((id) => held.has(id))) {
+    const inseparable = tickets.filter((id) => !held.has(id));
+    return inseparable.length > 0 ? inseparable : 'skipped';
+  }
+  if (commit.parents > 1) throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
+  if (await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv)) return 'picked';
+  await tree.tryRun(['cherry-pick', '--abort']);
+  if (tickets.length === 0) throw new Error(`${commit.sha.slice(0, 12)} names no ticket and does not apply without the held work`);
+  return tickets;
+}
+
 /**
  * One pass from the live release: the commits picked, or the tickets that must be held too (a commit naming a held
  * ticket and others, or a commit that conflicts without the held work). Throws when a conflict cannot be pinned on a ticket.
@@ -125,22 +140,20 @@ async function pickPass(tree: Step, input: CandidateInput, commits: readonly Mai
   await tree.run(['reset', '--quiet', '--hard', input.base], 'git reset to the live release');
   const picked: string[] = [];
   for (const commit of commits) {
-    if (input.alreadyLive.includes(commit.sha) || commit.subject === JOIN_SUBJECT) continue;
-    const tickets = releaseTickets([commit.subject]);
-    if (tickets.some((id) => held.has(id))) {
-      const inseparable = tickets.filter((id) => !held.has(id));
-      if (inseparable.length > 0) return { more: inseparable };
-      continue;
-    }
-    if (commit.parents > 1) throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
-    if (!(await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv))) {
-      await tree.tryRun(['cherry-pick', '--abort']);
-      if (tickets.length === 0) throw new Error(`${commit.sha.slice(0, 12)} names no ticket and does not apply without the held work`);
-      return { more: tickets };
-    }
-    picked.push(commit.sha);
+    const result = await pickOne(tree, input, commit, held);
+    if (Array.isArray(result)) return { more: result };
+    if (result === 'picked') picked.push(commit.sha);
   }
   return { picked };
+}
+
+/** Passes until one picks cleanly, holding more tickets after each that cannot; the commits picked. */
+async function pickUntilClean(tree: Step, input: CandidateInput, commits: readonly MainCommitInfo[], held: Set<string>): Promise<string[]> {
+  for (;;) {
+    const pass = await pickPass(tree, input, commits, held);
+    if (!('more' in pass)) return pass.picked;
+    pass.more.forEach((id) => held.add(id));
+  }
 }
 
 /** Builds, pushes and bundles the candidate. Throws when nothing would ship or a step fails. */
@@ -154,23 +167,17 @@ export async function buildCandidate(input: CandidateInput): Promise<Candidate> 
     await git.run(['worktree', 'add', '--quiet', '--detach', treeDir, input.base], 'git worktree add');
     const tree = new Step(input, treeDir);
     const held = new Set(input.held);
-    for (;;) {
-      const pass = await pickPass(tree, input, commits, held);
-      if ('more' in pass) {
-        for (const id of pass.more) held.add(id);
-        continue;
-      }
-      if (!commits.some((commit) => pass.picked.includes(commit.sha) && releaseTickets([commit.subject]).length > 0)) throw new Error('every ticket on main is held: nothing to release');
-      const candidate = await tree.run(['rev-parse', '--verify', 'HEAD^{commit}'], 'git rev-parse of the candidate');
-      const branch = `${CANDIDATE_BRANCH_PREFIX}${input.releaseId}`;
-      await git.run(['push', '--quiet', '--no-verify', input.repoUrl, `${candidate}:refs/heads/${branch}`], 'git push of the candidate branch', input.authEnv);
-      // The workspace clones `main` from the bundle: here, and only here, main is the candidate.
-      await git.run(['update-ref', MAIN_REF, candidate], 'git update-ref of the bundle');
-      const bundlePath = join(dir, 'main.bundle');
-      await git.run(['bundle', 'create', '--quiet', bundlePath, MAIN_REF], 'git bundle of the candidate');
-      rmSync(treeDir, { recursive: true, force: true });
-      return { bundle: { dir, bundlePath, commit: candidate }, held: [...held], picked: pass.picked, branch };
-    }
+    const picked = await pickUntilClean(tree, input, commits, held);
+    if (!commits.some((commit) => picked.includes(commit.sha) && releaseTickets([commit.subject]).length > 0)) throw new Error('every ticket on main is held: nothing to release');
+    const candidate = await tree.run(['rev-parse', '--verify', 'HEAD^{commit}'], 'git rev-parse of the candidate');
+    const branch = `${CANDIDATE_BRANCH_PREFIX}${input.releaseId}`;
+    await git.run(['push', '--quiet', '--no-verify', input.repoUrl, `${candidate}:refs/heads/${branch}`], 'git push of the candidate branch', input.authEnv);
+    // The workspace clones `main` from the bundle: here, and only here, main is the candidate.
+    await git.run(['update-ref', MAIN_REF, candidate], 'git update-ref of the bundle');
+    const bundlePath = join(dir, 'main.bundle');
+    await git.run(['bundle', 'create', '--quiet', bundlePath, MAIN_REF], 'git bundle of the candidate');
+    rmSync(treeDir, { recursive: true, force: true });
+    return { bundle: { dir, bundlePath, commit: candidate }, held: [...held], picked, branch };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
     throw error;
