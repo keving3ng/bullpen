@@ -16,8 +16,11 @@ import type { TriageDecision } from './decision.js';
  * Workbench did not authenticate it and the ticket does not predate the cutover. Identities observed in the live Workbench
  * (2026-12-03): claude-mac, mcp-<host>-<pid>, codex-*, keg-config, knowledge-import, project-discovery,
  * and coordinator-antigravity-1 (not trusted: not one of Kevin's listed identities). Bullpen's own coordinators
- * (`bullpen-coord-*`) are not trusted either: they choose their own X-Agent and could be prompt-injected. The release job
- * (`bullpen-release`, BULLPEN-256) is: it files the release reviewer's findings, from Bullpen's own code.
+ * (`bullpen-coord-*`) are not trusted either: they choose their own X-Agent and could be prompt-injected.
+ * BULLPEN-256: the release job (`bullpen-release`) is trusted here by Kevin's decision (19 Dec), although its findings are
+ * written by a model that reads diff and commit text and so could be steered. This trust only lets a finding skip the
+ * outside-ticket question; it is not a self-ticket creator (SELF_TRUSTED_CREATORS, dispatch-authority.ts), so a finding in
+ * the Bullpen project is still refused at dispatch until Kevin files or approves it.
  */
 export const TRUSTED_CREATOR_PATTERNS: readonly RegExp[] = [
   /^human$/,
@@ -28,7 +31,7 @@ export const TRUSTED_CREATOR_PATTERNS: readonly RegExp[] = [
   /^bullpen-leon$/,
   /^bullpen-audit$/,
   // BULLPEN-256 (Kevin, 19 Dec): the release reviewer's findings go through triage. Like every name here, trusted after
-  // the cutover only when Workbench authenticated it (isTrustedCreator). Not in the self-ticket dispatch gate.
+  // the cutover only when Workbench authenticated it (isTrustedCreator). Never a self-ticket creator (see above).
   /^bullpen-release$/,
   // Workbench's own importers: repository knowledge import and project discovery/onboarding.
   /^knowledge-import$/,
