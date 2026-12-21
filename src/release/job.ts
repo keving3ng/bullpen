@@ -191,6 +191,8 @@ interface Plan {
   /** BULLPEN-201 (decision 6): tickets held out of this release (a candidate's), and the candidate itself. */
   held: string[];
   candidate?: CandidateRecord;
+  /** The release row of `mainHead` this plan came from: every hold under it is recorded there, nested ones too. */
+  mainRowId?: string;
   bundle: SeedBundle;
   /** The unreleased commits, oldest first (the last 50 when Keg records no base: some may be live already). */
   commits: MainCommit[];
@@ -633,12 +635,13 @@ export class ReleaseJob {
     });
   }
 
-  private async release(plan: Plan, auth: ClaudeAuth): Promise<void> {
+  private async release(planned: Plan, auth: ClaudeAuth): Promise<void> {
     const { deps } = this;
-    const release = this.newRelease(plan);
+    const release = this.newRelease(planned);
     const { id } = release;
+    const plan = planned.candidate === undefined ? { ...planned, mainRowId: id } : planned;
     insertRelease(deps.db, release);
-    if (plan.candidate !== undefined) recordCandidate(deps.db, id, plan.candidate);
+    if (plan.candidate !== undefined) recordCandidate(deps.db, id, { ...plan.candidate, of: plan.mainHead });
     this.event('deploy', {
       stage: 'release_start',
       release: id,
@@ -803,7 +806,7 @@ export class ReleaseJob {
       // Not final yet: if the candidate cannot go out now (a pacer denial, Keg busy), main's head is tried again later.
       endRelease(this.deps.db, row.id, { state: 'abandoned', reason, at: this.deps.now().toISOString() });
       this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
-      recordHeld(this.deps.db, row.id, candidate.held);
+      recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held);
       if (!retry) await this.sendBack(row, newlyHeld, blamed, findings);
       const rest = next?.tickets ?? [];
       const dependents = newlyHeld.filter((id) => !blamed.includes(id));
@@ -821,8 +824,6 @@ export class ReleaseJob {
       const candidateAuth = await this.releaseAuth(next.head);
       if (candidateAuth === undefined) return true;
       await this.release(next, candidateAuth);
-      // A candidate refused for good (its tests, its reviewer, Kevin) makes main's head final too: it waits for main to move.
-      if (finalReleaseOf(this.deps.db, next.head) !== undefined) endRelease(this.deps.db, row.id, { state: 'failed', reason, at: this.deps.now().toISOString() });
       return true;
     } finally {
       this.deps.removeBundle(candidate.bundle);

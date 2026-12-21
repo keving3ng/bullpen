@@ -562,7 +562,9 @@ ticket, a merge commit, everything would be held, main moved) fails the release 
 the pacer for its own Claude credential, like any release. Main's head ends `abandoned`, so a candidate that cannot go
 out now (a pacer denial, Keg busy) leaves main's head to be released again later, as the same candidate (the held
 tickets are kept on its row, `held_tickets`, and the retry skips the whole-main review so held work never ships); a candidate refused for good (its
-tests, its reviewer, Kevin) makes main's head final, and the next main commit starts over. A candidate's record lists
+tests, its reviewer, Kevin's rejection, Keg's rollback, even long after; `candidate_of` links it to main's head)
+makes main's head final. Nested holds (the candidate's own reviewer pins a block on one more ticket) are added to
+main's head's `held_tickets` too, and the next main commit starts over. A candidate's record lists
 the main commits every live candidate before it shipped too, so chained candidates never ship or name them twice.
 
 ### What a release tells Kevin (BULLPEN-208)

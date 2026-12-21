@@ -551,6 +551,16 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   busy.clock.now = new Date(busy.clock.now.getTime() + 2 * HOUR_MS);
   await busy.beats(1);
   assert.deepEqual([busy.runs.length, busy.runs[2]?.bundlePath, busy.candidates.at(-1)?.held], [3, CANDIDATE_BUNDLE, ['BULLPEN-95']], 'the retry rebuilds the candidate, never main whole');
+  // Reviewer findings: a nested hold (the candidate's reviewer blocks one more) is kept for the retry too, and a
+  // candidate Kevin rejects later makes main's head final.
+  const nested = setup({ outcomes: [blockedOn(['BULLPEN-95']), blockedOn(['BULLPEN-127']), { step: 'self-deploy', code: 4, output: 'keg busy' }] });
+  await nested.beats(1);
+  nested.clock.now = new Date(nested.clock.now.getTime() + 2 * HOUR_MS);
+  await nested.beats(1);
+  assert.deepEqual(nested.candidates.map((built) => built.held), [['BULLPEN-95'], ['BULLPEN-95', 'BULLPEN-127'], ['BULLPEN-95', 'BULLPEN-127']]);
+  const rejected = setup({ outcomes: [blockedOn(['BULLPEN-95'])], status: { state: 'rejected', release_id: null, watch_result: null } });
+  await rejected.beats(4);
+  assert.equal(rejected.runs.length, 2);
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

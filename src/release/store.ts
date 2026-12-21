@@ -110,7 +110,8 @@ export function countCloseAttempt(db: DatabaseSync, id: string): void {
  * never starts another release of that head: a failure waits for main to move, and Kevin's rejection is never re-asked.
  */
 export function finalReleaseOf(db: DatabaseSync, head: string): string | undefined {
-  const raw = db.prepare("SELECT reason FROM self_releases WHERE head = ? AND state IN ('failed', 'succeeded') LIMIT 1").get(head);
+  // BULLPEN-201: a held-out candidate refused for good (its tests or reviewer, Kevin, Keg's rollback) ends its main head too.
+  const raw = db.prepare("SELECT reason FROM self_releases WHERE (head = ? OR candidate_of = ?) AND state IN ('failed', 'succeeded') LIMIT 1").get(head, head);
   return raw === undefined ? undefined : String(raw['reason'] ?? '');
 }
 
@@ -215,8 +216,9 @@ export interface CandidateRecord {
   picked: string[];
 }
 
-export function recordCandidate(db: DatabaseSync, id: string, candidate: CandidateRecord): void {
-  db.prepare('UPDATE self_releases SET candidate_branch = ?, candidate_picked = ? WHERE id = ?').run(candidate.branch, JSON.stringify(candidate.picked), id);
+/** Records a candidate release: its branch, the main commits it carries, and the main head it was built from (`of`). */
+export function recordCandidate(db: DatabaseSync, id: string, candidate: CandidateRecord & { of: string }): void {
+  db.prepare('UPDATE self_releases SET candidate_branch = ?, candidate_picked = ?, candidate_of = ? WHERE id = ?').run(candidate.branch, JSON.stringify(candidate.picked), candidate.of, id);
 }
 
 /** The candidate a live release of `head` shipped, when `head` is a candidate (not a main commit). */
