@@ -96,14 +96,6 @@ test('BULLPEN-198: each answer to the provenance question has its own effect, an
   }
 });
 
-test('BULLPEN-198: a tap on an old "Work it" button adds the ticket to the queue', async () => {
-  const { db, calls } = setup();
-  const id = blockedEvent(db, 'POUR-4', 'This ticket came from outside (creator github-sync). Work it?', ['Work it', 'Cancel it'], true);
-  const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
-  assert.equal(reply, 'POUR-4: Work it. Moved to Ready: the heartbeat starts it in its normal cycle.');
-  assert.deepEqual(calls.updates, [['POUR-4', 9, READY_PATCH]]);
-});
-
 test('any other question: the ticket goes back to needs_spec for Tess, then the choice is commented', async () => {
   const { db, calls } = setup();
   const id = blockedEvent(db, 'POUR-5', 'Postgres or SQLite?', ['Postgres', 'SQLite'], false);
@@ -113,11 +105,13 @@ test('any other question: the ticket goes back to needs_spec for Tess, then the 
   assert.deepEqual(calls.updates, [['POUR-5', 9, { status: 'needs_spec', blocker: null }]]);
 });
 
-test('a "Work it" option on a model question is not the provenance action', async () => {
-  const { db, calls } = setup();
-  const id = blockedEvent(db, 'POUR-5', 'Do it now?', ['Work it', 'Later'], false);
-  await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
-  assert.equal(calls.updates[0]?.[2]['status'], 'needs_spec');
+test('BULLPEN-198: an old "Work it" button on the provenance question queues the ticket; on a model question it is no provenance action', async () => {
+  for (const [question, provenance, patch] of [['This ticket came from outside (creator github-sync). Work it?', true, READY_PATCH], ['Do it now?', false, { status: 'needs_spec', blocker: null }]] as const) {
+    const { db, calls } = setup();
+    const id = blockedEvent(db, 'POUR-4', question, ['Work it', 'Later'], provenance);
+    await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
+    assert.deepEqual(calls.updates, [['POUR-4', 9, patch]], question);
+  }
 });
 
 test('unknown, out-of-range, already answered and superseded taps are ignored with no writes', async () => {
