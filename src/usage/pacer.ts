@@ -266,9 +266,23 @@ export class Pacer {
     if (readings.length === 0) return;
     recordReadings(this.deps.db, readings);
     for (const reading of readings) {
-      if (reading.status !== 'rejected') continue;
+      if (reading.status !== 'rejected') {
+        this.clearPauseIfLifted(reading);
+        continue;
+      }
       this.extendPause(readingPauseEnd(reading), `${reading.window} rejected`);
     }
+  }
+
+  /**
+   * BULLPEN-295: a fresh allowed reading for the window that caused a pause lifts it, so a manual limit reset resumes
+   * dispatch at once instead of at the old reset time. A `limit_hit` pause names no window and is left to its time.
+   */
+  private clearPauseIfLifted(reading: WindowReading): void {
+    const pause = this.pauseState();
+    if (pause.pausedUntil === undefined || pause.reason !== `${reading.window} rejected`) return;
+    this.writePause(undefined, undefined);
+    this.event('usage_resume', { pausedUntil: pause.pausedUntil, reason: pause.reason, lifted: reading.window });
   }
 
   /** A coordinator stopped on a usage limit. */

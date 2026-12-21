@@ -267,6 +267,47 @@ test('a rejected reading without resetsAt expires 30 min after it was observed',
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
 });
 
+test('BULLPEN-295: an allowed reading for the window that paused dispatch lifts the pause (manual reset)', () => {
+  const db = openDatabase(':memory:');
+  const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
+  pacerAt(db, OVERNIGHT).observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt })]);
+  const later = new Date(OVERNIGHT.getTime() + MINUTE_MS);
+  pacerAt(db, later).observe([reading('five_hour', 0, later)]);
+  assert.deepEqual(decide(input(later, { readings: [reading('five_hour', 0, later)], pausedUntil: pacerPause(db) })), { allow: true, band: 'overnight' });
+  assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
+});
+
+test('BULLPEN-295: a still-rejected reading does not lift the pause', () => {
+  const db = openDatabase(':memory:');
+  const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
+  pacerAt(db, OVERNIGHT).observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt })]);
+  const later = new Date(OVERNIGHT.getTime() + MINUTE_MS);
+  pacerAt(db, later).observe([reading('five_hour', 1, later, { status: 'rejected', resetsAt })]);
+  assert.equal(pacerPause(db), resetsAt + 120);
+});
+
+test('BULLPEN-295: an allowed reading for another window does not lift a five-hour pause', () => {
+  const db = openDatabase(':memory:');
+  const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
+  pacerAt(db, OVERNIGHT).observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt })]);
+  pacerAt(db, OVERNIGHT).observe([reading('seven_day', 0.3, OVERNIGHT)]);
+  assert.equal(pacerPause(db), resetsAt + 120);
+});
+
+test('BULLPEN-295: a limit_hit pause is not lifted by an allowed reading', () => {
+  const db = openDatabase(':memory:');
+  const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
+  const pacer = pacerAt(db, OVERNIGHT);
+  pacer.onLimitHit(resetsAt);
+  pacer.observe([reading('five_hour', 0, OVERNIGHT)]);
+  assert.equal(pacerPause(db), resetsAt + 120);
+});
+
+function pacerPause(db: DatabaseSync): number | undefined {
+  const row = db.prepare('SELECT paused_until FROM pacer_state WHERE id = 1').get();
+  return row === undefined || row['paused_until'] === null ? undefined : Number(row['paused_until']);
+}
+
 test('repeated rejected readings set the pause once', () => {
   const db = openDatabase(':memory:');
   const resetsAt = nowSeconds(OVERNIGHT) + 600;
