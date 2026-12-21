@@ -71,7 +71,7 @@ export interface PacerDeps {
 const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
 /** Daytime and morning: one coordinator in total for P1–P3 work (overnight is one per repo, enforced by the dispatch guard). */
 const DAYTIME_MAX_ACTIVE_RUNS = 1;
-/** Sprint (the Dec 22–25 reset window): up to five coordinators at once. More repos with Ready work, not this, is the usual limit. */
+/** Sprint (the Dec 22–25 reset window): a ceiling, not a count. Up to this many coordinators run at once; fewer start when fewer repos have admissible Ready work. */
 const SPRINT_MAX_ACTIVE_RUNS = 5;
 /** Workbench P0 skips ceilings, warnings and concurrency, but never a pause, the stale-usage rule or the hard ceiling. */
 const P0_PRIORITY = 0;
