@@ -16,8 +16,8 @@ import { CANCEL_IT_OPTION, WORK_IT_OPTION } from './provenance.js';
  * already checked it is Kevin). Handled in code, never by Leon, and resolved against the stored `triage`
  * event. These are Kevin-authority writes, made with the triage Workbench client:
  * - the provenance question (BULLPEN-198): "Add to the queue" moves the ticket to Ready, approved for the heartbeat's
- *   normal cycle; "Start now" does the same, then hands the start to Leon at once (createTriageTapHandler's startNow);
- *   "Not now" writes only the comment and leaves the ticket blocked; "Cancel it" cancels it. A tap on an old
+ *   normal cycle; "Start now" does the same, then starts it at once in code (createTriageTapHandler's startNow);
+ *   "Not now" writes only the comment and leaves the ticket blocked with its buttons live; "Cancel it" cancels it. A tap on an old
  *   "Work it" button counts as "Add to the queue";
  * - any other question: the ticket goes back to needs_spec, so Tess re-triages it with Kevin's recorded answer.
  * Each applied answer is one PATCH, then a comment with Kevin's choice.
@@ -40,10 +40,10 @@ export interface TriageTapDeps {
   redactor: Redactor;
   workbench: TapWorkbench;
   /**
-   * BULLPEN-198: starts a ticket Kevin approved with "Start now", as his own tapped turn, so the dispatch goes through
-   * every check and limit Leon's dispatch applies. Called by createTriageTapHandler after the reply. Absent: the ticket waits for the heartbeat like "Add to the queue".
+   * BULLPEN-198: starts a ticket Kevin approved with "Start now", in code (start-now.ts), and returns his reply line.
+   * Called by createTriageTapHandler after the tap's reply. Absent: the ticket waits for the heartbeat like "Add to the queue".
    */
-  startNow?: (ticketId: string, messageId: number) => Promise<void>;
+  startNow?: (ticketId: string) => Promise<string>;
 }
 
 type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused';
@@ -56,7 +56,8 @@ interface Answer {
 }
 
 function isAnswered(db: DatabaseSync, eventId: number): boolean {
-  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ?").get(eventId);
+  // BULLPEN-198: "Not now" leaves the question open, so Kevin can still tap another answer later.
+  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') != 'not_now'").get(eventId);
   return row !== undefined;
 }
 
@@ -197,8 +198,8 @@ export interface TriageTapHandlerDeps extends TriageTapDeps {
 }
 
 /** Handles one tap end to end: Kevin gets the reply as a command reply; an ignored tap is logged. Never throws. */
-export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: TriageTap, messageId?: number) => Promise<void> {
-  return async (tap, messageId = 0) => {
+export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: TriageTap) => Promise<void> {
+  return async (tap) => {
     try {
       const reply = await answerTap(deps, tap);
       if (reply === undefined) {
@@ -206,7 +207,7 @@ export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: Triage
         return;
       }
       await deps.notifier.notify({ kind: 'command_reply', text: reply.text });
-      if (reply.startNow !== undefined && deps.startNow !== undefined) await deps.startNow(reply.startNow, messageId);
+      if (reply.startNow !== undefined && deps.startNow !== undefined) await deps.notifier.notify({ kind: 'command_reply', text: await deps.startNow(reply.startNow) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: TAP_ACTOR, kind: 'error', payload: { stage: 'triage_tap', message } });

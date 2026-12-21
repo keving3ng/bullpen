@@ -9,6 +9,13 @@ import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { ticketFingerprint } from './approval.js';
 import { createTriageTapHandler, handleTriageTap } from './tap.js';
+import { startApprovedTicket } from './start-now.js';
+import { placeHold } from '../holds.js';
+import { SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
+import type { ProjectConfig } from '../config.js';
+import type { GuardResult } from '../directives.js';
+
+type Started = GuardResult & { runId?: string };
 import type { TapWorkbench } from './tap.js';
 
 interface Calls {
@@ -67,32 +74,32 @@ const READY_PATCH = { status: 'ready', blocker: null };
 test('BULLPEN-198: each answer to the provenance question has its own effect, and Kevin\'s choice is commented and recorded', async () => {
   const cancel = { status: 'cancelled', cancellation: { resolution: 'cancelled', reason: "Kevin chose: Cancel it (via Telegram, on Kevin's tap)" } };
   const cases = [
-    [0, 'POUR-4: Add to the queue. Moved to Ready: the heartbeat starts it in its normal cycle.', READY_PATCH, 'ready', []],
-    [1, 'POUR-4: Start now. Moved to Ready and approved; starting it now (every usual limit still applies).', READY_PATCH, 'ready', ['POUR-4']],
-    [2, 'POUR-4: Not now. Left as it is: it stays blocked.', undefined, 'not_now', []],
-    [3, 'POUR-4: Cancel it. Cancelled.', cancel, 'cancelled', []],
+    [0, ['POUR-4: Add to the queue. Moved to Ready: the heartbeat starts it in its normal cycle.'], READY_PATCH, 'ready'],
+    [1, ['POUR-4: Start now. Moved to Ready and approved; starting it now (every usual limit still applies).', 'started POUR-4'], READY_PATCH, 'ready'],
+    [2, ['POUR-4: Not now. Left as it is: it stays blocked.'], undefined, 'not_now'],
+    [3, ['POUR-4: Cancel it. Cancelled.'], cancel, 'cancelled'],
   ] as const;
-  for (const [optionIndex, reply, patch, result, started] of cases) {
+  for (const [optionIndex, replies, patch, result] of cases) {
     const { db, calls } = setup();
     const notices: Notice[] = [];
-    const starts: Array<[string, number]> = [];
     const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true);
     const handle = createTriageTapHandler({
       db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db),
       notifier: { notify: async (notice: Notice): Promise<'sent'> => { notices.push(notice); return 'sent'; } },
-      startNow: async (ticket, messageId) => { starts.push([ticket, messageId]); },
+      startNow: async (ticket) => `started ${ticket}`,
     });
-    await handle({ eventId: id, optionIndex }, 77);
+    await handle({ eventId: id, optionIndex });
     const option = PROVENANCE_OPTIONS[optionIndex] ?? '';
-    assert.deepEqual(notices, [{ kind: 'command_reply', text: reply }], option);
+    assert.deepEqual(notices, replies.map((text) => ({ kind: 'command_reply', text })), `${option}: only Start now starts it at once`);
     assert.deepEqual(calls.updates, patch === undefined ? [] : [['POUR-4', 9, patch]], option);
     assert.deepEqual(calls.comments, [['POUR-4', `Kevin chose: ${option} (via Telegram, on Kevin's tap). Question: ${PROVENANCE_QUESTION}`]], option);
-    assert.deepEqual(starts, started.map((ticket) => [ticket, 77]), `${option}: only Start now starts it at once`);
     const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
     assert.equal(answer?.actor, 'kevin');
     const version = patch === undefined ? null : 10;
     const fingerprint = patch === undefined ? null : ticketFingerprint(ticketOf('POUR-4', String(patch.status), 10));
     assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option, optionIndex, result, version, fingerprint }, option);
+    // Reviewer: "Not now" keeps the buttons live; any other answer closes the question.
+    assert.equal(await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 }) !== undefined, result === 'not_now', option);
   }
 });
 
@@ -187,4 +194,27 @@ test('a question stored without a version is never applied, and the ticket is no
   await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
   assert.deepEqual(calls.updates, []);
   assert.equal(calls.comments.length, 1);
+});
+
+test('BULLPEN-198: "Start now" starts the approved ticket in code as Kevin\'s own start, unless a check refuses it', async () => {
+  const pour: ProjectConfig = { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'o/r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } };
+  const started: Started = { ok: true, directiveId: 0, runId: 'r1' };
+  const cases: ReadonlyArray<readonly [string, string, boolean, Started, string]> = [
+    ['POUR-4', 'human', false, started, 'POUR-4 started (run r1).'],
+    ['POUR-4', 'human', true, started, 'POUR-4 was not started: held by Kevin: later. It stays in the queue for the heartbeat.'],
+    ['POUR-4', 'human', false, { ok: false, reason: 'repo_busy' }, 'POUR-4 was not started now: repo_busy. It stays in the queue for the heartbeat.'],
+    ['BULLPEN-4', 'github-sync', false, started, `BULLPEN-4 was not started: ${SELF_UNTRUSTED_REASON}. It stays in the queue for the heartbeat.`],
+  ];
+  for (const [id, createdBy, held, result, reply] of cases) {
+    const db = openDatabase(':memory:');
+    if (held) placeHold(db, new Redactor(), { ticket: id, reason: 'later', actor: 'kevin', until: undefined, now: new Date() });
+    const dispatched: unknown[] = [];
+    const ticket = { ...ticketOf(id, 'ready', 10), createdBy, projectId: id.startsWith('BULLPEN') ? 'bullpen' : 'pour' };
+    const projects = [pour, { ...pour, name: 'bullpen', workbenchProject: 'bullpen' }];
+    const supervisor = { dispatch: async (request: unknown): Promise<Started> => { dispatched.push(request); return result; } };
+    const text = await startApprovedTicket({ db, projects, workbench: { getTicket: async () => ticket }, supervisor, selfTrustedCreators: [], authCutover: async () => ({}), now: () => new Date() }, id);
+    assert.equal(text, reply);
+    const expected = held || id.startsWith('BULLPEN') ? [] : [{ project: 'overpour', ticket: id, directiveId: 0, priority: 2, autonomous: false }];
+    assert.deepEqual(dispatched, expected, reply);
+  }
 });

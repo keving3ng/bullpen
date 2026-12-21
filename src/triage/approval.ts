@@ -52,7 +52,7 @@ export function recordOutsideApproval(
 }
 
 /** Outside content is external whoever filed it; a creator Kevin configured as trusted counts like a built-in one. */
-function isFromOutside(ticket: WorkbenchTicket, cutover: AuthCutover, extraTrustedCreators: readonly string[]): boolean {
+export function isFromOutside(ticket: WorkbenchTicket, cutover: AuthCutover, extraTrustedCreators: readonly string[]): boolean {
   if (ticket.externalSource === true) return true;
   if (extraTrustedCreators.includes(ticket.createdBy) && creatorNameBelievable(ticket, cutover)) return false;
   return hasExternalProvenance(ticket, cutover);

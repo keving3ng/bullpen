@@ -24,12 +24,6 @@ export function outsideAnswerNote(option: string): string | undefined {
   return undefined;
 }
 
-/** BULLPEN-198: the code-written turn Leon gets when Kevin taps "Start now" on Tess's question about a ticket from outside. */
-export function startNowTurnText(ticketId: string): string {
-  return `Kevin tapped "${START_NOW_OPTION}" on Tess's question about ${ticketId}, a ticket from outside. Bullpen moved it to Ready with his approval. `
-    + 'Dispatch it now (every usual limit still applies); if dispatch refuses, tell him why in one plain line.';
-}
-
 /** Why a tool may not act on Kevin's tapped option, or undefined. `dispatch` needs "Start now"; `add_to_queue` refuses "Not now". */
 export function outsideAnswerRefusal(tool: 'dispatch' | 'add_to_queue', tappedOption: string | undefined): string | undefined {
   if (tappedOption === NOT_NOW_OPTION) return `Kevin tapped "${NOT_NOW_OPTION}": leave those tickets as they are`;

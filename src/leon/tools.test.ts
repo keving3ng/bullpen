@@ -577,18 +577,22 @@ test('BULLPEN-211: only Kevin\'s typed message or tap adds tickets from outside 
 
 test('BULLPEN-198: after Kevin\'s tap, only "Start now" lets Leon dispatch by hand, and "Not now" queues nothing', async () => {
   const cases = [
-    ['Add to the queue', 'POUR-21: added', 'refused: Kevin tapped "Add to the queue", not "Start now"'],
-    ['Start now', 'POUR-21: added', 'dispatched'],
-    ['Not now', 'refused: Kevin tapped "Not now"', 'refused: Kevin tapped "Not now"'],
+    ['github-sync', 'Add to the queue', 'POUR-21: added', 'refused: Kevin tapped "Add to the queue", not "Start now"'],
+    ['github-sync', 'Start now', 'POUR-21: added', 'dispatched'],
+    ['github-sync', 'Not now', 'refused: Kevin tapped "Not now"', 'refused: Kevin tapped "Not now"'],
+    // Reviewer: a ticket not from outside is not what the question asked about.
+    ['human', 'Add to the queue', 'POUR-21: already in the queue', 'dispatched'],
   ] as const;
-  for (const [tappedOption, queued, dispatched] of cases) {
+  for (const [creator, tappedOption, queued, dispatched] of cases) {
     const h = harness();
-    h.setTicketCreator('github-sync');
+    h.setTicketCreator(creator);
     h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, tappedOption });
     assert.ok((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text.startsWith(queued), tappedOption);
     assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(dispatched), tappedOption);
     h.turn.end();
     assert.equal(h.dispatched.length, dispatched === 'dispatched' ? 1 : 0, tappedOption);
+    const refusals = listEvents(h.db, 0, 50).filter((event) => event.kind === 'refused' && String(event.payload['reason']).startsWith('Kevin tapped'));
+    assert.equal(refusals.length, dispatched === 'dispatched' ? 0 : queued.startsWith('refused') ? 2 : 1, `${tappedOption}: every refusal is logged`);
   }
 });
 

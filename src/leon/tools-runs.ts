@@ -11,7 +11,7 @@ import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
 import { listRecentRuns } from '../store/runs.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
-import { recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
+import { isFromOutside, recordOutsideApproval, refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { outsideAnswerRefusal } from '../outside-answers.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { mayOverrideUsage, mayOverrideUsageFor, OVERRIDE_REFUSAL } from '../usage/override.js';
@@ -149,7 +149,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       }
       // BULLPEN-198: a tap on "Not now" approves nothing.
       const answerRefusal = outsideAnswerRefusal('add_to_queue', origin.tappedOption);
-      if (answerRefusal !== undefined) return `refused: ${answerRefusal}`;
+      if (answerRefusal !== undefined) {
+        appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'add_to_queue', reason: answerRefusal } });
+        return `refused: ${answerRefusal}`;
+      }
       const approval = { via: origin.tapped === true ? 'tap' as const : 'typed' as const, messageId: origin.messageId };
       const lines: string[] = [];
       for (const id of new Set(input.tickets.map((ticket) => ticket.trim().toUpperCase()))) lines.push(await addOneToQueue(deps, id, approval));
@@ -179,8 +182,10 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // Autonomous means not started by Kevin: capped, and never on a ticket from outside that he has not approved.
       // BULLPEN-88: a voice message starts ordinary work like a typed one, but never protected work on its own word.
       const origin = deps.turn.current();
-      // BULLPEN-198: after Kevin's tap on "Add to the queue" or "Not now", only "Start now" would have let Leon dispatch by hand.
-      const answerRefusal = origin.kind === 'kevin_telegram' ? outsideAnswerRefusal('dispatch', origin.tappedOption) : undefined;
+      // BULLPEN-198: after Kevin's tap on "Add to the queue" or "Not now", only "Start now" would have let Leon dispatch a
+      // ticket from outside by hand. Other tickets are not what the question asked about.
+      const tapped = origin.kind === 'kevin_telegram' ? origin.tappedOption : undefined;
+      const answerRefusal = isFromOutside(ticket, cutover, deps.selfTrustedCreators) ? outsideAnswerRefusal('dispatch', tapped) : undefined;
       if (answerRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, answerRefusal);
       const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));
       // A transcript is never an approval of a ticket from outside, in any project.
