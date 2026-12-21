@@ -222,10 +222,10 @@ export function recordCandidate(db: DatabaseSync, id: string, candidate: Candida
 }
 
 /** The candidate a live release of `head` shipped, when `head` is a candidate (not a main commit). */
-export function liveCandidateOf(db: DatabaseSync, head: string): CandidateRecord | undefined {
-  const raw = db.prepare("SELECT candidate_branch, candidate_picked FROM self_releases WHERE head = ? AND state = 'succeeded' AND candidate_branch IS NOT NULL ORDER BY started_at DESC LIMIT 1").get(head);
+export function liveCandidateOf(db: DatabaseSync, head: string): (CandidateRecord & { of: string | undefined }) | undefined {
+  const raw = db.prepare("SELECT candidate_branch, candidate_picked, candidate_of FROM self_releases WHERE head = ? AND state = 'succeeded' AND candidate_branch IS NOT NULL ORDER BY started_at DESC LIMIT 1").get(head);
   if (raw === undefined) return undefined;
-  return { branch: String(raw['candidate_branch']), picked: idList(raw['candidate_picked']) };
+  return { branch: String(raw['candidate_branch']), picked: idList(raw['candidate_picked']), of: optionalText(raw['candidate_of']) };
 }
 
 /** BULLPEN-201: the tickets a main head's release held out (its candidate was built without them). */

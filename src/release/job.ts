@@ -188,6 +188,8 @@ interface Plan {
   base: string | undefined;
   /** Main commits the live release already carries when it was a candidate: not shipped again. */
   alreadyLive: string[];
+  /** Tickets the live candidate held that no commit has reworked since: they stay held (never reviewed whole again). */
+  stillHeld: string[];
   /** BULLPEN-201 (decision 6): tickets held out of this release (a candidate's), and the candidate itself. */
   held: string[];
   candidate?: CandidateRecord;
@@ -298,6 +300,17 @@ function blamedTickets(output: string): string[] {
   const line = output.split('\n').find((text) => text.startsWith(BLOCKED_TICKETS_PREFIX));
   if (line === undefined) return [];
   return line.slice(BLOCKED_TICKETS_PREFIX.length).split(',').map((id) => id.trim().toUpperCase()).filter((id) => id !== '');
+}
+
+/**
+ * BULLPEN-201: the held tickets no commit after the held head `of` names (`commits` oldest first): not reworked yet, so
+ * they stay held. A ticket with a newer commit is released, reviewed whole again with its fix.
+ */
+function unreworked(commits: readonly MainCommit[], of: string, held: readonly string[]): string[] {
+  // `of` not among the commits read (a capped read): none counts as newer, so every held ticket stays held.
+  const at = commits.findIndex((commit) => commit.sha === of);
+  const after = at === -1 ? [] : commits.slice(at + 1);
+  return held.filter((id) => !after.some((commit) => releaseTickets([commit.subject]).includes(id)));
 }
 
 /** A run as the release job's events name it. */
@@ -477,7 +490,8 @@ export class ReleaseJob {
 
   /** The tickets and the anchor, or undefined (with one notice per main commit) when no ticket may name the release. */
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
-    const alreadyLive = base === undefined ? [] : (liveCandidateOf(this.deps.db, base)?.picked ?? []);
+    const live = base === undefined ? undefined : liveCandidateOf(this.deps.db, base);
+    const alreadyLive = live?.picked ?? [];
     const commits = (await this.deps.commitsSince(bundle, base)).filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
@@ -497,6 +511,7 @@ export class ReleaseJob {
       mainHead: bundle.commit,
       base,
       alreadyLive,
+      stillHeld: live?.of === undefined ? [] : unreworked(commits, live.of, heldFor(this.deps.db, live.of, '')),
       held: [],
       bundle,
       commits,
@@ -671,7 +686,7 @@ export class ReleaseJob {
       }
       // BULLPEN-201 (reviewer finding): a head whose block was pinned before is not reviewed whole again (a passing
       // review could ship the held work): its candidate is rebuilt with the same tickets held.
-      const heldBefore = plan.candidate === undefined ? heldFor(deps.db, plan.head, id) : [];
+      const heldBefore = plan.candidate === undefined ? [...new Set([...heldFor(deps.db, plan.head, id), ...plan.stillHeld])] : [];
       if (heldBefore.length > 0) {
         await this.rebuildHeld(id, plan, heldBefore);
         return;

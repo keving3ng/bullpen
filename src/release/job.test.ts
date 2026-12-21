@@ -542,11 +542,11 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   await h.beats(1);
   assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
   options.subjects?.push('BULLPEN-96: next');
-  options.outcomes?.push(blockedOn(['BULLPEN-95']));
   await h.beats(1);
-  assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-95', 'BULLPEN-96']), 'what the candidate shipped is not shipped again');
-  // BULLPEN-201 (reviewer finding): a chained candidate keeps what the live one shipped out of later scope.
-  assert.deepEqual([h.candidates[1]?.alreadyLive, h.runs[3]?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [[shaOf(0), shaOf(2), shaOf(4)], releaseTitle(['BULLPEN-96'])]);
+  // Reviewer findings: BULLPEN-95 has no rework yet, so it stays held (never reviewed whole again), and a chained
+  // candidate keeps what the live one shipped out of its scope.
+  assert.deepEqual([h.runs.length, h.candidates[1]?.held, h.candidates[1]?.alreadyLive], [3, ['BULLPEN-95'], [shaOf(0), shaOf(2), shaOf(4)]]);
+  assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-96']), 'what the candidate shipped is not shipped again');
   assert.equal(h.db.prepare('SELECT candidate_picked FROM self_releases WHERE candidate_branch IS NOT NULL ORDER BY rowid DESC').get()?.['candidate_picked'], JSON.stringify([0, 2, 4, 5].map(shaOf)));
   // BULLPEN-201 (reviewer finding): a candidate Keg cannot take yet leaves main's head to be released again.
   const busy = setup({ outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg busy' }] });
