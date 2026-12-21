@@ -8,8 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { decide, Pacer, predictedRunCost } from './pacer.js';
-import { bandAt } from '../scheduler/schedule.js';
-import type { PacerDecision, PacerInput } from './pacer.js';
+import type { PacerInput } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
 import { weeklyPaceLine } from './weekly-pace.js';
@@ -32,10 +31,6 @@ function reading(window: UsageWindow, utilization: number, at: Date, extra: Part
     source: 'coordinator',
     ...extra,
   };
-}
-
-function staleRefusal(now: Date): PacerDecision {
-  return { allow: false, band: bandAt(now, TZ), reason: 'stale_usage', retryAt: undefined };
 }
 
 function input(now: Date, overrides: Partial<PacerInput> = {}): PacerInput {
@@ -137,54 +132,27 @@ test('seven_day_opus 0.98 blocks overnight', () => {
   assert.equal(decide(input(DAYTIME, { readings: sonnet })).allow, true);
 });
 
-test('BULLPEN-257: weekly-only plan (no five-hour window) with a fresh weekly reading is not stale', () => {
-  // With a run active, a stale check would refuse first; the concurrency limit then refuses daytime and morning.
-  const weekly = [reading('seven_day', 0.5, DAYTIME, { resetsAt: nowSeconds(DAYTIME) + 3 * 24 * HOUR_S })];
-  assert.notDeepEqual(decide(input(DAYTIME, { readings: weekly, activeRuns: 1 })), staleRefusal(DAYTIME));
-  const morning = [reading('seven_day', 0.5, MORNING, { resetsAt: nowSeconds(MORNING) + 3 * 24 * HOUR_S })];
-  assert.notDeepEqual(decide(input(MORNING, { readings: morning, activeRuns: 1 })), staleRefusal(MORNING));
-  assert.equal(decide(input(OVERNIGHT, { readings: weekly, activeRuns: 1 })).allow, true);
-});
-
-test('BULLPEN-257: weekly-only plan with only old readings is stale when a run is active', () => {
-  const old = [reading('seven_day', 0.5, new Date(DAYTIME.getTime() - 16 * MINUTE_MS), { resetsAt: nowSeconds(DAYTIME) + 3 * 24 * HOUR_S })];
-  assert.deepEqual(decide(input(DAYTIME, { readings: old, activeRuns: 1 })), {
-    allow: false,
-    band: 'daytime',
-    reason: 'stale_usage',
-    retryAt: undefined,
-  });
-});
-
-test('BULLPEN-257: weekly-only plan still applies the weekly pace', () => {
-  const resetsAt = nowSeconds(DAYTIME) + 3 * 24 * HOUR_S;
-  const full = [reading('seven_day', 0.95, DAYTIME, { resetsAt })];
-  assert.equal(decide(input(DAYTIME, { readings: full, activeRuns: 0 })).allow, false);
-});
-
-test('stale readings: daytime with active run → stale_usage', () => {
+test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a weekly-only plan uses any fresh reading', () => {
   const stale = [reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))];
-  assert.deepEqual(decide(input(DAYTIME, { readings: stale, activeRuns: 1 })), {
-    allow: false,
-    band: 'daytime',
-    reason: 'stale_usage',
-    retryAt: undefined,
-  });
+  const staleUsage = { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined };
+  assert.deepEqual(decide(input(DAYTIME, { readings: stale, activeRuns: 1 })), staleUsage);
   assert.equal(decide(input(DAYTIME, { readings: stale, recentPause: true })).allow, false);
   assert.equal(decide(input(DAYTIME, { readings: stale })).allow, true);
   assert.equal(decide(input(DAYTIME, { readings: [] })).allow, true);
   assert.equal(decide(input(DAYTIME, { readings: [], recentPause: true })).allow, false);
   const overnightStale = [reading('five_hour', 0.1, new Date(OVERNIGHT.getTime() - HOUR_S * 1000))];
-  assert.equal(
-    decide(
-      input(OVERNIGHT, {
-        readings: overnightStale,
-        activeRuns: 1,
-        recentPause: true,
-      }),
-    ).allow,
-    true,
-  );
+  assert.equal(decide(input(OVERNIGHT, { readings: overnightStale, activeRuns: 1, recentPause: true })).allow, true);
+  const weekly = (at: Date, used = 0.5, age = 0) => [
+    reading('seven_day', used, new Date(at.getTime() - age), { resetsAt: nowSeconds(at) + 3 * 24 * HOUR_S }),
+  ];
+  // A fresh weekly reading is not stale: with a run active the concurrency limit refuses daytime and morning instead.
+  for (const at of [DAYTIME, MORNING]) {
+    const decision = decide(input(at, { readings: weekly(at), activeRuns: 1 }));
+    assert.equal(decision.allow === false && decision.reason, 'concurrency', at.toISOString());
+  }
+  assert.equal(decide(input(OVERNIGHT, { readings: weekly(OVERNIGHT), activeRuns: 1 })).allow, true);
+  assert.deepEqual(decide(input(DAYTIME, { readings: weekly(DAYTIME, 0.5, 16 * MINUTE_MS), activeRuns: 1 })), staleUsage);
+  assert.equal(decide(input(DAYTIME, { readings: weekly(DAYTIME, 0.95) })).allow, false, 'the weekly pace still applies');
 });
 
 test('concurrency: one coordinator in daytime and morning, none enforced overnight', () => {
