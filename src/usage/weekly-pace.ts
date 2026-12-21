@@ -16,8 +16,11 @@ export const HIGH_RESERVE_PER_DAY = 0.05;
  * BULLPEN-81: Kevin's usage sprint. Nothing is held back per day from Dec 8 01:00 until Dec 11 00:00 Toronto
  * (start included, end not), so P1 to P3 start up to PACE_TARGET. Every other limit still applies.
  */
-const SPRINT_START = new Date('2026-12-08T06:00:00Z');
-const SPRINT_END = new Date('2026-12-11T05:00:00Z');
+/** Sprint windows [start, end). BULLPEN-81 (Dec 8–11) and the Dec 21 limit-reset window, from 1 AM ET Dec 22 to 2 AM ET Dec 25. */
+const SPRINTS: [Date, Date][] = [
+  [new Date('2026-12-08T06:00:00Z'), new Date('2026-12-11T05:00:00Z')],
+  [new Date('2026-12-22T06:00:00Z'), new Date('2026-12-25T07:00:00Z')],
+];
 /** One full five-hour window is about a tenth of the week, which converts a run's five-hour cost to weekly. */
 export const WEEK_PER_FIVE_HOUR = 0.1;
 /** A weekly reading with no reset time cannot be paced, so it keeps this fixed ceiling. */
@@ -33,8 +36,8 @@ export function reservePerDay(priority: number): number {
   return priority <= HIGH_PRIORITY ? HIGH_RESERVE_PER_DAY : NORMAL_RESERVE_PER_DAY;
 }
 
-function isSprint(now: Date): boolean {
-  return now >= SPRINT_START && now < SPRINT_END;
+export function isSprint(now: Date): boolean {
+  return SPRINTS.some(([start, end]) => now >= start && now < end);
 }
 
 /** The all-models and Opus weekly windows, plus any other weekly window the API is warning about. */
@@ -93,7 +96,7 @@ export function weeklyPaceLine(readings: WindowReading[], now: Date): string | u
   if (week === undefined) return undefined;
   const resets = week.resetsAt === undefined || week.resetsAt <= nowSeconds(now) ? '' : `, resets in ${timeLeft(week.resetsAt, now)}`;
   const limit = paceCeiling(week, now, HIGH_PRIORITY + 1);
-  const sprint = isSprint(now) ? ' Sprint mode is on until the end of Thursday.' : '';
+  const sprint = isSprint(now) ? ' Sprint mode is on.' : '';
   return `Week ${percent(week.utilization)}% used, ${percent(1 - week.utilization)}% left${resets}. Pace line for P2 and P3 is ${percent(limit)}%. ${verdict(week, now)}${sprint}`;
 }
 

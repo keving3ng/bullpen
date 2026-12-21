@@ -6,7 +6,7 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
 import type { WindowReading } from './readings.js';
-import { HARD_CEILING, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
+import { HARD_CEILING, isSprint, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
 export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
 
@@ -164,7 +164,8 @@ function hardCeilingDecision(input: PacerInput, band: Band, readings: WindowRead
 /** Readings are lower bounds until their window resets, so stale ones still count against the ceiling. */
 function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
   const utilization = fiveHour?.utilization ?? 0;
-  const ceiling = Math.max(FIVE_HOUR_CEILING[band], input.fiveHourTarget ?? 0);
+  // A sprint (weekly reset window) runs every five-hour window up to the hard ceiling; the hard ceiling and pauses still apply.
+  const ceiling = isSprint(input.now) ? HARD_CEILING : Math.max(FIVE_HOUR_CEILING[band], input.fiveHourTarget ?? 0);
   if (utilization + input.predictedCost <= ceiling) return undefined;
   return deny(band, 'daytime_reserve', fiveHour?.resetsAt);
 }

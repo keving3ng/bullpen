@@ -267,6 +267,17 @@ test('a rejected reading without resetsAt expires 30 min after it was observed',
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
 });
 
+test('sprint (Dec 22 1 AM ET to Dec 25 2 AM ET): five-hour windows run to the hard ceiling and weekly pace drops its reserve', () => {
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const normalDay = new Date('2026-12-21T17:00:00Z');
+  assert.equal(decide(input(sprintDay, { readings: [reading('five_hour', 0.8, sprintDay)], predictedCost: 0.1 })).allow, true);
+  assert.equal(decide(input(normalDay, { readings: [reading('five_hour', 0.8, normalDay)], predictedCost: 0.1 })).allow, false);
+  const resetsAt = nowSeconds(sprintDay) + 3 * 24 * HOUR_S;
+  const weekly = (at: Date): WindowReading[] => [reading('five_hour', 0.1, at), reading('seven_day', 0.9, at, { resetsAt })];
+  assert.equal(decide(input(sprintDay, { readings: weekly(sprintDay), predictedCost: 0.01 })).allow, true);
+  assert.equal(decide(input(normalDay, { readings: weekly(normalDay), predictedCost: 0.01 })).allow, false);
+});
+
 test('BULLPEN-295: an allowed reading for the window that paused dispatch lifts the pause (manual reset)', () => {
   const db = openDatabase(':memory:');
   const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
