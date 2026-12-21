@@ -4,7 +4,7 @@
  * `buildCandidate` builds a temporary release candidate: the last live (healthy) release with every unreleased main
  * commit cherry-picked on top, oldest first, except the held tickets' commits and their dependents:
  * - a commit that names a held ticket is left out, and every other ticket it names is held with it (inseparable);
- * - a commit that changes a file the held work changes, or no longer applies without it (a cherry-pick conflict), is a
+ * - a commit that changes a code file (src/ or web/) the held work changes, or no longer applies without it (a cherry-pick conflict), is a
  *   dependent: its tickets are held too and the candidate is rebuilt from the live release, so a ticket never ships in
  *   part. A dependency across files (a call to a function the held work adds elsewhere) is caught by the candidate's own
  *   tests and review, which run on exactly the candidate;
@@ -34,6 +34,11 @@ const MAX_STDERR_CHARS = 300;
 const NO_REPLACE_ENV = { GIT_NO_REPLACE_OBJECTS: '1' };
 /** No hooks, whatever the fetched tree holds. */
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+/**
+ * Code files whose overlap makes a later commit a dependent of held work. Files most tickets touch (docs, the test
+ * budget, the lockfile) are left out, so they do not spread a hold to unrelated tickets; they still hold by conflict.
+ */
+const DEPENDENCY_FILE = /^(?:src|web)\/.+\.(?:[cm]?[jt]sx?)$/;
 /** The join commit's subject names no ticket, so it never adds one to a release. */
 export const JOIN_SUBJECT = 'Bullpen release: join the live release candidate into main (no file changes)';
 
@@ -129,10 +134,10 @@ async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo
   const tickets = releaseTickets([commit.subject]);
   if (tickets.some((id) => held.has(id))) {
     const inseparable = tickets.filter((id) => !held.has(id));
-    commit.files.forEach((path) => heldFiles.add(path));
+    commit.files.filter((path) => DEPENDENCY_FILE.test(path)).forEach((path) => heldFiles.add(path));
     return inseparable.length > 0 ? inseparable : 'skipped';
   }
-  // A dependent: it changes a file held work changed, so it is held too even when it would apply cleanly.
+  // A dependent: it changes a code file held work changed, so it is held too even when it would apply cleanly.
   if (commit.files.some((path) => heldFiles.has(path))) return dependentTickets(commit, tickets, 'changes a file the held work changes');
   if (commit.parents > 1) throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
   if (await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv)) return 'picked';
