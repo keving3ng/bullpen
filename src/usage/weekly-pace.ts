@@ -5,7 +5,7 @@ import type { UsageWindow, WindowReading } from './readings.js';
  * BULLPEN-77: the weekly limit is paced against the time left before its reset. A run may start while
  * `used + run cost + reserve per day × days left <= PACE_TARGET`; the reserve is what is held back for Kevin.
  */
-export const PACE_TARGET = 0.95;
+export const PACE_TARGET = 0.98;
 /** Nothing starts past this, whoever asks (P0 and Kevin's override included). */
 export const HARD_CEILING = 0.98;
 /** Share of the week held back per day left, for P2 and P3. */

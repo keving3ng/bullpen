@@ -117,9 +117,18 @@ function isFresh(reading: WindowReading, now: Date): boolean {
   return now.getTime() - Date.parse(reading.observedAt) <= STALE_AFTER_MS;
 }
 
-/** Unknown usage (no five-hour reading within 15 min): overnight allows; otherwise only an idle, unpaused Bullpen. */
-function staleDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
-  if (fiveHour !== undefined && isFresh(fiveHour, input.now)) return undefined;
+/**
+ * Usage is fresh when the five-hour reading is within 15 min. On a weekly-only plan there is no five-hour window, so any
+ * fresh reading counts: a probe refreshes every window at once.
+ */
+function hasFreshUsage(readings: WindowReading[], now: Date, fiveHour: WindowReading | undefined): boolean {
+  if (fiveHour !== undefined) return isFresh(fiveHour, now);
+  return readings.some((reading) => isFresh(reading, now));
+}
+
+/** Unknown usage (no fresh reading within 15 min): overnight allows; otherwise only an idle, unpaused Bullpen. */
+function staleDecision(input: PacerInput, band: Band, readings: WindowReading[], fiveHour: WindowReading | undefined): PacerDecision | undefined {
+  if (hasFreshUsage(readings, input.now, fiveHour)) return undefined;
   if (band === 'overnight') return undefined;
   if (input.activeRuns === 0 && !input.recentPause) return undefined;
   return deny(band, 'stale_usage', undefined);
@@ -181,7 +190,7 @@ export function decide(input: PacerInput): PacerDecision {
   const paused = pauseDecision(input, band, readings);
   if (paused !== undefined) return paused;
   const fiveHour = readings.find((reading) => reading.window === 'five_hour');
-  const blocked = staleDecision(input, band, fiveHour) ?? hardCeilingDecision(input, band, readings);
+  const blocked = staleDecision(input, band, readings, fiveHour) ?? hardCeilingDecision(input, band, readings);
   if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
   const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision(input, band);
@@ -344,8 +353,8 @@ export class Pacer {
     const probe = this.deps.probe;
     if (probe === undefined) return;
     const now = this.deps.now();
-    const fiveHour = latestReadings(this.deps.db, now).find((reading) => reading.window === 'five_hour');
-    if (fiveHour !== undefined && isFresh(fiveHour, now)) return;
+    const latest = latestReadings(this.deps.db, now);
+    if (hasFreshUsage(latest, now, latest.find((reading) => reading.window === 'five_hour'))) return;
     if (this.lastProbeAtMs !== undefined && now.getTime() - this.lastProbeAtMs < PROBE_INTERVAL_MS) return;
     this.lastProbeAtMs = now.getTime();
     this.refresh = (async () => {

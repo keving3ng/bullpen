@@ -8,7 +8,8 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { decide, Pacer, predictedRunCost } from './pacer.js';
-import type { PacerInput } from './pacer.js';
+import { bandAt } from '../scheduler/schedule.js';
+import type { PacerDecision, PacerInput } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
 import { weeklyPaceLine } from './weekly-pace.js';
@@ -31,6 +32,10 @@ function reading(window: UsageWindow, utilization: number, at: Date, extra: Part
     source: 'coordinator',
     ...extra,
   };
+}
+
+function staleRefusal(now: Date): PacerDecision {
+  return { allow: false, band: bandAt(now, TZ), reason: 'stale_usage', retryAt: undefined };
 }
 
 function input(now: Date, overrides: Partial<PacerInput> = {}): PacerInput {
@@ -116,9 +121,9 @@ test('five-hour allowed_warning blocks until its resetsAt', () => {
   );
 });
 
-test('seven_day_opus 0.96 blocks overnight', () => {
+test('seven_day_opus 0.98 blocks overnight', () => {
   const resetsAt = nowSeconds(OVERNIGHT) + 2 * HOUR_S;
-  const readings = [reading('five_hour', 0.1, OVERNIGHT), reading('seven_day_opus', 0.96, OVERNIGHT, { resetsAt })];
+  const readings = [reading('five_hour', 0.1, OVERNIGHT), reading('seven_day_opus', 0.98, OVERNIGHT, { resetsAt })];
   assert.deepEqual(decide(input(OVERNIGHT, { readings })), {
     allow: false,
     band: 'overnight',
@@ -130,6 +135,31 @@ test('seven_day_opus 0.96 blocks overnight', () => {
   assert.equal(decide(input(DAYTIME, { readings: high })).allow, false);
   const sonnet = [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)];
   assert.equal(decide(input(DAYTIME, { readings: sonnet })).allow, true);
+});
+
+test('BULLPEN-257: weekly-only plan (no five-hour window) with a fresh weekly reading is not stale', () => {
+  // With a run active, a stale check would refuse first; the concurrency limit then refuses daytime and morning.
+  const weekly = [reading('seven_day', 0.5, DAYTIME, { resetsAt: nowSeconds(DAYTIME) + 3 * 24 * HOUR_S })];
+  assert.notDeepEqual(decide(input(DAYTIME, { readings: weekly, activeRuns: 1 })), staleRefusal(DAYTIME));
+  const morning = [reading('seven_day', 0.5, MORNING, { resetsAt: nowSeconds(MORNING) + 3 * 24 * HOUR_S })];
+  assert.notDeepEqual(decide(input(MORNING, { readings: morning, activeRuns: 1 })), staleRefusal(MORNING));
+  assert.equal(decide(input(OVERNIGHT, { readings: weekly, activeRuns: 1 })).allow, true);
+});
+
+test('BULLPEN-257: weekly-only plan with only old readings is stale when a run is active', () => {
+  const old = [reading('seven_day', 0.5, new Date(DAYTIME.getTime() - 16 * MINUTE_MS), { resetsAt: nowSeconds(DAYTIME) + 3 * 24 * HOUR_S })];
+  assert.deepEqual(decide(input(DAYTIME, { readings: old, activeRuns: 1 })), {
+    allow: false,
+    band: 'daytime',
+    reason: 'stale_usage',
+    retryAt: undefined,
+  });
+});
+
+test('BULLPEN-257: weekly-only plan still applies the weekly pace', () => {
+  const resetsAt = nowSeconds(DAYTIME) + 3 * 24 * HOUR_S;
+  const full = [reading('seven_day', 0.95, DAYTIME, { resetsAt })];
+  assert.equal(decide(input(DAYTIME, { readings: full, activeRuns: 0 })).allow, false);
 });
 
 test('stale readings: daytime with active run → stale_usage', () => {
@@ -381,17 +411,17 @@ test('a fast burn early in the week throttles, P1 outlasts P2, P0 passes', () =>
 test('a pace refusal says when the pace line catches up', () => {
   const decision = decide(input(DAYTIME, { readings: week(0.5, 120), predictedCost: 0 }));
   assert.equal(decision.allow === false && decision.reason, 'weekly_reserve');
-  // 0.95 - 0.50 = 45 points of room, at 10 points a day: 4.5 days before the reset.
-  assert.equal(decision.allow === false && decision.retryAt, nowSeconds(DAYTIME) + 12 * HOUR_S);
+  // 0.98 - 0.50 = 48 points of room, at 10 points a day: 4.8 days before the reset.
+  assert.equal(decision.allow === false && decision.retryAt, nowSeconds(DAYTIME) + 4.8 * HOUR_S);
 });
 
-test('BULLPEN-81: the sprint drops the weekly reserve between its dates only, up to 95%', () => {
+test('BULLPEN-81: the sprint drops the weekly reserve between its dates only, up to 98%', () => {
   const weekReset = nowSeconds(new Date('2026-12-15T06:00:00Z'));
   const cases: [string, number, boolean][] = [
     ['2026-12-08T05:59:59Z', 0.6, false],
     ['2026-12-08T06:00:00Z', 0.6, true],
     ['2026-12-09T17:00:00Z', 0.6, true],
-    ['2026-12-09T17:00:00Z', 0.95, false],
+    ['2026-12-09T17:00:00Z', 0.98, false],
     ['2026-12-11T04:59:59Z', 0.6, true],
     ['2026-12-11T05:00:00Z', 0.6, false],
   ];
