@@ -81,6 +81,8 @@ interface Setup {
   updateFailures?: Record<string, number>;
   /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
   pacerDenial?: 'weekly_reserve' | 'usage_paused';
+  /** BULLPEN-201 (decision 6): joining the live candidate into main fails. */
+  joinFails?: boolean;
   /** BULLPEN-201 (decision 6): building the held-out candidate fails. */
   candidateFails?: boolean;
   /** Each run's outcome in turn (then `outcome`); with it, Keg accepted only a run that succeeded. */
@@ -154,6 +156,7 @@ function setup(options: Setup = {}) {
       },
       joinCandidate: async (_project, input) => {
         joins.push(input.candidate);
+        if (options.joinFails === true) throw new Error('git fetch of the candidate failed');
         if (input.expectedHead === JOINED) return JOINED;
         clock.head = JOINED;
         return JOINED;
@@ -561,6 +564,11 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const rejected = setup({ outcomes: [blockedOn(['BULLPEN-95'])], status: { state: 'rejected', release_id: null, watch_result: null } });
   await rejected.beats(4);
   assert.equal(rejected.runs.length, 2);
+  // Reviewer finding: a join that fails is reported once and main's release still goes ahead.
+  const unjoined = setup({ joinFails: true });
+  unjoined.db.prepare("INSERT INTO self_releases (id, started_at, head, tickets, anchor, state, candidate_branch, candidate_picked) VALUES ('c', '', ?, '[]', '', 'succeeded', 'bullpen-release/c', '[]')").run(BASE);
+  await unjoined.beats(2);
+  assert.deepEqual([unjoined.joins.length > 0, unjoined.runs.length, unjoined.sent.filter((text) => /could not join the live release/.test(text)).length], [true, 1, 1]);
   // Reviewer findings: a retry whose candidate cannot be rebuilt never reviews main whole, and a candidate left with only
   // an unknown untrusted ticket is not named on it.
   const broken: Setup = { outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'keg busy' }] };

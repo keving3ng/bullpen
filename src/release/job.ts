@@ -459,7 +459,16 @@ export class ReleaseJob {
   private async joinedLiveCandidate(head: string, base: string | undefined): Promise<boolean> {
     const live = base === undefined || this.joined.has(base) ? undefined : liveCandidateOf(this.deps.db, base);
     if (base === undefined || live === undefined) return false;
-    const joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
+    let joined: string;
+    try {
+      joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
+    } catch (error) {
+      // Reported, never a silent stop: main is released anyway. Its base is then not on main, so Keg treats the release
+      // as protected and asks Kevin's tap (keg-config SELF-DEPLOY.md), and the join is tried again on later beats.
+      this.event('error', { stage: 'release_join_failed', candidate: base, message: errorMessage(error) });
+      await this.noticeOnce({ kind: 'job_report', ref: `release:join:${base}`, text: `Bullpen could not join the live release into main (${oneLine(errorMessage(error), FINDING_LINE_CHARS)}). Main's next release goes ahead, and Keg will ask your tap for it because its base is not on main.` });
+      return false;
+    }
     this.joined.add(base);
     if (joined === head) return false;
     this.event('deploy', { stage: 'release_candidate_joined', candidate: base, head: joined });
