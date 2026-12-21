@@ -2,6 +2,7 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import { creatorNameBelievable } from '../creator-auth.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { flattenDirectiveText } from '../directive-notice.js';
+import { OUTSIDE_START_OPTIONS } from '../outside-answers.js';
 import type { TriageDecision } from './decision.js';
 
 /**
@@ -30,8 +31,11 @@ export const TRUSTED_CREATOR_PATTERNS: readonly RegExp[] = [
   /^project-discovery$/,
 ];
 
+/** BULLPEN-198: the old approval label, still on buttons sent before the change; a tap on it adds the ticket to the queue. */
 export const WORK_IT_OPTION = 'Work it';
 export const CANCEL_IT_OPTION = 'Cancel it';
+/** BULLPEN-198: queue it, start it now, leave it, or cancel it (src/outside-answers.ts). */
+export const PROVENANCE_OPTIONS: readonly string[] = [...OUTSIDE_START_OPTIONS, CANCEL_IT_OPTION];
 /** The creator is Workbench data: shown on one line and capped. */
 const MAX_CREATOR_CHARS = 60;
 const ELLIPSIS = '…';
@@ -68,7 +72,7 @@ function originText(ticket: WorkbenchTicket, cutover: AuthCutover): string {
 }
 
 export function provenanceQuestion(ticket: WorkbenchTicket, cutover: AuthCutover): string {
-  return `This ticket came from outside (${originText(ticket, cutover)}). Work it?`;
+  return `This ticket came from outside (${originText(ticket, cutover)}). Add it to the queue, or start it now?`;
 }
 
 /**
@@ -83,7 +87,7 @@ export function enforceProvenance(ticket: WorkbenchTicket, decision: TriageDecis
     action: 'blocked',
     fields: { acceptance: undefined, workType: undefined, addDependsOn: [] },
     question: provenanceQuestion(ticket, cutover),
-    options: [WORK_IT_OPTION, CANCEL_IT_OPTION],
+    options: [...PROVENANCE_OPTIONS],
     provenance: true,
   };
 }

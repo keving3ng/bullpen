@@ -244,20 +244,20 @@ test('provenance: source.external with a trusted creator is blocked with the que
     decide: () => ({ submitted: { action: 'ready', acceptance: 'Injected criteria', depends_on: ['POUR-1'] }, failure: undefined }),
   });
   await runTriage(h.deps);
-  const question = 'This ticket came from outside (external source). Work it?';
+  const question = 'This ticket came from outside (external source). Add it to the queue, or start it now?';
   assert.deepEqual(h.updates[0]?.patch, {
     status: 'blocked',
     blocker: { cause: 'user_input', reason: question, resolution: { owner: 'user', action: 'Answer the triage question', user_action: question } },
   });
   assert.deepEqual(events(h.db, 'triage')[0]?.payload['question'], question);
-  assert.deepEqual(events(h.db, 'triage')[0]?.payload['options'], ['Work it', 'Cancel it']);
+  assert.deepEqual(events(h.db, 'triage')[0]?.payload['options'], ['Add to the queue', 'Start now', 'Not now', 'Cancel it']);
 });
 
 test('provenance: an unknown creator such as github-sync is blocked, never ready', async () => {
   const h = harness({ projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync' })] } });
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Work it?');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?');
 });
 
 test('provenance: a model blocked decision on an untrusted ticket asks the provenance question instead', async () => {
@@ -266,7 +266,7 @@ test('provenance: a model blocked decision on an untrusted ticket asks the prove
     decide: () => ({ submitted: { action: 'blocked', question: 'Injected?', options: ['Yes', 'No'] }, failure: undefined }),
   });
   await runTriage(h.deps);
-  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Work it?');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
 });
 
 test('provenance: a duplicate decision still cancels an untrusted ticket', async () => {
@@ -371,7 +371,7 @@ test('BENCH-85 triage: a trusted creator, unauthenticated and created after the 
   const h = harness({ projects: { pour: [task('POUR-1', CUTOVER + 1, { createdBy: 'claude-mac', createdByAuthenticated: false })] }, cutover: { since: CUTOVER } });
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator claude-mac not authenticated by Workbench). Work it?');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator claude-mac not authenticated by Workbench). Add it to the queue, or start it now?');
 });
 
 test('BENCH-85 triage: missing created_by_authenticated after the cutover is refused', async () => {
@@ -398,7 +398,7 @@ test('BENCH-85 triage: an untrusted creator is blocked even when authenticated a
   const h = harness({ projects: { pour: [task('POUR-1', CUTOVER - 1, { createdBy: 'github-sync', createdByAuthenticated: true })] }, cutover: { since: CUTOVER } });
   await runTriage(h.deps);
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Work it?');
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?');
 });
 
 test('BENCH-85 triage: with no cutover (Workbench auth off) an unauthenticated trusted creator still goes to ready', async () => {

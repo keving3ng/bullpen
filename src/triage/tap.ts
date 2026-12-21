@@ -8,13 +8,17 @@ import type { Redactor } from '../store/redact.js';
 import { ticketFingerprint } from './approval.js';
 import { storedBlockedQuestion } from './events.js';
 import type { BlockedQuestion } from './events.js';
+import { ADD_TO_QUEUE_OPTION, NOT_NOW_OPTION, START_NOW_OPTION } from '../outside-answers.js';
 import { CANCEL_IT_OPTION, WORK_IT_OPTION } from './provenance.js';
 
 /**
  * Kevin's tap on a Tess question (a code-built `triage:<eventId>:<index>` button; Telegram's owner gate has
  * already checked it is Kevin). Handled in code, never by Leon, and resolved against the stored `triage`
  * event. These are Kevin-authority writes, made with the triage Workbench client:
- * - the provenance question: "Work it" moves the ticket to Ready, "Cancel it" cancels it;
+ * - the provenance question (BULLPEN-198): "Add to the queue" moves the ticket to Ready, approved for the heartbeat's
+ *   normal cycle; "Start now" does the same, then hands the start to Leon at once (createTriageTapHandler's startNow);
+ *   "Not now" writes only the comment and leaves the ticket blocked; "Cancel it" cancels it. A tap on an old
+ *   "Work it" button counts as "Add to the queue";
  * - any other question: the ticket goes back to needs_spec, so Tess re-triages it with Kevin's recorded answer.
  * Each applied answer is one PATCH, then a comment with Kevin's choice.
  * Kevin's answer is bound to the ticket version triage blocked and to Tess's question still being the ticket's
@@ -35,9 +39,14 @@ export interface TriageTapDeps {
   db: DatabaseSync;
   redactor: Redactor;
   workbench: TapWorkbench;
+  /**
+   * BULLPEN-198: starts a ticket Kevin approved with "Start now", as his own tapped turn, so the dispatch goes through
+   * every check and limit Leon's dispatch applies. Called by createTriageTapHandler after the reply. Absent: the ticket waits for the heartbeat like "Add to the queue".
+   */
+  startNow?: (ticketId: string, messageId: number) => Promise<void>;
 }
 
-type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'refused';
+type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused';
 
 interface Answer {
   question: BlockedQuestion;
@@ -80,19 +89,23 @@ interface TapOutcome {
  * current one), then the comment.
  */
 async function patchThenComment(deps: TriageTapDeps, state: TicketState, answer: Answer, write: AnswerWrite): Promise<TapOutcome> {
-  const updated = await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, write.patch);
+  const updated = write.patch === undefined ? undefined : await deps.workbench.updateTicket(state.ticket.id, write.boundVersion, write.patch);
   await deps.workbench.comment(state.ticket.id, choiceComment(answer));
   return { result: write.result, updated };
 }
 
 interface AnswerWrite {
   boundVersion: number;
-  patch: Record<string, unknown>;
+  /** Undefined: nothing but the comment is written. */
+  patch: Record<string, unknown> | undefined;
   result: TapResult;
 }
 
+const QUEUE_OPTIONS: readonly string[] = [ADD_TO_QUEUE_OPTION, START_NOW_OPTION, WORK_IT_OPTION];
+
 function answerWrite(answer: Answer, boundVersion: number): AnswerWrite {
-  if (answer.question.provenance && answer.option === WORK_IT_OPTION) {
+  if (answer.question.provenance && answer.option === NOT_NOW_OPTION) return { boundVersion, patch: undefined, result: 'not_now' };
+  if (answer.question.provenance && QUEUE_OPTIONS.includes(answer.option)) {
     return { boundVersion, patch: { status: 'ready', blocker: null }, result: 'ready' };
   }
   if (answer.question.provenance && answer.option === CANCEL_IT_OPTION) {
@@ -125,13 +138,14 @@ function applyAnswer(deps: TriageTapDeps, state: TicketState, answer: Answer): P
 }
 
 const RESULT_TEXT: Record<TapResult, string> = {
-  ready: 'Moved to Ready.',
+  ready: 'Moved to Ready: the heartbeat starts it in its normal cycle.',
+  not_now: 'Left as it is: it stays blocked.',
   cancelled: 'Cancelled.',
   needs_spec: 'Answer recorded; Tess will triage it again.',
   refused: 'Not applied: the ticket changed after Tess asked. It was left as it is.',
 };
 
-/** The fingerprint binds a "Work it" approval to the ticket's text (approval.ts). */
+/** The fingerprint binds an "Add to the queue" or "Start now" approval to the ticket's text (approval.ts). */
 function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, outcome: TapOutcome): void {
   appendEvent(deps.db, deps.redactor, {
     actor: KEVIN_ACTOR,
@@ -145,24 +159,37 @@ function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, out
   });
 }
 
-async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promise<string> {
-  const state = await deps.workbench.getTicketState(answer.question.ticket);
-  if (state.ticket.status !== BLOCKED_STATUS) return `${state.ticket.id} is no longer blocked, so your answer changed nothing.`;
-  const outcome = await applyAnswer(deps, state, answer);
-  recordAnswer(deps, state.ticket.id, answer, outcome);
-  return `${state.ticket.id}: ${answer.option}. ${RESULT_TEXT[outcome.result]}`;
+/** Kevin's reply, and the ticket to start now (only an applied "Start now" on the provenance question). */
+interface TapReply {
+  text: string;
+  startNow?: string;
 }
 
-/** The reply for Kevin, or undefined when the tap names no open question (ignored). */
-export async function handleTriageTap(deps: TriageTapDeps, tap: TriageTap): Promise<string | undefined> {
+const STARTING_TEXT = 'Moved to Ready and approved; starting it now (every usual limit still applies).';
+
+async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promise<TapReply> {
+  const state = await deps.workbench.getTicketState(answer.question.ticket);
+  if (state.ticket.status !== BLOCKED_STATUS) return { text: `${state.ticket.id} is no longer blocked, so your answer changed nothing.` };
+  const outcome = await applyAnswer(deps, state, answer);
+  recordAnswer(deps, state.ticket.id, answer, outcome);
+  if (outcome.result === 'ready' && answer.option === START_NOW_OPTION && deps.startNow !== undefined) return { text: `${state.ticket.id}: ${answer.option}. ${STARTING_TEXT}`, startNow: state.ticket.id };
+  return { text: `${state.ticket.id}: ${answer.option}. ${RESULT_TEXT[outcome.result]}` };
+}
+
+async function answerTap(deps: TriageTapDeps, tap: TriageTap): Promise<TapReply | undefined> {
   const answer = answerOf(deps.db, tap);
   if (answer === undefined) return undefined;
   try {
     return await applyToBlockedTicket(deps, answer);
   } catch (error) {
     if (!(error instanceof WorkbenchError)) throw error;
-    return `Could not apply your answer for ${answer.question.ticket} (Workbench ${error.status}). Nothing more was changed.`;
+    return { text: `Could not apply your answer for ${answer.question.ticket} (Workbench ${error.status}). Nothing more was changed.` };
   }
+}
+
+/** The reply for Kevin, or undefined when the tap names no open question (ignored). */
+export async function handleTriageTap(deps: TriageTapDeps, tap: TriageTap): Promise<string | undefined> {
+  return (await answerTap(deps, tap))?.text;
 }
 
 export interface TriageTapHandlerDeps extends TriageTapDeps {
@@ -170,15 +197,16 @@ export interface TriageTapHandlerDeps extends TriageTapDeps {
 }
 
 /** Handles one tap end to end: Kevin gets the reply as a command reply; an ignored tap is logged. Never throws. */
-export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: TriageTap) => Promise<void> {
-  return async (tap) => {
+export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: TriageTap, messageId?: number) => Promise<void> {
+  return async (tap, messageId = 0) => {
     try {
-      const reply = await handleTriageTap(deps, tap);
+      const reply = await answerTap(deps, tap);
       if (reply === undefined) {
         appendEvent(deps.db, deps.redactor, { actor: TAP_ACTOR, kind: 'error', payload: { stage: 'triage_tap', message: 'unknown or stale triage button' } });
         return;
       }
-      await deps.notifier.notify({ kind: 'command_reply', text: reply });
+      await deps.notifier.notify({ kind: 'command_reply', text: reply.text });
+      if (reply.startNow !== undefined && deps.startNow !== undefined) await deps.startNow(reply.startNow, messageId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: TAP_ACTOR, kind: 'error', payload: { stage: 'triage_tap', message } });

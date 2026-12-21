@@ -7,6 +7,7 @@ import type { Notice } from './messaging/notifier.js';
 import { createNotifier } from './messaging/notifier.js';
 import { createOwnerMessageRouter } from './owner-router.js';
 import { openDatabase } from './store/db.js';
+import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
 
 interface Setup {
@@ -157,4 +158,16 @@ test('BULLPEN-66: the ticket-answer hook sees Kevin\'s text and tap, and its not
   await route({ text: 'Kevin tapped option 1', messageId: 2, askTap: { eventId: 9, optionIndex: 0 } });
   assert.deepEqual(calls, ['hello', 'Kevin tapped option 1\n\nBullpen (code, on Kevin\'s answer): moved']);
   assert.deepEqual(seen, [[{ text: 'hello' }, 'kevin_telegram'], [{ text: 'Kevin tapped option 1', askTap: { eventId: 9, optionIndex: 0 } }, 'kevin_telegram']]);
+});
+
+test('BULLPEN-198: a tap carries the option Kevin chose, read from the stored question, into Leon\'s turn', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const origins: TurnOrigin[] = [];
+  const leon = { handle: async (_text: string, origin: TurnOrigin): Promise<string> => { origins.push(origin); return 'ok'; } };
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier: { notify: async (): Promise<'sent'> => 'sent' }, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+  const ask = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Eleven fixes from outside?', options: ['Add to the queue', 'Start now', 'Not now'] } });
+  await route({ text: 'Kevin tapped option 1', messageId: 2, askTap: { eventId: ask, optionIndex: 0 } });
+  await route({ text: 'Add to the queue', messageId: 3 });
+  assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.tappedOption : 'none'), ['Add to the queue', undefined], 'typed text is never a tapped option');
 });

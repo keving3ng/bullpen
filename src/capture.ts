@@ -189,7 +189,7 @@ export function createCaptureHandler(deps: CaptureDeps): CaptureHandler {
       source: { external: true, source: 'bullpen-capture' },
       idempotencyKey: capture.key ?? `capture-${randomUUID()}`,
     });
-    // A retried tap may find the ticket already blocked: Tess asks "Work it?" about it.
+    // A retried tap may find the ticket already blocked: Tess asks "Add it to the queue, or start it now?" about it.
     const parked = ticket.status === 'needs_spec' || ticket.status === 'blocked';
     if (!parked || !isOurs(ticket) || ticket.projectId !== project.workbenchProject) throw new Error(`Workbench returned ${ticket.id}, which is not a parked capture`);
     // Only the topic is kept (BULLPEN-122: the Undo reply goes where the capture was filed).

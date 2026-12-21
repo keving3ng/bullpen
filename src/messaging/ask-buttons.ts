@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isAnswered } from '../leon/ticket-decisions.js';
+import { outsideAnswerNote } from '../outside-answers.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -42,6 +43,11 @@ export function askButtons(askEventId: number, options: readonly string[]): Noti
   return options.map((label, index) => ({ label, data: `${ASK_PREFIX}:${askEventId}:${index}` }));
 }
 
+/** BULLPEN-198: the option label an ask tap chose, from Bullpen's own record of the question. */
+export function askTapOption(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string | undefined {
+  return storedAsk(db, tap.eventId)?.options[tap.optionIndex];
+}
+
 function storedAsk(db: DatabaseSync, eventId: number): { question: string; options: string[] } | undefined {
   const row = db.prepare("SELECT payload FROM events WHERE id = ? AND kind = 'ask'").get(eventId);
   if (row === undefined) return undefined;
@@ -58,7 +64,8 @@ function storedAsk(db: DatabaseSync, eventId: number): { question: string; optio
  * by code and starts with "Kevin tapped", so it can never be read as an owner command such as /approve.
  * The question and option were written by Leon (often from ticket or coordinator text), so they are
  * fenced: the tap is Kevin's choice of that option, not his own words. The turn's message id is the
- * bot's message that carried the buttons.
+ * bot's message that carried the buttons. BULLPEN-198: a tap on "Add to the queue", "Start now" or "Not now" adds a
+ * code-written line saying what it lets Leon do (outsideAnswerNote).
  */
 export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const match = TAP_PATTERN.exec(data);
@@ -67,7 +74,8 @@ export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const option = ask?.options[Number(match[2])];
   if (ask === undefined || option === undefined) return undefined;
   const detail = JSON.stringify({ question: ask.question, option });
-  return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}`;
+  const note = outsideAnswerNote(option);
+  return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}${note === undefined ? '' : `\n${note}`}`;
 }
 
 /** BULLPEN-53: the `answer` event command that records Kevin's first tap on an ask's buttons. */

@@ -60,3 +60,11 @@ test('BULLPEN-53: only the first tap on a question counts; a repeat tap, or one 
   for (const [data, expected] of cases) assert.equal(recordAskTap(db, redactor, data), expected, data);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'answer'").get()?.['n'], 1);
 });
+
+test('BULLPEN-198: a tap on an outside-ticket answer says in code what it lets Leon do', () => {
+  const db = openDatabase(':memory:');
+  const options = ['Add to the queue', 'Start now', 'Not now', 'Work them'];
+  const id = appendEvent(db, new Redactor(), { actor: 'leon', kind: 'ask', payload: { question: 'Eleven fixes from outside?', options } });
+  const cases = [[0, /\nBullpen: Kevin chose "Add to the queue": .*Do not dispatch them by hand\.$/], [1, /\nBullpen: Kevin chose "Start now": .*dispatch them now/], [2, /\nBullpen: Kevin chose "Not now": leave those tickets as they are/], [3, /<\/untrusted>$/]] as const;
+  for (const [index, expected] of cases) assert.match(askTapText(db, `ask:${id}:${index}`) ?? '', expected, options[index]);
+});

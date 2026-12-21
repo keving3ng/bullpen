@@ -848,11 +848,17 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
   - Leon has no tool that activates directives, and dispatch refuses inactive directives.
 - **Directive #0 covers every Ready ticket**, whether it was created in Ready or Kevin or Tess (triage) moved it there.
 - **Ready tickets from outside (BULLPEN-69):** a Ready ticket with external provenance (see "Triage (Tess)") is
-  never started by the heartbeat or in Leon's own turns until Kevin approved it with a `Work it` tap
-  (`src/triage/approval.ts`). The approval is bound to the ticket's title, description and acceptance: an edit
+  never started by the heartbeat or in Leon's own turns until Kevin approved it with an `Add to the queue` or `Start now` tap
+  on Tess's question, or Leon's add_to_queue on his typed or tapped word (`src/triage/approval.ts`). The approval is bound to the ticket's title, description and acceptance: an edit
   voids it, a claim or release does not. Approvals recorded before BULLPEN-69 have no fingerprint and do not count.
   Moving the ticket to Ready in Workbench is not an approval Bullpen can see. Such a ticket
   wakes Leon and is listed in the wake prompt so he asks Kevin; a dispatch in Kevin's own Telegram turn is allowed.
+- **"Add to the queue" or "Start now" (BULLPEN-198):** every question about tickets from outside offers
+  `Add to the queue` (approved; the heartbeat starts them in its normal cycle), `Start now` (approved and started
+  at once, within every usual limit) and `Not now` (nothing changes), from `src/outside-answers.ts`. Leon asks with
+  these labels. A tap on one is read in code: the tap text Leon gets carries a line saying what it allows, and
+  in that turn dispatch refuses after `Add to the queue` or `Not now`, and add_to_queue refuses after `Not now`.
+  Only `Start now` lets Leon dispatch by hand.
 - **Kill switch:** `/revoke 0` pauses directive #0. Tickets moved to Ready are then no longer
   authorised, and dispatching under #0 is refused. The pause survives restarts, because seeding
   never overwrites the existing #0 row. `/approve 0` restores it.
@@ -1560,8 +1566,8 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `knowledge-import`,
   `project-discovery`. Bullpen's coordinators (`bullpen-coord-*`) are **not** trusted: they pick their
   own X-Agent and could be prompt-injected. Such a ticket is blocked (`cause: user_input`) with the
-  question `This ticket came from outside (creator <x> / external source). Work it?` and options
-  `Work it` / `Cancel it`, whatever the model decided, and none of the model's field changes are
+  question `This ticket came from outside (creator <x> / external source). Add it to the queue, or start it now?`
+  and options `Add to the queue` / `Start now` / `Not now` / `Cancel it`, whatever the model decided, and none of the model's field changes are
   written. A duplicate decision may still cancel it. External tickets are also left out of the
   other-tickets list the model sees, and can be neither a duplicate original nor a dependency.
   Coordinators are told never to file tickets, and to set `source.external = true` on any ticket filed
@@ -1619,8 +1625,11 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   `triage:<triage event id>:<option index>`. Only Kevin's taps are accepted (the Telegram owner gate).
   A tap is handled in code, never by Leon, resolved against the stored `triage` event, and written with
   the triage Workbench client as Kevin's authority:
-  - provenance question: `Work it` moves the ticket to ready (`blocker: null`), `Cancel it` cancels it
-    (`resolution: cancelled`); either way a comment `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
+  - provenance question: `Add to the queue` moves the ticket to ready (`blocker: null`), approved for the
+    heartbeat's normal cycle; `Start now` does the same, then runs a Leon turn as Kevin's tap that dispatches it at
+    once through every usual check; `Not now` leaves it blocked; `Cancel it` cancels it (`resolution: cancelled`).
+    A tap on an old `Work it` button counts as `Add to the queue`. Each writes a comment
+    `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
   - any other question: the ticket goes back to `needs_spec`, then the same comment is posted; Tess
     re-triages it with the recorded answer.
   Every tap path PATCHes only while the ticket is still at the version triage blocked (stored in the
@@ -1645,10 +1654,10 @@ A picture, a forwarded message (a forwarded voice note is never downloaded), a m
 "capture" or "file this" followed by a pause or "for <project>", or "task", "note" or "idea" followed by a pause or "for" (typed or spoken; never when it
 names a ticket id) is filed as one ticket by code, with an
 Undo button; no Leon turn runs on it. If Kevin's own words do not name exactly one project, Bullpen asks with
-buttons. The ticket is `needs_spec` with `source.external`, so Tess asks "Work it?" before any work. Captures never
+buttons. The ticket is `needs_spec` with `source.external`, so Tess asks "Add it to the queue, or start it now?" before any work. Captures never
 go into a protected project. Links are not opened. Pictures (JPEG, PNG, WebP, up to 5 MB) are held in memory and
 attached to the ticket. Albums become one capture per picture; files and videos are ignored.
-Tess's read-only triage does read capture tickets; she can only ask "Work it?", never mark one a duplicate. Undo cancels the ticket but keeps its attached
+Tess's read-only triage does read capture tickets; she can only ask that question, never mark one a duplicate. Undo cancels the ticket but keeps its attached
 picture (marked external) in Workbench.
 
 ## Leon's project group (BULLPEN-122)

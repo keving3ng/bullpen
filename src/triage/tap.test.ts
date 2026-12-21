@@ -60,27 +60,48 @@ function setup(): { db: DatabaseSync; calls: Calls } {
   return { db: openDatabase(':memory:'), calls: { updates: [], comments: [] } };
 }
 
-const PROVENANCE_QUESTION = 'This ticket came from outside (creator github-sync). Work it?';
+const PROVENANCE_QUESTION = 'This ticket came from outside (creator github-sync). Add it to the queue, or start it now?';
+const PROVENANCE_OPTIONS = ['Add to the queue', 'Start now', 'Not now', 'Cancel it'];
+const READY_PATCH = { status: 'ready', blocker: null };
 
-test('provenance question, Work it: the ticket goes to Ready with no blocker, and Kevin\'s choice is commented', async () => {
-  const { db, calls } = setup();
-  const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, ['Work it', 'Cancel it'], true);
-  const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
-  assert.equal(reply, 'POUR-4: Work it. Moved to Ready.');
-  assert.deepEqual(calls.updates, [['POUR-4', 9, { status: 'ready', blocker: null }]]);
-  assert.match(calls.comments[0]?.[1] ?? '', /^Kevin chose: Work it \(via Telegram, on Kevin's tap\)/);
-  const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
-  assert.equal(answer?.actor, 'kevin');
-  assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option: 'Work it', optionIndex: 0, result: 'ready', version: 10, fingerprint: ticketFingerprint(ticketOf('POUR-4', 'ready', 10)) });
+test('BULLPEN-198: each answer to the provenance question has its own effect, and Kevin\'s choice is commented and recorded', async () => {
+  const cancel = { status: 'cancelled', cancellation: { resolution: 'cancelled', reason: "Kevin chose: Cancel it (via Telegram, on Kevin's tap)" } };
+  const cases = [
+    [0, 'POUR-4: Add to the queue. Moved to Ready: the heartbeat starts it in its normal cycle.', READY_PATCH, 'ready', []],
+    [1, 'POUR-4: Start now. Moved to Ready and approved; starting it now (every usual limit still applies).', READY_PATCH, 'ready', ['POUR-4']],
+    [2, 'POUR-4: Not now. Left as it is: it stays blocked.', undefined, 'not_now', []],
+    [3, 'POUR-4: Cancel it. Cancelled.', cancel, 'cancelled', []],
+  ] as const;
+  for (const [optionIndex, reply, patch, result, started] of cases) {
+    const { db, calls } = setup();
+    const notices: Notice[] = [];
+    const starts: Array<[string, number]> = [];
+    const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true);
+    const handle = createTriageTapHandler({
+      db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db),
+      notifier: { notify: async (notice: Notice): Promise<'sent'> => { notices.push(notice); return 'sent'; } },
+      startNow: async (ticket, messageId) => { starts.push([ticket, messageId]); },
+    });
+    await handle({ eventId: id, optionIndex }, 77);
+    const option = PROVENANCE_OPTIONS[optionIndex] ?? '';
+    assert.deepEqual(notices, [{ kind: 'command_reply', text: reply }], option);
+    assert.deepEqual(calls.updates, patch === undefined ? [] : [['POUR-4', 9, patch]], option);
+    assert.deepEqual(calls.comments, [['POUR-4', `Kevin chose: ${option} (via Telegram, on Kevin's tap). Question: ${PROVENANCE_QUESTION}`]], option);
+    assert.deepEqual(starts, started.map((ticket) => [ticket, 77]), `${option}: only Start now starts it at once`);
+    const answer = listEvents(db, 0, 10).find((event) => event.kind === 'triage_answer');
+    assert.equal(answer?.actor, 'kevin');
+    const version = patch === undefined ? null : 10;
+    const fingerprint = patch === undefined ? null : ticketFingerprint(ticketOf('POUR-4', String(patch.status), 10));
+    assert.deepEqual(answer?.payload, { triageEventId: id, ticket: 'POUR-4', question: PROVENANCE_QUESTION, option, optionIndex, result, version, fingerprint }, option);
+  }
 });
 
-test('provenance question, Cancel it: the ticket is cancelled with resolution cancelled', async () => {
+test('BULLPEN-198: a tap on an old "Work it" button adds the ticket to the queue', async () => {
   const { db, calls } = setup();
-  const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, ['Work it', 'Cancel it'], true);
-  const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 1 });
-  assert.equal(reply, 'POUR-4: Cancel it. Cancelled.');
-  assert.deepEqual(calls.updates[0]?.[2], { status: 'cancelled', cancellation: { resolution: 'cancelled', reason: "Kevin chose: Cancel it (via Telegram, on Kevin's tap)" } });
-  assert.equal(calls.comments.length, 1);
+  const id = blockedEvent(db, 'POUR-4', 'This ticket came from outside (creator github-sync). Work it?', ['Work it', 'Cancel it'], true);
+  const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
+  assert.equal(reply, 'POUR-4: Work it. Moved to Ready: the heartbeat starts it in its normal cycle.');
+  assert.deepEqual(calls.updates, [['POUR-4', 9, READY_PATCH]]);
 });
 
 test('any other question: the ticket goes back to needs_spec for Tess, then the choice is commented', async () => {
@@ -125,7 +146,7 @@ test('the handler replies to Kevin, logs an ignored tap and reports a Workbench 
   const { db, calls } = setup();
   const notices: Notice[] = [];
   const notifier = { notify: async (notice: Notice): Promise<'sent'> => { notices.push(notice); return 'sent'; } };
-  const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, ['Work it', 'Cancel it'], true);
+  const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true);
   await createTriageTapHandler({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db, { failUpdate: true }), notifier })({ eventId: id, optionIndex: 0 });
   assert.deepEqual(notices, [{ kind: 'command_reply', text: 'Could not apply your answer for POUR-4 (Workbench 409). Nothing more was changed.' }]);
   await createTriageTapHandler({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db), notifier })({ eventId: 4242, optionIndex: 0 });
@@ -136,7 +157,7 @@ test('the handler replies to Kevin, logs an ignored tap and reports a Workbench 
 test('a ticket edited after triage blocked it is not touched by any tap: refused, only a comment', async () => {
   for (const optionIndex of [0, 1]) {
     const { db, calls } = setup();
-    const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, ['Work it', 'Cancel it'], true, 8);
+    const id = blockedEvent(db, 'POUR-4', PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true, 8);
     const reply = await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex });
     assert.match(reply ?? '', /Not applied: the ticket changed after Tess asked/);
     assert.deepEqual(calls.updates, [], 'no PATCH: status and blocker stay');
@@ -148,7 +169,7 @@ test('a ticket edited after triage blocked it is not touched by any tap: refused
 });
 
 test('a ticket blocked by a coordinator after Tess asked keeps that blocker and is not moved', async () => {
-  for (const [question, options, provenance] of [[PROVENANCE_QUESTION, ['Work it', 'Cancel it'], true], ['A or B?', ['A', 'B'], false]] as const) {
+  for (const [question, options, provenance] of [[PROVENANCE_QUESTION, PROVENANCE_OPTIONS, true], ['A or B?', ['A', 'B'], false]] as const) {
     const { db, calls } = setup();
     const id = blockedEvent(db, 'POUR-4', question, [...options], provenance);
     const blocker = { cause: 'external_system', reason: 'deploy failed: Keg unreachable' };
@@ -167,7 +188,7 @@ test('a question stored without a version is never applied, and the ticket is no
   const { db, calls } = setup();
   const id = appendEvent(db, new Redactor(), {
     actor: 'triage', kind: 'triage', project: 'pour', ticket: 'POUR-4',
-    payload: { ticket: 'POUR-4', action: 'blocked', question: PROVENANCE_QUESTION, options: ['Work it', 'Cancel it'], provenance: true },
+    payload: { ticket: 'POUR-4', action: 'blocked', question: PROVENANCE_QUESTION, options: PROVENANCE_OPTIONS, provenance: true },
   });
   await handleTriageTap({ db, redactor: new Redactor(), workbench: fakeWorkbench(calls, db) }, { eventId: id, optionIndex: 0 });
   assert.deepEqual(calls.updates, []);

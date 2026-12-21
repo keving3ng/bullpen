@@ -59,8 +59,10 @@ import { prepareLeonEnv } from './leon/env.js';
 import { buildLeonTools } from './leon/tools.js';
 import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
+import type { TurnOrigin } from './leon/turn-context.js';
+import { START_NOW_OPTION, startNowTurnText } from './outside-answers.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
-import { createNotifier, runPendingResend } from './messaging/notifier.js';
+import { createNotifier, deliverTurnReply, runPendingResend } from './messaging/notifier.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
 import type { BotPhotoDeps } from './messaging/bot-photo.js';
 import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
@@ -1020,9 +1022,17 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     });
   };
   // Kevin's tap on a Tess question: Kevin-authority Workbench writes made in code, never a Leon turn.
-  const handleTriageTap = createTriageTapHandler({ db, redactor, workbench: triageWorkbench, notifier });
-  const enqueueTriageTap = (tap: TriageTap): void => {
-    turns = turns.then(() => handleTriageTap(tap));
+  const handleTriageTap = createTriageTapHandler({
+    db, redactor, workbench: triageWorkbench, notifier,
+    // BULLPEN-198: "Start now" is Kevin's tapped turn asking Leon to dispatch it, through every check dispatch applies.
+    startNow: async (ticket, messageId) => {
+      const text = startNowTurnText(ticket);
+      const origin: TurnOrigin = { kind: 'kevin_telegram', messageId, text, tapped: true, tappedOption: START_NOW_OPTION };
+      await deliverTurnReply(notifier, origin, await leon.handle(text, origin));
+    },
+  });
+  const enqueueTriageTap = (tap: TriageTap, messageId: number): void => {
+    turns = turns.then(() => handleTriageTap(tap, messageId));
   };
   const enqueueCapture = (stage: string, work: () => Promise<void>): void => {
     turns = turns.then(async () => {
@@ -1094,7 +1104,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       if (await notifier.queueTap(tap.data, tap.messageId)) return;
       const triageTap = parseTriageTap(tap.data);
       if (triageTap !== undefined) {
-        enqueueTriageTap(triageTap);
+        enqueueTriageTap(triageTap, tap.messageId);
         return;
       }
       // BULLPEN-127: an Undo button is code, not a message to Leon: it reverses one recorded step and says so.
