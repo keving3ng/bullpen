@@ -18,6 +18,12 @@ test('isDocPath: agent instructions, dot directories and build-input .txt files 
   assert.equal(isDocPath('.notes.md'), true, 'a dot file is judged by its extension; only dot directories are excluded');
   assert.equal(isDocPath('notes/agenda.md'), true);
   assert.equal(isDocPath('notes/requirements.md'), true, 'only .txt requirement files are build inputs');
+  // BULLPEN-203: in a reviewed (protected) docs project, Markdown instruction text such as kegclaude's conventions.md is
+  // documentation (Kevin reviews every change anyway); entry points, other extensions and dot directories never are.
+  for (const path of ['conventions.md', 'CONVENTIONS.md', 'docs/copilot-instructions.md', 'WARP.md']) assert.equal(isDocPath(path, true), true, path);
+  for (const path of ['AGENTS.md', 'CLAUDE.md', 'notes/claude.md', 'CLAUDE.local.md', 'agents.override.md', 'GEMINI.md', 'docs/gemini.mdx', 'claude.txt', 'conventions.txt', 'CLAUDE.rst', '.claude/skills/x/SKILL.md', 'requirements.txt']) {
+    assert.equal(isDocPath(path, true), false, `reviewed: ${path}`);
+  }
 });
 
 test('parseLsRemote and changedOtherRefs: created, moved and deleted refs other than main, sorted', () => {

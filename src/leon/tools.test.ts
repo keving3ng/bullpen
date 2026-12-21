@@ -348,6 +348,19 @@ test('4th autonomous dispatch in 24h is refused in a system turn but not in Kevi
   assert.equal(h.dispatched.length, 1);
 });
 
+test('BULLPEN-203: a ticket a run cannot do is refused with its route in a system turn, and started in Kevin\'s turn', async () => {
+  const h = harness();
+  h.deps.workbench.getTicket = async () => ticket({ id: 'POUR-1', projectId: 'pour', description: 'Run the timer skill on Kevin\'s Mac.' });
+  h.turn.begin({ kind: 'heartbeat' });
+  const refused = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 });
+  h.turn.end();
+  assert.match(refused.text, /^refused: capability_mismatch: needs_kevins_mac .*hand it to his foreground agent/);
+  assert.equal(h.dispatched.length, 0);
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'start POUR-1 anyway' });
+  assert.match((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: 0 })).text, /^dispatched:/);
+  h.turn.end();
+});
+
 test('cap holds when Leon passes a non-canonical ticket id that Workbench resolves', async () => {
   const h = harness();
   h.deps.workbench.getTicket = async () => ticket({ id: 'POUR-1', projectId: 'pour' });

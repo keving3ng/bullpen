@@ -6,6 +6,7 @@ import type { ProjectConfig } from '../config.js';
 import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
+import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
 import { summaryPhrase, ticketSummary } from '../store/ticket-summaries.js';
 import { appendEvent } from '../store/events.js';
@@ -201,6 +202,9 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       // In every turn, Kevin's included: lifting a hold is /release or release_hold, never a dispatch.
       const holdRefusal = refuseHeldTicket(deps.db, ticket.id, new Date());
       if (holdRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, holdRefusal);
+      // BULLPEN-203: outside Kevin's own turn, a ticket a run cannot do is not started; Kevin's own start goes ahead.
+      const capability = autonomous ? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project))) : undefined;
+      if (capability !== undefined) return refuseDispatch(deps, project.name, ticket.id, capability);
       const resolution = resolveDispatchDirective(deps.db, ticket, input.directive_id);
       // With no directive at all the supervisor's guard gives the refusal (and logs it), as before.
       if (!resolution.ok && resolution.reason !== NO_DIRECTIVE_REASON) return refuseDispatch(deps, project.name, ticket.id, resolution.reason);

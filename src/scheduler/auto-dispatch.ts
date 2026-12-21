@@ -16,6 +16,7 @@ import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { refuseUntriagedTicket } from '../triage/events.js';
+import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { isSubscriptionUsageRefusal } from '../usage/failover.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
@@ -119,7 +120,9 @@ async function refusalBeforeDirective(
   const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
   if (externalRefusal !== undefined) return externalRefusal;
   return refuseUnclaimableTicket(ticket, openSubtickets) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now())
-    ?? refuseUntriagedTicket(deps.db, ticket, deps.now(), TRIAGE_EVERY_TICKET_SINCE);
+    ?? refuseUntriagedTicket(deps.db, ticket, deps.now(), TRIAGE_EVERY_TICKET_SINCE)
+    // BULLPEN-203: a ticket a run cannot do (by its text against the project's config) is not started; the reason names the route.
+    ?? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project)));
 }
 
 /** One ready ticket's verdict: refused or capped with the reason, or admissible when the pacer allows it. */

@@ -332,6 +332,18 @@ test('a docs project\'s tickets are offered and paced as P3: after code P0-P2 wo
   assert.deepEqual(s.admitted, [3, 2], 'the docs P0 is admitted as P3');
 });
 
+test('BULLPEN-203: a Ready ticket a run cannot do is refused before the pacer with its route; the next ticket is still offered', async () => {
+  const s = setup();
+  const notes: ProjectConfig = { name: 'notes', kind: 'docs', workbenchProject: 'notes', repo: 'r', testCommand: [], deploy: { kind: 'none' } };
+  const code = { ...ticket('N-1', 'notes', 2), description: 'Write a script that rebuilds the index.' };
+  const docs = { ...ticket('N-2', 'notes', 2), description: 'Document how the index is rebuilt.' };
+  const [refused, offered] = await s.run({ projects: [notes], ready: { notes: [code, docs] } });
+  assert.equal(refused?.verdict, 'refused');
+  assert.match(refused?.reason ?? '', /^capability_mismatch: code_in_docs_project .*make it a code project/);
+  assert.equal(offered?.verdict, 'admissible');
+  assert.deepEqual(s.admitted, [3], 'only the docs ticket reached the pacer');
+});
+
 function recordTap(s: Setup, ticketId: string, payload: Record<string, unknown>, actor = 'kevin'): void {
   appendEvent(s.db, s.redactor, { actor, kind: 'triage_answer', ticket: ticketId, payload });
 }

@@ -46,9 +46,15 @@ export function isInstructionFileName(fileName: string): boolean {
   return INSTRUCTION_FILE_PATTERN.test(fileName.toLowerCase());
 }
 
-function isExcludedFile(fileName: string): boolean {
+/** Files every agent reads first (CLAUDE.md, AGENTS.md, GEMINI.md and variants): never documentation, reviewed or not. */
+const ENTRY_POINT_FILE_PATTERN = /^(claude|agents|agent|gemini)[^/]*$/;
+const MARKDOWN_EXTENSIONS: readonly string[] = ['.md', '.mdx', '.markdown'];
+
+function isExcludedFile(fileName: string, reviewed: boolean): boolean {
   const lower = fileName.toLowerCase();
-  if (isInstructionFileName(lower)) return true;
+  // BULLPEN-203: in a reviewed (protected) docs project, instruction text in Markdown such as kegclaude's conventions.md
+  // is its documentation: every change to it already waits for Kevin's review, so it is not also a violation.
+  if (isInstructionFileName(lower)) return !reviewed || ENTRY_POINT_FILE_PATTERN.test(lower) || !MARKDOWN_EXTENSIONS.includes(extensionOf(lower));
   return lower.endsWith('.txt') && BUILD_INPUT_TXT_PATTERN.test(lower);
 }
 
@@ -56,12 +62,15 @@ function isInBuildInputDirectory(directories: readonly string[]): boolean {
   return directories.some((segment) => BUILD_INPUT_DIRECTORIES.includes(segment.toLowerCase()));
 }
 
-/** True for a repo-relative path a docs coordinator may change. */
-export function isDocPath(path: string): boolean {
+/**
+ * True for a repo-relative path a docs coordinator may change. `reviewed`: the project is a protected docs project,
+ * whose every change on main is blocked for Kevin's review (protectedDocsReviewReason).
+ */
+export function isDocPath(path: string, reviewed = false): boolean {
   const segments = path.split('/');
   const fileName = segments.at(-1) ?? '';
   const directories = segments.slice(0, -1);
-  if (fileName === '' || isInDotDirectory(directories) || isInBuildInputDirectory(directories) || isExcludedFile(fileName)) return false;
+  if (fileName === '' || isInDotDirectory(directories) || isInBuildInputDirectory(directories) || isExcludedFile(fileName, reviewed)) return false;
   const extension = extensionOf(fileName);
   if (DOC_EXTENSIONS.includes(extension)) return true;
   return directories[0] === DOCS_DIRECTORY && DOCS_IMAGE_EXTENSIONS.includes(extension);
@@ -103,10 +112,10 @@ export function parseRawDiff(output: string): RawChange[] {
  * The changes a docs run may not make, as labels for the block reason: a path that is not documentation, or a
  * documentation path whose mode is not a plain file (a symlink, submodule or executable could point anywhere).
  */
-export function nonDocChanges(changes: readonly RawChange[]): string[] {
+export function nonDocChanges(changes: readonly RawChange[], reviewed = false): string[] {
   const offending: string[] = [];
   for (const change of changes) {
-    if (!isDocPath(change.path)) offending.push(change.path);
+    if (!isDocPath(change.path, reviewed)) offending.push(change.path);
     else if (!ALLOWED_MODES.includes(change.oldMode) || !ALLOWED_MODES.includes(change.newMode)) offending.push(`${change.path} (mode ${change.newMode})`);
   }
   return offending;

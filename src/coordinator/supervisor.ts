@@ -2726,7 +2726,7 @@ export class Supervisor {
     const before = run.docsRefsBefore ?? new Map<string, string>();
     const otherRefs = changedOtherRefs(before, after, DOCS_MAIN_REF);
     const changes = await this.changesOnMain(run.project, before.get(DOCS_MAIN_REF), after.get(DOCS_MAIN_REF));
-    const offending = nonDocChanges(changes);
+    const offending = nonDocChanges(changes, isProtectedProject(run.project));
     if (offending.length > 0 || otherRefs.length > 0) {
       this.runEvent(run, 'warn', { stage: 'docs_violation', runId: run.runId, paths: offending.slice(0, MAX_NAMED_PATHS), count: offending.length, refs: otherRefs.slice(0, MAX_NAMED_PATHS) });
       return { kind: 'blocked', reason: offending.length > 0 ? docsViolationReason(offending) : docsOtherRefsReason(otherRefs) };
