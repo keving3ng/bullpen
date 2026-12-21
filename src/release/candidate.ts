@@ -190,13 +190,16 @@ export async function joinLiveCandidate(input: CandidateGit & { expectedHead: st
   const dir = mkdtempSync(join(input.checkParentDir, DIR_PREFIX));
   try {
     const git = await freshRepo(input, dir, input.expectedHead);
+    // Already joined: main carries the candidate (its branch may be gone).
+    if (await git.tryRun(['merge-base', '--is-ancestor', input.candidate, MAIN_REF])) return input.expectedHead;
     await git.run(['fetch', '--quiet', '--no-tags', input.repoUrl, `+refs/heads/${input.branch}:refs/heads/candidate`], 'git fetch of the candidate', input.authEnv);
     if ((await git.run(['rev-parse', '--verify', 'refs/heads/candidate^{commit}'], 'git rev-parse of the candidate')) !== input.candidate) throw new Error('the candidate branch moved');
-    if (await git.tryRun(['merge-base', '--is-ancestor', input.candidate, MAIN_REF])) return input.expectedHead;
     const tree = await git.run(['rev-parse', '--verify', `${MAIN_REF}^{tree}`], 'git rev-parse of main\'s tree');
     const joined = await git.run(['commit-tree', tree, '-p', input.expectedHead, '-p', input.candidate, '-m', JOIN_SUBJECT], 'git commit-tree of the join', input.identityEnv);
     if (!SHA_PATTERN.test(joined)) throw new Error('the join is not a commit id');
     await git.run(['push', '--quiet', '--no-verify', input.repoUrl, `${joined}:${MAIN_REF}`], 'git push of the join to main', input.authEnv);
+    // The temporary branch is not needed once main carries the candidate; a failed delete leaves it, nothing more.
+    await git.tryRun(['push', '--quiet', '--no-verify', input.repoUrl, `:refs/heads/${input.branch}`], input.authEnv);
     return joined;
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -810,7 +810,8 @@ export class ReleaseJob {
       const newlyHeld = candidate.held.filter((id) => !plan.held.includes(id));
       const reason = `the reviewer held ${blamed.join(', ')}; candidate ${candidate.bundle.commit.slice(0, 12)} releases the rest without ${newlyHeld.join(', ')}`;
       // Not final yet: if the candidate cannot go out now (a pacer denial, Keg busy), main's head is tried again later.
-      endRelease(this.deps.db, row.id, { state: 'abandoned', reason, at: this.deps.now().toISOString() });
+      // A candidate no ticket may name (only unknown untrusted ones left) is final, as plan()'s blockOnUnknown is.
+      endRelease(this.deps.db, row.id, { state: next === undefined ? 'failed' : 'abandoned', reason, at: this.deps.now().toISOString() });
       this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
       recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held);
       if (!retry) await this.sendBack(row, newlyHeld, blamed, findings);
@@ -820,7 +821,7 @@ export class ReleaseJob {
         kind: 'job_report',
         ref: `release:${row.head}:held`,
         tickets: newlyHeld.map((id) => ({ id })),
-        text: `The release reviewer found a problem in ${blamed.join(', ')}, so Bullpen holds that change back${dependents.length === 0 ? '' : ` (with ${dependents.join(', ')}, which build on it)`} and releases the rest${rest.length === 0 ? '' : ` (${rest.join(', ')})`} without it. Main is unchanged; the held work goes back for rework. Nothing for you to do.`,
+        text: `The release reviewer found a problem in ${blamed.join(', ')}, so Bullpen holds that change back${dependents.length === 0 ? '' : ` (with ${dependents.join(', ')}, which build on it)`}${next === undefined ? '. What is left names only tickets Workbench does not have, so nothing ships until main moves' : ` and releases the rest (${rest.join(', ')}) without it`}. Main is unchanged; the held work goes back for rework. Nothing for you to do.`,
       });
       if (next === undefined) {
         this.event('deploy', { stage: 'release_candidate_unnamed', release: row.id, candidate: candidate.bundle.commit });

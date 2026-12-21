@@ -572,7 +572,9 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   assert.equal(fails.runs.length, 2);
   const unknown = setup({ outcomes: [blockedOn(['BULLPEN-95'])], unknown: ['BULLPEN-127'], tickets: { ...ALL_WAITING, 'BULLPEN-95': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
   await unknown.beats(1);
-  assert.deepEqual([unknown.runs.length, unknown.stages().includes('release_candidate_unnamed')], [1, true]);
+  unknown.clock.now = new Date(unknown.clock.now.getTime() + 2 * HOUR_MS);
+  await unknown.beats(1);
+  assert.deepEqual([unknown.runs.length, unknown.candidates.length, unknown.stages().includes('release_candidate_unnamed')], [1, 1, true], 'final, not rebuilt');
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

@@ -553,7 +553,7 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    one `job_report`, as news ("Nothing for you to do").
 4. **Join.** Once Keg runs the candidate, the next beat pushes one merge commit to main that keeps main's tree
    unchanged (`-s ours`, the candidate as second parent; refused if main moved), so the live release is an ancestor of
-   main again. The next release then reviews main against the candidate and leaves out the main commits the candidate
+   main again, and the candidate's branch is deleted. Branches of candidates that never went live are left in place. The next release then reviews main against the candidate and leaves out the main commits the candidate
    already shipped: the held work and anything newer ship then.
 
 A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg

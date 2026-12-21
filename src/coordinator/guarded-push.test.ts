@@ -325,6 +325,7 @@ test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent cha
   assert.equal(await f.remoteHead(), joined);
   assert.equal(await run(['log', '-1', '--format=%P', joined], f.remote), `${main} ${candidate.bundle.commit}`);
   assert.equal(await run(['diff', '--stat', main, joined], f.remote), '', 'the join changes no file on main');
+  assert.equal(await f.remoteHead(`refs/heads/${candidate.branch}`), '', 'the temporary branch is deleted once joined');
   assert.equal(await joinLiveCandidate({ ...join_, expectedHead: joined }), joined, 'a second join pushes nothing');
   assert.deepEqual(readdirSync(checkParentDir), [], 'its fresh repositories are removed');
 });
