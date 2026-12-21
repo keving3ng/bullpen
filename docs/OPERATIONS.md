@@ -1564,8 +1564,12 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   (`TRUSTED_GITHUB_INTAKE_REPOSITORIES = ['keving3ng/workbench-intake']` in
   `src/clients/workbench.ts`; a GitHub source with no repository is external); or when its
   `created_by` matches none of `TRUSTED_CREATOR_PATTERNS` (`src/triage/provenance.ts`): `human`,
-  `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `knowledge-import`,
-  `project-discovery`. Bullpen's coordinators (`bullpen-coord-*`) are **not** trusted: they pick their
+  `claude-mac`, `mcp-*`, `codex-*`, `keg-*`, `bullpen-leon`, `bullpen-audit`, `bullpen-release`,
+  `knowledge-import`, `project-discovery`; after Workbench's auth cutover a listed name counts only when
+  Workbench authenticated the ticket or it predates the cutover (see "Authenticated creators"). `bullpen-release`
+  (BULLPEN-256) is the release job, so the release reviewer's findings reach normal triage; it is not a
+  self-ticket creator, so a finding in the Bullpen project still meets the self-improvement dispatch gate.
+  Bullpen's coordinators (`bullpen-coord-*`) are **not** trusted: they pick their
   own X-Agent and could be prompt-injected. Such a ticket is blocked (`cause: user_input`) with the
   question `This ticket came from outside (creator <x> / external source). Add it to the queue, or start it now?`
   and options `Add to the queue` / `Start now` / `Not now` / `Cancel it`, whatever the model decided, and none of the model's field changes are

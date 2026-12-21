@@ -367,30 +367,22 @@ test('Tess skips a held ticket (not counted as stuck) and triages it once the ho
 // BENCH-85 / BULLPEN-49: after Workbench's auth cutover, a trusted creator name counts only when authenticated or older.
 const CUTOVER = 1000;
 
-test('BENCH-85 triage: a trusted creator, unauthenticated and created after the cutover, is blocked with the question', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', CUTOVER + 1, { createdBy: 'claude-mac', createdByAuthenticated: false })] }, cutover: { since: CUTOVER } });
-  await runTriage(h.deps);
-  assert.equal(h.updates[0]?.patch['status'], 'blocked');
-  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator claude-mac not authenticated by Workbench). Add it to the queue, or start it now?');
-});
-
-test('BENCH-85 triage: missing created_by_authenticated after the cutover is refused', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', CUTOVER + 1, { createdBy: 'human' })] }, cutover: { since: CUTOVER } });
-  await runTriage(h.deps);
-  assert.equal(h.updates[0]?.patch['status'], 'blocked');
-});
-
-test('BENCH-85 triage: missing created_at after the cutover is refused', async () => {
-  const h = harness({ projects: { pour: [task('POUR-1', 0, { createdBy: 'human' })] }, cutover: { since: CUTOVER } });
-  await runTriage(h.deps);
-  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+test('BENCH-85 triage: a trusted creator after the cutover, unauthenticated or with a field missing, is blocked with the question', async () => {
+  // BULLPEN-256: bullpen-release is trusted by name, and like every trusted name that is not enough on its own.
+  for (const [createdBy, createdAt, auth] of [['claude-mac', CUTOVER + 1, false], ['bullpen-release', CUTOVER + 1, false], ['human', CUTOVER + 1, undefined], ['human', 0, undefined]] as const) {
+    const h = harness({ projects: { pour: [task('POUR-1', createdAt, { createdBy, ...(auth === undefined ? {} : { createdByAuthenticated: auth }) })] }, cutover: { since: CUTOVER } });
+    await runTriage(h.deps);
+    assert.equal(h.updates[0]?.patch['status'], 'blocked', `${createdBy} ${createdAt}`);
+    assert.equal(events(h.db, 'triage')[0]?.payload['question'], `This ticket came from outside (creator ${createdBy} not authenticated by Workbench). Add it to the queue, or start it now?`);
+  }
 });
 
 test('BENCH-85 triage: authenticated, or created before the cutover, goes to ready', async () => {
-  for (const ticket of [task('POUR-1', CUTOVER + 1, { createdBy: 'human', createdByAuthenticated: true }), task('POUR-1', CUTOVER - 1, { createdBy: 'human' })]) {
+  for (const ticket of [task('POUR-1', CUTOVER + 1, { createdBy: 'human', createdByAuthenticated: true }), task('POUR-1', CUTOVER - 1, { createdBy: 'human' }),
+    task('POUR-1', CUTOVER + 1, { createdBy: 'bullpen-release', createdByAuthenticated: true })]) { // BULLPEN-256
     const h = harness({ projects: { pour: [ticket] }, cutover: { since: CUTOVER } });
     await runTriage(h.deps);
-    assert.equal(h.updates[0]?.patch['status'], 'ready');
+    assert.equal(h.updates[0]?.patch['status'], 'ready', ticket.createdBy);
   }
 });
 

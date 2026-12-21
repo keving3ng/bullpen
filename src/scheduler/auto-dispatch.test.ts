@@ -354,6 +354,13 @@ test('BULLPEN-69: a Ready ticket from outside is refused until Kevin approved it
   assert.deepEqual(await verdictOf(s, { ...external, description: 'edited later' }), UNAPPROVED, 'an edit voids it');
 });
 
+test('BULLPEN-256: after the cutover a release-reviewer ticket is trusted only when Workbench authenticated it; a coordinator\'s never', async () => {
+  const from = (id: string, createdBy: string, createdByAuthenticated: boolean): WorkbenchTicket => ({ ...ticket(id, 'pour', 2), createdBy, createdByAuthenticated, createdAt: 2000 });
+  const ready = { pour: [from('P-1', 'bullpen-release', true), from('P-2', 'bullpen-release', false), from('P-3', 'bullpen-coord-overpour-P-9', true)] };
+  const candidates = await setup().run({ ready, cutover: { since: 1000 } });
+  assert.deepEqual(candidates.map((c) => [c.ticket, c.verdict, c.reason]), [['P-1', 'admissible', undefined], ['P-2', ...UNAPPROVED], ['P-3', ...UNAPPROVED]]);
+});
+
 test('BULLPEN-69: only Kevin\'s own "ready" answer with a fingerprint approves', async () => {
   const s = setup();
   const external = { ...ticket('P-1', 'pour', 0), externalSource: true };
