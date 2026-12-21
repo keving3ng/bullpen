@@ -44,8 +44,11 @@ authors' own toy support-desk benchmark (they call the audit result illustrative
 | Multi-agent | Say when delegation is worthwhile; divide work by the context each part needs. | Mandatory delegation; fixed roles that mirror an org chart. |
 | Resources | Show the real time and token limits; say whether to finish fast or use what is available; name the kinds of early stop to avoid, but keep required approvals. | Limits too small for the task (but keep hard limits as backstops). |
 
-It also suggests, for unattended runs, a tool for the agent to report problems with its task or environment, and
-the `/claude-api prompt-audit` and `/claude-api harness-audit` commands to find these patterns.
+It also suggests, for unattended runs, a tool for the agent to report problems with its task or environment (a
+missing file, a failing credential, a silent tool failure), and commands to find these patterns: `/doctor prompt-audit`
+in Claude Code, `/claude-api prompt-audit` for custom harnesses and `/claude-api harness-audit` for harness code. In the
+authors' test with eight planted anti-patterns, the audits cut cost per ticket about 23% and raised accuracy from 99.1%
+to 99.9%.
 
 ## Bullpen's harnesses
 
