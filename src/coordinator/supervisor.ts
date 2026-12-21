@@ -92,6 +92,7 @@ import {
 } from './paths.js';
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
+import { configChangeResumeNote, configChangeWaitOf, waitersOf } from './config-change.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
 import type { Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
@@ -2664,7 +2665,10 @@ export class Supervisor {
     run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.readResultPictures(run, result.pictures) : undefined;
     this.recordPlainSummary(run, result?.plain);
     if (result?.status === 'done') this.recordRunWriteup(run, result);
-    return { decision: decisionFromResult(result, this.isSelfDeployProject(run.project.name)), modelFixable: result?.blocker_cause !== 'user_input' };
+    // BULLPEN-216: a deploy waiting on Keg's change request is not the model's to fix: no stronger-model retry.
+    const configChange = result?.status === 'blocked' ? configChangeWaitOf(result.deploy_failure, run.ticketId, (request) => waitersOf(this.deps.db, request)) : undefined;
+    const decision = decisionFromResult(result, this.isSelfDeployProject(run.project.name), configChange);
+    return { decision, modelFixable: result?.blocker_cause !== 'user_input' && configChange === undefined };
   }
 
   /** BULLPEN-80: the run's plain "what and why" for Kevin's notices about this ticket (approval, live, failed), redacted like events. */
@@ -3385,7 +3389,8 @@ export class Supervisor {
     // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.limitsNote(run, budgetUsd) + depsNote + deadlockNote + priorNote;
+    const resumeNote = configChangeResumeNote(this.deps.db, ticket.id);
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.limitsNote(run, budgetUsd) + depsNote + deadlockNote + resumeNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.
@@ -3532,7 +3537,7 @@ export class Supervisor {
       const named = title === undefined || title.trim() === '' ? {} : { title };
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
       // BULLPEN-115: only a coordinator's own blocker_reason counts, never one Bullpen made (setup, live check, push guards, no result).
-      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input') await this.fileCheckForRecurringBlocker(run, decision.reason);
+      if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
       await this.recordMicroRetro(run, decision);
       // Logged after the outcome so the run's latest error-ish event is the finalize failure.
       if (failure !== undefined) {

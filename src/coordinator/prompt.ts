@@ -7,6 +7,7 @@ import { isWorkbenchProject, isProtectedProject, SELF_PROJECT } from '../dispatc
 import { MAX_AREA_BYTES, MAX_FILE_BYTES, MAX_FILES } from '../memory/areas.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import { AWAITING_RELEASE_ACTION } from './finalize.js';
+import { CONFIG_CHANGE_CODE } from './config-change.js';
 import { READING_LIST_MARKER } from '../triage/apply.js';
 import { neutraliseTag } from '../untrusted.js';
 import { localClock } from '../clock.js';
@@ -92,18 +93,24 @@ function selfDeploySteps(deployCommand: string): string {
    Never report "done" for a self-deploy that has not succeeded.`;
 }
 
+/**
+ * BULLPEN-216: a deploy Keg refuses until its infra changes waits on Keg's change request, never on a retry. Bullpen
+ * reads `deploy_failure`, links the request and reruns only the deploy once it is done (src/coordinator/config-change.ts).
+ */
+const CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE_CODE}, do not retry it: Keg's own configuration must change first. Use the change request Keg names for it, or file one with Keg's request_change and use the id it returns (never an example id). Write a "blocked" result with "deploy_failure": {"code": "${CONFIG_CHANGE_CODE}", "request": "<that request's ticket id>", "job_id": "<the failed job>", "commit": "<the main commit>"}. Bullpen links the request and reruns only the deploy once it is done.`;
+
 /** Lifecycle steps 5 and 6: Keg projects deploy with their command; push projects ship on merge; none never deploy. */
 function deployAndVerifySteps(project: ProjectConfig): string {
   if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
     return selfDeploySteps(project.deploy.deployCommand.join(' '));
   }
   if (project.prototype !== undefined && project.deploy.kind === 'keg') {
-    return `5. Deploy with: \`${project.deploy.deployCommand.join(' ')}\` from the repo (WORKBENCH_TASK_ID and KEG_AGENT are already set; do not change them or keg.json).\n6. Keg checks the app's health itself. Do not try to open its address: you cannot reach it. Report the release Keg gave you.`;
+    return `5. Deploy with: \`${project.deploy.deployCommand.join(' ')}\` from the repo (WORKBENCH_TASK_ID and KEG_AGENT are already set; do not change them or keg.json).\n${CONFIG_CHANGE_RULE}\n6. Keg checks the app's health itself. Do not try to open its address: you cannot reach it. Report the release Keg gave you.`;
   }
   if (project.deploy.kind === 'keg') {
     const deployCommand = project.deploy.deployCommand.join(' ');
     const verify = project.healthUrl === undefined ? 'Verify the live service is healthy.' : `Verify the live service is healthy: ${project.healthUrl}`;
-    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n6. ${verify}`;
+    return `5. Deploy with: \`${deployCommand}\` (WORKBENCH_TASK_ID and KEG_AGENT are already set in your environment; do not change them).\n${CONFIG_CHANGE_RULE}\n6. ${verify}`;
   }
   if (project.deploy.kind === 'push') {
     const verify = project.healthUrl === undefined ? 'There is no health URL to verify.' : `Once CI finishes, you may check: ${project.healthUrl}`;

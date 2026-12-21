@@ -1,10 +1,12 @@
 import { WorkbenchError } from '../clients/workbench.js';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { EventKind } from '../store/events.js';
 import { outageReason } from '../outage-retry.js';
 import type { OutageService } from '../outage-retry.js';
 import type { BlockerCause, CoordinatorResult, Retro } from './result.js';
 import { sleep } from '../async.js';
+import { configChangeEventFields, configChangePatch } from './config-change.js';
+import type { ConfigChangeWait } from './config-change.js';
 
 /**
  * Why a run was ended from outside the run loop (stop(), lost lease, wall-clock limit). BULLPEN-73's self-check
@@ -23,7 +25,7 @@ export type Termination =
 export type Decision =
   | { kind: 'done'; result: CoordinatorResult }
   /** `fromCoordinator`: the reason is the coordinator's own blocker_reason (BULLPEN-115 counts only those), not one Bullpen made. */
-  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string }
+  | { kind: 'blocked'; reason: string; cause?: BlockerCause; releaseCommit?: string; fromCoordinator?: true; retro?: Retro; /** BULLPEN-163: Kevin's numbered steps (self-deploy project only). */ userAction?: string; /** BULLPEN-216: the deploy waits on Keg's change request. */ configChange?: ConfigChangeWait }
   | { kind: 'limit_hit'; resetsAt: number | undefined }
   | { kind: 'setup_failed'; message: string; /** BULLPEN-193: GitHub or the vault was down: Bullpen retries once it answers. */ outage?: OutageService }
   | Termination;
@@ -83,11 +85,13 @@ export const FINAL_STATUS: Record<Exclude<Decision['kind'], 'shutdown'>, string>
  * `acceptsCause`: only the self-deploy project may name a blocker cause or Kevin's steps (BULLPEN-163); elsewhere the
  * cause is verification and the steps are appended to the reason for Leon.
  */
-export function decisionFromResult(result: CoordinatorResult | undefined, acceptsCause: boolean): Decision {
+export function decisionFromResult(result: CoordinatorResult | undefined, acceptsCause: boolean, configChange?: ConfigChangeWait): Decision {
   if (result === undefined) return { kind: 'blocked', reason: NO_RESULT_REASON };
   if (result.status === 'done') return { kind: 'done', result };
   const reason = result.blocker_reason ?? result.summary;
   const retro = result.retro === undefined ? {} : { retro: result.retro };
+  // BULLPEN-216: any project's deploy may wait on Keg's change request; Bullpen checks the request before it links it.
+  if (configChange !== undefined) return { kind: 'blocked', reason, configChange, fromCoordinator: true, ...retro };
   const userAction = result.user_action;
   if (!acceptsCause) {
     const withSteps = userAction === undefined ? reason : `${reason}\n\nSteps for Kevin:\n${userAction}`;
@@ -156,13 +160,17 @@ function isRetryable(error: unknown): boolean {
   return error.status === HTTP_CONFLICT || error.status === STATUS_UNREACHABLE || error.status >= HTTP_SERVER_ERROR_MIN;
 }
 
+/** A PATCH built from the ticket as it reads now (BULLPEN-216: its depends_on). */
+type PatchOf = (ticket: WorkbenchTicket) => Record<string, unknown>;
+
 /** Re-reads the version and PATCHes, up to FINALIZE_ATTEMPTS times on retryable errors; throws the last error. */
-async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unknown>): Promise<void> {
+async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unknown> | PatchOf): Promise<void> {
   const { wb, ticketId, claimToken } = target;
-  const safePatch = redactDeep(patch, target.redact) as Record<string, unknown>;
+  const patchOf: PatchOf = typeof patch === 'function' ? patch : () => patch;
+  const safePatchOf = (ticket: WorkbenchTicket): Record<string, unknown> => redactDeep(patchOf(ticket), target.redact) as Record<string, unknown>;
   for (let attempt = 1; ; attempt += 1) {
     // Re-read the version every time: heartbeats or humans may have bumped it.
-    const failure = await updateOnce(wb, ticketId, safePatch, claimToken);
+    const failure = await updateOnce(wb, ticketId, safePatchOf, claimToken);
     if (failure === undefined) return;
     if (attempt >= FINALIZE_ATTEMPTS || !isRetryable(failure.error)) throw failure.error;
     await sleep(target.retryDelayMs * attempt);
@@ -170,10 +178,10 @@ async function updateWithRetry(target: FinalizeTarget, patch: Record<string, unk
 }
 
 /** One re-read and PATCH; the thrown error, or undefined when it went through. */
-async function updateOnce(wb: FinalizeTarget['wb'], ticketId: string, patch: Record<string, unknown>, claimToken: string | undefined): Promise<{ error: unknown } | undefined> {
+async function updateOnce(wb: FinalizeTarget['wb'], ticketId: string, patchOf: PatchOf, claimToken: string | undefined): Promise<{ error: unknown } | undefined> {
   try {
-    const version = (await wb.getTicket(ticketId)).version;
-    await wb.updateTicket(ticketId, version, patch, claimToken);
+    const ticket = await wb.getTicket(ticketId);
+    await wb.updateTicket(ticketId, ticket.version, patchOf(ticket), claimToken);
     return undefined;
   } catch (error) {
     return { error };
@@ -196,6 +204,13 @@ async function blockStopped(target: FinalizeTarget, reason: string): Promise<voi
 
 /** Writes the decision to Workbench; throws when the write ultimately fails. lost_claim and shutdown never touch Workbench. */
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
+  if (decision.kind === 'blocked' && decision.configChange !== undefined) {
+    const wait = decision.configChange;
+    const requestStatus = await requestStatusOf(target.wb, wait.request);
+    const withdraw = target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
+    await updateWithRetry(target, (ticket) => ({ ...configChangePatch(ticket, wait, requestStatus, decision.reason), ...withdraw }));
+    return;
+  }
   const patch = ticketPatchFor(decision);
   if (patch !== undefined) {
     // Every close, retroactive or not, is this patch (a done one carries blocker: null).
@@ -209,9 +224,19 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   if (decision.kind === 'requeued' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, target.redact(requeueReason(decision.reason)));
 }
 
+/** The change request's Workbench status, or undefined when it cannot be read (then it is named, never linked). */
+async function requestStatusOf(wb: WorkbenchClient, request: string): Promise<string | undefined> {
+  try {
+    return (await wb.getTicket(request)).status;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The event that records the decision in the log, if any. */
 export function outcomeEventFor(decision: Decision): { kind: EventKind; payload: Record<string, unknown> } | undefined {
   if (decision.kind === 'done') return { kind: 'done', payload: { summary: decision.result.summary, evidence: decision.result.evidence } };
+  if (decision.kind === 'blocked' && decision.configChange !== undefined) return { kind: 'blocked', payload: { reason: decision.reason, ...configChangeEventFields(decision.configChange) } };
   if (decision.kind === 'blocked') return { kind: 'blocked', payload: decision.cause === undefined ? { reason: decision.reason } : { reason: decision.reason, cause: decision.cause } };
   if (decision.kind === 'setup_failed') return { kind: 'blocked', payload: { reason: setupFailureReason(decision.message, decision.outage) } };
   if (decision.kind === 'timed_out') return { kind: 'blocked', payload: { reason: decision.reason } };

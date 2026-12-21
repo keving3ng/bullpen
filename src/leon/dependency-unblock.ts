@@ -5,6 +5,8 @@ import { isHumanOnlyTicket, protectedUnblockRefusal } from '../dispatch-authorit
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
+import type { TicketBlocker } from '../clients/workbench.js';
+import { CONFIG_CHANGE_ACTION, configChangeResumeFields, EXTERNAL_SYSTEM_CAUSE } from '../coordinator/config-change.js';
 
 /**
  * BULLPEN-66:
@@ -27,7 +29,9 @@ import { unblockRefusal } from './ticket-decisions.js';
  * Who can write the fields it trusts: Kevin and Bullpen's main process. Coordinators never hold a Workbench token
  * (BENCH-85: the token is main-process only and reaches no coordinator env); their blockers are written by finalize
  * with cause user_input, verification or (BULLPEN-163, awaiting the next self-deploy) dependency, and never a task_id, so a
- * coordinator cannot craft a dependency blocker this sweep clears. A ticket
+ * coordinator cannot craft a dependency blocker this sweep clears. The one exception (BULLPEN-216): a coordinator names
+ * Keg's change request its failed deploy waits on; finalize links it only while Workbench reads it open, so the most a
+ * false report does is hold its own ticket until that ticket is done and then rerun one deploy. A ticket
  * freed here goes through every dispatch brake as any Ready ticket does, and Bullpen's own tickets start only once Kevin approved them in keg-stamper (BULLPEN-74).
  */
 
@@ -37,6 +41,19 @@ const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
 /** Only a blocker of this cause is cleared by the sweep: a user_input or other blocker that merely names a task waits for Kevin. */
 const DEPENDENCY_CAUSE = 'dependency';
+const CANCELLED_STATUS = 'cancelled';
+
+/**
+ * BULLPEN-216: a deploy waiting on Keg's change request (cause external_system with Bullpen's own action, written by
+ * finalize from a verified request) is swept like a dependency. Only Bullpen's main process writes that action.
+ */
+function isConfigChangeWait(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAction'> | undefined): boolean {
+  return blocker?.cause === EXTERNAL_SYSTEM_CAUSE && blocker.resolutionAction === CONFIG_CHANGE_ACTION;
+}
+
+function isSweptBlocker(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAction'> | undefined): boolean {
+  return blocker?.cause === DEPENDENCY_CAUSE || isConfigChangeWait(blocker);
+}
 
 
 export type DependencyWorkbench = Pick<WorkbenchClient, 'listTasks' | 'getTicketState' | 'getTicket' | 'updateTicket' | 'comment'>;
@@ -57,12 +74,15 @@ function logError(deps: DependencyUnblockDeps, ticket: string, error: unknown): 
 async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicket, statusOf: (id: string) => Promise<string>): Promise<string | undefined> {
   const state = await deps.workbench.getTicketState(candidate.id);
   const dependency = state.blocker?.resolutionTaskId;
-  if (dependency === undefined || state.blocker?.cause !== DEPENDENCY_CAUSE) return undefined;
+  if (dependency === undefined || !isSweptBlocker(state.blocker)) return undefined;
+  const configChange = isConfigChangeWait(state.blocker);
   // Managed project, not human-step/human-only, still blocked, blocker owned by the agent or the user (Kevin's "Yes, auto-clear").
   if (unblockRefusal(state, deps.projects) !== undefined) return undefined;
   if (protectedUnblockRefusal(state.ticket, deps.projects) !== undefined) return undefined;
   // The blocker's task must be a declared dependency (Workbench depends_on), not just a task named in blocker text.
   if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
+  // BULLPEN-216: a cancelled change request will never let the deploy pass: Kevin decides, and the sweep stops looking.
+  if (configChange && (await statusOf(dependency)) === CANCELLED_STATUS) return handBackCancelled(deps, state.ticket, dependency);
   // Every dependency must be done: the blocker's task, every declared depends_on and anything still in blocked_by.
   for (const id of new Set([dependency, ...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {
     if ((await statusOf(id)) !== DONE_STATUS) return undefined;
@@ -70,21 +90,34 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
   // The ticket is Ready now: a failed comment must not leave the move unrecorded.
   try {
-    await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.`);
+    const rerun = configChange ? ' The next run reruns only the failed deploy, once.' : '';
+    await deps.workbench.comment(state.ticket.id, `Bullpen: dependency ${dependency} is done, so the blocker was cleared and the ticket moved to Ready.${rerun}`);
   } catch (error) {
     logError(deps, state.ticket.id, error);
   }
   appendEvent(deps.db, deps.redactor, {
     actor: ACTOR, kind: 'ticket_decision', ticket: state.ticket.id,
-    payload: { ticket: state.ticket.id, source: 'dependency', dependency, result: 'ready' },
+    payload: { ticket: state.ticket.id, ...(configChange ? configChangeResumeFields(dependency) : { source: 'dependency', dependency, result: 'ready' }) },
   });
   return `${state.ticket.id} (${dependency} done)`;
+}
+
+/** BULLPEN-216: the change request was cancelled: the ticket stays blocked, now for Kevin, and is not swept again. */
+async function handBackCancelled(deps: DependencyUnblockDeps, ticket: WorkbenchTicket, request: string): Promise<undefined> {
+  const reason = `Keg's change request ${request} was cancelled, so this ticket's deploy cannot pass by itself.`;
+  const resolution = { owner: 'user', action: 'File the configuration change with Keg again or decide what to do, then move the ticket back to Ready', task_id: request };
+  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: BLOCKED_STATUS, blocker: { cause: 'user_input', reason, resolution } });
+  appendEvent(deps.db, deps.redactor, {
+    actor: ACTOR, kind: 'ticket_decision', ticket: ticket.id,
+    payload: { ticket: ticket.id, source: 'config_change', dependency: request, result: 'cancelled' },
+  });
+  return undefined;
 }
 
 /** False when the listing already shows the task is not blocked on a dependency, so no per-ticket read is needed. */
 function mayWaitOnDependency(task: WorkbenchTaskDetail): boolean {
   if (task.listedBlocker === undefined) return true;
-  return task.listedBlocker !== null && task.listedBlocker.cause === DEPENDENCY_CAUSE && task.listedBlocker.resolutionTaskId !== undefined;
+  return task.listedBlocker !== null && isSweptBlocker(task.listedBlocker) && task.listedBlocker.resolutionTaskId !== undefined;
 }
 
 /** The blocked tickets of one Workbench project moved to Ready; a failed listing or ticket is logged and skipped. */

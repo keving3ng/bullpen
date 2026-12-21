@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { z } from 'zod';
 import { ProposalRequest } from './repo-proposal.js';
+import { DeployFailure } from './config-change.js';
 
 /**
  * Workbench blocker causes a coordinator may report: Kevin must act (`user_input`), the work did not verify, or
@@ -79,6 +80,8 @@ export const CoordinatorResult = z.object({
   pictures: z.array(ResultPicture).min(1).max(MAX_RESULT_PICTURES).optional().catch(undefined),
   /** BULLPEN-130: what slowed the run and what in the harness was wrong or missing. A malformed one is ignored. */
   retro: Retro.optional().catch(undefined),
+  /** BULLPEN-216: a Keg deploy that failed with a code, and Keg's change request it waits on (src/coordinator/config-change.ts). */
+  deploy_failure: DeployFailure.optional().catch(undefined),
 });
 
 export type CoordinatorResult = z.infer<typeof CoordinatorResult>;
