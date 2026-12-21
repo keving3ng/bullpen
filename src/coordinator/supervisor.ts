@@ -36,7 +36,7 @@ import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
 import { usageRowKey } from '../usage/usage-rows.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { CLAIM_UNREACHABLE_OUTCOME, refuseHumanOnlyTicket } from '../dispatch-authority.js';
+import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
 import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
@@ -75,7 +75,6 @@ import { applyDecisionToWorkbench, decisionFromResult, FINAL_STATUS, outcomeEven
 import type { Decision, Termination } from './finalize.js';
 import { agentRunReport } from './run-report.js';
 import { changedOtherRefs, docsOtherRefsReason, docsUncheckedReason, docsViolationReason, MAX_NAMED_PATHS, nonDocChanges, parseLsRemote, parseRawDiff, protectedDocsReviewReason, docsGapNote } from './docs-guard.js';
-import { hasHumanHold } from '../trusted-start.js';
 import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../dispatch-authority.js';
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
@@ -820,7 +819,7 @@ export class Supervisor {
     }
     if (this.guardedRunConflict(input.project)) return this.refuseGuardedConflict(input, request);
     // Every dispatch path ends here, so the human-only label guard holds for Leon, the heartbeat and Kevin alike.
-    const labelRead = await this.humanOnlyRefusal(input);
+    const labelRead = await this.humanOnlyRefusal(input, requested);
     const labelRefusal = 'reason' in labelRead ? labelRead : undefined;
     if (labelRefusal !== undefined) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: labelRefusal.reason, detail: labelRefusal.detail, ...request } });
@@ -910,14 +909,14 @@ export class Supervisor {
    * (dispatch-authority.ts refuseHumanOnlyTicket). Fails closed: a ticket whose labels cannot be read is not dispatched.
    * Otherwise returns the ticket's Workbench version, logged with the dispatch for the autonomous cap (BULLPEN-54).
    */
-  private async humanOnlyRefusal(input: DispatchRequest): Promise<{ reason: HumanOnlyRefusal; detail: string } | { version: number; ticket: WorkbenchTicket }> {
+  private async humanOnlyRefusal(input: DispatchRequest, project: ProjectConfig | undefined): Promise<{ reason: HumanOnlyRefusal; detail: string } | { version: number; ticket: WorkbenchTicket }> {
     let ticket: WorkbenchTicket;
     try {
       ticket = await this.deps.workbench(coordinatorAgent(input.project, input.ticket)).getTicket(input.ticket);
     } catch (error) {
       return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
     }
-    const refusal = refuseHumanOnlyTicket(ticket);
+    const refusal = refuseHumanOnlyTicket(ticket) ?? (input.autonomous && project ? refuseSupervisedStart(project, ticket) : undefined);
     return refusal === undefined ? { version: ticket.version, ticket } : { reason: 'human_only', detail: refusal };
   }
 
@@ -1581,7 +1580,7 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
-      if (run.approvedFingerprint !== undefined && isWorkbenchProject(run.project) && run.ticket !== undefined && hasHumanHold(run.ticket)) {
+      if (run.approvedFingerprint !== undefined && run.ticket !== undefined && refuseSupervisedStart(run.project, run.ticket) !== undefined) {
         await this.refuseHumanOnlyClaim(run, 'Workbench ticket now has a human-held label');
         return;
       }

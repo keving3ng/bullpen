@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { ruleFiredNotice } from '../messaging/notice-text.js';
@@ -188,6 +188,8 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const answerRefusal = isFromOutside(ticket, cutover, deps.selfTrustedCreators) ? outsideAnswerRefusal('dispatch', tapped) : undefined;
       if (answerRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, answerRefusal);
       const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));
+      const supervised = autonomous ? refuseSupervisedStart(project, ticket) : undefined;
+      if (supervised !== undefined) return refuseDispatch(deps, project.name, ticket.id, supervised);
       // A transcript is never an approval of a ticket from outside, in any project.
       const unapproved = autonomous || (origin.kind === 'kevin_telegram' && origin.voice === true);
       const externalRefusal = unapproved ? refuseUnapprovedExternalTicket(deps.db, ticket, cutover, deps.selfTrustedCreators) : undefined;

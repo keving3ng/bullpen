@@ -450,7 +450,7 @@ test('a ticket under another directive is asked about too, and once approved is 
   assert.match(w.prompts.at(-1)?.split('Admissible Ready tickets')[1] ?? '', /BULLPEN-1/);
 });
 
-test('BULLPEN-287: a pending Workbench security decision does not stall an ordinary authenticated start', async () => {
+test('BULLPEN-291: supervised Workbench work stays out of automatic start requests', async () => {
   const w = world();
   w.keg.auto = true;
   w.deps.selfTrustedCreators = ['codex-mac'];
@@ -459,7 +459,7 @@ test('BULLPEN-287: a pending Workbench security decision does not stall an ordin
   await w.beat();
   w.add('BENCH-2', 'bench', creator);
   for (let i = 0; i < 3; i += 1) await w.beat();
-  assert.deepEqual(w.asked(), ['BENCH-1', 'BENCH-2']);
+  assert.deepEqual(w.asked(), ['BENCH-2']);
   assert.deepEqual(tickets(w), ['BENCH-2']);
   assert.equal(w.dispatched[0]?.approvedFingerprint, w.starts.find((start) => start.task_id === 'BENCH-2')?.fingerprint);
 });

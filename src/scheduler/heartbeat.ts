@@ -692,6 +692,18 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
   }
 }
 
+function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
+  const busy = new Set(deps.supervisor.activeRuns().map((run) => run.project));
+  const now = deps.now();
+  let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
+  for (const project of remaining) {
+    if (busy.has(project.name)) continue;
+    const top = pickAutoStart(deps, state, project, now);
+    if (top && (!best || top.priority < best.top.priority)) best = { project, top };
+  }
+  return best;
+}
+
 /**
  * Starts, for each idle repo, its top runnable Ready ticket under directive #0 (in a protected repo, one whose start
  * Manta approved for the current text). `projects` are exactly
@@ -708,13 +720,13 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   const dispatcher = deps.dispatcher;
   if (dispatcher === undefined) return [];
   const started: AutoStart[] = [];
-  for (const project of projects) {
-    // Re-read for each repo: a dispatch awaited for an earlier repo, or a Leon turn, may have changed them.
-    if (getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active !== true) break;
-    const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);
-    if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
-    const top = pickAutoStart(deps, state, project, deps.now());
-    if (top === undefined) continue;
+  const remaining = new Set(projects.filter((project) => !state.failures[`workbench:${project.name}`]));
+  // Re-rank after every await. A new hold may change a repo's best candidate.
+  while (remaining.size && getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active === true) {
+    const best = nextAutoStart(deps, state, remaining);
+    if (!best) break;
+    const { project, top } = best;
+    remaining.delete(project);
     const startedRun = await dispatchAutoStart(deps, dispatcher, project, top);
     if (startedRun !== undefined) started.push(startedRun);
   }

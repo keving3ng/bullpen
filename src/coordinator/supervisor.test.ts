@@ -3294,6 +3294,14 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
 
 // BULLPEN-74: the last gate for protected projects, whichever path dispatched.
 const PROTECTED_RUN = { overpourWorkbenchProject: 'bench', claimProjectId: 'bench', fixture: 'stream-ok.jsonl', result: DONE_RESULT };
+test('BULLPEN-291: an approved Workbench start cannot consume an attempt on a supervised ticket', async () => {
+  const h = makeHarness({ ...PROTECTED_RUN, ticketLabels: [' Security '] });
+  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 1, autonomous: true, approvedFingerprint: 'approved' });
+  assert.deepEqual(guard, { ok: false, reason: 'human_only' });
+  assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket']);
+  assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+});
+
 
 test('an autonomous dispatch in a protected project without an approved fingerprint is refused before any claim', async () => {
   const h = makeHarness(PROTECTED_RUN);

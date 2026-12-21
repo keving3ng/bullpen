@@ -576,14 +576,15 @@ test('BULLPEN-156: a heartbeat passes over tickets Workbench would refuse to cla
   assert.deepEqual(heartbeatEvents(h.db)[0]?.['unclaimable'], { waiting_on_dependencies: 1, claimed_by_another_agent: 1 });
 });
 
-test('a heartbeat starts the top runnable ticket of every idle repo, in any band', async () => {
+test('BULLPEN-290: the top runnable tickets across idle repos start in priority order with stable ties', async () => {
   for (const now of [DAYTIME_NOW, OVERNIGHT_NOW]) {
     const h = harness({ world: emptyWorld(now) });
     const spy = withDispatcher(h);
-    h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi'), ticket('V-2', 'vivi')] };
+    h.world.ready = { pour: [ticket('P-1', 'pour')], vivi: [ticket('V-1', 'vivi', now === DAYTIME_NOW ? 1 : 2), ticket('V-2', 'vivi')] };
+    const order = now === DAYTIME_NOW ? ['V-1', 'P-1'] : ['P-1', 'V-1'];
     const result = await runHeartbeat(h.deps);
-    assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1', 'V-1']);
-    assert.deepEqual(result.started?.map((run) => run.ticket), ['P-1', 'V-1']);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), order);
+    assert.deepEqual(result.started?.map((run) => run.ticket), order);
     // Both repos are busy now: the next beat starts nothing and stays quiet.
     const quiet = await runHeartbeat(h.deps);
     assert.equal(quiet.wokeLeon, false);

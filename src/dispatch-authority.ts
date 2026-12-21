@@ -1,3 +1,4 @@
+import { hasHumanHold } from './trusted-start.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
 import type { ProjectConfig } from './config.js';
@@ -297,4 +298,9 @@ export function isHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): bool
  */
 export function refuseHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
   return isHumanOnlyTicket(ticket) ? HUMAN_ONLY_REASON : undefined;
+}
+
+/** A start approval does not put supervised Workbench work in the unattended queue. */
+export function refuseSupervisedStart(project: ProjectConfig, ticket: WorkbenchTicket): string | undefined {
+  return isWorkbenchProject(project) && hasHumanHold(ticket) ? 'Workbench ticket has a human-held label' : undefined;
 }
