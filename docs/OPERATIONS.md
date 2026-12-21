@@ -560,7 +560,8 @@ A block with any unattributed blocking finding, one that names every ticket, fai
 (the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
 ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. The candidate asks
 the pacer for its own Claude credential, like any release. Main's head ends `abandoned`, so a candidate that cannot go
-out now (a pacer denial, Keg busy) leaves main's head to be released again later; a candidate refused for good (its
+out now (a pacer denial, Keg busy) leaves main's head to be released again later, as the same candidate (the held
+tickets are kept on its row, `held_tickets`, and the retry skips the whole-main review so held work never ships); a candidate refused for good (its
 tests, its reviewer, Kevin) makes main's head final, and the next main commit starts over. A candidate's record lists
 the main commits every live candidate before it shipped too, so chained candidates never ship or name them twice.
 

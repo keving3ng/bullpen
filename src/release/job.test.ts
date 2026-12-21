@@ -550,7 +550,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   await busy.beats(1);
   busy.clock.now = new Date(busy.clock.now.getTime() + 2 * HOUR_MS);
   await busy.beats(1);
-  assert.equal(busy.runs.length, 3);
+  assert.deepEqual([busy.runs.length, busy.runs[2]?.bundlePath, busy.candidates.at(-1)?.held], [3, CANDIDATE_BUNDLE, ['BULLPEN-95']], 'the retry rebuilds the candidate, never main whole');
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

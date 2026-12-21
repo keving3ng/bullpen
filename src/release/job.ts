@@ -51,7 +51,7 @@ import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, liveCandidateOf, recordCandidate, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, heldFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -654,6 +654,10 @@ export class ReleaseJob {
         await this.end(this.rowOf(id), 'abandoned', stopped);
         return;
       }
+      // BULLPEN-201 (reviewer finding): a head whose block was pinned before is not reviewed whole again (a passing
+      // review could ship the held work): its candidate is rebuilt with the same tickets held.
+      const heldBefore = plan.candidate === undefined ? heldFor(deps.db, plan.head, id) : [];
+      if (heldBefore.length > 0 && (await this.holdBlamed(this.rowOf(id), plan, heldBefore, undefined, true))) return;
       const result = await this.runWithCredential(id, plan, auth);
       await this.afterRun(this.rowOf(id), result, plan);
     } catch (error) {
@@ -782,7 +786,7 @@ export class ReleaseJob {
    * whole, as before) when Keg records no base, the block cannot be pinned on a strict part of the release, or no
    * candidate can be built (a conflict no ticket can carry, everything would be held, main moved).
    */
-  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined): Promise<boolean> {
+  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, retry = false): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
     if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
     let candidate: Candidate;
@@ -799,7 +803,8 @@ export class ReleaseJob {
       // Not final yet: if the candidate cannot go out now (a pacer denial, Keg busy), main's head is tried again later.
       endRelease(this.deps.db, row.id, { state: 'abandoned', reason, at: this.deps.now().toISOString() });
       this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
-      await this.sendBack(row, newlyHeld, blamed, findings);
+      recordHeld(this.deps.db, row.id, candidate.held);
+      if (!retry) await this.sendBack(row, newlyHeld, blamed, findings);
       const rest = next?.tickets ?? [];
       const dependents = newlyHeld.filter((id) => !blamed.includes(id));
       await this.noticeOnce({

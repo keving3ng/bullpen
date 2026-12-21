@@ -225,3 +225,14 @@ export function liveCandidateOf(db: DatabaseSync, head: string): CandidateRecord
   if (raw === undefined) return undefined;
   return { branch: String(raw['candidate_branch']), picked: idList(raw['candidate_picked']) };
 }
+
+/** BULLPEN-201: the tickets a main head's release held out (its candidate was built without them). */
+export function recordHeld(db: DatabaseSync, id: string, held: readonly string[]): void {
+  db.prepare('UPDATE self_releases SET held_tickets = ? WHERE id = ?').run(JSON.stringify(held), id);
+}
+
+/** The tickets an earlier release of main's `head` held out, newest first; none when no release of it held any. */
+export function heldFor(db: DatabaseSync, head: string, exceptId: string): string[] {
+  const raw = db.prepare('SELECT held_tickets FROM self_releases WHERE head = ? AND id != ? AND held_tickets IS NOT NULL ORDER BY rowid DESC LIMIT 1').get(head, exceptId);
+  return raw === undefined ? [] : idList(raw['held_tickets']);
+}
