@@ -607,6 +607,7 @@ function makeHarness(options: FakeOptions): Harness {
     heartbeatMinutes: 30,
     rotationWrites: false,
     canaryMaxAgeDays: 7,
+    runLimits: { daytime: 1, sprint: 5, perRepo: 1 },
     coordMemoryCapMiB: undefined,
     commandMaxMinutes: 45,
     blogSchedule: undefined,

@@ -18,10 +18,10 @@ function freshDb(): ReturnType<typeof openDatabase> {
   return db;
 }
 
-function insertRun(db: ReturnType<typeof openDatabase>, project: string, status: string): void {
+function insertRun(db: ReturnType<typeof openDatabase>, project: string, status: string, suffix = ''): void {
   db.prepare(
     "INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, ?, 't', 0, ?, '2026-01-01T00:00:00Z')",
-  ).run(`run-${project}-${status}`, project, status);
+  ).run(`run-${project}-${status}${suffix}`, project, status);
 }
 
 test('seedDirectiveZero is idempotent', () => {
@@ -71,6 +71,17 @@ test('second dispatch while a run is running → repo_busy', () => {
   const input = { ticket: 'T2', directiveId: 0, knownProjects: PROJECTS };
   assert.deepEqual(checkDispatch(db, { ...input, project: 'overpour' }), { ok: false, reason: 'repo_busy' });
   assert.deepEqual(checkDispatch(db, { ...input, project: 'vivisualizer' }), { ok: true, directiveId: 0 });
+});
+
+test('BULLPEN-297: a repo takes runs up to its per-repo limit, and bullpen stays at one', () => {
+  const db = freshDb();
+  insertRun(db, 'overpour', 'running');
+  const input = { project: 'overpour', ticket: 'T3', directiveId: 0, knownProjects: [...PROJECTS, 'bullpen'] };
+  assert.deepEqual(checkDispatch(db, { ...input, perRepoRuns: 2 }), { ok: true, directiveId: 0 });
+  insertRun(db, 'overpour', 'running', '-second');
+  assert.deepEqual(checkDispatch(db, { ...input, ticket: 'T4', perRepoRuns: 2 }), { ok: false, reason: 'repo_busy' });
+  insertRun(db, 'bullpen', 'running', '-bp');
+  assert.deepEqual(checkDispatch(db, { ...input, project: 'bullpen', ticket: 'T5', perRepoRuns: 4 }), { ok: false, reason: 'repo_busy' });
 });
 
 test('ok links ticket_directive', () => {

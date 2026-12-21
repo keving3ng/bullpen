@@ -277,6 +277,17 @@ test('sprint allows five daytime runs at once; outside a sprint the daytime limi
   assert.deepEqual(decide(input(normalDay, { readings: normalQuiet, activeRuns: 1 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
 });
 
+test('BULLPEN-297: configured run ceilings replace the defaults, daytime and sprint separately', () => {
+  const limits = { daytime: 2, sprint: 3 };
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const normalDay = new Date('2026-12-21T17:00:00Z');
+  const quiet = (at: Date) => [reading('five_hour', 0.1, at)];
+  assert.equal(decide(input(normalDay, { readings: quiet(normalDay), activeRuns: 1, limits })).allow, true);
+  assert.deepEqual(decide(input(normalDay, { readings: quiet(normalDay), activeRuns: 2, limits })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+  assert.equal(decide(input(sprintDay, { readings: quiet(sprintDay), activeRuns: 2, limits })).allow, true);
+  assert.deepEqual(decide(input(sprintDay, { readings: quiet(sprintDay), activeRuns: 3, limits })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+});
+
 test('sprint (Dec 22 1 AM ET to Dec 25 2 AM ET): five-hour windows run to the hard ceiling and weekly pace drops its reserve', () => {
   const sprintDay = new Date('2026-12-23T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');

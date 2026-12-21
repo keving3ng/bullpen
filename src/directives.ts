@@ -3,6 +3,7 @@ import { refuseHeldTicket } from './holds.js';
 import type { HeldRefusal } from './holds.js';
 import type { Redactor } from './store/redact.js';
 import type { PacerDenial } from './usage/pacer.js';
+import { repoRunLimit } from './repo-limit.js';
 
 export interface Directive {
   id: number;
@@ -29,6 +30,8 @@ export interface DispatchInput {
   ticket: string;
   directiveId: number | undefined;
   knownProjects: string[];
+  /** BULLPEN-297: runs one repo may hold (config runLimits.perRepo); absent: 1. */
+  perRepoRuns?: number;
 }
 
 const DIRECTIVE_ZERO_ID = 0;
@@ -150,10 +153,10 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
   return row === undefined ? undefined : Number(row['directive']);
 }
 
-function isRepoBusy(db: DatabaseSync, project: string): boolean {
-  // A bullpen run awaiting Keg's self-deploy outcome still holds its repo: Keg allows one self-deploy in flight.
-  const row = db.prepare('SELECT 1 AS busy FROM runs WHERE project = ? AND status IN (?, ?) LIMIT 1').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
-  return row !== undefined;
+/** Runs in the repo that hold it (running, or awaiting Keg's self-deploy outcome) fill its limit (BULLPEN-297). */
+function isRepoBusy(db: DatabaseSync, project: string, perRepoRuns: number): boolean {
+  const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE project = ? AND status IN (?, ?)').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
+  return Number(row?.['holding'] ?? 0) >= repoRunLimit(project, perRepoRuns);
 }
 
 /** checkDispatch without its side effect: the same verdict, but the ticket is never linked. */
@@ -174,7 +177,7 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
   if (!directive.active) {
     return { ok: false, reason: 'inactive_directive' };
   }
-  if (isRepoBusy(db, input.project)) {
+  if (isRepoBusy(db, input.project, input.perRepoRuns ?? 1)) {
     return { ok: false, reason: 'repo_busy' };
   }
   return { ok: true, directiveId: directive.id };

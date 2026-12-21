@@ -47,6 +47,11 @@ const POSITIVE_DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
 /** BULLPEN_TZ when unset. */
 export const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
+/** BULLPEN-297: run-limit defaults (see AppConfig.runLimits); the upper bound is the largest a setting may take. */
+const DEFAULT_DAYTIME_MAX_RUNS = 1;
+const DEFAULT_SPRINT_MAX_RUNS = 5;
+const DEFAULT_PER_REPO_RUNS = 1;
+const MAX_RUN_LIMIT = 16;
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 
 /** How a project ships: `keg` deploys through Keg, `push` ships when main merges (CI or Pages), `none` never deploys. */
@@ -293,6 +298,12 @@ export interface AppConfig {
   liveCheckProjects: boolean;
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
+  /**
+   * BULLPEN-297: concurrency ceilings, read at start. BULLPEN_DAYTIME_MAX_RUNS (default 1) and BULLPEN_SPRINT_MAX_RUNS
+   * (default 5) cap runs in the whole process by band; BULLPEN_PER_REPO_RUNS (default 1) caps runs per repo. The bullpen
+   * repo stays at one (Keg allows one self-deploy in flight). A limit only counts toward a ceiling, so 1 keeps today's rule.
+   */
+  runLimits: { daytime: number; sprint: number; perRepo: number };
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
   tz: string;
   /** Minutes between heartbeat turns (BULLPEN_HEARTBEAT_MINUTES). */
@@ -498,6 +509,9 @@ const envSchema = z.object({
   BULLPEN_TRUSTED_STARTS: z.string().optional(),
   BULLPEN_SCREENSHOT_DIFF_ROUTES: z.string().optional(),
   BULLPEN_LIVE_CHECK_PROJECTS: z.string().optional(),
+  BULLPEN_DAYTIME_MAX_RUNS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(MAX_RUN_LIMIT).default(DEFAULT_DAYTIME_MAX_RUNS)),
+  BULLPEN_SPRINT_MAX_RUNS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(MAX_RUN_LIMIT).default(DEFAULT_SPRINT_MAX_RUNS)),
+  BULLPEN_PER_REPO_RUNS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).max(MAX_RUN_LIMIT).default(DEFAULT_PER_REPO_RUNS)),
   BULLPEN_CANARY_MAX_AGE_DAYS: z.preprocess(
     emptyToUndefined,
     z.string().refine(isPositiveDecimal, 'must be a positive number of days').default(DEFAULT_CANARY_MAX_AGE_DAYS),
@@ -859,6 +873,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     heartbeatMinutes: Number(values.BULLPEN_HEARTBEAT_MINUTES),
     rotationWrites: values.BULLPEN_ROTATION_WRITES !== ROTATION_WRITES_OFF_VALUE,
     canaryMaxAgeDays: Number(values.BULLPEN_CANARY_MAX_AGE_DAYS),
+    runLimits: { daytime: values.BULLPEN_DAYTIME_MAX_RUNS, sprint: values.BULLPEN_SPRINT_MAX_RUNS, perRepo: values.BULLPEN_PER_REPO_RUNS },
     factoryPhase: values.FACTORY_PHASE,
     leonAdvisor: leonAdvisorOf(values.BULLPEN_LEON_ADVISOR, values.BULLPEN_SHADOW),
     shadow: { functions: shadowFunctionsOf(values.BULLPEN_SHADOW), dailyTokenCap: values.BULLPEN_SHADOW_DAILY_TOKENS },

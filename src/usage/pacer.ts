@@ -39,6 +39,8 @@ export interface PacerInput {
   skipWeeklyPace?: boolean;
   /** BULLPEN-168: skips the daytime one-coordinator limit only (the release job); the rest of the checks still apply. */
   skipConcurrency?: boolean;
+  /** BULLPEN-297: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
+  limits?: RunLimits;
 }
 
 export interface UsageStatus {
@@ -65,14 +67,19 @@ export interface PacerDeps {
   now: () => Date;
   /** Active usage read (Task B4a); undefined keeps the pacer passive. `available() === false`: off until restart. */
   probe: ((() => Promise<WindowReading[] | undefined>) & { available?: () => boolean }) | undefined;
+  /** BULLPEN-297: the run ceilings from config; absent: DEFAULT_RUN_LIMITS. */
+  limits?: RunLimits;
 }
 
 /** Five-hour ceiling per band: utilization + predicted run cost must stay at or below it. */
 const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
-/** Daytime and morning: one coordinator in total for P1–P3 work (overnight is one per repo, enforced by the dispatch guard). */
-const DAYTIME_MAX_ACTIVE_RUNS = 1;
-/** Sprint (the Dec 22–25 reset window): a ceiling, not a count. Up to this many coordinators run at once; fewer start when fewer repos have admissible Ready work. */
-const SPRINT_MAX_ACTIVE_RUNS = 5;
+/** BULLPEN-297: whole-process run ceilings by band (overnight is not counted here: its limit is per repo, see repo-limit.ts). */
+export interface RunLimits {
+  daytime: number;
+  sprint: number;
+}
+/** Daytime and morning: one coordinator in total for P1–P3 work. Sprint: a ceiling, not a count. */
+export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 1, sprint: 5 };
 /** Workbench P0 skips ceilings, warnings and concurrency, but never a pause, the stale-usage rule or the hard ceiling. */
 const P0_PRIORITY = 0;
 /** A rejected window pauses until its reset plus this margin. */
@@ -136,8 +143,9 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
   return deny(band, 'stale_usage', undefined);
 }
 
-function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now'>, band: Band): PacerDecision | undefined {
-  const limit = isSprint(input.now) ? SPRINT_MAX_ACTIVE_RUNS : DAYTIME_MAX_ACTIVE_RUNS;
+function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now' | 'limits'>, band: Band): PacerDecision | undefined {
+  const limits = input.limits ?? DEFAULT_RUN_LIMITS;
+  const limit = isSprint(input.now) ? limits.sprint : limits.daytime;
   if (band === 'overnight' || input.activeRuns < limit) return undefined;
   return deny(band, 'concurrency', undefined);
 }
@@ -249,6 +257,7 @@ export class Pacer {
       override: input.override === true,
       skipWeeklyPace: input.skipWeeklyPace === true,
       skipConcurrency: input.skipConcurrency === true,
+      ...(this.deps.limits === undefined ? {} : { limits: this.deps.limits }),
       ...this.targetInput(now),
     });
     this.lastDecision = this.withRefreshFailure(decision);

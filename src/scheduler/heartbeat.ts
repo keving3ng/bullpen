@@ -23,6 +23,7 @@ import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './aut
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
+import { repoFull } from '../repo-limit.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -62,6 +63,8 @@ export type HeartbeatChange = {
 };
 
 export interface HeartbeatDeps extends ReadyCandidateDeps {
+  /** BULLPEN-297: runs one repo may hold (config runLimits.perRepo); absent: 1, the rule before the limit was configurable. */
+  perRepoRuns?: number;
   redactor: Redactor;
   tz: string;
   keg: Pick<KegClient, 'serviceStatus'>;
@@ -693,11 +696,12 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
 }
 
 function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
-  const busy = new Set(deps.supervisor.activeRuns().map((run) => run.project));
+  const running = deps.supervisor.activeRuns().map((run) => run.project);
+  const perRepoRuns = deps.perRepoRuns ?? 1;
   const now = deps.now();
   let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
   for (const project of remaining) {
-    if (busy.has(project.name)) continue;
+    if (repoFull(project.name, running, perRepoRuns)) continue;
     const top = pickAutoStart(deps, state, project, now);
     if (top && (!best || top.priority < best.top.priority)) best = { project, top };
   }
@@ -760,9 +764,9 @@ function pickStartQuestion(deps: HeartbeatDeps, state: StoredHeartbeat, project:
 async function askForStarts(deps: HeartbeatDeps, state: StoredHeartbeat, projects: ProjectConfig[]): Promise<void> {
   if (deps.dispatcher === undefined) return;
   for (const project of projects.filter(isProtectedProject)) {
-    const busy = deps.supervisor.activeRuns().some((run) => run.project === project.name);
+    const running = deps.supervisor.activeRuns().map((run) => run.project);
     // A failed Workbench check leaves the last beat's candidates, which may be stale.
-    if (busy || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
+    if (repoFull(project.name, running, deps.perRepoRuns ?? 1) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const next = pickStartQuestion(deps, state, project.name, deps.now());
     if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
   }

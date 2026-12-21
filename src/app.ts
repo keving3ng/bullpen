@@ -419,7 +419,14 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     now: () => new Date(),
   });
-  const pacer = new Pacer({ db, redactor, tz: config.tz, now: () => new Date(), probe: usageProbe });
+  const pacer = new Pacer({
+    db,
+    redactor,
+    tz: config.tz,
+    now: () => new Date(),
+    probe: usageProbe,
+    limits: { daytime: config.runLimits.daytime, sprint: config.runLimits.sprint },
+  });
   // Telegram and the notifier are built after the supervisor (the bot token comes from the vault),
   // so the supervisor's notices go through this late-bound notify. The heartbeat runners need the
   // supervisor and Leon, so the supervisor's run-end hook reaches them late-bound too.
@@ -749,6 +756,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     tz: config.tz,
     projects: config.projects,
+    perRepoRuns: config.runLimits.perRepo,
     workbench: leonWorkbench,
     supervisor,
     pacer,
