@@ -538,9 +538,10 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 1. **Candidate.** Bullpen builds a temporary candidate from the last live (healthy) release, Keg's base, by
    cherry-picking main's unreleased commits oldest first, except the held tickets' commits and their dependents. A
    commit that names a held ticket and another ticket holds that other ticket too (inseparable changes stay blocked
-   together); a commit that no longer applies without the held work (a conflict) holds its tickets too, and the
-   candidate is rebuilt from the live release, so no ticket ships in part. Dependents are found only by conflicts: a change that
-   builds on held work without touching the same lines is caught by the candidate's own tests, not held up front. The candidate is pushed to the branch
+   together); a commit that changes a file the held work changes, or no longer applies without it (a conflict), holds
+   its tickets too, and the
+   candidate is rebuilt from the live release, so no ticket ships in part. A dependency across files (a call to
+   a function the held work adds in another file) is caught by the candidate's own tests and review, not held up front. The candidate is pushed to the branch
    `bullpen-release/<id>` (never main) so Keg can build it.
 2. **Release of the exact candidate.** The main head's release ends `abandoned` with event `release_held` (blamed and
    held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release

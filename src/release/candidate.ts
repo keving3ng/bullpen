@@ -4,8 +4,10 @@
  * `buildCandidate` builds a temporary release candidate: the last live (healthy) release with every unreleased main
  * commit cherry-picked on top, oldest first, except the held tickets' commits and their dependents:
  * - a commit that names a held ticket is left out, and every other ticket it names is held with it (inseparable);
- * - a commit that no longer applies without the held work (a cherry-pick conflict) is a dependent: its tickets are held
- *   too and the candidate is rebuilt from the live release, so a ticket never ships in part;
+ * - a commit that changes a file the held work changes, or no longer applies without it (a cherry-pick conflict), is a
+ *   dependent: its tickets are held too and the candidate is rebuilt from the live release, so a ticket never ships in
+ *   part. A dependency across files (a call to a function the held work adds elsewhere) is caught by the candidate's own
+ *   tests and review, which run on exactly the candidate;
  * - a commit that names no ticket and conflicts, or a merge commit, cannot be held apart: the build throws.
  * The candidate is pushed to its own branch (`bullpen-release/<id>`, never main) so Keg can build it, and bundled with
  * its `main` ref at the candidate, so the release workspace retests and reviews exactly that commit with every gate.
@@ -105,30 +107,42 @@ interface MainCommitInfo {
   sha: string;
   subject: string;
   parents: number;
+  /** The paths the commit changes. */
+  files: string[];
 }
 
 async function commitsOf(git: Step, base: string): Promise<MainCommitInfo[]> {
   if (!(await git.tryRun(['merge-base', '--is-ancestor', base, MAIN_REF]))) throw new Error('the live release is not an ancestor of main');
-  const log = await git.run(['log', '--reverse', '--format=%H %P%x00%s', `${base}..${MAIN_REF}`], 'git log of main');
-  return log.split('\n').flatMap((line) => {
-    const [ids, subject] = line.split('\x00');
+  const log = await git.run(['log', '--reverse', '--no-renames', '--name-only', '--format=%x1e%H %P%x00%s', `${base}..${MAIN_REF}`], 'git log of main');
+  return log.split('\x1e').flatMap((record) => {
+    const [first = '', ...paths] = record.split('\n');
+    const [ids, subject] = first.split('\x00');
     const [sha, ...parents] = (ids ?? '').trim().split(' ');
-    return sha === undefined || !SHA_PATTERN.test(sha) ? [] : [{ sha, subject: (subject ?? '').trim(), parents: parents.length }];
+    const files = paths.map((path) => path.trim()).filter((path) => path !== '');
+    return sha === undefined || !SHA_PATTERN.test(sha) ? [] : [{ sha, subject: (subject ?? '').trim(), parents: parents.length, files }];
   });
 }
 
 /** One commit of a pass: picked, skipped (it names a held ticket only), or the tickets that must be held too. */
-async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo, held: ReadonlySet<string>): Promise<'picked' | 'skipped' | string[]> {
+async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo, held: ReadonlySet<string>, heldFiles: Set<string>): Promise<'picked' | 'skipped' | string[]> {
   if (input.alreadyLive.includes(commit.sha) || (commit.parents > 1 && commit.subject === JOIN_SUBJECT)) return 'skipped';
   const tickets = releaseTickets([commit.subject]);
   if (tickets.some((id) => held.has(id))) {
     const inseparable = tickets.filter((id) => !held.has(id));
+    commit.files.forEach((path) => heldFiles.add(path));
     return inseparable.length > 0 ? inseparable : 'skipped';
   }
+  // A dependent: it changes a file held work changed, so it is held too even when it would apply cleanly.
+  if (commit.files.some((path) => heldFiles.has(path))) return dependentTickets(commit, tickets, 'changes a file the held work changes');
   if (commit.parents > 1) throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
   if (await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv)) return 'picked';
   await tree.tryRun(['cherry-pick', '--abort']);
-  if (tickets.length === 0) throw new Error(`${commit.sha.slice(0, 12)} names no ticket and does not apply without the held work`);
+  return dependentTickets(commit, tickets, 'does not apply without the held work');
+}
+
+/** A dependent's tickets, held with the held work; a dependent that names no ticket cannot be held apart. */
+function dependentTickets(commit: MainCommitInfo, tickets: string[], why: string): string[] {
+  if (tickets.length === 0) throw new Error(`${commit.sha.slice(0, 12)} names no ticket and ${why}`);
   return tickets;
 }
 
@@ -139,8 +153,9 @@ async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo
 async function pickPass(tree: Step, input: CandidateInput, commits: readonly MainCommitInfo[], held: ReadonlySet<string>): Promise<{ picked: string[] } | { more: string[] }> {
   await tree.run(['reset', '--quiet', '--hard', input.base], 'git reset to the live release');
   const picked: string[] = [];
+  const heldFiles = new Set<string>();
   for (const commit of commits) {
-    const result = await pickOne(tree, input, commit, held);
+    const result = await pickOne(tree, input, commit, held, heldFiles);
     if (Array.isArray(result)) return { more: result };
     if (result === 'picked') picked.push(commit.sha);
   }

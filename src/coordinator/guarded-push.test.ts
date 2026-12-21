@@ -294,10 +294,15 @@ test('a pushed commit leaves no held bundle', async () => {
 test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent changes stay out of a candidate built from the live release; main is untouched until the live candidate joins it unchanged', async () => {
   const f = await fixture();
   const live = await f.remoteHead();
-  write(f.work, 'services/app/held.txt', 'held\n');
-  await f.commitAll('BULLPEN-1: held change');
+  const lines = (first: string, last: string): string => `${first}\n${'same\n'.repeat(8)}${last}\n`;
   write(f.work, 'services/app/kept.txt', 'kept\n');
+  write(f.work, 'services/app/lines.txt', lines('a', 'z'));
   const kept = await f.commitAll('BULLPEN-2: kept change');
+  write(f.work, 'services/app/held.txt', 'held\n');
+  write(f.work, 'services/app/lines.txt', lines('held', 'z'));
+  await f.commitAll('BULLPEN-1: held change');
+  write(f.work, 'services/app/lines.txt', lines('held', 'uses it'));
+  await f.commitAll('BULLPEN-6: same file as the held change, applies cleanly without it'); // a dependent all the same
   write(f.work, 'services/app/held.txt', 'held, then extended\n');
   await f.commitAll('BULLPEN-3: builds on the held change'); // conflicts without BULLPEN-1: a dependent
   write(f.work, 'services/app/both.txt', 'both\n');
@@ -311,11 +316,11 @@ test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent cha
   await assert.rejects(buildCandidate({ ...input, expectedHead: live }), /main moved/);
   await assert.rejects(buildCandidate({ ...input, expectedHead: main, held: ['BULLPEN-2', 'BULLPEN-1', 'BULLPEN-5'] }), /nothing to release/, 'never a release of nothing');
   const candidate = await buildCandidate({ ...input, expectedHead: main });
-  assert.deepEqual(candidate.held.sort(), ['BULLPEN-1', 'BULLPEN-3', 'BULLPEN-4']);
+  assert.deepEqual(candidate.held.sort(), ['BULLPEN-1', 'BULLPEN-3', 'BULLPEN-4', 'BULLPEN-6']);
   assert.deepEqual(candidate.picked, [kept, other], 'the shipped scope is exactly the commits it carries');
   assert.equal(await f.remoteHead(), main, 'main is not rewritten');
   assert.equal(await f.remoteHead('refs/heads/bullpen-release/abcdef0123456789'), candidate.bundle.commit);
-  assert.equal(await run(['ls-tree', '-r', '--name-only', candidate.bundle.commit, 'services/app'], f.remote), 'services/app/config.yaml\nservices/app/kept.txt');
+  assert.equal(await run(['ls-tree', '-r', '--name-only', candidate.bundle.commit, 'services/app'], f.remote), 'services/app/config.yaml\nservices/app/kept.txt\nservices/app/lines.txt');
   assert.equal(await run(['merge-base', '--is-ancestor', live, candidate.bundle.commit], f.remote), '', 'built on the live release');
   assert.match(await run(['bundle', 'list-heads', candidate.bundle.bundlePath], f.root), new RegExp(`^${candidate.bundle.commit} refs/heads/main$`), 'the workspace reviews exactly the candidate');
   rmSync(candidate.bundle.dir, { recursive: true, force: true });
