@@ -664,8 +664,7 @@ export class ReleaseJob {
       // review could ship the held work): its candidate is rebuilt with the same tickets held.
       const heldBefore = plan.candidate === undefined ? heldFor(deps.db, plan.head, id) : [];
       if (heldBefore.length > 0) {
-        // Never a whole-main review of held work: a candidate that cannot be rebuilt now is tried again later.
-        if (!(await this.holdBlamed(this.rowOf(id), plan, heldBefore, undefined, true))) await this.defer(this.rowOf(id), 'the held-out candidate could not be rebuilt');
+        await this.rebuildHeld(id, plan, heldBefore);
         return;
       }
       const result = await this.runWithCredential(id, plan, auth);
@@ -835,6 +834,11 @@ export class ReleaseJob {
     } finally {
       this.deps.removeBundle(candidate.bundle);
     }
+  }
+
+  /** Never a whole-main review of held work: a candidate that cannot be rebuilt now is tried again later. */
+  private async rebuildHeld(id: string, plan: Plan, held: readonly string[]): Promise<void> {
+    if (!(await this.holdBlamed(this.rowOf(id), plan, held, undefined, true))) await this.defer(this.rowOf(id), 'the held-out candidate could not be rebuilt');
   }
 
   /** The candidate's release: only the tickets it carries, named and closed; undefined when no trusted ticket may name it. */
