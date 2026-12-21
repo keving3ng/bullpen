@@ -65,7 +65,8 @@ import type { DepsOutcome, DepsReadier } from './dep-cache.js';
 import type { CoordExec, CoordExecResult } from './coord-exec.js';
 import type { ChildProcessLike, SpawnClaude } from './attempt.js';
 import { buildGitIdentityEnv, buildHardenedGitAuthEnv, buildRunEnv, buildTicketEnv } from './env.js';
-import { revertOnMain } from '../release/revert.js';
+import { buildCandidate, joinLiveCandidate } from '../release/candidate.js';
+import type { Candidate } from '../release/candidate.js';
 import type { ClaudeAuth } from './env.js';
 import { fileTicketIfRetroRecurs, recordRetro } from './retro.js';
 import { githubAuthPauseReason, githubAuthReason, GithubCredentialError, githubSecretsUsedBy, isGithubAuthFailure, pauseCovers, pausedGithubSecrets, prototypeRepoCredential, recordGithubAuthFailure } from './credential-pause.js';
@@ -1166,16 +1167,22 @@ export class Supervisor {
     return (this.deps.guardedSeed ?? seedMainBundle)({ trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv });
   }
 
-  /**
-   * BULLPEN-201: takes `shas` (newest first) back out of the project's main with revert commits, as Bullpen in a fresh
-   * Bullpen-owned repository (release/revert.ts), only while main is still `expectedHead`. Resolves to main's new commit.
-   */
-  async revertMain(projectName: string, expectedHead: string, shas: readonly string[]): Promise<string> {
+  /** BULLPEN-201 (decision 6): Bullpen's own git in a fresh Bullpen-owned repository, for a release candidate. */
+  private async candidateGit(projectName: string): Promise<{ trustedGit: GitRunner; checkParentDir: string; repoUrl: string; authEnv: Record<string, string>; identityEnv: Record<string, string> }> {
     const project = this.projectNamed(projectName);
     const checkParentDir = this.guardedCheckParentDir();
     const authEnv = buildHardenedGitAuthEnv(await this.secret(githubTokenSecretOf(project)), checkParentDir);
-    const identityEnv = buildGitIdentityEnv(this.deps.config.gitIdentity);
-    return revertOnMain({ trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv, identityEnv, expectedHead, shas });
+    return { trustedGit: this.trustedGit, checkParentDir, repoUrl: project.repo, authEnv, identityEnv: buildGitIdentityEnv(this.deps.config.gitIdentity) };
+  }
+
+  /** BULLPEN-201 (decision 6): builds and pushes a held-out release candidate (release/candidate.ts); main is untouched. */
+  async buildCandidate(projectName: string, input: { releaseId: string; expectedHead: string; base: string; held: readonly string[]; alreadyLive: readonly string[] }): Promise<Candidate> {
+    return buildCandidate({ ...(await this.candidateGit(projectName)), ...input });
+  }
+
+  /** BULLPEN-201 (decision 6): joins a live candidate into main with a merge that changes no file. */
+  async joinCandidate(projectName: string, input: { expectedHead: string; candidate: string; branch: string }): Promise<string> {
+    return joinLiveCandidate({ ...(await this.candidateGit(projectName)), ...input });
   }
 
   /**

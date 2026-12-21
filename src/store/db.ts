@@ -444,6 +444,9 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'self_releases', column: 'reviewed_files', definition: 'TEXT' },
   // BULLPEN-236: the blocking findings of a release the reviewer refused (JSON list of severity, ticket, text).
   { table: 'self_releases', column: 'findings', definition: 'TEXT' },
+  // BULLPEN-201 (decision 6): a held-out release candidate's branch and the main commits it carries (JSON list).
+  { table: 'self_releases', column: 'candidate_branch', definition: 'TEXT' },
+  { table: 'self_releases', column: 'candidate_picked', definition: 'TEXT' },
   // BULLPEN-83: the full brief hash of Keg's active prototype record, and the one each first-version ticket was filed
   // from. A ticket counts as approved only while the two match (src/prototypes/approval.ts); NULL on older rows.
   { table: 'prototypes', column: 'brief_hash', definition: 'TEXT' },

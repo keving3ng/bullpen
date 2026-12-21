@@ -51,10 +51,12 @@ import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
-import type { EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, liveCandidateOf, recordCandidate, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
+import { JOIN_SUBJECT } from './candidate.js';
+import type { Candidate } from './candidate.js';
 
 const ACTOR = 'release';
 /** The pacer priority a release asks with: shipping merged work is urgent, but not P0. */
@@ -123,7 +125,6 @@ const FINDING_TITLE_CHARS = 90;
 const FINDING_LABEL = 'release-finding';
 /** Lowest Workbench priority: a minor finding is a cleanup, never urgent. */
 const FINDING_PRIORITY = 3;
-const REVERT_SUBJECT = /^Revert "/;
 
 /** Keg as the release job reads and uses it; every call but the self-deploy itself uses the minter token. */
 export interface ReleaseKeg {
@@ -148,8 +149,10 @@ export interface ReleaseJobDeps {
     activeRuns(): RunSummary[];
     remoteMain(projectName: string): Promise<string>;
     mainBundle(projectName: string): Promise<SeedBundle>;
-    /** BULLPEN-201: reverts `shas` (newest first) on main while it is still `expectedHead`; main's new commit. */
-    revertMain(projectName: string, expectedHead: string, shas: readonly string[]): Promise<string>;
+    /** BULLPEN-201 (decision 6): builds and pushes a candidate without the held tickets (candidate.ts); main is untouched. */
+    buildCandidate(projectName: string, input: { releaseId: string; expectedHead: string; base: string; held: readonly string[]; alreadyLive: readonly string[] }): Promise<Candidate>;
+    /** BULLPEN-201 (decision 6): joins a live candidate into main with a no-change merge; main's commit after it. */
+    joinCandidate(projectName: string, input: { expectedHead: string; candidate: string; branch: string }): Promise<string>;
     autonomousClaudeAuth(priority: number, options: { skipWeeklyPace?: boolean; skipConcurrency?: boolean; onDenied?: (decision: PacerDecision) => void }): Promise<ClaudeAuth | undefined>;
   };
   keg: ReleaseKeg;
@@ -177,12 +180,20 @@ export interface ReleaseJobDeps {
 }
 
 interface Plan {
+  /** The commit the release ships: main's head, or a held-out candidate's commit. */
   head: string;
+  /** Main's head the release was planned from (the reviewer saw it, or the candidate was built from it). */
+  mainHead: string;
+  /** Keg's base (the last live release), when it records one. */
+  base: string | undefined;
+  /** Main commits the live release already carries when it was a candidate: not shipped again. */
+  alreadyLive: string[];
+  /** BULLPEN-201 (decision 6): tickets held out of this release (a candidate's), and the candidate itself. */
+  held: string[];
+  candidate?: CandidateRecord;
   bundle: SeedBundle;
   /** The unreleased commits, oldest first (the last 50 when Keg records no base: some may be live already). */
   commits: MainCommit[];
-  /** Keg recorded a base, so `commits` are exactly the unreleased ones and a held ticket's commits may be reverted. */
-  baseKnown: boolean;
   tickets: string[];
   /** Tickets whose newest commit is a revert (held or taken back): they ship but are not delivered. */
   reverted: string[];
@@ -293,6 +304,8 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   private waiting: ReleaseWait | undefined;
+  /** Live candidates main is known to carry (joined), so main is not fetched again for them. */
+  private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
 
   constructor(private readonly deps: ReleaseJobDeps) {}
@@ -371,6 +384,7 @@ export class ReleaseJob {
     if (!(await deps.autonomyAllowed())) return undefined;
     const head = await deps.supervisor.remoteMain(deps.projectName);
     const base = await deps.keg.liveCommit();
+    if (base !== head && (await this.joinedLiveCandidate(head, base))) return undefined;
     if (base === head || finalReleaseOf(deps.db, head) !== undefined) return undefined;
     const kegRows = await deps.keg.selfDeploys();
     recordSelfDeploys(deps.db, kegRows); // BULLPEN-201: the approval rate's record
@@ -433,9 +447,25 @@ export class ReleaseJob {
     }
   }
 
+  /**
+   * BULLPEN-201 (decision 6): when the live release is a candidate main does not carry yet, main gets the no-change join
+   * (candidate.ts) and this beat ends: the next one releases main on the candidate as its base. True when it joined.
+   * Checked before the main head's own verdict: the head whose block made the candidate has ended for good.
+   */
+  private async joinedLiveCandidate(head: string, base: string | undefined): Promise<boolean> {
+    const live = base === undefined || this.joined.has(base) ? undefined : liveCandidateOf(this.deps.db, base);
+    if (base === undefined || live === undefined) return false;
+    const joined = await this.deps.supervisor.joinCandidate(this.deps.projectName, { expectedHead: head, candidate: base, branch: live.branch });
+    this.joined.add(base);
+    if (joined === head) return false;
+    this.event('deploy', { stage: 'release_candidate_joined', candidate: base, head: joined });
+    return true;
+  }
+
   /** The tickets and the anchor, or undefined (with one notice per main commit) when no ticket may name the release. */
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
-    const commits = await this.deps.commitsSince(bundle, base);
+    const alreadyLive = base === undefined ? [] : (liveCandidateOf(this.deps.db, base)?.picked ?? []);
+    const commits = (await this.deps.commitsSince(bundle, base)).filter((commit) => !alreadyLive.includes(commit.sha) && commit.subject !== JOIN_SUBJECT);
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
     const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
@@ -451,9 +481,12 @@ export class ReleaseJob {
     const reverted = revertedTickets(subjects);
     const plan: Plan = {
       head: bundle.commit,
+      mainHead: bundle.commit,
+      base,
+      alreadyLive,
+      held: [],
       bundle,
       commits,
-      baseKnown: base !== undefined,
       tickets,
       reverted,
       trustedTitles,
@@ -605,6 +638,7 @@ export class ReleaseJob {
     const release = this.newRelease(plan);
     const { id } = release;
     insertRelease(deps.db, release);
+    if (plan.candidate !== undefined) recordCandidate(deps.db, id, plan.candidate);
     this.event('deploy', {
       stage: 'release_start',
       release: id,
@@ -621,7 +655,7 @@ export class ReleaseJob {
         return;
       }
       const result = await this.runWithCredential(id, plan, auth);
-      await this.afterRun(this.rowOf(id), result, plan);
+      await this.afterRun(this.rowOf(id), result, plan, auth);
     } catch (error) {
       // Minting, Keg or the workspace failing is passing trouble, not a verdict on the change.
       await this.defer(this.rowOf(id), `the release could not run: ${errorMessage(error)}`);
@@ -708,7 +742,7 @@ export class ReleaseJob {
   }
 
   /** Keg accepted it (the record names this release's anchor and head): Keg decides from here. Otherwise it ended here. */
-  private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
+  private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan, auth: ClaudeAuth): Promise<void> {
     const { outcome, stopped } = result;
     if (this.adoptRecord(row) !== undefined) {
       await this.fileMinorFindings(row, plan, this.deps.redactor.redact(outcome.output));
@@ -732,7 +766,7 @@ export class ReleaseJob {
         await this.fileRepeatedFindings(row, plan, blocking);
       }
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
-      if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
+      if (await this.holdBlamed(row, plan, blamedTickets(output), findings, auth)) return;
       await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings }, blocking);
       return;
     }
@@ -741,44 +775,82 @@ export class ReleaseJob {
   }
 
   /**
-   * BULLPEN-201: the reviewer pinned its block on `blamed`: their commits are reverted on main (Bullpen's own push, only
-   * while main is still this release's head), so the next beat releases the rest, reviewed whole again. Each held ticket
-   * goes back for rework with the findings; Kevin hears once, as news. False (nothing held) when Keg records no base
-   * (the commits read may be live already), the block cannot be pinned on a strict part of the release, a blamed ticket
-   * is already held, or the revert fails: then the release fails whole, as before.
+   * BULLPEN-201 (decision 6): the reviewer pinned its block on `blamed`. Main is left as it is: Bullpen builds a temporary
+   * candidate from the last live release with every unreleased commit but the held tickets' and their dependents'
+   * (candidate.ts), then releases that exact candidate at once, retested and reviewed again with every gate. Each held
+   * ticket goes back for rework with the findings; Kevin hears once, as news. False (nothing held, the release fails
+   * whole, as before) when Keg records no base, the block cannot be pinned on a strict part of the release, or no
+   * candidate can be built (a conflict no ticket can carry, everything would be held, main moved).
    */
-  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined): Promise<boolean> {
+  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, auth: ClaudeAuth): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
-    if (!plan.baseKnown || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
-    const shas = plan.commits
-      .filter((commit) => !REVERT_SUBJECT.test(commit.subject) && releaseTickets([commit.subject]).some((id) => blamed.includes(id)))
-      .map((commit) => commit.sha)
-      .reverse();
-    let revert: string;
+    if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
+    let candidate: Candidate;
     try {
-      revert = await this.deps.supervisor.revertMain(this.deps.projectName, row.head, shas);
+      candidate = await this.deps.supervisor.buildCandidate(this.deps.projectName, { releaseId: randomBytes(RELEASE_ID_BYTES).toString('hex'), expectedHead: plan.mainHead, base: plan.base, held: [...plan.held, ...blamed], alreadyLive: plan.alreadyLive });
     } catch (error) {
       this.event('error', { stage: 'release_hold_failed', release: row.id, held: blamed, message: errorMessage(error) });
       return false;
     }
-    const reason = `the reviewer held ${blamed.join(', ')}; ${shas.length === 1 ? 'its commit was' : `their ${shas.length} commits were`} reverted on main (${revert.slice(0, 12)}) so the rest ship`;
-    endRelease(this.deps.db, row.id, { state: 'failed', reason, at: this.deps.now().toISOString() });
-    this.event('deploy', { stage: 'release_held', release: row.id, held: blamed, reverted: shas, revert, tickets: row.tickets, ...(findings === undefined ? {} : { findings }) });
-    const rework = `The release reviewer held this change, so Bullpen reverted it on main (${revert.slice(0, 12)}) and shipped the rest. Rework it: revert that revert, fix what the reviewer found, and merge again.\n\n${findings ?? ''}`.trim();
-    for (const id of blamed) {
+    try {
+      const next = await this.candidatePlan(plan, candidate);
+      const newlyHeld = candidate.held.filter((id) => !plan.held.includes(id));
+      const reason = `the reviewer held ${blamed.join(', ')}; candidate ${candidate.bundle.commit.slice(0, 12)} releases the rest without ${newlyHeld.join(', ')}`;
+      endRelease(this.deps.db, row.id, { state: 'failed', reason, at: this.deps.now().toISOString() });
+      this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
+      await this.sendBack(row, newlyHeld, blamed, findings);
+      const rest = next?.tickets ?? [];
+      const dependents = newlyHeld.filter((id) => !blamed.includes(id));
+      await this.noticeOnce({
+        kind: 'job_report',
+        ref: `release:${row.head}:held`,
+        tickets: newlyHeld.map((id) => ({ id })),
+        text: `The release reviewer found a problem in ${blamed.join(', ')}, so Bullpen holds that change back${dependents.length === 0 ? '' : ` (with ${dependents.join(', ')}, which build on it)`} and releases the rest${rest.length === 0 ? '' : ` (${rest.join(', ')})`} without it. Main is unchanged; the held work goes back for rework. Nothing for you to do.`,
+      });
+      if (next === undefined) {
+        this.event('deploy', { stage: 'release_candidate_unnamed', release: row.id, candidate: candidate.bundle.commit });
+        return true;
+      }
+      await this.release(next, auth);
+      return true;
+    } finally {
+      this.deps.removeBundle(candidate.bundle);
+    }
+  }
+
+  /** The candidate's release: only the tickets it carries, named and closed; undefined when no trusted ticket may name it. */
+  private async candidatePlan(plan: Plan, candidate: Candidate): Promise<Plan | undefined> {
+    const shipped = (id: string): boolean => !candidate.held.includes(id);
+    const tickets = plan.tickets.filter(shipped);
+    const untrusted = plan.untrusted.filter(shipped);
+    const anchor = untrusted.find((id) => plan.untrusted.includes(id)) ?? (await chooseAnchor(tickets, async (id) => plan.trustedTitles.has(id)));
+    if (anchor === undefined) return undefined;
+    return {
+      ...plan,
+      head: candidate.bundle.commit,
+      bundle: candidate.bundle,
+      commits: plan.commits.filter((commit) => candidate.picked.includes(commit.sha)),
+      held: candidate.held,
+      candidate: { branch: candidate.branch, picked: candidate.picked },
+      tickets,
+      reverted: plan.reverted.filter(shipped),
+      anchor,
+      closable: plan.closable.filter(shipped),
+      untrusted,
+    };
+  }
+
+  /** Each newly held ticket goes back for rework with the findings (a failure to update is logged). */
+  private async sendBack(row: ReleaseRow, held: readonly string[], blamed: readonly string[], findings: string | undefined): Promise<void> {
+    for (const id of held) {
+      const why = blamed.includes(id) ? 'The release reviewer held this change' : `This change builds on ${blamed.join(', ')}, which the release reviewer held, so it is held with it`;
+      const rework = `${why}: Bullpen released everything else from a candidate without it, and main is unchanged. Fix what the reviewer found and merge the fix to main; the next whole-main release reviews it again.\n\n${findings ?? ''}`.trim();
       try {
         await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (text) => this.deps.redactor.redact(text) }, id, rework);
       } catch (error) {
         this.event('error', { stage: 'release_hold_ticket', release: row.id, ticket: id, message: errorMessage(error) });
       }
     }
-    await this.noticeOnce({
-      kind: 'job_report',
-      ref: `release:${row.head}:held`,
-      tickets: blamed.map((id) => ({ id })),
-      text: `The release reviewer found a problem in ${blamed.join(', ')}, so Bullpen took that change back out of main and releases the rest (${delivered.filter((id) => !blamed.includes(id)).join(', ')}). The held work goes back for rework. Nothing for you to do.`,
-    });
-    return true;
   }
 
   /**

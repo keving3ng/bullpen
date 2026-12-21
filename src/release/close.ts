@@ -94,7 +94,7 @@ export function waitsOnRelease(state: TicketState): boolean {
 }
 
 /**
- * BULLPEN-201: a ticket the release reviewer held (its change reverted on main) goes back for rework: blocked with the
+ * BULLPEN-201: a ticket the release reviewer held (left out of a candidate release) goes back for rework: blocked with the
  * findings for Leon, when it is trusted and still waits on a release. Anything else is left as it is.
  */
 export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string): Promise<boolean> {

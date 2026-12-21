@@ -208,3 +208,20 @@ export function refusedReleases(db: DatabaseSync, sinceIso: string, exceptId = '
   const rows = db.prepare("SELECT head, ended_at, tickets, findings FROM self_releases WHERE findings IS NOT NULL AND ended_at >= ? AND id != ? ORDER BY ended_at DESC").all(sinceIso, exceptId);
   return rows.map((raw) => ({ head: String(raw['head']), endedAt: String(raw['ended_at']), tickets: idList(raw['tickets']), findings: findingsOf(raw['findings']) }));
 }
+
+/** BULLPEN-201 (decision 6): a release of a held-out candidate: its branch and the main commits it carries. */
+export interface CandidateRecord {
+  branch: string;
+  picked: string[];
+}
+
+export function recordCandidate(db: DatabaseSync, id: string, candidate: CandidateRecord): void {
+  db.prepare('UPDATE self_releases SET candidate_branch = ?, candidate_picked = ? WHERE id = ?').run(candidate.branch, JSON.stringify(candidate.picked), id);
+}
+
+/** The candidate a live release of `head` shipped, when `head` is a candidate (not a main commit). */
+export function liveCandidateOf(db: DatabaseSync, head: string): CandidateRecord | undefined {
+  const raw = db.prepare("SELECT candidate_branch, candidate_picked FROM self_releases WHERE head = ? AND state = 'succeeded' AND candidate_branch IS NOT NULL ORDER BY started_at DESC LIMIT 1").get(head);
+  if (raw === undefined) return undefined;
+  return { branch: String(raw['candidate_branch']), picked: idList(raw['candidate_picked']) };
+}

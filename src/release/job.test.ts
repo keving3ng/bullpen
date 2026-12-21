@@ -26,6 +26,9 @@ const START = new Date('2026-12-12T15:00:00Z');
 const HEAD = 'a'.repeat(40);
 const NEXT_HEAD = 'e'.repeat(40);
 const BASE = 'b'.repeat(40);
+const CANDIDATE = 'f'.repeat(40);
+const CANDIDATE_BUNDLE = '/cand/main.bundle';
+const JOINED = '9'.repeat(40);
 const SD_ID = 'c'.repeat(32);
 const RELEASE_ID = 'rel-1';
 const SUBJECTS = ['BULLPEN-94: setup timing', 'BULLPEN-95: capture', 'chore: deps', 'BULLPEN-95: review fix', 'BULLPEN-127: act then tell'];
@@ -78,8 +81,10 @@ interface Setup {
   updateFailures?: Record<string, number>;
   /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
   pacerDenial?: 'weekly_reserve' | 'usage_paused';
-  /** BULLPEN-201: revertMain (holding a ticket's change out of main) fails. */
-  revertFails?: boolean;
+  /** BULLPEN-201 (decision 6): building the held-out candidate fails. */
+  candidateFails?: boolean;
+  /** Each run's outcome in turn (then `outcome`); with it, Keg accepted only a run that succeeded. */
+  outcomes?: ReleaseRunOutcome[];
   /** BULLPEN-208: the plain notes `npm run self-deploy` recorded with Keg's 202. */
   notes?: { changes: string[]; together?: string };
   /** Called as the release reads its credential, fetches main and runs its commands. */
@@ -110,7 +115,9 @@ function run(ticketId: string, project: string): RunSummary {
 
 function setup(options: Setup = {}) {
   const db = openDatabase(':memory:');
-  const clock = { now: START, head: HEAD };
+  const clock = { now: START, head: HEAD, base: 'base' in options ? options.base : BASE };
+  let lastCommit = HEAD;
+  let lastOk = true;
   const sent: string[] = [];
   const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async () => undefined });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
@@ -121,7 +128,8 @@ function setup(options: Setup = {}) {
   const pacerAsks: Array<{ skipWeeklyPace?: boolean; skipConcurrency?: boolean }> = [];
   const minted: string[] = [];
   const revoked: string[] = [];
-  const reverts: Array<{ expectedHead: string; shas: readonly string[] }> = [];
+  const candidates: Array<{ releaseId: string; expectedHead: string; base: string; held: readonly string[]; alreadyLive: readonly string[] }> = [];
+  const joins: string[] = [];
   const autonomy = [...(options.autonomy ?? [true])];
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
@@ -138,10 +146,17 @@ function setup(options: Setup = {}) {
         if (options.fetchFails?.fail === true) throw new Error('git fetch failed: could not resolve github.com');
         return { dir: '/seed', bundlePath: '/seed/main.bundle', commit: clock.head };
       },
-      revertMain: async (_project, expectedHead, shas) => {
-        reverts.push({ expectedHead, shas });
-        if (options.revertFails === true) throw new Error('git revert failed: conflict');
-        return NEXT_HEAD;
+      buildCandidate: async (_project, input) => {
+        candidates.push(input);
+        if (options.candidateFails === true) throw new Error('a commit names no ticket and does not apply without the held work');
+        const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (input.held.some((id) => subject.includes(id)) ? [] : [shaOf(index)]));
+        return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held: [...input.held], picked, branch: 'bullpen-release/x' };
+      },
+      joinCandidate: async (_project, input) => {
+        joins.push(input.candidate);
+        if (input.expectedHead === JOINED) return JOINED;
+        clock.head = JOINED;
+        return JOINED;
       },
       autonomousClaudeAuth: async (_priority, asked) => {
         pacerAsks.push(asked);
@@ -154,9 +169,9 @@ function setup(options: Setup = {}) {
       },
     },
     keg: {
-      liveCommit: async () => ('base' in options ? options.base : BASE),
+      liveCommit: async () => clock.base,
       selfDeploys: async () => (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [],
-      selfDeploy: async (id) => (options.selfDeployGone === true ? Promise.reject(new KegError('not found', 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: clock.head, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
+      selfDeploy: async (id) => (options.selfDeployGone === true ? Promise.reject(new KegError('not found', 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
       mint: async (anchor) => {
         // Like Keg's real mint: no credential for a ticket Workbench does not have.
         if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
@@ -196,15 +211,18 @@ function setup(options: Setup = {}) {
     commitsSince: async () => (options.subjects ?? SUBJECTS).map((subject, index) => ({ sha: shaOf(index), subject })),
     run: async (input, signal) => {
       runs.push(input);
+      lastCommit = input.bundlePath === CANDIDATE_BUNDLE ? CANDIDATE : clock.head;
       options.during?.('run');
       if (options.runUntilAborted === true) {
         const giveUpAt = Date.now() + RUN_WAIT_MS;
         while (!signal.aborted && Date.now() < giveUpAt) await new Promise((resolve) => setTimeout(resolve, 2));
         return { step: 'self-deploy', code: 143, output: 'killed' };
       }
-      return options.outcome ?? OK_RUN;
+      const outcome = options.outcomes?.shift() ?? options.outcome ?? OK_RUN;
+      lastOk = options.outcomes === undefined || outcome.code === 0;
+      return outcome;
     },
-    readRecord: () => (accepted ? { selfDeployId: SD_ID, commitSha: clock.head, ...(options.notes === undefined ? {} : { notes: options.notes }) } : undefined),
+    readRecord: () => (accepted && lastOk ? { selfDeployId: SD_ID, commitSha: lastCommit, ...(options.notes === undefined ? {} : { notes: options.notes }) } : undefined),
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
     notify: (notice) => notifier.notify(notice),
@@ -218,7 +236,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, job, clock, runs, reverts, updates, filed, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -472,7 +490,7 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
     ['tests failed before Keg (exit 5)', { accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' } }],
     // BULLPEN-201: a block that cannot be held on part of the release fails it whole, as before.
     ['the reviewer blamed every ticket', { accepted: false, outcome: blockedOn(SHIPPED) }],
-    ['the revert of the blamed change failed', { accepted: false, outcome: blockedOn(['BULLPEN-95']), revertFails: true }],
+    ['no candidate could be built without the blamed change', { accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true }],
     ['Keg records no base, so the commits read may be live already', { accepted: false, outcome: blockedOn(['BULLPEN-95']), base: undefined }],
     ['Keg rolled it back', { status: { state: 'rolled_back', release_id: null, watch_result: 'failed', watch_reason: 'readyz failed' } }],
     ['Kevin rejected it', { status: { state: 'rejected', release_id: null, watch_result: null } }],
@@ -498,27 +516,29 @@ function blockedOn(tickets: readonly string[]): ReleaseRunOutcome {
   return { step: 'self-deploy', code: 5, output };
 }
 
-test('BULLPEN-201: a reviewer block on one ticket reverts only its change on main, sends it back, and the rest ship and close', async () => {
-  const options: Setup = { accepted: false, outcome: blockedOn(['BULLPEN-95']), subjects: [...SUBJECTS] };
-  const h = setup(options);
+test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
+  const h = setup({ outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] });
   await h.beats(1);
-  // BULLPEN-95's two commits (oldest first: 'capture' and 'review fix'), reverted newest first on the head the reviewer saw.
-  assert.deepEqual(h.reverts, [{ expectedHead: HEAD, shas: [shaOf(3), shaOf(1)] }]);
+  assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: HEAD, base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
+  assert.equal(h.runs.length, 2, 'the candidate is retested and reviewed in the same beat');
+  assert.equal(h.runs[1]?.bundlePath, CANDIDATE_BUNDLE);
+  assert.equal(h.runs[1]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-94', 'BULLPEN-127']), 'the shipped scope names only what the candidate carries');
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status'], (update.patch['blocker'] as { cause?: string } | undefined)?.cause]), [['BULLPEN-95', 'blocked', 'verification']]);
-  assert.match(String((h.updates[0]?.patch['blocker'] as { reason?: string } | undefined)?.reason), /reverted it on main .* Rework it[\s\S]*reviewer important \[BULLPEN-95\]: misses acceptance/);
-  assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /took that change back out of main and releases the rest .*Nothing for you to do/);
+  assert.match(String((h.updates[0]?.patch['blocker'] as { reason?: string } | undefined)?.reason), /main is unchanged[\s\S]*reviewer important \[BULLPEN-95\]: misses acceptance/);
+  assert.match(h.sent[0] ?? '', /holds that change back and releases the rest \(BULLPEN-94, BULLPEN-127\) without it\. Main is unchanged.*Nothing for you to do/);
   assert.equal(h.stages().filter((stage) => stage === 'release_failed').length, 0, 'not reported as a failed release');
-  // The next beat ships the reverted main: BULLPEN-94 and BULLPEN-127 close; BULLPEN-95 ships only as reverted and stays open.
-  h.clock.head = NEXT_HEAD;
-  options.subjects?.push('Revert "BULLPEN-95: review fix"', 'Revert "BULLPEN-95: capture"');
-  delete options.outcome;
-  h.setAccepted(true);
-  await h.beats(2);
-  assert.equal(h.runs.length, 2);
+  const candidateRow = h.db.prepare('SELECT tickets, closable, candidate_branch FROM self_releases WHERE head = ?').get(CANDIDATE);
+  assert.deepEqual([candidateRow?.['tickets'], candidateRow?.['closable']], ['["BULLPEN-94","BULLPEN-127"]', '["BULLPEN-94","BULLPEN-127"]'], 'a held ticket is never closed by the candidate');
+  // Live and healthy: only the candidate's tickets close.
+  await h.beats(1);
   assert.deepEqual(h.updates.slice(1).map((update) => [update.id, update.patch['status']]), [['BULLPEN-94', 'done'], ['BULLPEN-127', 'done']]);
-  assert.equal(h.db.prepare('SELECT closable FROM self_releases WHERE head = ?').get(NEXT_HEAD)?.['closable'], '["BULLPEN-94","BULLPEN-127"]', 'a held ticket is never closed by the release');
-  assert.equal(h.reverts.length, 1);
+  // Keg now runs the candidate: main is joined to it (no file changes), then the held work ships alone on the next beat.
+  h.clock.base = CANDIDATE;
+  await h.beats(1);
+  assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
+  await h.beats(1);
+  assert.equal(h.runs.length, 3);
+  assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-95']), 'what the candidate shipped is not shipped again');
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

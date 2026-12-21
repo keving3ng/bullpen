@@ -530,18 +530,35 @@ old per-ticket release reasons: the scope refusal (`This release bundles`, `BULL
 that waited for Kevin's approval or was superseded, a Keg-busy refusal, or `stale_base`. So the tickets stuck before
 whole-main releases close with the first release that carries their commits.
 
-**Holding one change (BULLPEN-201).** When the release's reviewer pins its block on some of the release's tickets
-(every blocking finding names one; `reviewer blocked tickets:` in the output) and they are not all of its delivered
-tickets, only their change is held: Bullpen reverts their commits on main (`src/release/revert.ts`: its own git in a
-fresh Bullpen-owned repository, hooks off, `git revert` newest first, then a plain push, refused if main moved since
-the review) and the release ends `failed` for that head with event `release_held` (held tickets, reverted commits,
-the revert, the findings). Each held ticket that is trusted and waits on a release goes back to `blocked` (cause
-`verification`, owner agent) with the findings and "revert that revert, fix it and merge again". Kevin gets one
-`job_report`, as news ("Nothing for you to do"). The next beat releases the reverted main, reviewed whole again; a
-ticket whose newest commit in the range is a revert ships but is never closed. A block with any unattributed blocking
-finding, one that names every ticket, a ticket already held, failing tests, no base recorded by Keg (the commits read
-may be live already), or a revert that fails (a conflict, a merge
-commit, main moved) fails the release whole, as before.
+**Holding one change (BULLPEN-201, decision 6).** When the release's reviewer pins its block on some of the release's
+tickets (every blocking finding names one; `reviewer blocked tickets:` in the output) and they are not all of its
+delivered tickets, only their change is held, and main is never rewritten (`src/release/candidate.ts`, Bullpen's own
+git in a fresh Bullpen-owned repository, hooks off, no force push):
+
+1. **Candidate.** Bullpen builds a temporary candidate from the last live (healthy) release, Keg's base, by
+   cherry-picking main's unreleased commits oldest first, except the held tickets' commits and their dependents. A
+   commit that names a held ticket and another ticket holds that other ticket too (inseparable changes stay blocked
+   together); a commit that no longer applies without the held work (a conflict) holds its tickets too, and the
+   candidate is rebuilt from the live release, so no ticket ships in part. The candidate is pushed to the branch
+   `bullpen-release/<id>` (never main) so Keg can build it.
+2. **Release of the exact candidate.** The main head's release ends `failed` with event `release_held` (blamed and
+   held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release
+   row: the workspace's `main` is the candidate, so `npm run self-deploy` retests and reviews exactly that commit
+   against Keg's base with every gate (tests, reviewer, the high-risk list, Keg's own classification and tap). Its row
+   names and may close only the tickets it carries; a further block on one of them builds a smaller candidate.
+3. **Rework.** Each held ticket that is trusted and waits on a release goes back to `blocked` (cause `verification`,
+   owner agent) with the findings: fix it on main, and the next whole-main release reviews it again. BULLPEN-236's
+   remediation applies unchanged: findings are stored on the row for Leon, and a repeat files a fix ticket. Kevin gets
+   one `job_report`, as news ("Nothing for you to do").
+4. **Join.** Once Keg runs the candidate, the next beat pushes one merge commit to main that keeps main's tree
+   unchanged (`-s ours`, the candidate as second parent; refused if main moved), so the live release is an ancestor of
+   main again. The next release then reviews main against the candidate and leaves out the main commits the candidate
+   already shipped: the held work and anything newer ship then.
+
+A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
+(the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
+ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. A candidate that does
+not go through (Keg busy, its own tests or reviewer) is not retried for that main head: the next main commit starts over.
 
 ### What a release tells Kevin (BULLPEN-208)
 

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { createGitRunner } from './git.js';
 import { copyCoordFile, guardedPush, parseChangedPaths, seedMainBundle } from './guarded-push.js';
 import { prepareWorktreeFromBundle } from './worktree.js';
-import { revertOnMain } from '../release/revert.js';
+import { buildCandidate, joinLiveCandidate } from '../release/candidate.js';
 import type { GuardedPushInput } from './guarded-push.js';
 
 const git = createGitRunner();
@@ -291,20 +291,40 @@ test('a pushed commit leaves no held bundle', async () => {
   assert.equal(existsSync(held), false);
 });
 
-test('BULLPEN-201: revertOnMain takes one ticket\'s commit back out of main on the head the reviewer saw, and refuses a main that moved', async () => {
+test('BULLPEN-201 (decision 6): a held ticket, its inseparable and dependent changes stay out of a candidate built from the live release; main is untouched until the live candidate joins it unchanged', async () => {
   const f = await fixture();
+  const live = await f.remoteHead();
   write(f.work, 'services/app/held.txt', 'held\n');
-  const held = await f.commitAll('BULLPEN-1: held change');
+  await f.commitAll('BULLPEN-1: held change');
   write(f.work, 'services/app/kept.txt', 'kept\n');
   const kept = await f.commitAll('BULLPEN-2: kept change');
+  write(f.work, 'services/app/held.txt', 'held, then extended\n');
+  await f.commitAll('BULLPEN-3: builds on the held change'); // conflicts without BULLPEN-1: a dependent
+  write(f.work, 'services/app/both.txt', 'both\n');
+  await f.commitAll('BULLPEN-1 BULLPEN-4: one commit for two tickets'); // inseparable from BULLPEN-1
+  write(f.work, 'services/app/config.yaml', 'a: 2\n');
+  const other = await f.commitAll('BULLPEN-5: independent change');
   await run(['push', '--quiet', 'origin', 'HEAD:main'], f.work);
+  const main = await f.remoteHead();
   const checkParentDir = join(f.root, 'check');
-  const input = { trustedGit: git, checkParentDir, repoUrl: f.remote, authEnv: {}, identityEnv: IDENTITY, shas: [held] };
-  await assert.rejects(revertOnMain({ ...input, expectedHead: held }), /main moved/);
-  assert.equal(await f.remoteHead(), kept, 'a stale head pushes nothing');
-  const reverted = await revertOnMain({ ...input, expectedHead: kept });
-  assert.equal(await f.remoteHead(), reverted);
-  assert.equal(await run(['log', '-1', '--format=%P %s', reverted], f.remote), `${kept} Revert "BULLPEN-1: held change"`);
-  assert.equal(await run(['ls-tree', '-r', '--name-only', reverted, 'services/app'], f.remote), 'services/app/config.yaml\nservices/app/kept.txt');
-  assert.deepEqual(readdirSync(checkParentDir), [], 'its fresh repository is removed');
+  const input = { trustedGit: git, checkParentDir, repoUrl: f.remote, authEnv: {}, identityEnv: IDENTITY, releaseId: 'abcdef0123456789', base: live, held: ['BULLPEN-1'], alreadyLive: [] };
+  await assert.rejects(buildCandidate({ ...input, expectedHead: live }), /main moved/);
+  await assert.rejects(buildCandidate({ ...input, expectedHead: main, held: ['BULLPEN-2', 'BULLPEN-1', 'BULLPEN-5'] }), /nothing to release/, 'never a release of nothing');
+  const candidate = await buildCandidate({ ...input, expectedHead: main });
+  assert.deepEqual(candidate.held.sort(), ['BULLPEN-1', 'BULLPEN-3', 'BULLPEN-4']);
+  assert.deepEqual(candidate.picked, [kept, other], 'the shipped scope is exactly the commits it carries');
+  assert.equal(await f.remoteHead(), main, 'main is not rewritten');
+  assert.equal(await f.remoteHead('refs/heads/bullpen-release/abcdef0123456789'), candidate.bundle.commit);
+  assert.equal(await run(['ls-tree', '-r', '--name-only', candidate.bundle.commit, 'services/app'], f.remote), 'services/app/config.yaml\nservices/app/kept.txt');
+  assert.equal(await run(['merge-base', '--is-ancestor', live, candidate.bundle.commit], f.remote), '', 'built on the live release');
+  assert.match(await run(['bundle', 'list-heads', candidate.bundle.bundlePath], f.root), new RegExp(`^${candidate.bundle.commit} refs/heads/main$`), 'the workspace reviews exactly the candidate');
+  rmSync(candidate.bundle.dir, { recursive: true, force: true });
+  const join_ = { trustedGit: git, checkParentDir, repoUrl: f.remote, authEnv: {}, identityEnv: IDENTITY, candidate: candidate.bundle.commit, branch: candidate.branch };
+  await assert.rejects(joinLiveCandidate({ ...join_, expectedHead: kept }), /main moved/);
+  const joined = await joinLiveCandidate({ ...join_, expectedHead: main });
+  assert.equal(await f.remoteHead(), joined);
+  assert.equal(await run(['log', '-1', '--format=%P', joined], f.remote), `${main} ${candidate.bundle.commit}`);
+  assert.equal(await run(['diff', '--stat', main, joined], f.remote), '', 'the join changes no file on main');
+  assert.equal(await joinLiveCandidate({ ...join_, expectedHead: joined }), joined, 'a second join pushes nothing');
+  assert.deepEqual(readdirSync(checkParentDir), [], 'its fresh repositories are removed');
 });
