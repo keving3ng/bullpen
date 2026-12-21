@@ -149,7 +149,7 @@ function setup(options: Setup = {}) {
       buildCandidate: async (_project, input) => {
         candidates.push(input);
         if (options.candidateFails === true) throw new Error('a commit names no ticket and does not apply without the held work');
-        const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (input.held.some((id) => subject.includes(id)) ? [] : [shaOf(index)]));
+        const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (input.held.some((id) => subject.includes(id)) || input.alreadyLive.includes(shaOf(index)) ? [] : [shaOf(index)]));
         return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held: [...input.held], picked, branch: 'bullpen-release/x' };
       },
       joinCandidate: async (_project, input) => {
@@ -517,7 +517,8 @@ function blockedOn(tickets: readonly string[]): ReleaseRunOutcome {
 }
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
-  const h = setup({ outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] });
+  const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
+  const h = setup(options);
   await h.beats(1);
   assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: HEAD, base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
   assert.equal(h.runs.length, 2, 'the candidate is retested and reviewed in the same beat');
@@ -537,9 +538,19 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   h.clock.base = CANDIDATE;
   await h.beats(1);
   assert.deepEqual([h.joins, h.clock.head, h.runs.length], [[CANDIDATE], JOINED, 2]);
+  options.subjects?.push('BULLPEN-96: next');
+  options.outcomes?.push(blockedOn(['BULLPEN-95']));
   await h.beats(1);
-  assert.equal(h.runs.length, 3);
-  assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-95']), 'what the candidate shipped is not shipped again');
+  assert.equal(h.runs[2]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-95', 'BULLPEN-96']), 'what the candidate shipped is not shipped again');
+  // BULLPEN-201 (reviewer finding): a chained candidate keeps what the live one shipped out of later scope.
+  assert.deepEqual([h.candidates[1]?.alreadyLive, h.runs[3]?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [[shaOf(0), shaOf(2), shaOf(4)], releaseTitle(['BULLPEN-96'])]);
+  assert.equal(h.db.prepare('SELECT candidate_picked FROM self_releases WHERE candidate_branch IS NOT NULL ORDER BY rowid DESC').get()?.['candidate_picked'], JSON.stringify([0, 2, 4, 5].map(shaOf)));
+  // BULLPEN-201 (reviewer finding): a candidate Keg cannot take yet leaves main's head to be released again.
+  const busy = setup({ outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'self-deploy failed: keg busy' }] });
+  await busy.beats(1);
+  busy.clock.now = new Date(busy.clock.now.getTime() + 2 * HOUR_MS);
+  await busy.beats(1);
+  assert.equal(busy.runs.length, 3);
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

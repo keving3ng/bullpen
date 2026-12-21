@@ -559,8 +559,10 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
 (the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
 ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. The candidate asks
-the pacer for its own Claude credential, like any release; a denial leaves it unreleased. A candidate that does
-not go through (a pacer denial, Keg busy, its own tests or reviewer) is not retried for that main head: the next main commit starts over.
+the pacer for its own Claude credential, like any release. Main's head ends `abandoned`, so a candidate that cannot go
+out now (a pacer denial, Keg busy) leaves main's head to be released again later; a candidate refused for good (its
+tests, its reviewer, Kevin) makes main's head final, and the next main commit starts over. A candidate's record lists
+the main commits every live candidate before it shipped too, so chained candidates never ship or name them twice.
 
 ### What a release tells Kevin (BULLPEN-208)
 

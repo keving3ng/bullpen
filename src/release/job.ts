@@ -796,7 +796,8 @@ export class ReleaseJob {
       const next = await this.candidatePlan(plan, candidate);
       const newlyHeld = candidate.held.filter((id) => !plan.held.includes(id));
       const reason = `the reviewer held ${blamed.join(', ')}; candidate ${candidate.bundle.commit.slice(0, 12)} releases the rest without ${newlyHeld.join(', ')}`;
-      endRelease(this.deps.db, row.id, { state: 'failed', reason, at: this.deps.now().toISOString() });
+      // Not final yet: if the candidate cannot go out now (a pacer denial, Keg busy), main's head is tried again later.
+      endRelease(this.deps.db, row.id, { state: 'abandoned', reason, at: this.deps.now().toISOString() });
       this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
       await this.sendBack(row, newlyHeld, blamed, findings);
       const rest = next?.tickets ?? [];
@@ -815,6 +816,8 @@ export class ReleaseJob {
       const candidateAuth = await this.releaseAuth(next.head);
       if (candidateAuth === undefined) return true;
       await this.release(next, candidateAuth);
+      // A candidate refused for good (its tests, its reviewer, Kevin) makes main's head final too: it waits for main to move.
+      if (finalReleaseOf(this.deps.db, next.head) !== undefined) endRelease(this.deps.db, row.id, { state: 'failed', reason, at: this.deps.now().toISOString() });
       return true;
     } finally {
       this.deps.removeBundle(candidate.bundle);
@@ -834,7 +837,8 @@ export class ReleaseJob {
       bundle: candidate.bundle,
       commits: plan.commits.filter((commit) => candidate.picked.includes(commit.sha)),
       held: candidate.held,
-      candidate: { branch: candidate.branch, picked: candidate.picked },
+      // Chained candidates: what earlier live candidates shipped stays shipped, so the next release leaves it out too.
+      candidate: { branch: candidate.branch, picked: [...plan.alreadyLive, ...candidate.picked] },
       tickets,
       reverted: plan.reverted.filter(shipped),
       anchor,
