@@ -267,6 +267,16 @@ test('a rejected reading without resetsAt expires 30 min after it was observed',
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 1);
 });
 
+test('sprint allows five daytime runs at once; outside a sprint the daytime limit stays one', () => {
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const normalDay = new Date('2026-12-21T17:00:00Z');
+  const quiet = [reading('five_hour', 0.1, sprintDay)];
+  assert.equal(decide(input(sprintDay, { readings: quiet, activeRuns: 4 })).allow, true);
+  assert.deepEqual(decide(input(sprintDay, { readings: quiet, activeRuns: 5 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+  const normalQuiet = [reading('five_hour', 0.1, normalDay)];
+  assert.deepEqual(decide(input(normalDay, { readings: normalQuiet, activeRuns: 1 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+});
+
 test('sprint (Dec 22 1 AM ET to Dec 25 2 AM ET): five-hour windows run to the hard ceiling and weekly pace drops its reserve', () => {
   const sprintDay = new Date('2026-12-23T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');

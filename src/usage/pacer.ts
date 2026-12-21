@@ -71,6 +71,8 @@ export interface PacerDeps {
 const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
 /** Daytime and morning: one coordinator in total for P1–P3 work (overnight is one per repo, enforced by the dispatch guard). */
 const DAYTIME_MAX_ACTIVE_RUNS = 1;
+/** Sprint (the Dec 22–25 reset window): up to five coordinators at once. More repos with Ready work, not this, is the usual limit. */
+const SPRINT_MAX_ACTIVE_RUNS = 5;
 /** Workbench P0 skips ceilings, warnings and concurrency, but never a pause, the stale-usage rule or the hard ceiling. */
 const P0_PRIORITY = 0;
 /** A rejected window pauses until its reset plus this margin. */
@@ -134,8 +136,9 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
   return deny(band, 'stale_usage', undefined);
 }
 
-function concurrencyDecision(input: Pick<PacerInput, 'activeRuns'>, band: Band): PacerDecision | undefined {
-  if (band === 'overnight' || input.activeRuns < DAYTIME_MAX_ACTIVE_RUNS) return undefined;
+function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now'>, band: Band): PacerDecision | undefined {
+  const limit = isSprint(input.now) ? SPRINT_MAX_ACTIVE_RUNS : DAYTIME_MAX_ACTIVE_RUNS;
+  if (band === 'overnight' || input.activeRuns < limit) return undefined;
   return deny(band, 'concurrency', undefined);
 }
 
@@ -177,7 +180,7 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
 export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number }): PacerDecision {
   const band = bandAt(input.now, input.tz);
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  return concurrencyDecision({ activeRuns: input.activeRuns }, band) ?? { allow: true, band };
+  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now }, band) ?? { allow: true, band };
 }
 
 /**
