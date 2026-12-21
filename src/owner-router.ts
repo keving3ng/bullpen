@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Leon } from './leon/agent.js';
 import type { TurnOrigin } from './leon/turn-context.js';
-import { askTapOption } from './messaging/ask-buttons.js';
+import { askOutsideAnswer } from './messaging/ask-buttons.js';
 import { deliverTurnReply } from './messaging/notifier.js';
 import type { Notice, Notifier } from './messaging/notifier.js';
 import type { TypingIndicator } from './messaging/typing-indicator.js';
@@ -59,8 +59,8 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       await deps.notifier.notify(commandNotice(commandReply));
       return;
     }
-    const option = message.askTap === undefined ? undefined : askTapOption(deps.db, message.askTap);
-    const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { tappedOption: option }) };
+    const option = message.askTap === undefined ? undefined : askOutsideAnswer(deps.db, message.askTap);
+    const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
     const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(voice ? { voice } : {}) };
     const leonTurn = async (): Promise<void> => {
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };

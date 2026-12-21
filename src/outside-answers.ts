@@ -25,9 +25,9 @@ export function outsideAnswerNote(option: string): string | undefined {
 }
 
 /** Why a tool may not act on Kevin's tapped option, or undefined. `dispatch` needs "Start now"; `add_to_queue` refuses "Not now". */
-export function outsideAnswerRefusal(tool: 'dispatch' | 'add_to_queue', tappedOption: string | undefined): string | undefined {
-  if (tappedOption === NOT_NOW_OPTION) return `Kevin tapped "${NOT_NOW_OPTION}": leave those tickets as they are`;
-  if (tool === 'dispatch' && tappedOption === ADD_TO_QUEUE_OPTION) {
+export function outsideAnswerRefusal(tool: 'dispatch' | 'add_to_queue', outsideAnswer: string | undefined): string | undefined {
+  if (outsideAnswer === NOT_NOW_OPTION) return `Kevin tapped "${NOT_NOW_OPTION}": leave those tickets as they are`;
+  if (tool === 'dispatch' && outsideAnswer === ADD_TO_QUEUE_OPTION) {
     return `Kevin tapped "${ADD_TO_QUEUE_OPTION}", not "${START_NOW_OPTION}": use add_to_queue so the heartbeat starts them in its normal cycle; never dispatch them by hand`;
   }
   return undefined;

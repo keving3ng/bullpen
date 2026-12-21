@@ -148,7 +148,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         return `refused: ${ADD_TO_QUEUE_TURN_REFUSAL}`;
       }
       // BULLPEN-198: a tap on "Not now" approves nothing.
-      const answerRefusal = outsideAnswerRefusal('add_to_queue', origin.tappedOption);
+      const answerRefusal = outsideAnswerRefusal('add_to_queue', origin.outsideAnswer);
       if (answerRefusal !== undefined) {
         appendEvent(deps.db, deps.redactor, { actor: LEON_ACTOR, kind: 'refused', payload: { tool: 'add_to_queue', reason: answerRefusal } });
         return `refused: ${answerRefusal}`;
@@ -184,7 +184,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
       const origin = deps.turn.current();
       // BULLPEN-198: after Kevin's tap on "Add to the queue" or "Not now", only "Start now" would have let Leon dispatch a
       // ticket from outside by hand. Other tickets are not what the question asked about.
-      const tapped = origin.kind === 'kevin_telegram' ? origin.tappedOption : undefined;
+      const tapped = origin.kind === 'kevin_telegram' ? origin.outsideAnswer : undefined;
       const answerRefusal = isFromOutside(ticket, cutover, deps.selfTrustedCreators) ? outsideAnswerRefusal('dispatch', tapped) : undefined;
       if (answerRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, answerRefusal);
       const autonomous = origin.kind !== 'kevin_telegram' || (origin.voice === true && isProtectedProject(project));

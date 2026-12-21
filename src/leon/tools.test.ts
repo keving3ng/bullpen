@@ -583,16 +583,16 @@ test('BULLPEN-198: after Kevin\'s tap, only "Start now" lets Leon dispatch by ha
     // Reviewer: a ticket not from outside is not what the question asked about.
     ['human', 'Add to the queue', 'POUR-21: already in the queue', 'dispatched'],
   ] as const;
-  for (const [creator, tappedOption, queued, dispatched] of cases) {
+  for (const [creator, outsideAnswer, queued, dispatched] of cases) {
     const h = harness();
     h.setTicketCreator(creator);
-    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, tappedOption });
-    assert.ok((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text.startsWith(queued), tappedOption);
-    assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(dispatched), tappedOption);
+    h.turn.begin({ kind: 'kevin_telegram', messageId: 6, text: 'Kevin tapped option 1 of a question you asked him.', tapped: true, outsideAnswer });
+    assert.ok((await call(h, 'add_to_queue', { tickets: ['POUR-21'] })).text.startsWith(queued), outsideAnswer);
+    assert.ok((await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-21' })).text.startsWith(dispatched), outsideAnswer);
     h.turn.end();
-    assert.equal(h.dispatched.length, dispatched === 'dispatched' ? 1 : 0, tappedOption);
+    assert.equal(h.dispatched.length, dispatched === 'dispatched' ? 1 : 0, outsideAnswer);
     const refusals = listEvents(h.db, 0, 50).filter((event) => event.kind === 'refused' && String(event.payload['reason']).startsWith('Kevin tapped'));
-    assert.equal(refusals.length, dispatched === 'dispatched' ? 0 : queued.startsWith('refused') ? 2 : 1, `${tappedOption}: every refusal is logged`);
+    assert.equal(refusals.length, dispatched === 'dispatched' ? 0 : queued.startsWith('refused') ? 2 : 1, `${outsideAnswer}: every refusal is logged`);
   }
 });
 

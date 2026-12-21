@@ -60,6 +60,7 @@ import { buildLeonTools } from './leon/tools.js';
 import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { startApprovedTicket } from './triage/start-now.js';
+import { readyCandidates } from './scheduler/auto-dispatch.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
@@ -1024,7 +1025,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const handleTriageTap = createTriageTapHandler({
     db, redactor, workbench: triageWorkbench, notifier,
     // BULLPEN-198: "Start now" starts the approved ticket in code, never through a Leon turn.
-    startNow: (ticket) => startApprovedTicket({ db, projects: config.projects, workbench: leonWorkbench, supervisor, selfTrustedCreators: config.selfTrustedCreators, authCutover, now }, ticket),
+    startNow: (ticket) => startApprovedTicket({
+      projects: config.projects,
+      candidates: (project) => readyCandidates({ db, projects: config.projects, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts }, [project]),
+      supervisor,
+    }, ticket),
   });
   const enqueueTriageTap = (tap: TriageTap): void => {
     turns = turns.then(() => handleTriageTap(tap));

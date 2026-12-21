@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isAnswered } from '../leon/ticket-decisions.js';
-import { outsideAnswerNote } from '../outside-answers.js';
+import { OUTSIDE_START_OPTIONS, outsideAnswerNote } from '../outside-answers.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -43,9 +43,14 @@ export function askButtons(askEventId: number, options: readonly string[]): Noti
   return options.map((label, index) => ({ label, data: `${ASK_PREFIX}:${askEventId}:${index}` }));
 }
 
-/** BULLPEN-198: the option label an ask tap chose, from Bullpen's own record of the question. */
-export function askTapOption(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string | undefined {
-  return storedAsk(db, tap.eventId)?.options[tap.optionIndex];
+/**
+ * BULLPEN-198: the outside-ticket answer an ask tap chose, from Bullpen's own record of the question; undefined unless
+ * that question offered all of "Add to the queue", "Start now" and "Not now" (another question's "Not now" is not one).
+ */
+export function askOutsideAnswer(db: DatabaseSync, tap: { eventId: number; optionIndex: number }): string | undefined {
+  const ask = storedAsk(db, tap.eventId);
+  if (ask === undefined || !OUTSIDE_START_OPTIONS.every((option) => ask.options.includes(option))) return undefined;
+  return ask.options[tap.optionIndex];
 }
 
 function storedAsk(db: DatabaseSync, eventId: number): { question: string; options: string[] } | undefined {
@@ -74,7 +79,7 @@ export function askTapText(db: DatabaseSync, data: string): string | undefined {
   const option = ask?.options[Number(match[2])];
   if (ask === undefined || option === undefined) return undefined;
   const detail = JSON.stringify({ question: ask.question, option });
-  const note = outsideAnswerNote(option);
+  const note = askOutsideAnswer(db, { eventId: Number(match[1]), optionIndex: Number(match[2]) }) === undefined ? undefined : outsideAnswerNote(option);
   return `Kevin tapped option ${Number(match[2]) + 1} of a question you asked him.\n${fenceUntrusted('leon', detail)}${note === undefined ? '' : `\n${note}`}`;
 }
 

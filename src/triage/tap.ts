@@ -43,7 +43,7 @@ export interface TriageTapDeps {
    * BULLPEN-198: starts a ticket Kevin approved with "Start now", in code (start-now.ts), and returns his reply line.
    * Called by createTriageTapHandler after the tap's reply. Absent: the ticket waits for the heartbeat like "Add to the queue".
    */
-  startNow?: (ticketId: string) => Promise<string>;
+  startNow?: (ticket: { id: string; projectId: string }) => Promise<string>;
 }
 
 type TapResult = 'ready' | 'cancelled' | 'needs_spec' | 'not_now' | 'refused';
@@ -61,6 +61,11 @@ function isAnswered(db: DatabaseSync, eventId: number): boolean {
   return row !== undefined;
 }
 
+function saidNotNow(db: DatabaseSync, eventId: number): boolean {
+  const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage_answer' AND json_extract(payload, '$.triageEventId') = ? AND json_extract(payload, '$.result') = 'not_now'").get(eventId);
+  return row !== undefined;
+}
+
 /** A later triage of the same ticket supersedes this question. */
 function isSuperseded(db: DatabaseSync, eventId: number, ticket: string): boolean {
   const row = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'triage' AND ticket = ?").get(ticket);
@@ -72,6 +77,8 @@ function answerOf(db: DatabaseSync, tap: TriageTap): Answer | undefined {
   const option = question?.options[tap.optionIndex];
   if (question === undefined || option === undefined) return undefined;
   if (isAnswered(db, tap.eventId) || isSuperseded(db, tap.eventId, question.ticket)) return undefined;
+  // Reviewer: a repeated "Not now" writes nothing more.
+  if (option === NOT_NOW_OPTION && saidNotNow(db, tap.eventId)) return undefined;
   return { question, option, optionIndex: tap.optionIndex, eventId: tap.eventId };
 }
 
@@ -163,7 +170,7 @@ function recordAnswer(deps: TriageTapDeps, ticketId: string, answer: Answer, out
 /** Kevin's reply, and the ticket to start now (only an applied "Start now" on the provenance question). */
 interface TapReply {
   text: string;
-  startNow?: string;
+  startNow?: { id: string; projectId: string };
 }
 
 const STARTING_TEXT = 'Moved to Ready and approved; starting it now (every usual limit still applies).';
@@ -173,7 +180,7 @@ async function applyToBlockedTicket(deps: TriageTapDeps, answer: Answer): Promis
   if (state.ticket.status !== BLOCKED_STATUS) return { text: `${state.ticket.id} is no longer blocked, so your answer changed nothing.` };
   const outcome = await applyAnswer(deps, state, answer);
   recordAnswer(deps, state.ticket.id, answer, outcome);
-  if (outcome.result === 'ready' && answer.option === START_NOW_OPTION && deps.startNow !== undefined) return { text: `${state.ticket.id}: ${answer.option}. ${STARTING_TEXT}`, startNow: state.ticket.id };
+  if (outcome.result === 'ready' && answer.option === START_NOW_OPTION && deps.startNow !== undefined) return { text: `${state.ticket.id}: ${answer.option}. ${STARTING_TEXT}`, startNow: { id: state.ticket.id, projectId: state.ticket.projectId } };
   return { text: `${state.ticket.id}: ${answer.option}. ${RESULT_TEXT[outcome.result]}` };
 }
 
@@ -193,6 +200,16 @@ export async function handleTriageTap(deps: TriageTapDeps, tap: TriageTap): Prom
   return (await answerTap(deps, tap))?.text;
 }
 
+/** Reviewer: a start that throws still gets Kevin a reply; the ticket is already queued. */
+async function startOrSay(startNow: NonNullable<TriageTapDeps['startNow']>, ticket: { id: string; projectId: string }): Promise<string> {
+  try {
+    return await startNow(ticket);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return `${ticket.id} was not started now (${message}). It stays in the queue for the heartbeat.`;
+  }
+}
+
 export interface TriageTapHandlerDeps extends TriageTapDeps {
   notifier: Pick<Notifier, 'notify'>;
 }
@@ -207,7 +224,7 @@ export function createTriageTapHandler(deps: TriageTapHandlerDeps): (tap: Triage
         return;
       }
       await deps.notifier.notify({ kind: 'command_reply', text: reply.text });
-      if (reply.startNow !== undefined && deps.startNow !== undefined) await deps.notifier.notify({ kind: 'command_reply', text: await deps.startNow(reply.startNow) });
+      if (reply.startNow !== undefined && deps.startNow !== undefined) await deps.notifier.notify({ kind: 'command_reply', text: await startOrSay(deps.startNow, reply.startNow) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendEvent(deps.db, deps.redactor, { actor: TAP_ACTOR, kind: 'error', payload: { stage: 'triage_tap', message } });

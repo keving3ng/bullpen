@@ -856,7 +856,7 @@ Durable authority comes only from Kevin, and code enforces it (Ruling R17):
 - **"Add to the queue" or "Start now" (BULLPEN-198):** every question about tickets from outside offers
   `Add to the queue` (approved; the heartbeat starts them in its normal cycle), `Start now` (approved and started
   at once, within every usual limit) and `Not now` (nothing changes), from `src/outside-answers.ts`. Leon asks with
-  these labels. A tap on one is read in code: the tap text Leon gets carries a line saying what it allows, and
+  these labels. A tap on one, on a question that offered all three, is read in code: the tap text Leon gets carries a line saying what it allows, and
   in that turn dispatch refuses a ticket from outside after `Add to the queue` or `Not now` (other tickets are
   unaffected), and add_to_queue refuses after `Not now`; each refusal is logged.
   Only `Start now` lets Leon dispatch by hand.
@@ -1627,10 +1627,11 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   A tap is handled in code, never by Leon, resolved against the stored `triage` event, and written with
   the triage Workbench client as Kevin's authority:
   - provenance question: `Add to the queue` moves the ticket to ready (`blocker: null`), approved for the
-    heartbeat's normal cycle; `Start now` does the same, then starts it at once in code as Kevin's own start under
-    directive #0 (`src/triage/start-now.ts`, checks in `src/scheduler/auto-dispatch.ts`: human-only labels, the protected-project creator rule and holds, then
-    the supervisor's pacer, directive, repo lock and claim; no Leon turn, and a refusal leaves it queued); `Not now`
-    leaves it blocked with its buttons still live; `Cancel it` cancels it (`resolution: cancelled`).
+    heartbeat's normal cycle; `Start now` does the same, then starts it at once in code as Kevin's own start
+    (`src/triage/start-now.ts`; no Leon turn) only when the heartbeat's own candidate check for that project
+    (`readyCandidates`, which re-reads the ticket) admits it, so every usual limit applies and an edit since the tap
+    voids the approval; only the autonomous cap does not hold it back. A refusal or error is told to Kevin and leaves
+    it queued. `Not now` leaves it blocked with its other buttons still live (a second `Not now` writes nothing); `Cancel it` cancels it (`resolution: cancelled`).
     A tap on an old `Work it` button counts as `Add to the queue`. Each writes a comment
     `Kevin chose: <option> (via Telegram, on Kevin's tap)`;
   - any other question: the ticket goes back to `needs_spec`, then the same comment is posted; Tess

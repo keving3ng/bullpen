@@ -169,5 +169,5 @@ test('BULLPEN-198: a tap carries the option Kevin chose, read from the stored qu
   const ask = appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Eleven fixes from outside?', options: ['Add to the queue', 'Start now', 'Not now'] } });
   await route({ text: 'Kevin tapped option 1', messageId: 2, askTap: { eventId: ask, optionIndex: 0 } });
   await route({ text: 'Add to the queue', messageId: 3 });
-  assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.tappedOption : 'none'), ['Add to the queue', undefined], 'typed text is never a tapped option');
+  assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.outsideAnswer : 'none'), ['Add to the queue', undefined], 'typed text is never a tapped option');
 });

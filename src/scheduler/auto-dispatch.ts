@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, READY_QUEUE_DIRECTIVE_ID, isProtectedProject, openSubticketsOf, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, openSubticketsOf, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
 import { refuseHeldTicket } from '../holds.js';
@@ -195,32 +195,4 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
     for (const ticket of tickets) candidates.push(await candidateFor(deps, project, ticket, busy, children.get(ticket.id.toUpperCase()) ?? [], cutoverOnce, admitOnce));
   }
   return candidates.sort((a, b) => a.priority - b.priority);
-}
-
-/**
- * BULLPEN-198: the checks before "Start now" on Tess's question about a ticket from outside starts it (the tap has
- * already moved it to Ready with Kevin's approval). The ones of Leon's dispatch that still apply to an approved ticket
- * Kevin starts himself: human-only labels, the protected-project creator rule and holds. The caller
- * (src/triage/start-now.ts) then dispatches; the supervisor applies the pacer, the directive guard, the repo lock and
- * the claim.
- */
-export interface StartNowCheckDeps {
-  db: DatabaseSync;
-  projects: readonly ProjectConfig[];
-  selfTrustedCreators: readonly string[];
-  authCutover: () => Promise<AuthCutover>;
-  now: () => Date;
-}
-
-export type StartNowCheck =
-  | { ok: true; project: string; directiveId: number }
-  | { ok: false; reason: string };
-
-export async function checkStartNow(deps: StartNowCheckDeps, ticket: WorkbenchTicket): Promise<StartNowCheck> {
-  const project = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);
-  if (project === undefined) return { ok: false, reason: 'it is not in a managed project' };
-  const reason = refuseHumanOnlyTicket(ticket)
-    ?? refuseUntrustedSelfTicket(ticket, project.name, [...deps.projects], deps.selfTrustedCreators, await deps.authCutover())
-    ?? refuseHeldTicket(deps.db, ticket.id, deps.now());
-  return reason === undefined ? { ok: true, project: project.name, directiveId: READY_QUEUE_DIRECTIVE_ID } : { ok: false, reason };
 }
