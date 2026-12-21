@@ -465,7 +465,7 @@ export class ReleaseJob {
   /** The tickets and the anchor, or undefined (with one notice per main commit) when no ticket may name the release. */
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
     const alreadyLive = base === undefined ? [] : (liveCandidateOf(this.deps.db, base)?.picked ?? []);
-    const commits = (await this.deps.commitsSince(bundle, base)).filter((commit) => !alreadyLive.includes(commit.sha) && commit.subject !== JOIN_SUBJECT);
+    const commits = (await this.deps.commitsSince(bundle, base)).filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
     const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
@@ -655,7 +655,7 @@ export class ReleaseJob {
         return;
       }
       const result = await this.runWithCredential(id, plan, auth);
-      await this.afterRun(this.rowOf(id), result, plan, auth);
+      await this.afterRun(this.rowOf(id), result, plan);
     } catch (error) {
       // Minting, Keg or the workspace failing is passing trouble, not a verdict on the change.
       await this.defer(this.rowOf(id), `the release could not run: ${errorMessage(error)}`);
@@ -742,7 +742,7 @@ export class ReleaseJob {
   }
 
   /** Keg accepted it (the record names this release's anchor and head): Keg decides from here. Otherwise it ended here. */
-  private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan, auth: ClaudeAuth): Promise<void> {
+  private async afterRun(row: ReleaseRow, result: RunResult, plan: Plan): Promise<void> {
     const { outcome, stopped } = result;
     if (this.adoptRecord(row) !== undefined) {
       await this.fileMinorFindings(row, plan, this.deps.redactor.redact(outcome.output));
@@ -766,7 +766,7 @@ export class ReleaseJob {
         await this.fileRepeatedFindings(row, plan, blocking);
       }
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
-      if (await this.holdBlamed(row, plan, blamedTickets(output), findings, auth)) return;
+      if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
       await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings }, blocking);
       return;
     }
@@ -782,7 +782,7 @@ export class ReleaseJob {
    * whole, as before) when Keg records no base, the block cannot be pinned on a strict part of the release, or no
    * candidate can be built (a conflict no ticket can carry, everything would be held, main moved).
    */
-  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined, auth: ClaudeAuth): Promise<boolean> {
+  private async holdBlamed(row: ReleaseRow, plan: Plan, blamed: readonly string[], findings: string | undefined): Promise<boolean> {
     const delivered = plan.tickets.filter((id) => !plan.reverted.includes(id));
     if (plan.base === undefined || blamed.length === 0 || !blamed.every((id) => delivered.includes(id)) || blamed.length >= delivered.length) return false;
     let candidate: Candidate;
@@ -811,7 +811,10 @@ export class ReleaseJob {
         this.event('deploy', { stage: 'release_candidate_unnamed', release: row.id, candidate: candidate.bundle.commit });
         return true;
       }
-      await this.release(next, auth);
+      // The candidate is a release of its own: it asks the pacer again, like any release (BULLPEN-166).
+      const candidateAuth = await this.releaseAuth(next.head);
+      if (candidateAuth === undefined) return true;
+      await this.release(next, candidateAuth);
       return true;
     } finally {
       this.deps.removeBundle(candidate.bundle);

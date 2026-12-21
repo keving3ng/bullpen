@@ -119,7 +119,7 @@ async function commitsOf(git: Step, base: string): Promise<MainCommitInfo[]> {
 
 /** One commit of a pass: picked, skipped (it names a held ticket only), or the tickets that must be held too. */
 async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo, held: ReadonlySet<string>): Promise<'picked' | 'skipped' | string[]> {
-  if (input.alreadyLive.includes(commit.sha) || commit.subject === JOIN_SUBJECT) return 'skipped';
+  if (input.alreadyLive.includes(commit.sha) || (commit.parents > 1 && commit.subject === JOIN_SUBJECT)) return 'skipped';
   const tickets = releaseTickets([commit.subject]);
   if (tickets.some((id) => held.has(id))) {
     const inseparable = tickets.filter((id) => !held.has(id));

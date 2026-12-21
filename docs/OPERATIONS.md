@@ -539,7 +539,8 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    cherry-picking main's unreleased commits oldest first, except the held tickets' commits and their dependents. A
    commit that names a held ticket and another ticket holds that other ticket too (inseparable changes stay blocked
    together); a commit that no longer applies without the held work (a conflict) holds its tickets too, and the
-   candidate is rebuilt from the live release, so no ticket ships in part. The candidate is pushed to the branch
+   candidate is rebuilt from the live release, so no ticket ships in part. Dependents are found only by conflicts: a change that
+   builds on held work without touching the same lines is caught by the candidate's own tests, not held up front. The candidate is pushed to the branch
    `bullpen-release/<id>` (never main) so Keg can build it.
 2. **Release of the exact candidate.** The main head's release ends `failed` with event `release_held` (blamed and
    held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release
@@ -557,8 +558,9 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
 
 A block with any unattributed blocking finding, one that names every ticket, failing tests, no base recorded by Keg
 (the commits read may be live already), or a candidate that cannot be built (a conflict on a commit that names no
-ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. A candidate that does
-not go through (Keg busy, its own tests or reviewer) is not retried for that main head: the next main commit starts over.
+ticket, a merge commit, everything would be held, main moved) fails the release whole, as before. The candidate asks
+the pacer for its own Claude credential, like any release; a denial leaves it unreleased. A candidate that does
+not go through (a pacer denial, Keg busy, its own tests or reviewer) is not retried for that main head: the next main commit starts over.
 
 ### What a release tells Kevin (BULLPEN-208)
 

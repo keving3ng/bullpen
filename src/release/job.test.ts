@@ -521,6 +521,7 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   await h.beats(1);
   assert.deepEqual(h.candidates, [{ releaseId: h.candidates[0]?.releaseId, expectedHead: HEAD, base: BASE, held: ['BULLPEN-95'], alreadyLive: [] }]);
   assert.equal(h.runs.length, 2, 'the candidate is retested and reviewed in the same beat');
+  assert.equal(h.pacerAsks.length, 2, 'the candidate asks the pacer for its own credential (reviewer finding)');
   assert.equal(h.runs[1]?.bundlePath, CANDIDATE_BUNDLE);
   assert.equal(h.runs[1]?.selfDeployEnv['BULLPEN_TICKET_TITLE'], releaseTitle(['BULLPEN-94', 'BULLPEN-127']), 'the shipped scope names only what the candidate carries');
   assert.deepEqual(h.updates.map((update) => [update.id, update.patch['status'], (update.patch['blocker'] as { cause?: string } | undefined)?.cause]), [['BULLPEN-95', 'blocked', 'verification']]);
