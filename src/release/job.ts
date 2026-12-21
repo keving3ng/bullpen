@@ -204,6 +204,8 @@ interface Plan {
   anchor: string;
   closable: string[];
   untrusted: string[];
+  /** Untrusted tickets Workbench does not have: never an anchor (Keg cannot mint for them). */
+  unknown: string[];
 }
 
 /** Main's unreleased head, ready to ship once no run is active. */
@@ -496,6 +498,7 @@ export class ReleaseJob {
       anchor: untrustedKnown[0] ?? trustedAnchor,
       closable: tickets.filter((id) => trustedTitles.has(id) && !reverted.includes(id)),
       untrusted,
+      unknown,
     };
     if (unknown.length > 0 && untrustedKnown.length === 0) {
       await this.blockOnUnknown(plan, unknown);
@@ -660,7 +663,11 @@ export class ReleaseJob {
       // BULLPEN-201 (reviewer finding): a head whose block was pinned before is not reviewed whole again (a passing
       // review could ship the held work): its candidate is rebuilt with the same tickets held.
       const heldBefore = plan.candidate === undefined ? heldFor(deps.db, plan.head, id) : [];
-      if (heldBefore.length > 0 && (await this.holdBlamed(this.rowOf(id), plan, heldBefore, undefined, true))) return;
+      if (heldBefore.length > 0) {
+        // Never a whole-main review of held work: a candidate that cannot be rebuilt now is tried again later.
+        if (!(await this.holdBlamed(this.rowOf(id), plan, heldBefore, undefined, true))) await this.defer(this.rowOf(id), 'the held-out candidate could not be rebuilt');
+        return;
+      }
       const result = await this.runWithCredential(id, plan, auth);
       await this.afterRun(this.rowOf(id), result, plan);
     } catch (error) {
@@ -835,7 +842,10 @@ export class ReleaseJob {
     const shipped = (id: string): boolean => !candidate.held.includes(id);
     const tickets = plan.tickets.filter(shipped);
     const untrusted = plan.untrusted.filter(shipped);
-    const anchor = untrusted.find((id) => plan.untrusted.includes(id)) ?? (await chooseAnchor(tickets, async (id) => plan.trustedTitles.has(id)));
+    // As plan() does for main: an untrusted ticket Workbench has names it (Kevin taps); only unknown ones: nothing ships.
+    const untrustedKnown = untrusted.filter((id) => !plan.unknown.includes(id));
+    if (untrusted.length > 0 && untrustedKnown.length === 0) return undefined;
+    const anchor = untrustedKnown[0] ?? (await chooseAnchor(tickets, async (id) => plan.trustedTitles.has(id)));
     if (anchor === undefined) return undefined;
     return {
       ...plan,

@@ -561,6 +561,18 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   const rejected = setup({ outcomes: [blockedOn(['BULLPEN-95'])], status: { state: 'rejected', release_id: null, watch_result: null } });
   await rejected.beats(4);
   assert.equal(rejected.runs.length, 2);
+  // Reviewer findings: a retry whose candidate cannot be rebuilt never reviews main whole, and a candidate left with only
+  // an unknown untrusted ticket is not named on it.
+  const broken: Setup = { outcomes: [blockedOn(['BULLPEN-95']), { step: 'self-deploy', code: 4, output: 'keg busy' }] };
+  const fails = setup(broken);
+  await fails.beats(1);
+  broken.candidateFails = true;
+  fails.clock.now = new Date(fails.clock.now.getTime() + 2 * HOUR_MS);
+  await fails.beats(1);
+  assert.equal(fails.runs.length, 2);
+  const unknown = setup({ outcomes: [blockedOn(['BULLPEN-95'])], unknown: ['BULLPEN-127'], tickets: { ...ALL_WAITING, 'BULLPEN-95': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
+  await unknown.beats(1);
+  assert.deepEqual([unknown.runs.length, unknown.stages().includes('release_candidate_unnamed')], [1, true]);
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

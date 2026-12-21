@@ -542,7 +542,7 @@ git in a fresh Bullpen-owned repository, hooks off, no force push):
    candidate is rebuilt from the live release, so no ticket ships in part. Dependents are found only by conflicts: a change that
    builds on held work without touching the same lines is caught by the candidate's own tests, not held up front. The candidate is pushed to the branch
    `bullpen-release/<id>` (never main) so Keg can build it.
-2. **Release of the exact candidate.** The main head's release ends `failed` with event `release_held` (blamed and
+2. **Release of the exact candidate.** The main head's release ends `abandoned` with event `release_held` (blamed and
    held tickets, the candidate, its branch, the findings), and the candidate is released at once as its own release
    row: the workspace's `main` is the candidate, so `npm run self-deploy` retests and reviews exactly that commit
    against Keg's base with every gate (tests, reviewer, the high-risk list, Keg's own classification and tap). Its row
@@ -563,7 +563,8 @@ the pacer for its own Claude credential, like any release. Main's head ends `aba
 out now (a pacer denial, Keg busy) leaves main's head to be released again later, as the same candidate (the held
 tickets are kept on its row, `held_tickets`, and the retry skips the whole-main review so held work never ships); a candidate refused for good (its
 tests, its reviewer, Kevin's rejection, Keg's rollback, even long after; `candidate_of` links it to main's head)
-makes main's head final. Nested holds (the candidate's own reviewer pins a block on one more ticket) are added to
+makes main's head final. A retry whose candidate cannot be rebuilt is deferred, never reviewed whole; a candidate
+whose only untrusted tickets are unknown to Workbench is not released (as for main). Nested holds (the candidate's own reviewer pins a block on one more ticket) are added to
 main's head's `held_tickets` too, and the next main commit starts over. A candidate's record lists
 the main commits every live candidate before it shipped too, so chained candidates never ship or name them twice.
 
