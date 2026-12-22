@@ -39,7 +39,7 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
 ];
 
 const NEGATION = String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)`;
-const NEGATED = new RegExp(String.raw`${NEGATION}\s+(?:\w+\s+){0,2}${VERB}\b`, 'i');
+const NEGATED = new RegExp(String.raw`${NEGATION}\b.*\b${VERB}\b`, 'i');
 /**
  * A negation that ends its clause, alone or with a bare verb, applies to the clauses after it:
  * "Please don't, under any circumstances, cancel this", "Don't cancel, close, or drop this ticket".
@@ -54,6 +54,8 @@ function sentenceAsksToCancel(sentence: string): boolean {
   if (CONDITION.test(sentence)) return false;
   for (const clause of sentence.split(/[,;]\s*/)) {
     if (DANGLING_NEGATION.test(clause)) return false;
+    // A colon quotes or reports someone else's words ('the docs say: cancel this'); unclear wording never counts.
+    if (clause.includes(':')) return false;
     if (!NEGATED.test(clause) && REQUEST_PATTERNS.some((pattern) => pattern.test(clause))) return true;
   }
   return false;
