@@ -804,7 +804,7 @@ function reportWindowStart(deps: BriefRunnerDeps, kind: ReportKind, job: Job, no
 
 function alreadyReported(deps: BriefRunnerDeps, kind: ReportKind, fireAt: Date): boolean {
   const reported = lastReportAt(deps, kind);
-  return reported !== undefined && reported >= fireAt;
+  return reported !== undefined && reported >= fireAt && reported <= deps.now();
 }
 
 async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | undefined> {
@@ -974,18 +974,13 @@ function recordTicketRead(reads: TicketReads, kevinBlocks: readonly string[], re
   if (kevinBlocks.includes(id) && ticket.status !== 'blocked') reads.resolved.add(id);
 }
 
-/**
- * Sends the big-picture summary and, once it went out, stores the full detail with it for Kevin's follow-up
- * (BULLPEN-169). False when the send failed (logged).
- */
-async function sendReport(deps: BriefRunnerDeps, kind: ReportKind, summary: string, detail: string, now: Date): Promise<boolean> {
+async function sendSummary(deps: BriefRunnerDeps, kind: ReportKind, summary: string): Promise<boolean> {
   try {
     await deps.notifier.notify({ kind, text: summary });
   } catch (error) {
     logSendFailure(deps, `${kind}_send`, error);
     return false;
   }
-  recordReport(deps.db, deps.redactor, { kind, at: now.toISOString(), summary, detail });
   return true;
 }
 
@@ -1024,10 +1019,12 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
       ...flow,
     };
-    if (!(await sendReport(deps, 'brief', buildBrief(input), briefDetail(input), now))) return 'error';
+    const summary = buildBrief(input);
+    if (!(await sendSummary(deps, 'brief', summary))) return 'error';
     held.clear();
     await sendTriageQuestions(deps, since, now);
     await sendTicketDecisions(deps, decisions.picked);
+    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(input) });
     return 'ok';
   };
 }
@@ -1072,6 +1069,9 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       ...(await flowOrEmpty(deps)),
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
-    return (await sendReport(deps, 'digest', buildDigest(input), digestDetail(input), now)) ? 'ok' : 'error';
+    const summary = buildDigest(input);
+    if (!(await sendSummary(deps, 'digest', summary))) return 'error';
+    recordReport(deps.db, deps.redactor, { kind: 'digest', at: now.toISOString(), summary, detail: digestDetail(input) });
+    return 'ok';
   };
 }
