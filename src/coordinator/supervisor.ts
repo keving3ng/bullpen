@@ -83,6 +83,7 @@ import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
 import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, isVisualPath, OPUS_MODEL } from './model.js';
 import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
+import { SELF_START_WINDOW_ENDS, SELF_START_WINDOW_EVENT } from '../scheduler/self-start-window.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
@@ -153,6 +154,8 @@ export interface DispatchRequest {
   approvedFingerprint?: string;
   /** BULLPEN-77: Kevin asked for this ticket despite the usage limits. Ignored on an autonomous dispatch. */
   usageOverride?: boolean;
+  /** BULLPEN-326: the start rests on the sprint window's exact-list grant, not on a keg-stamper approval. */
+  selfStartWindow?: true;
 }
 
 export interface SupervisorDeps {
@@ -899,6 +902,9 @@ export class Supervisor {
       return this.refusePacer(input, refusal, request);
     }
     const run = this.startRun(runId, target, input, overflow, credential, ticketVersion);
+    if (input.selfStartWindow === true) {
+      this.event(SELF_START_WINDOW_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous, until: SELF_START_WINDOW_ENDS.toISOString() } });
+    }
     return { ...guard, runId: run.runId };
   }
 

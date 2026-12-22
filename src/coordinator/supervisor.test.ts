@@ -3352,6 +3352,18 @@ test('a claimed ticket that still reads as approved runs', async () => {
   assert.equal(h.spawns.length > 0, true);
 });
 
+test('BULLPEN-326: a start the sprint window allows is logged with its ticket; an ordinary approved start is not', async () => {
+  const probe = makeHarness(PROTECTED_RUN);
+  const ticket = await probe.sup['deps'].workbench('probe').getTicket(TICKET_ID);
+  for (const [windowed, logged] of [[true, [TICKET_ID]], [false, []]] as const) {
+    const h = makeHarness(PROTECTED_RUN);
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket), ...(windowed ? { selfStartWindow: true as const } : {}) });
+    await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
+    const rows = h.db.prepare("SELECT ticket FROM events WHERE kind = 'self_start_window'").all().map((row) => row['ticket']);
+    assert.deepEqual(rows, logged, `windowed ${windowed}`);
+  }
+});
+
 /** `git log --raw -z` output for regular files modified at these paths. */
 function rawDiff(paths: string[]): string {
   return paths.map((path) => `:100644 100644 ${'a'.repeat(40)} ${'b'.repeat(40)} M\0${path}\0`).join('');

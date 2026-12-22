@@ -698,7 +698,7 @@ function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: Pro
 
 /** Dispatches one auto-start; a refusal or a throw is logged and starts nothing. */
 async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Supervisor, 'dispatch'>, project: ProjectConfig, top: ReadyCandidate): Promise<AutoStart | undefined> {
-  const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint } : {};
+  const approved = top.start?.status === 'approved' ? { approvedFingerprint: top.start.fingerprint, ...(top.start.selfWindow === true ? { selfStartWindow: true as const } : {}) } : {};
   try {
     const result = await dispatcher.dispatch({
       project: project.name, ticket: top.ticket, directiveId: READY_QUEUE_DIRECTIVE_ID, priority: top.priority, autonomous: true, ...approved,

@@ -14,6 +14,8 @@ export interface SelfStartGrant {
 
 export const SELF_START_WINDOW_ENDS = new Date('2026-12-25T07:00:00Z');
 
+export const SELF_START_WINDOW_EVENT = 'self_start_window';
+
 /** Kevin's approval (22 Dec 2026, 06:39 UTC) of these six ids, each bound to its text digest. */
 export const SELF_START_GRANTS: readonly SelfStartGrant[] = [
   { ticket: 'BULLPEN-239', digest: '41ec78f7d9f1f4864335814b1684e99fa1173ed430c9344498dd4c9cd8b74c1c' },
