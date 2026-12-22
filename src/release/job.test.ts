@@ -746,3 +746,20 @@ test('BULLPEN-236: a submitted release whose self-deploy Keg no longer has ends 
   await h.beats(1);
   assert.ok(h.minted.length > 0, 'the next beat tries the commit again');
 });
+
+test('BULLPEN-304 (review): a refused change returns only the blamed tickets to the agent; the others keep their state', async () => {
+  const h = setup({ accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true });
+  await h.beats(1);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-95'], 'only the blamed ticket is sent back');
+  assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  assert.equal(h.sent.length, 0, 'a refused change is the agent\'s to fix: Kevin is not told');
+});
+
+test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tells Kevin once, and the trusted tickets still go back', async () => {
+  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
+  await h.beats(1);
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-95', 'BULLPEN-127'], 'the trusted tickets go back to the agent');
+  assert.equal(h.sent.length, 1, 'the untrusted one is not reachable by the agent: Kevin is told');
+  assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open: the change was refused/);
+  assert.match(h.sent[0] ?? '', /BULLPEN-94/);
+});

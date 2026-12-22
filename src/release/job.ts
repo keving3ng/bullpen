@@ -810,7 +810,8 @@ export class ReleaseJob {
       // Agent-fixable (tests or the reviewer refused the change): the agent gets it on its tickets, Kevin is not told.
       const reason = `the change was refused: ${said}`;
       await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
-      await this.returnToAgent(row, reason, findings);
+      const unhandled = await this.returnToAgent(row, reason, findings, blamedTickets(output));
+      if (unhandled.length > 0) await this.noticeFailed(unhandled, reason, blocking);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -1163,16 +1164,26 @@ export class ReleaseJob {
   }
 
   /** One notice per failure reason and tickets (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. BULLPEN-236: it names the reviewer's blocking findings. */
-  /** A refused change is the agent's to fix: its trusted tickets go back to the agent with the reason and the findings. */
-  private async returnToAgent(row: ReleaseRow, reason: string, findings: string | undefined): Promise<void> {
+  /**
+   * A refused change is the agent's to fix. The tickets the reviewer blamed go back to the agent with the reason and the
+   * findings; the release's other tickets keep their state. With no blamed ticket of this release (tests name none), all
+   * of them go back. Returns the tickets the agent could not be given (not trusted, or unknown to Workbench): Kevin hears of those.
+   */
+  private async returnToAgent(row: ReleaseRow, reason: string, findings: string | undefined, blamed: readonly string[]): Promise<string[]> {
     const text = `${reason}. Bullpen will not retry this commit; fix what is wrong and merge the fix to main.${findings === undefined ? '' : `\n\n${findings}`}`;
-    for (const id of row.tickets) {
+    const named = row.tickets.filter((id) => blamed.includes(id));
+    const targets = named.length > 0 ? named : row.tickets;
+    const unhandled: string[] = [];
+    for (const id of targets) {
       try {
-        await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value) => this.deps.redactor.redact(value) }, id, text);
+        const sent = await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value) => this.deps.redactor.redact(value) }, id, text);
+        if (!sent) unhandled.push(id);
       } catch (error) {
         this.event('error', { stage: 'release_return_ticket', release: row.id, ticket: id, message: errorMessage(error) });
+        unhandled.push(id);
       }
     }
+    return unhandled;
   }
 
   private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {

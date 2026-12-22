@@ -24,3 +24,9 @@ test('BULLPEN_AUTO_ANSWER: each reason it goes to Kevin instead', () => {
     assert.equal(autoAnswerRefusal(enabled, { ...ROUTINE, ...change }), reason, name);
   }
 });
+
+test('BULLPEN_AUTO_ANSWER (review): inflected forms of a sensitive word still send the question to Kevin', () => {
+  for (const question of ['Keys to the gym?', 'Rotate the credentials?', 'Share the secrets?', 'Two payments due?', 'Is the file deleting now?', 'Was it published?', 'Forward these emails?', 'Sent the reply yet?']) {
+    assert.equal(autoAnswerRefusal(true, { ...ROUTINE, question }), 'it touches money, security, access, or anything public or hard to undo', question);
+  }
+});
