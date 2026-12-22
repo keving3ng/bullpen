@@ -480,6 +480,15 @@ test('BULLPEN-313: runs that recorded no (or almost no) usage gain cannot make a
   }
 });
 
+test('BULLPEN-313 / BULLPEN-355: a delta below 0.01 is costed as a default run; a real small delta counts as recorded', () => {
+  for (const [delta, expected] of [[0, 0.1], [0.005, 0.1], [0.03, 0.03], [0.2, 0.2]] as const) {
+    const db = openDatabase(':memory:');
+    const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, usage_delta) VALUES (?, 'p', 't', 0, 'done', ?, ?)");
+    for (let i = 0; i < 10; i += 1) insert.run(`r${i}`, `2026-11-02T00:00:${String(i).padStart(2, '0')}Z`, delta);
+    assert.equal(predictedRunCost(db), expected, `ten runs at delta ${delta}`);
+  }
+});
+
 test('status reports band, windows, pause and the last decision', async () => {
   const db = openDatabase(':memory:');
   const pacer = pacerAt(db, DAYTIME);
