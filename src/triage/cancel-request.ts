@@ -5,8 +5,9 @@ import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench
  * triage (no model query, no question, no status change) and reported as a `cancel_requested` skip. A comment
  * can only make triage do less, so an untrusted commenter gains nothing by writing one.
  *
- * Triage's own comments ("Triage (Tess): cancelled as a duplicate ...") never count. A request with a
- * negation in front ("don't cancel this") does not count either.
+ * Triage's own comments ("Triage (Tess): cancelled as a duplicate ...") never count. A negation covers the rest of
+ * its sentence, commas included, until a new clause starts with "please" (BULLPEN-358 review): "Please don't, under any
+ * circumstances, cancel this" does not count, "We do not need this anymore, please cancel this ticket" does.
  */
 
 const TRIAGE_COMMENT_PREFIX = 'Triage (Tess):';
@@ -38,11 +39,13 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`\b(?:i|we)\s+withdraw\b`, 'i'),
 ];
 
-const NEGATED = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\s+(?:\w+\s+){0,2}${VERB}\b`, 'i');
+/** A negation and the rest of its sentence, up to a new clause that starts with "please" (or the sentence end). */
+const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b.*?(?=\bplease\b|$)`, 'gi');
 
 function sentenceAsksToCancel(sentence: string): boolean {
-  return !NEGATED.test(sentence) && !CONDITION.test(sentence)
-    && sentence.split(/[,;]\s*/).some((clause) => REQUEST_PATTERNS.some((pattern) => pattern.test(clause)));
+  if (CONDITION.test(sentence)) return false;
+  const unnegated = sentence.replace(NEGATED_SPAN, ' ');
+  return unnegated.split(/[,;]\s*/).some((clause) => REQUEST_PATTERNS.some((pattern) => pattern.test(clause)));
 }
 
 function asksToCancel(body: string): boolean {
