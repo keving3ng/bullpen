@@ -117,6 +117,8 @@ const STOP_POLL_MS = 30_000;
 const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
 const HTTP_NOT_FOUND = 404;
+/** BULLPEN-317: a self-deploy Keg answers with either code has been purged, so the row is abandoned, not kept open. */
+const GONE_STATUSES: readonly number[] = [HTTP_NOT_FOUND, 410];
 
 /** Workbench could not be read (anything but a 404): the beat is skipped and the next try backs off like Keg-busy. */
 class WorkbenchUnavailable extends Error {}
@@ -1053,14 +1055,14 @@ export class ReleaseJob {
   }
 
   /**
-   * Keg's status of a submitted self-deploy. When Keg no longer has it (404), the release ends `abandoned` so the next
+   * Keg's status of a submitted self-deploy. When Keg no longer has it (404 or 410), the release ends `abandoned` so the next
    * beat tries the commit again; otherwise a row stuck `submitted` would hold every later release. Other errors throw.
    */
   private async statusOrGone(row: ReleaseRow, selfDeployId: string): Promise<SelfDeployStatus | undefined> {
     try {
       return await this.deps.keg.selfDeploy(selfDeployId);
     } catch (error) {
-      if (!(error instanceof KegError) || error.status !== HTTP_NOT_FOUND) throw error;
+      if (!(error instanceof KegError) || !GONE_STATUSES.includes(error.status)) throw error;
       await this.end(row, 'abandoned', `self-deploy ${selfDeployId} is gone from Keg (not found); the commit is tried again`);
       return undefined;
     }

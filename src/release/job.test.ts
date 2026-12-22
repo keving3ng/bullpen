@@ -67,6 +67,7 @@ interface Setup {
   status?: Partial<SelfDeployStatus>;
   /** Keg has no self-deploy by the id submitted (404). */
   selfDeployGone?: boolean;
+  goneStatus?: number;
   /** Ticket ids Workbench does not have (404). */
   unknown?: string[];
   /** Workbench reads fail with a 503 while this is true. */
@@ -174,7 +175,7 @@ function setup(options: Setup = {}) {
     keg: {
       liveCommit: async () => clock.base,
       selfDeploys: async () => (runs.length > 0 ? (options.kegRowsAfterRun ?? options.kegRows) : options.kegRows) ?? [],
-      selfDeploy: async (id) => (options.selfDeployGone === true ? Promise.reject(new KegError('not found', 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
+      selfDeploy: async (id) => ((options.selfDeployGone === true) ? Promise.reject(new KegError('gone', options.goneStatus ?? 404)) : { id, state: 'succeeded', workbench_task_id: minted.at(-1) ?? 'BULLPEN-94', commit_sha: lastCommit, created_at: clock.now.getTime(), release_id: RELEASE_ID, watch_result: 'passed', watch_reason: null, error: null, code: null, ...options.status }),
       mint: async (anchor) => {
         // Like Keg's real mint: no credential for a ticket Workbench does not have.
         if (options.unknown?.includes(anchor) === true) throw new KegError('provenance unavailable', 409, 'provenance_unavailable');
@@ -745,6 +746,16 @@ test('BULLPEN-236: a submitted release whose self-deploy Keg no longer has ends 
   assert.equal(h.minted.length, 0, 'the beat that ends it starts nothing');
   await h.beats(1);
   assert.ok(h.minted.length > 0, 'the next beat tries the commit again');
+});
+
+test('BULLPEN-317: a self-deploy that Keg answers with 410 ends abandoned, not stuck as submitted', async () => {
+  const h = setup({ selfDeployGone: true, goneStatus: 410 });
+  insertRelease(h.db, { id: 'rel-410', startedAt: START.toISOString(), head: HEAD, tickets: ['T-1'], anchor: 'T-1', closable: ['T-1'], untrusted: [] });
+  markSubmitted(h.db, 'rel-410', 'sd-410');
+  await h.beats(1);
+  assert.equal(h.db.prepare("SELECT state FROM self_releases WHERE id = 'rel-410'").get()?.['state'], 'abandoned', 'a gone self-deploy is no longer open');
+  await h.beats(1);
+  assert.ok(h.minted.length > 0, 'a later beat can start a release again');
 });
 
 test('BULLPEN-304 (review): a refused change returns only the blamed tickets to the agent; the others keep their state', async () => {
