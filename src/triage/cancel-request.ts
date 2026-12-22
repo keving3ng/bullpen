@@ -45,6 +45,8 @@ const NEGATED = new RegExp(String.raw`${NEGATION}\b.*\b${VERB}\b`, 'i');
  * "Please don't, under any circumstances, cancel this", "Don't cancel, close, or drop this ticket".
  */
 const DANGLING_NEGATION = new RegExp(String.raw`${NEGATION}(?:\s+(?:\w+\s+){0,2}${VERB})?\s*$`, 'i');
+/** A negation with no verb after it in its clause ("Please do not under any circumstances"): it negates the clauses after it. */
+const NEGATION_WITHOUT_VERB = new RegExp(String.raw`${NEGATION}\b(?!.*\b${VERB}\b)`, 'i');
 
 /**
  * BULLPEN-315: a negation only hides a request in its own clause, so "Don't stop the build; please cancel this ticket."
@@ -53,7 +55,7 @@ const DANGLING_NEGATION = new RegExp(String.raw`${NEGATION}(?:\s+(?:\w+\s+){0,2}
 function sentenceAsksToCancel(sentence: string): boolean {
   if (CONDITION.test(sentence)) return false;
   for (const clause of sentence.split(/[,;]\s*/)) {
-    if (DANGLING_NEGATION.test(clause)) return false;
+    if (DANGLING_NEGATION.test(clause) || NEGATION_WITHOUT_VERB.test(clause)) return false;
     // A colon quotes or reports someone else's words ('the docs say: cancel this'); unclear wording never counts.
     if (clause.includes(':')) return false;
     if (!NEGATED.test(clause) && REQUEST_PATTERNS.some((pattern) => pattern.test(clause))) return true;
