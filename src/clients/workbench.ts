@@ -158,7 +158,7 @@ export interface WorkbenchClientOptions {
 /**
  * BULLPEN-214: a read or claim that could not reach Workbench is tried twice more, after 2 s and then 5 s, so the
  * budget is three tries (at most 3 × REQUEST_TIMEOUT_MS + 7 s). A claim is retried only while Workbench still shows
- * the ticket Ready and unclaimed. Writes other than the claim are never retried here.
+ * the ticket Ready and unclaimed. A ticket create is retried with its idempotency key (LEON-RETRY-1); other writes are not.
  */
 export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
@@ -636,7 +636,7 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);
-  /** BULLPEN-214: a GET retried with backoff while Workbench is unreachable; any answer is final. */
+  /** BULLPEN-214: a GET (or a keyed ticket create) retried with backoff while Workbench is unreachable; any answer is final. */
   const retried = async (method: string, path: string, body?: JsonRecord): Promise<unknown> => {
     for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
       const outcome = await request(method, path, body).then((payload) => ({ payload }), (error: unknown) => ({ error }));

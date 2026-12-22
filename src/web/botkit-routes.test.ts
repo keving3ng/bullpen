@@ -41,6 +41,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
   const filed: CreateTicketInput[] = [];
   const kept: string[] = [];
   const fail = { next: false };
+  const gate: { wait: Promise<void> | undefined } = { wait: undefined };
   const dropped: string[] = [];
   const redactor = new Redactor();
   const router = scriptedRouter(db, redactor, decisions, admit);
@@ -61,6 +62,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
         now: () => NOW,
         workbench: {
           createTicket: async (input) => {
+            await gate.wait;
             if (fail.next) { fail.next = false; throw new Error('workbench down'); }
             filed.push(input);
             return { id: `GUT-${filed.length}` } as WorkbenchTicket;
@@ -85,7 +87,7 @@ async function setup(token: string | undefined | null = TOKEN, decisions: unknow
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
   const outbox = async () => ((await call('outbox')).body['prototypes'] as { name: string; messages: { id: string; text: string; buttons?: { reply: string }[] }[] }[])[0]?.messages ?? [];
-  return { db, filed, kept, dropped, call, outbox, fail, seen: router.seen, close: () => server.close() };
+  return { db, filed, kept, dropped, call, outbox, fail, gate, seen: router.seen, close: () => server.close() };
 }
 
 test('botkit endpoints refuse a wrong secret, and every secret while none is stored', async () => {
@@ -213,4 +215,17 @@ test('BULLPEN-360: a go-ahead sent after Bullpen\'s later news in the bot does n
     assert.deepEqual(app.filed.map((ticket) => ticket.title), [], later.action);
     app.close();
   }
+});
+
+test('LEON-RETRY-2: a resend of a reply still being filed is answered busy, so botkit keeps it until the first try ends', async () => {
+  const app = await setup();
+  let open = (): void => undefined;
+  app.gate.wait = new Promise<void>((resolve) => { open = resolve; });
+  const first = app.call('replies', { id: '10:1', prototype: 'gut-check', text: 'make the cook mode font bigger' });
+  while (app.seen.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  const resend = await app.call('replies', { id: '10:1', prototype: 'gut-check', text: 'make the cook mode font bigger' });
+  open();
+  await first;
+  assert.deepEqual([resend.status, app.filed.length], [503, 1]);
+  app.close();
 });
