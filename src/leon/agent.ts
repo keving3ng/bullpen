@@ -115,6 +115,10 @@ type TurnOutcome =
   | { ok: true; reply: string; sessionId: string; tokens: number; costUsd?: number }
   | { ok: false; error: string; timedOut: boolean; calledTools?: boolean };
 
+function failedAfterCallingTools(outcome: TurnOutcome): boolean {
+  return !outcome.ok && outcome.calledTools === true;
+}
+
 function isAuthFailure(outcome: TurnOutcome): boolean {
   return !outcome.ok && !outcome.timedOut && AUTH_ERROR_PATTERN.test(outcome.error);
 }
@@ -293,7 +297,7 @@ export function createLeon(deps: LeonDeps): Leon {
     const first = await runLive(text, resume, abort, generation);
     // An auth failure says nothing about the session, so keep it for the retry with a fresh token.
     if (first.ok || first.timedOut || resume === undefined || isAuthFailure(first)) return first;
-    if (first.calledTools === true) return first;
+    if (failedAfterCallingTools(first)) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
     const fresh = await runLive(text, undefined, abort, generation);
     if (!fresh.ok) clearConversationSession(deps.db, MAIN_CONVERSATION);
@@ -315,7 +319,7 @@ export function createLeon(deps: LeonDeps): Leon {
   /** On an authentication failure, re-reads the token and retries the whole turn once. */
   async function attemptTurnWithAuthRetry(text: string, abort: AbortController, generation: number, isKevinTurn: boolean): Promise<TurnOutcome> {
     const first = await attemptTurn(text, abort, generation, isKevinTurn);
-    if (!isAuthFailure(first) || !(await reloadEnv())) return first;
+    if (!isAuthFailure(first) || !(await reloadEnv()) || failedAfterCallingTools(first)) return first;
     return attemptTurn(text, abort, generation, isKevinTurn);
   }
 
