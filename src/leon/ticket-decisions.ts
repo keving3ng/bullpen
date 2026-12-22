@@ -470,6 +470,10 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function withoutTicket(text: string, ticket: string): string {
+  return text.replace(new RegExp(`\\b${escapeRegExp(ticket)}\\b`, 'gi'), ' ');
+}
+
 function normalize(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').replace(/^[\s:,\-–—]+|[\s.!?,:\-–—]+$/g, '').trim();
 }
@@ -523,7 +527,7 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const found = askForTyped(db, openTicketAsks(db, now), text);
   if (found === undefined) return undefined;
   const { ask } = found;
-  const reply = normalize(text.replace(new RegExp(`\\b${escapeRegExp(ask.ticket)}\\b`, 'gi'), ' '));
+  const reply = normalize(withoutTicket(text, ask.ticket));
   if (reply === '') return undefined;
   // A generic reply ("yes", "ok", "i approve this", or an option that is one) could answer anything Leon or Bullpen said
   // last, so it counts only when it names the ticket. A specific option ("Dedicated Unix user") needs no id.
@@ -551,8 +555,8 @@ export interface KevinReply {
 
 /**
  * BULLPEN-122: Kevin's own words in reply to question `eventId` (in a group topic). They answer it like an option would:
- * a reply that is exactly one of the options is that option; any other reply resolves the blocker unless it reads as
- * holding off (the same hold words as options), and never closes the ticket unless it is plainly a close option.
+ * a reply that is exactly one of the options is that option; any other reply resolves the blocker only when it is a
+ * plain approval, and never closes the ticket unless it is plainly a close option.
  */
 export function answerFromReply(db: DatabaseSync, eventId: number, text: string, now: Date): TicketAnswer | undefined {
   const ask = storedTicketAsk(db, eventId);
@@ -561,7 +565,8 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   const index = ask.options.findIndex((option) => normalize(option) === normalize(words));
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? words, index, ask.resolving.includes(index));
   // BULLPEN-178: a plain close in Kevin's own words ("Skip it, close it") closes even though it reads hold-like.
-  return optionAnswer(ask, 'typed', words, undefined, closingStatus(words, ask.ticket) !== undefined || !isHoldOption(words));
+  const clearYes = !words.includes('?') && APPROVAL_PATTERN.test(normalize(withoutTicket(words, ask.ticket)));
+  return optionAnswer(ask, 'typed', words, undefined, closingStatus(words, ask.ticket) !== undefined || clearYes);
 }
 
 /**
