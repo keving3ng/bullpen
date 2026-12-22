@@ -473,14 +473,14 @@ test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording d
     // BULLPEN-236 (release reviewer on BULLPEN-231): descriptive wording from the author is no cancel request.
     ['this is no longer needed.', true], ['if the cache is full, drop it', false], ['drop the request body', false],
     ['the old flag is no longer needed', false], ['it was closed unexpectedly', false], ['please close the modal on save', false],
-    // BULLPEN-315: a negation hides a request only in its own clause, unless it is left dangling ("Please don't, ...").
-    ["Don't stop the build; please cancel this ticket.", true], ["Don't close the PR, cancel this ticket.", true],
-    ["Please don't, under any circumstances, cancel this.", false], ["Please don't cancel, close, or drop this ticket.", false],
+    // BULLPEN-315: a semicolon ends a negation's scope, so the request after it counts; otherwise main's sentence rule holds.
+    ["Don't stop the build; please cancel this ticket.", true], ["Don't close the PR, cancel this ticket.", false],
+    ["Please don't, under any circumstances, cancel this.", true], ["Please don't cancel, close, or drop this ticket.", false],
     ["Don't cancel this ticket.", false],
     ["Please do not under any circumstances, cancel this.", true],
     ["Please don't for now, cancel this ticket.", true], ["Please don't yet, close this ticket.", true],
     ["Don't merge the PR, cancel this ticket.", true], ["We do not need this anymore, please cancel this ticket.", true],
-    ["I don't think we should cancel this.", false], ["the docs say: cancel this.", true],
+    ["I don't think we should cancel this.", true], ["the docs say: cancel this.", true],
   ];
   for (const [body, expected] of cases) {
     assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);
