@@ -11,7 +11,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
-import { recordFilingFindings } from './findings-lifecycle.js';
+import { evidenceTicketsByFingerprint, recordFilingFindings } from './findings-lifecycle.js';
 import { RUN_READ_CAP, runCoverage } from './coverage.js';
 import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FINDINGS_SHAPE } from './report.js';
 import type { AuditRecord, AuditStatus, Finding } from './report.js';
@@ -102,7 +102,7 @@ export function auditSystemPrompt(scope: AuditScope): string {
 
 const DAILY_AUDIT_NOTE = 'This is the daily audit: Bullpen is early in its life, so look hard at the harness and tooling (Workbench, Keg, kegclaude, botkit) as well as Bullpen. Events of kind "retro" are coordinators\' own end-of-ticket notes on what slowed them and what was wrong or missing; read them with audit_events (kind retro) and weigh any gap that appears more than once.';
 
-export type AuditWorkbench = Pick<WorkbenchClient, 'createDocument' | 'submitDocument'>;
+export type AuditWorkbench = Pick<WorkbenchClient, 'createDocument' | 'submitDocument' | 'getTicketState'>;
 
 export interface AuditDeps {
   query: QueryFn;
@@ -278,9 +278,24 @@ function tokensOf(message: SDKMessage): number | undefined {
   return message.type === 'result' ? message.usage.input_tokens + message.usage.output_tokens : undefined;
 }
 
+/** BULLPEN-300: Workbench statuses that mean a finding's linked ticket is waiting on someone. */
+const WAITING_TICKET_STATUSES: readonly string[] = ['blocked', 'waiting_for_results'];
+
+/** The fingerprints whose evidence tickets are blocked or waiting. Throws when Workbench can't be read. */
+async function waitingFingerprints(deps: AuditDeps, kept: readonly Finding[]): Promise<Set<string>> {
+  const ticketsByFingerprint = evidenceTicketsByFingerprint(deps.db, kept);
+  const entries = await Promise.all([...ticketsByFingerprint].map(async ([fingerprint, ids]) => {
+    const states = await Promise.all(ids.map((id) => deps.workbench.getTicketState(id)));
+    const waiting = states.some((state) => WAITING_TICKET_STATUSES.includes(state.ticket.status));
+    return { fingerprint, waiting };
+  }));
+  return new Set(entries.filter((entry) => entry.waiting).map((entry) => entry.fingerprint));
+}
+
 async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope: AuditScope): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, submitted);
   if (kept.length === 0) return undefined;
+  const waiting = await waitingFingerprints(deps, kept);
   const now = deps.now();
   const coverage = runCoverage(deps.db, new Date(now.getTime() - scope.windowMs).toISOString());
   const report = renderAuditReport(kept, dropped, now, scope, coverage);
@@ -291,7 +306,7 @@ async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope:
     content: deps.redactor.redact(report.content),
   });
   await deps.workbench.submitDocument(doc.id, doc.version, doc.revision);
-  recordFilingFindings(deps.db, kept, deps.now(), doc.id);
+  recordFilingFindings(deps.db, kept, deps.now(), doc.id, waiting);
   return { docId: doc.id, findings: kept.length };
 }
 

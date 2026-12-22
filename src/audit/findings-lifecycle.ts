@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Finding } from './report.js';
+import type { Evidence, Finding } from './report.js';
 
 /**
  * BULLPEN-262: a stable identity and a lifecycle for self-audit findings across reports. A finding's identity is its
@@ -11,9 +11,9 @@ import type { Finding } from './report.js';
  * a commit). A later report that repeats a resolved finding moves it to `reopened`.
  */
 
-export type FindingState = 'new' | 'open' | 'resolved' | 'reopened';
+export type FindingState = 'new' | 'open' | 'resolved' | 'reopened' | 'waiting';
 
-export const FINDING_STATES: readonly FindingState[] = ['new', 'open', 'resolved', 'reopened'];
+export const FINDING_STATES: readonly FindingState[] = ['new', 'open', 'resolved', 'reopened', 'waiting'];
 
 export type FindingCounts = Record<FindingState, number>;
 
@@ -33,31 +33,59 @@ function existingRow(db: DatabaseSync, fingerprint: string): FindingRow | undefi
   return { state: String(row['state']) as FindingState, reports_seen: Number(row['reports_seen']) };
 }
 
-function insertFinding(db: DatabaseSync, finding: Finding, fingerprint: string, now: string, docId: string): void {
+function insertFinding(db: DatabaseSync, finding: Finding, fingerprint: string, now: string, docId: string, state: FindingState): void {
   db.prepare(
     'INSERT INTO audit_findings (fingerprint, category, title, state, first_seen, last_seen, reports_seen, first_doc_id, last_doc_id) '
-      + "VALUES (?, ?, ?, 'new', ?, ?, 1, ?, ?)",
-  ).run(fingerprint, finding.category, finding.title, now, now, docId, docId);
+      + 'VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+  ).run(fingerprint, finding.category, finding.title, state, now, now, docId, docId);
 }
 
-function repeatFinding(db: DatabaseSync, fingerprint: string, previous: FindingRow, now: string, docId: string): void {
-  const nextState: FindingState = previous.state === 'resolved' || previous.state === 'reopened' ? 'reopened' : 'open';
+function nextStateAfterRepeat(previous: FindingState, waiting: boolean): FindingState {
+  if (waiting) return 'waiting';
+  return previous === 'resolved' || previous === 'reopened' ? 'reopened' : 'open';
+}
+
+function repeatFinding(db: DatabaseSync, fingerprint: string, previous: FindingRow, now: string, docId: string, waiting: boolean): void {
+  const nextState = nextStateAfterRepeat(previous.state, waiting);
   db.prepare('UPDATE audit_findings SET state = ?, last_seen = ?, reports_seen = ?, last_doc_id = ? WHERE fingerprint = ?')
     .run(nextState, now, previous.reports_seen + 1, docId, fingerprint);
 }
 
-/** Records one filed report: each distinct finding is inserted or moved on. A repeat inside one report counts once. */
-export function recordFilingFindings(db: DatabaseSync, findings: readonly Finding[], now: Date, docId: string): void {
+/**
+ * Records one filed report: each distinct finding is inserted or moved on. A repeat inside one report counts once.
+ * `waiting` holds the fingerprints whose linked Workbench ticket is blocked or waiting on someone; they show as waiting.
+ */
+export function recordFilingFindings(db: DatabaseSync, findings: readonly Finding[], now: Date, docId: string, waiting: ReadonlySet<string>): void {
   const nowIso = now.toISOString();
   const seen = new Set<string>();
   for (const finding of findings) {
     const fingerprint = findingFingerprint(finding);
     if (seen.has(fingerprint)) continue;
     seen.add(fingerprint);
+    const isWaiting = waiting.has(fingerprint);
     const previous = existingRow(db, fingerprint);
-    if (previous === undefined) insertFinding(db, finding, fingerprint, nowIso, docId);
-    else repeatFinding(db, fingerprint, previous, nowIso, docId);
+    if (previous === undefined) insertFinding(db, finding, fingerprint, nowIso, docId, isWaiting ? 'waiting' : 'new');
+    else repeatFinding(db, fingerprint, previous, nowIso, docId, isWaiting);
   }
+}
+
+/** The Workbench tickets named by the event evidence of these findings, keyed by finding fingerprint. */
+export function evidenceTicketsByFingerprint(db: DatabaseSync, findings: readonly Finding[]): Map<string, string[]> {
+  const tickets = new Map<string, string[]>();
+  for (const finding of findings) {
+    tickets.set(findingFingerprint(finding), eventTicketIds(db, finding.evidence));
+  }
+  return tickets;
+}
+
+function eventTicketIds(db: DatabaseSync, evidence: readonly Evidence[]): string[] {
+  const ids: string[] = [];
+  for (const item of evidence) {
+    if (item.kind !== 'event') continue;
+    const row = db.prepare('SELECT ticket FROM events WHERE id = ? AND ticket IS NOT NULL').get(Number(item.ref));
+    if (row !== undefined) ids.push(String(row['ticket']));
+  }
+  return [...new Set(ids)];
 }
 
 /**
@@ -74,7 +102,7 @@ export function resolveFinding(db: DatabaseSync, fingerprint: string, now: Date,
 
 /** Counts by state only: no titles, ids or evidence, so the read surface stays redacted. */
 export function findingCounts(db: DatabaseSync): FindingCounts {
-  const counts: FindingCounts = { new: 0, open: 0, resolved: 0, reopened: 0 };
+  const counts: FindingCounts = { new: 0, open: 0, resolved: 0, reopened: 0, waiting: 0 };
   const rows = db.prepare('SELECT state, COUNT(*) AS n FROM audit_findings GROUP BY state').all();
   for (const row of rows) {
     const state = String(row['state']);
