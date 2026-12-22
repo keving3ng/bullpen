@@ -28,6 +28,8 @@ const TZ = 'America/Toronto';
 /** 02:00 in Toronto (overnight band) and 12:00 (daytime band). */
 const OVERNIGHT_NOW = new Date('2026-12-02T07:00:00Z');
 const DAYTIME_NOW = new Date('2026-12-02T17:00:00Z');
+/** 12:00 in Toronto on Dec 23, inside the Dec 22-25 sprint window (weekly-pace.ts). */
+const SPRINT_NOW = new Date('2026-12-23T17:00:00Z');
 const MINUTE_MS = 60_000;
 const PROJECTS: ProjectConfig[] = [
   { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'keg', kegService: 'pour-svc', deployCommand: ['d'] }, healthUrl: 'https://example.invalid/' },
@@ -614,6 +616,21 @@ test('nothing is dispatched when the pacer refuses', async () => {
   await runHeartbeat(h.deps);
   assert.deepEqual(spy.calls, []);
   assert.equal(h.prompts.length, 0);
+});
+
+test('REHEARSAL-1: in a sprint one repo fills the run ceiling, not one run; a full repo starts nothing more', async () => {
+  const h = harness({ world: emptyWorld(SPRINT_NOW) });
+  const spy = withDispatcher(h);
+  h.deps.runLimits = { daytime: 1, sprint: 2 };
+  h.world.ready = { pour: [ticket('P-1', 'pour'), ticket('P-2', 'pour'), ticket('P-3', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1', 'P-2'], 'two runs in one repo with a sprint ceiling of two');
+  h.world.ready = { pour: [ticket('P-3', 'pour')] };
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1', 'P-2'], 'the full repo starts nothing more');
+  h.world.active = h.world.active.filter((run) => run.ticket !== 'P-1');
+  await runHeartbeat(h.deps);
+  assert.deepEqual(spy.calls.map((call) => call.ticket), ['P-1', 'P-2', 'P-3'], 'a busy repo below the ceiling takes its next ticket');
 });
 
 test('nothing is dispatched for a held ticket; the next unheld ticket of the repo is started', async () => {

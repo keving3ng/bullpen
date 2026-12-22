@@ -18,14 +18,12 @@ import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { fenceUntrusted } from '../untrusted.js';
 import type { UntrustedSource } from '../untrusted.js';
 import { EXTERNAL_UNAPPROVED_REASON } from '../triage/approval.js';
-import { readyCandidates } from './auto-dispatch.js';
+import { runCeilingNow, readyCandidates } from './auto-dispatch.js';
 import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './auto-dispatch.js';
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
 import { repoFull } from '../repo-limit.js';
-import { currentRunCeiling } from '../usage/pacer.js';
-import type { RunLimits } from '../usage/pacer.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -65,8 +63,6 @@ export type HeartbeatChange = {
 };
 
 export interface HeartbeatDeps extends ReadyCandidateDeps {
-  /** BULLPEN-305: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
-  runLimits?: RunLimits;
   redactor: Redactor;
   tz: string;
   keg: Pick<KegClient, 'serviceStatus'>;
@@ -689,9 +685,9 @@ function lateRefusal(deps: HeartbeatDeps, candidate: ReadyCandidate, now: Date):
  * the late re-check refuses. Stops at the first admissible ticket under a directive other than #0, which
  * is left to Leon (as is everything below it).
  */
-function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig, now: Date): ReadyCandidate | undefined {
+function pickAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, project: ProjectConfig, now: Date, started: ReadonlySet<string>): ReadyCandidate | undefined {
   for (const candidate of state.snapshot.ready) {
-    if (candidate.project !== project.name || candidate.verdict !== 'admissible') continue;
+    if (candidate.project !== project.name || candidate.verdict !== 'admissible' || started.has(candidate.ticket)) continue;
     if (isWorkbenchProject(project) && candidate.start?.trusted !== true) continue;
     if (candidate.directiveId !== READY_QUEUE_DIRECTIVE_ID) return undefined;
     if (lateRefusal(deps, candidate, now) === undefined) return candidate;
@@ -716,18 +712,14 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
   }
 }
 
-function liveCeiling(deps: HeartbeatDeps): number {
-  return currentRunCeiling(deps.db, deps.now(), deps.runLimits);
-}
-
-function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
+function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>, started: ReadonlySet<string>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
   const running = deps.supervisor.activeRuns().map((run) => run.project);
-  const runCeiling = liveCeiling(deps);
+  const runCeiling = runCeilingNow(deps);
   const now = deps.now();
   let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
   for (const project of remaining) {
     if (repoFull(project.name, running, runCeiling)) continue;
-    const top = pickAutoStart(deps, state, project, now);
+    const top = pickAutoStart(deps, state, project, now, started);
     if (top && (!best || top.priority < best.top.priority)) best = { project, top };
   }
   return best;
@@ -749,15 +741,17 @@ async function autoStart(deps: HeartbeatDeps, state: StoredHeartbeat, projects: 
   const dispatcher = deps.dispatcher;
   if (dispatcher === undefined) return [];
   const started: AutoStart[] = [];
+  const tried = new Set<string>();
   const remaining = new Set(projects.filter((project) => !state.failures[`workbench:${project.name}`]));
   // Re-rank after every await. A new hold may change a repo's best candidate.
   while (remaining.size && getDirective(deps.db, READY_QUEUE_DIRECTIVE_ID)?.active === true) {
-    const best = nextAutoStart(deps, state, remaining);
+    const best = nextAutoStart(deps, state, remaining, tried);
     if (!best) break;
     const { project, top } = best;
-    remaining.delete(project);
+    tried.add(top.ticket);
     const startedRun = await dispatchAutoStart(deps, dispatcher, project, top);
-    if (startedRun !== undefined) started.push(startedRun);
+    if (startedRun === undefined) remaining.delete(project);
+    else started.push(startedRun);
   }
   return started;
 }
@@ -791,17 +785,20 @@ async function askForStarts(deps: HeartbeatDeps, state: StoredHeartbeat, project
   for (const project of projects.filter(isProtectedProject)) {
     const running = deps.supervisor.activeRuns().map((run) => run.project);
     // A failed Workbench check leaves the last beat's candidates, which may be stale.
-    if (repoFull(project.name, running, liveCeiling(deps)) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
+    if (repoFull(project.name, running, runCeilingNow(deps)) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const next = pickStartQuestion(deps, state, project.name, deps.now());
     if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
   }
 }
 
-/** A started repo is busy: its candidates leave the snapshot (they come back as new once its run ends). */
-function withoutStartedRepos(state: StoredHeartbeat, started: AutoStart[]): StoredHeartbeat {
+function withoutStartedRepos(deps: HeartbeatDeps, state: StoredHeartbeat, started: AutoStart[]): StoredHeartbeat {
   if (started.length === 0) return state;
-  const busy = new Set(started.map((run) => run.project));
-  return { ...state, snapshot: { ...state.snapshot, ready: state.snapshot.ready.filter((candidate) => !busy.has(candidate.project)) } };
+  const startedTickets = new Set(started.map((run) => run.ticket));
+  const running = deps.supervisor.activeRuns().map((run) => run.project);
+  const runCeiling = runCeilingNow(deps);
+  const filled = new Set(started.map((run) => run.project).filter((project) => repoFull(project, running, runCeiling)));
+  const ready = state.snapshot.ready.filter((candidate) => !startedTickets.has(candidate.ticket) && !filled.has(candidate.project));
+  return { ...state, snapshot: { ...state.snapshot, ready } };
 }
 
 async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string[] | undefined): Promise<string[]> {
@@ -824,7 +821,7 @@ async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<Bea
   const previous = readStoredState(deps);
   const collected = await collectState(deps, now, previous, options.only);
   const started = await autoStart(deps, collected, selectedProjects(deps, options.only));
-  const next = withoutStartedRepos(collected, started);
+  const next = withoutStartedRepos(deps, collected, started);
   await askForStarts(deps, next, selectedProjects(deps, options.only));
   // Starts an earlier beat could not tell Leon about (its wake failed) are told now.
   const toReport = [...(previous?.unreportedStarts ?? []), ...started];

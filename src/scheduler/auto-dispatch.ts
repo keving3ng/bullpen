@@ -22,7 +22,9 @@ import { refuseUntriagedTicket } from '../triage/events.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { isSubscriptionUsageRefusal } from '../usage/failover.js';
-import type { Pacer, PacerDecision } from '../usage/pacer.js';
+import { currentRunCeiling } from '../usage/pacer.js';
+import type { Pacer, PacerDecision, RunLimits } from '../usage/pacer.js';
+import { repoFull } from '../repo-limit.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
 
@@ -66,6 +68,12 @@ export interface ReadyCandidateDeps {
   ticketStarts: TicketStartGate;
   /** BULLPEN_TRUSTED_STARTS=on (BULLPEN-126). Absent or false: starts are asked one at a time per project, as before. */
   trustedStarts?: boolean;
+  /** BULLPEN-305: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
+  runLimits?: RunLimits;
+}
+
+export function runCeilingNow(deps: Pick<ReadyCandidateDeps, 'db' | 'now' | 'runLimits'>): number {
+  return currentRunCeiling(deps.db, deps.now(), deps.runLimits);
 }
 
 /** BULLPEN-318: a human-step or human-only ticket is never started, so it takes no part in inferred ordering. */
@@ -194,7 +202,9 @@ async function candidateFor(
  * count, not the ticket), which also keeps `usage_resume` logging to one per call.
  */
 export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[]): Promise<ReadyCandidate[]> {
-  const busy = new Set(deps.supervisor.activeRuns().map((run) => run.project));
+  const running = deps.supervisor.activeRuns().map((run) => run.project);
+  const busy = new Set(running);
+  const runCeiling = runCeilingNow(deps);
   const verdicts = new Map<number, PacerDecision>();
   const admitOnce = async (priority: number): Promise<PacerDecision> => {
     const cached = verdicts.get(priority);
@@ -216,7 +226,7 @@ export async function readyCandidates(deps: ReadyCandidateDeps, only?: string[])
   const candidates: ReadyCandidate[] = [];
   for (const project of deps.projects) {
     if (only !== undefined && !only.includes(project.name)) continue;
-    if (busy.has(project.name)) continue;
+    if (repoFull(project.name, running, runCeiling)) continue;
     if (authPaused(project)) continue;
     // BULLPEN-131: a paused or archived Workbench project is left alone, as Workbench's own queue does.
     if (inactive.has(project.workbenchProject)) continue;

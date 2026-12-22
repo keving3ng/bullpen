@@ -80,6 +80,7 @@ function setup(): Setup {
         hasKegToken: async (service) => !(options.missing ?? []).includes(service),
         now: () => options.now ?? NOW,
         selfTrustedCreators: [],
+        runLimits: { daytime: 1, sprint: 1 },
         authCutover: async () => options.cutover ?? {},
         ticketStarts: { status: async () => 'approved', ask: async () => undefined, applyAnswers: async () => undefined, deniedOrWaitingAtKeg: async () => false },
       }, options.only);
