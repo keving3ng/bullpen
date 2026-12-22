@@ -16,7 +16,8 @@ import { MAX_COMPLEXITY, MIN_COMPLEXITY } from './complexity.js';
  * BULLPEN-230: idea and proposal tickets (the ticket's own signals, isIdeaSignalled) get work_type proposal, replacing Workbench's default
  * `planned`, and a blocked decision on one is kept only when the model states its answer changes what gets
  * built (changes_what_gets_built: true); otherwise it becomes ready with no question. Ideas were often
- * superseded before Kevin answered, so the question was wasted.
+ * superseded before Kevin answered, so the question was wasted. The model's work_type never makes a ticket an idea:
+ * it may fill a missing work type (proposal included), but it never replaces a valid one or turns blocked into ready.
  *
  * Duplicate and dependency targets must be open tickets of the same project without external provenance
  * (outside text must not steer another ticket), and a duplicate's original must be older than the ticket.
@@ -121,7 +122,11 @@ const IDEA_TITLE = /^\s*(?:idea|proposal)\b/i;
 /** Workbench's default work type: an idea ticket carrying it was never classified by a person. */
 const DEFAULT_WORK_TYPE = 'planned';
 
-/** BULLPEN-230: the ticket's own signals (its work type, labels, title) decide an idea. The model's work_type never overrides a valid work type; it fills one only when the ticket has none. */
+/**
+ * BULLPEN-230: the ticket's own signals (its work type, labels, title) decide an idea; the model's work_type is never
+ * read here. workTypeToSet still fills a missing or invalid work type from the model's word, proposal included, but
+ * that never turns a blocked decision into ready (BULLPEN-246).
+ */
 function isIdeaSignalled(ticket: WorkbenchTaskDetail): boolean {
   if (ticket.workType === 'proposal') return true;
   if (ticket.labels.some((label) => IDEA_WORDS.includes(label.trim().toLowerCase()))) return true;
