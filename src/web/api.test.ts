@@ -305,7 +305,7 @@ test('usage and holds come from the pacer status and active holds', async () => 
     // BULLPEN-171 (review): the credit scans a month of events, so the polled overview never reads it.
     await getJson(h, '/api/overview');
     assert.equal(h.creditReads(), 0);
-    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [], apiCredit: API_CREDIT, claudeUsage: [] });
+    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [] });
     const holds = (await getJson(h, '/api/holds')).body as { ticket: string }[];
     assert.deepEqual(holds.map((hold) => hold.ticket), ['ALPHA-5']);
   }, (db) => {
