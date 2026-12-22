@@ -197,7 +197,8 @@ function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 'ru
   });
   if (fiveHour !== undefined) return estimated;
   const utilization = runsSince(windowStart) * input.predictedCost;
-  return [...estimated, { window: 'five_hour', utilization, resetsAt: undefined, status: 'allowed', observedAt: input.now.toISOString(), source: 'coordinator' }];
+  // Dated at the window start, so the estimate is never taken for a fresh reading.
+  return [...estimated, { window: 'five_hour', utilization, resetsAt: undefined, status: 'allowed', observedAt: windowStart, source: 'coordinator' }];
 }
 
 const MS_PER_HOUR = 3_600_000;
@@ -451,7 +452,9 @@ export class Pacer {
     const at = newest === undefined ? {} : { lastReadingAt: newest };
     const predictedCost = predictedRunCost(this.deps.db);
     const estimated = estimatedReadings({ now, predictedCost, runStarts: this.recentRunStarts(now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
-    const atCeiling = estimated.find((reading) => reading.status === 'rejected' || reading.utilization >= HARD_CEILING);
+    // As decide's hard ceiling: exhausted once the next run (at the predicted cost) would pass it.
+    const nextRun = (reading: WindowReading) => reading.utilization + predictedCost * (reading.window === 'five_hour' ? 1 : WEEK_PER_FIVE_HOUR);
+    const atCeiling = estimated.find((reading) => reading.status === 'rejected' || nextRun(reading) > HARD_CEILING);
     if ((pause.pausedUntil !== undefined && pause.pausedUntil > nowSeconds(now)) || atCeiling !== undefined) {
       const why = atCeiling === undefined ? (pause.reason ?? 'usage pause') : `${atCeiling.window} at ${Math.round(atCeiling.utilization * 100)}%`;
       return { state: 'exhausted', detail: `Usage limit reached (${why}): new subscription runs wait for the reset.`, ...at };

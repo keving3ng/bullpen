@@ -436,8 +436,8 @@ test('BULLPEN-259: outage, recovery and reset: status says normal, degraded or e
   assert.match(pacer.status().telemetry.detail, /Probe: usage response has no rate_limits/);
   run.run('e', minutesAgo(10));
   assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
-  // Exhausted on the estimate: ten recorded runs at 10% each.
-  for (const id of ['f', 'g', 'h', 'i', 'j']) run.run(id, minutesAgo(5));
+  // Exhausted on the estimate: nine recorded runs at 10% each, and the next would pass the hard ceiling (P0 refused too).
+  for (const id of ['f', 'g', 'h', 'i']) run.run(id, minutesAgo(5));
   assert.equal(pacer.status().telemetry.state, 'exhausted');
   assert.equal((await pacer.admit({ priority: 0, activeRuns: 0 })).allow, false);
   // Recovery: the probe reads 20%; the earlier runs are in that reading, so they no longer count.

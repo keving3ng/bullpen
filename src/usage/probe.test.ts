@@ -65,7 +65,7 @@ test('BULLPEN-167: a null rate_limits is a miss: logged once with its cause, ret
   const { fn, state } = fakeQuery(async () => responses.shift());
   const { probe, unavailableEvents } = makeProbe(fn);
   assert.equal(await probe(), undefined);
-  // BULLPEN-259: the cause seen in production: the token has no profile scope, so Claude Code never asks the endpoint.
+  // BULLPEN-259: rate_limits_available=false names its cause (no plan profile for the token), so the event says why.
   assert.match(probe.lastMiss() ?? '', /rate_limits_available=false, subscription_type=null\): Claude Code sees no claude.ai plan profile for this token/);
   assert.equal(await probe(), undefined);
   assert.equal(state.queries, 2, 'the next call asks again');
