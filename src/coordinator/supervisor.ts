@@ -1825,7 +1825,7 @@ export class Supervisor {
   private windowClaimAllowed(run: ActiveRun): boolean {
     if (run.ticket === undefined) return false;
     try {
-      return windowAllowsClaim(this.deps.db, { id: run.ticket.id, digest: ticketFingerprint(run.ticket) }, this.deps.now());
+      return windowAllowsClaim(this.deps.db, { ...run.ticket, id: run.ticket.id, digest: ticketFingerprint(run.ticket) }, this.deps.now());
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `window recheck failed: ${errorMessage(error)}` });
       return false;

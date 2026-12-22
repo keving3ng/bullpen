@@ -3,38 +3,64 @@ import { test } from 'node:test';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { SELF_START_WINDOW_ENDS, SELF_START_GRANTS, selfStartWindowAllows, windowAllowsClaim } from './self-start-window.js';
+import { SELF_START_GRANTS, SELF_START_WINDOW_ENDS, selfStartWindowAllows, windowAllowsClaim, type SelfStartGrant, type WindowTicket } from './self-start-window.js';
 
-const grant = SELF_START_GRANTS[0];
-if (grant === undefined) throw new Error('the window has no grants');
+function firstGrant(): SelfStartGrant {
+  const first = SELF_START_GRANTS[0];
+  if (first === undefined) throw new Error('the window has no grants');
+  return first;
+}
+
+const grant = firstGrant();
 const OPEN = new Date('2026-12-23T12:00:00Z');
 
-test('BULLPEN-326: a granted ticket starts in the window only when unasked and no denial is recorded', () => {
-  const cases: Array<[string, Parameters<typeof selfStartWindowAllows>[1]['status'], boolean, Date, boolean]> = [
-    ['unasked, not denied', 'unasked', false, OPEN, true],
-    ['open request: may hide a denial Bullpen has not read, so refused', 'waiting', false, OPEN, false],
-    ['already approved', 'approved', false, OPEN, false],
-    ['recorded denial', 'unasked', true, OPEN, false],
-    ['after the window', 'unasked', false, SELF_START_WINDOW_ENDS, false],
+function windowTicket(overrides: Partial<WindowTicket> = {}): WindowTicket {
+  return {
+    id: grant.ticket,
+    digest: grant.digest,
+    status: 'unasked',
+    denied: false,
+    projectId: 'bullpen',
+    title: 'Fix the report layout',
+    description: 'The totals row overlaps the table.',
+    acceptance: '',
+    labels: [],
+    createdBy: 'claude-mac',
+    createdByAuthenticated: true,
+    ...overrides,
+  };
+}
+
+test('BULLPEN-326: a granted, trusted, unasked ticket starts in the window only when nothing else is open', () => {
+  const cases: Array<[string, WindowTicket, Date, boolean]> = [
+    ['granted, trusted, unasked, in the window', windowTicket(), OPEN, true],
+    ['window closed', windowTicket(), SELF_START_WINDOW_ENDS, false],
+    ['recorded denial', windowTicket({ denied: true }), OPEN, false],
+    ['open request: may hide a denial Bullpen has not read, so refused', windowTicket({ status: 'waiting' }), OPEN, false],
+    ['text changed since the grant', windowTicket({ digest: 'changed' }), OPEN, false],
+    ['sensitive label added after the grant', windowTicket({ labels: ['secrets'] }), OPEN, false],
+    ['untrusted creator', windowTicket({ createdBy: 'outside-user' }), OPEN, false],
+    ['creator not authenticated', windowTicket({ createdByAuthenticated: false }), OPEN, false],
+    ['labels unreadable', windowTicket({ labelsUnreadable: true }), OPEN, false],
   ];
-  for (const [name, status, denied, now, expected] of cases) {
-    assert.equal(selfStartWindowAllows(SELF_START_GRANTS, { id: grant.ticket, digest: grant.digest, status, denied }, now), expected, name);
+  for (const [name, ticket, now, expected] of cases) {
+    assert.equal(selfStartWindowAllows(SELF_START_GRANTS, ticket, now), expected, name);
   }
 });
 
-test('BULLPEN-326: a claimed window start is refused once the window closes, a denial is recorded, or the text no longer matches', () => {
-  const claimed = SELF_START_GRANTS[0];
-  if (claimed === undefined) throw new Error('the window has no grants');
-  const before = new Date('2026-12-23T12:00:00Z');
-  const cases: Array<[string, () => boolean, boolean]> = [
-    ['in the window, granted text, no denial', () => windowAllowsClaim(openDatabase(':memory:'), { id: claimed.ticket, digest: claimed.digest }, before), true],
-    ['window closed at claim', () => windowAllowsClaim(openDatabase(':memory:'), { id: claimed.ticket, digest: claimed.digest }, SELF_START_WINDOW_ENDS), false],
-    ['text changed since the grant', () => windowAllowsClaim(openDatabase(':memory:'), { id: claimed.ticket, digest: 'changed' }, before), false],
-    ['denial recorded', () => {
-      const db = openDatabase(':memory:');
-      appendEvent(db, new Redactor(), { actor: 'test', kind: 'ticket_start', ticket: claimed.ticket, payload: { request: 'r1', state: 'denied' } });
-      return windowAllowsClaim(db, { id: claimed.ticket, digest: claimed.digest }, before);
-    }, false],
+test('BULLPEN-326: a claimed window start is refused once the window closes, a denial is recorded, the text changed, or a sensitive label appears', () => {
+  const claim = (fields: Partial<WindowTicket>, now: Date, record?: 'denied'): boolean => {
+    const db = openDatabase(':memory:');
+    if (record !== undefined) appendEvent(db, new Redactor(), { actor: 'test', kind: 'ticket_start', ticket: grant.ticket, payload: { request: 'r1', state: record } });
+    const ticket = windowTicket(fields);
+    return windowAllowsClaim(db, { id: ticket.id, digest: ticket.digest, projectId: ticket.projectId, title: ticket.title, description: ticket.description, acceptance: ticket.acceptance, labels: ticket.labels, createdBy: ticket.createdBy, createdByAuthenticated: ticket.createdByAuthenticated }, now);
+  };
+  const cases: Array<[string, boolean, boolean]> = [
+    ['in the window, granted text, no denial, no sensitive label', claim({}, OPEN), true],
+    ['window closed at claim', claim({}, SELF_START_WINDOW_ENDS), false],
+    ['text changed since the grant', claim({ digest: 'changed' }, OPEN), false],
+    ['sensitive label added after the grant', claim({ labels: ['secrets'] }, OPEN), false],
+    ['denial recorded', claim({}, OPEN, 'denied'), false],
   ];
-  for (const [name, check, expected] of cases) assert.equal(check(), expected, name);
+  for (const [name, expected, actual] of cases) assert.equal(actual, expected, name);
 });
