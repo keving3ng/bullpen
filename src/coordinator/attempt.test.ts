@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildClaudeArgs, claudeSpawnOptions } from './attempt.js';
+import { spawn } from 'node:child_process';
+import { buildClaudeArgs, claudeSpawnOptions, SIGNAL_EXIT_CODE, streamChild } from './attempt.js';
 
 test('claudeSpawnOptions runs the coordinator as the coord uid/gid when configured', () => {
   const options = claudeSpawnOptions({ cwd: '/data/repos/x', env: { PATH: '/usr/bin' }, user: { uid: 1001, gid: 1002 } });
@@ -50,4 +51,16 @@ test('BULLPEN-173: a coordinator states its effort (medium on Opus, high on Haik
   assert.deepEqual(['claude-opus-5-5', 'opus', 'haiku', 'claude-haiku-5-5'].map(effortOf), ['medium', 'medium', 'high', 'high']);
   // Reviewer finding: a stored Sonnet choice must not crash the run at spawn either.
   for (const model of ['sonnet', 'claude-sonnet-5-5', 'Claude-Sonnet-4']) assert.match(buildClaudeArgs('do it', model).join(' '), /--model claude-opus-5-5 --effort medium /, model);
+});
+
+test('BULLPEN-336: a stdout error ends streamChild with a reported failure and stops the child, not a hang or a crash', { timeout: 5_000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'console.log("a"); setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const lines: string[] = [];
+  const exit = await streamChild(child, (line) => {
+    lines.push(line);
+    child.stdout.destroy(new Error('stdout broke'));
+  }, (text) => text);
+  assert.deepEqual(lines, ['a']);
+  assert.equal(exit.stdoutError, 'stdout broke');
+  assert.equal(exit.code, SIGNAL_EXIT_CODE);
 });

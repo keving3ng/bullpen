@@ -3351,6 +3351,7 @@ export class Supervisor {
     if (started) this.recordCostCompleteness(run);
     if (startWriteError !== undefined) throw startWriteError;
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
+    if (exit.stdoutError !== undefined) return { kind: 'error', message: `lost claude's output: ${exit.stdoutError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
     }

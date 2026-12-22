@@ -18,6 +18,8 @@ export interface ChildExit {
   /** Exit code; SIGNAL_EXIT_CODE when the child was killed by a signal or failed to start. */
   code: number;
   spawnError: string | undefined;
+  /** BULLPEN-336: set when reading stdout failed; the attempt lost its output and the child was stopped. */
+  stdoutError?: string;
   stderrTail: string;
 }
 
@@ -66,11 +68,22 @@ export function killProcessGroup(child: ChildProcessLike, signal: NodeJS.Signals
   child.kill(signal);
 }
 
-function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void): Promise<void> {
-  if (child.stdout === null) return Promise.resolve();
+/**
+ * Resolves once stdout is drained, or with the error message when reading it fails (BULLPEN-336). On a read error
+ * readline emits 'error' and may never emit 'close', so either ends the wait; the child, whose output is now lost,
+ * is stopped so the attempt does not run on unrecorded.
+ */
+function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void): Promise<string | undefined> {
+  if (child.stdout === null) return Promise.resolve(undefined);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on('line', onLine);
-  return new Promise((resolve) => lines.on('close', () => resolve()));
+  return new Promise((resolve) => {
+    lines.on('close', () => resolve(undefined));
+    lines.on('error', (error: Error) => {
+      killProcessGroup(child, 'SIGKILL');
+      resolve(error.message);
+    });
+  });
 }
 
 function collectStderr(child: ChildProcessLike, redact: (text: string) => string): () => string {
@@ -105,6 +118,8 @@ export async function streamChild(
   const closed = waitForClose(child);
   const drained = waitForStdout(child, onLine);
   const exit = await closed;
-  if (exit.spawnError === undefined) await drained;
-  return { ...exit, stderrTail: stderrTail() };
+  if (exit.spawnError !== undefined) return { ...exit, stderrTail: stderrTail() };
+  const stdoutError = await drained;
+  if (stdoutError === undefined) return { ...exit, stderrTail: stderrTail() };
+  return { ...exit, stdoutError, stderrTail: stderrTail() };
 }
