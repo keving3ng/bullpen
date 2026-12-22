@@ -2107,10 +2107,23 @@ Each coordinator run picks its model once, at its first attempt (`src/coordinato
 and `--effort` to `claude`:
 
 1. A protected project (Bullpen, Workbench, kegclaude): Opus, whatever the ticket says.
-2. The ticket's Workbench `model_selection.implementation_model`, when it names an Opus or Haiku model (`opus`,
+2. Visual work (BULLPEN-307, Kevin: the cheaper tiers' visual work is too poor): Opus, reason `visual`, whatever the
+   ticket asks for (an Opus id it names is kept). A ticket is visual when a label is one of `visual`, `ui`, `ux`,
+   `design`, `frontend`, `css`, `styling`, `style`, `layout` (any case), or its title, description or acceptance
+   names a component, template, stylesheet or image file (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.astro`, `.html`,
+   `.hbs`, `.ejs`, `.njk`, `.liquid`, `.mustache`, `.css`, `.scss`, `.sass`, `.less`, `.svg`, `.png`, `.jpg`, `.gif`,
+   `.webp`, `.avif`, `.ico`, ...). The list is in `src/coordinator/model.ts`.
+3. The ticket's Workbench `model_selection.implementation_model`, when it names an Opus or Haiku model (`opus`,
    `haiku` or a `claude-opus-*` / `claude-haiku-*` id). A Sonnet name runs on Opus and the `model_choice` event says
-   `sonnet_refused`. Free text and other families are ignored.
-3. Anything else, whatever the complexity: Opus (complexity 1-3 picked Sonnet before BULLPEN-173).
+   `sonnet_refused`. Free text and other families are ignored. Haiku on an unclear ticket (no description and no
+   acceptance, or unreadable labels) runs on Opus, reason `unclear`.
+4. Anything else, whatever the complexity: Opus (complexity 1-3 picked Sonnet before BULLPEN-173).
+
+A run on Haiku is told it must not make visual changes. When it edits a visual file anyway (an Edit, MultiEdit,
+Write or NotebookEdit tool call on one), Bullpen stops the attempt at once, records a `model_choice` event with reason
+`visual_midrun`, `from` and `path`, and reruns the ticket on Opus in the same worktree (the Opus retry below). A
+visual change it makes through a shell command is not seen; the prompt asks it to refuse such a change with a
+blocked result starting "This needs a visual change", which is retried on Opus too.
 
 A run that did not start on Opus and ends blocked by its own result (or with no valid result) is retried once on
 Opus in the same worktree, with the earlier blocker reason in the prompt. A block with `blocker_cause: user_input`,

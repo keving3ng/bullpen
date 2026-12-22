@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","session_id":"sess-visual-1"}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_1","name":"Edit","input":{"file_path":"src/a.ts","old_string":"a","new_string":"b"}}]}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu_2","name":"Write","input":{"file_path":"web/app.css","content":"body{}"}}]}}
+{"type":"result","subtype":"success","is_error":false,"result":"All done.","session_id":"sess-visual-1"}

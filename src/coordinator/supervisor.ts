@@ -80,7 +80,7 @@ import { isWorkbenchProject, isProtectedProject, isProtectedTicket } from '../di
 import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
-import { chooseModel, OPUS_MODEL } from './model.js';
+import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, isVisualPath, OPUS_MODEL } from './model.js';
 import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -558,6 +558,8 @@ interface ActiveRun {
   model: string | undefined;
   /** BULLPEN-71: the blocker reason of the smaller model's run, for the Opus retry's first prompt only. */
   modelRetryNote: string | undefined;
+  /** BULLPEN-307: the visual file a run on a cheaper model edited; its attempt is stopped and the run moves to Opus. */
+  visualSwitch: string | undefined;
   /** BULLPEN-71: sum of the `total_cost_usd` the run's attempts reported; undefined until one reports a cost. */
   reportedCostUsd: number | undefined;
   /** BULLPEN-96: some started attempt reported no cost. */
@@ -1409,12 +1411,17 @@ export class Supervisor {
     // The fresh attempt is measured from now (the stall test also needs a new full window of its own samples).
     run.lastOutputAtMs = this.deps.now().getTime();
     this.runEvent(run, 'warn', { runId, stage: 'healing_restart', reason });
+    this.endAttempt(run, child);
+    return true;
+  }
+
+  /** SIGTERM to the attempt's process group, SIGKILL after the grace period; the run goes on to its next attempt. */
+  private endAttempt(run: ActiveRun, child: ChildProcessLike): void {
     killProcessGroup(child, 'SIGTERM');
     // Cleared when this attempt's child closes (runAttempt), so it never reaches the next attempt.
     clearTimeout(run.killTimer);
     run.killTimer = setTimeout(() => killProcessGroup(child, 'SIGKILL'), this.killGraceMs);
     run.killTimer.unref();
-    return true;
   }
 
   /**
@@ -1571,6 +1578,7 @@ export class Supervisor {
       selfStartWindow: request.selfStartWindow === true && request.approvedFingerprint !== undefined,
       model: undefined,
       modelRetryNote: undefined,
+      visualSwitch: undefined,
       reportedCostUsd: undefined,
       costMissing: false,
       liveBase: undefined,
@@ -2677,6 +2685,10 @@ export class Supervisor {
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return fixed(run.termination);
+      // BULLPEN-307: whatever the stopped attempt wrote, a visual change is not a cheaper model's to finish.
+      const visual = run.visualSwitch;
+      run.visualSwitch = undefined;
+      if (visual !== undefined) return { decision: { kind: 'blocked', reason: `This needs a visual change (${visual}), which runs on the frontier model` }, modelFixable: true };
       if (run.restartReason !== undefined && !(outcome.kind === 'ok' && existsSync(run.paths.resultFile))) {
         // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS. (An attempt that finished with
         // a result just as the restart landed keeps its result.)
@@ -3314,6 +3326,19 @@ export class Supervisor {
     return choice.model;
   }
 
+  /**
+   * BULLPEN-307: a run on a cheaper model that edits a visual file is stopped at once (its files are kept) and
+   * runCoordinatorAttempts reruns it on Opus; the `model_choice` event records the switch and the file.
+   */
+  private stopForVisualEdit(run: ActiveRun, paths: readonly string[]): void {
+    if (run.visualSwitch !== undefined || run.model === undefined || isOpusModel(run.model) || run.termination !== undefined) return;
+    const path = paths.find(isVisualPath);
+    if (path === undefined) return;
+    run.visualSwitch = path;
+    this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason: 'visual_midrun', from: run.model, path });
+    if (run.child !== undefined) this.endAttempt(run, run.child);
+  }
+
   /** BULLPEN-71: every run (not only overflow runs) records what its attempts reported spending, for the model trial. */
   private recordReportedCost(run: ActiveRun): void {
     if (run.attemptCostUsd === undefined) return;
@@ -3429,8 +3454,9 @@ export class Supervisor {
     // BULLPEN-127: with BULLPEN_ACT_THEN_TELL off the note is the empty string, so the prompt is unchanged.
     const deadlockNote = this.deps.config.actThenTell ? deadlockPromptNote(this.deps.db, ticket.id) : '';
     const depsNote = run.depsReady ? DEPS_READY_NOTE : '';
+    const visualNote = run.model !== undefined && !isOpusModel(run.model) ? CHEAPER_MODEL_VISUAL_NOTE : '';
     const resumeNote = configChangeResumeNote(this.deps.db, ticket.id);
-    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.limitsNote(run, budgetUsd) + depsNote + deadlockNote + resumeNote + priorNote;
+    const base = buildCoordinatorPrompt(ticket, run.project, run.directive, this.deps.config.liveCheck) + this.limitsNote(run, budgetUsd) + visualNote + depsNote + deadlockNote + resumeNote + priorNote;
     const restarted = run.restartNote === undefined ? base : `${base}\n${RESTART_HEADING}\n${RESTART_PREAMBLE} Why: ${run.restartNote}\n`;
     const prompt = run.modelRetryNote === undefined ? restarted : `${restarted}\n${MODEL_RETRY_HEADING}\n${MODEL_RETRY_PREAMBLE} ${fenceUntrusted('coordinator', run.modelRetryNote)}\n`;
     // Only the attempt right after the restart (or the model retry) is told about it.
@@ -3449,6 +3475,7 @@ export class Supervisor {
     const safeLine = this.deps.redactor.redact(line);
     this.teeTranscript(run, safeLine);
     const parsed = parseStreamLine(safeLine, commands);
+    if (parsed.editedPaths.length > 0) this.stopForVisualEdit(run, parsed.editedPaths);
     const inferred = tracker.observe(parsed, safeLine);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
     run.attemptSessionId ??= parsed.sessionId;

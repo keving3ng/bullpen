@@ -36,6 +36,8 @@ export interface ParsedLine {
   subagentIds: string[];
   /** tool_use ids that received a tool_result on this line. */
   toolResultIds: string[];
+  /** BULLPEN-307: files an Edit, MultiEdit, Write or NotebookEdit tool_use on this line changes. */
+  editedPaths: string[];
 }
 
 /** BULLPEN-219: a result line's token totals for the whole claude process, and the models it used. */
@@ -107,6 +109,9 @@ function bashEvents(command: string, commands: RunCommands | undefined): ParsedE
   return events;
 }
 
+/** BULLPEN-307: the claude tools that change a file named in their input. */
+const EDIT_TOOL_NAMES: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
+
 function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, parsed: ParsedLine): void {
   const name = asString(block['name']) ?? 'unknown';
   if (SUBAGENT_TOOL_NAMES.includes(name)) {
@@ -116,6 +121,8 @@ function toolUseEvents(block: JsonObject, commands: RunCommands | undefined, par
     return;
   }
   const input = block['input'];
+  const edited = EDIT_TOOL_NAMES.includes(name) && isObject(input) ? asString(input['file_path']) ?? asString(input['notebook_path']) : undefined;
+  if (edited !== undefined) parsed.editedPaths.push(edited);
   const command = name === 'Bash' && isObject(input) ? asString(input['command']) : undefined;
   if (command === undefined) {
     parsed.events.push({ kind: 'tool_use', payload: { name } });
@@ -238,7 +245,7 @@ function parseResult(line: JsonObject, parsed: ParsedLine): void {
 }
 
 export function parseStreamLine(line: string, commands?: RunCommands): ParsedLine {
-  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [] };
+  const parsed: ParsedLine = { events: [], subagentIds: [], toolResultIds: [], editedPaths: [] };
   let value: unknown;
   try {
     value = JSON.parse(line);
