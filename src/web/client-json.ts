@@ -24,7 +24,7 @@ const CREDENTIAL_SHAPES = [
   /\/login\?t=[0-9a-f]{64}/g,
 ];
 
-function cutCredentialShapes(text: string): string {
+export function cutCredentialShapes(text: string): string {
   return CREDENTIAL_SHAPES.reduce((cut, shape) => cut.replace(shape, REDACTED_MARKER), text);
 }
 
