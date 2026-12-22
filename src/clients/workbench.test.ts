@@ -495,18 +495,18 @@ test('LEON-RETRY-1: creating a ticket that times out is retried with the same id
 });
 
 test('LEON-RETRY-3: creating a ticket that gets a 502 from Workbench or its proxy is retried with the same idempotency key and files one ticket', async () => {
-  const filed = new Set<unknown>();
+  const filed = new Map<unknown, string>();
   const keys: unknown[] = [];
   const fetchFn = (async (_url: string, init?: RequestInit) => {
     const key = (JSON.parse(String(init?.body)) as Record<string, unknown>)['idempotency_key'];
     keys.push(key);
+    if (!filed.has(key)) filed.set(key, `T-${filed.size + 1}`);
     if (keys.length === 1) return new Response('<html>Bad Gateway</html>', { status: 502 });
-    filed.add(key);
-    return new Response(JSON.stringify(TASK_JSON), { status: 201 });
+    return new Response(JSON.stringify({ ...TASK_JSON, id: filed.get(key) }), { status: 201 });
   }) as typeof fetch;
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fetchFn, retryDelaysMs: [0, 0] });
   const ticket = await client.createTicket({ projectId: 'pour', title: 't', description: 'd', acceptance: 'a', labels: [], status: 'ready', idempotencyKey: 'capture-1' });
-  assert.deepEqual([ticket.id, keys, filed.size], [TASK_JSON.id, ['capture-1', 'capture-1'], 1]);
+  assert.deepEqual([ticket.id, keys, filed.size], ['T-1', ['capture-1', 'capture-1'], 1]);
 });
 
 test('LEON-RETRY-3: a ticket create that keeps getting 503 busy stops after the retry budget and reports the 503', async () => {
