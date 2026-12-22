@@ -43,8 +43,8 @@ const NEGATED = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s
 function asksToCancel(body: string): boolean {
   if (body.trimStart().startsWith(TRIAGE_COMMENT_PREFIX)) return false;
   // Each clause is tested alone ("Please cancel this ticket, the app is going away"); a sentence with a negation or under a condition never counts.
-  return body.split(/(?<=[.!?\n])\s*/).some((sentence) => !NEGATED.test(sentence) && !CONDITION.test(sentence)
-    && sentence.split(/[,;]\s*/).some((clause) => REQUEST_PATTERNS.some((pattern) => pattern.test(clause))));
+  return body.split(/(?<=[.!?\n])\s*/).some((sentence) => !CONDITION.test(sentence)
+    && sentence.split(/[,;]\s*/).some((clause) => !NEGATED.test(clause) && REQUEST_PATTERNS.some((pattern) => pattern.test(clause))));
 }
 
 /**

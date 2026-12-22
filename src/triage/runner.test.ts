@@ -473,6 +473,9 @@ test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording d
     // BULLPEN-236 (release reviewer on BULLPEN-231): descriptive wording from the author is no cancel request.
     ['this is no longer needed.', true], ['if the cache is full, drop it', false], ['drop the request body', false],
     ['the old flag is no longer needed', false], ['it was closed unexpectedly', false], ['please close the modal on save', false],
+    // BULLPEN-315: a negation in one clause does not hide a request in another clause of the same sentence.
+    ["Don't stop the build; please cancel this ticket.", true], ["Don't close the PR, cancel this ticket.", true],
+    ["Don't cancel this ticket.", false],
   ];
   for (const [body, expected] of cases) {
     assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);
