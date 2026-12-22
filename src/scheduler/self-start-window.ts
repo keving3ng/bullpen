@@ -1,11 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { StartStatus } from '../ticket-starts.js';
 
 /**
  * BULLPEN-326: Kevin's exact list of Bullpen tickets that may start without a per-ticket keg-stamper approval, until
  * SELF_START_WINDOW_ENDS. Each entry binds a ticket id to the digest of its current text (ticketFingerprint), so an
  * edited ticket drops off the list. The list is only ever changed by a reviewed commit that Kevin approved by name.
  */
+type WindowStartStatus = 'approved' | 'unasked' | 'waiting' | 'unavailable';
+
 export interface SelfStartGrant {
   readonly ticket: string;
   readonly digest: string;
@@ -30,7 +31,7 @@ export const SELF_START_GRANTS: readonly SelfStartGrant[] = [
  */
 export function selfStartWindowAllows(
   grants: readonly SelfStartGrant[],
-  ticket: { readonly id: string; readonly digest: string; readonly status: StartStatus; readonly denied: boolean },
+  ticket: { readonly id: string; readonly digest: string; readonly status: WindowStartStatus; readonly denied: boolean },
   now: Date,
 ): boolean {
   if (now.getTime() >= SELF_START_WINDOW_ENDS.getTime()) return false;
