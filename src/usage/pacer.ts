@@ -222,7 +222,7 @@ function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 're
   const runsSince = (iso: string) => runs.filter((run) => run.endedAt === undefined || run.endedAt > iso).length;
   const estimated = readings.map((reading) => {
     const fiveHourWindow = reading.window === 'five_hour';
-    const since = fiveHourWindow && reading.observedAt < windowStart ? windowStart : reading.observedAt;
+    const since = latestIso([reading.observedAt, fiveHourWindow ? windowStart : undefined, passedResetIso(reading, input.now)]);
     const cost = runsSince(since) * input.predictedCost * (fiveHourWindow ? 1 : WEEK_PER_FIVE_HOUR);
     return { ...reading, utilization: reading.utilization + cost };
   });
@@ -233,6 +233,18 @@ function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 're
 }
 
 const MS_PER_HOUR = 3_600_000;
+const MS_PER_SECOND = 1_000;
+
+/** BULLPEN-PACE-1: the window's reset time (ISO) when it has passed, so runs before it are not charged to the new window. */
+function passedResetIso(reading: WindowReading, now: Date): string | undefined {
+  const resetAt = readingResetAt(reading);
+  if (resetAt === undefined || resetAt > nowSeconds(now)) return undefined;
+  return new Date(resetAt * MS_PER_SECOND).toISOString();
+}
+
+function latestIso(times: (string | undefined)[]): string {
+  return times.filter((time) => time !== undefined).reduce((latest, time) => (time > latest ? time : latest), '');
+}
 
 /** BULLPEN-305: the run ceiling in force now, from the stored readings: the sprint maximum in a sprint, else the deadline rule. */
 export function currentRunCeiling(db: DatabaseSync, now: Date, limits: RunLimits = DEFAULT_RUN_LIMITS): number {
