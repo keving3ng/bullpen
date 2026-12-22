@@ -189,8 +189,8 @@ export interface WorkbenchClient {
   /** POST /api/documents. */
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
   /**
-   * Submits a document version for Kevin's review (POST /api/documents/{id}/reviews, action submit). `routine` publishes
-   * it without review instead; Workbench allows that only for proposal and research documents with no decision.
+   * Submits a document version (POST /api/documents/{id}/reviews, action submit). Kevin reviews it unless
+   * `routine` is true, which publishes it without review; only a document that asks Kevin nothing may set it.
    */
   submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean }): Promise<void>;
   /** BULLPEN-301: updates a document Bullpen created, in place (PATCH /api/documents/{id}). Other documents get 403. */
@@ -751,12 +751,10 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
     async submitDocument(id, version, revision, options) {
-      if (options?.routine === true) {
-        await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, routine: true });
-        return;
-      }
-      // BULLPEN-163 (BENCH-145): every document Bullpen submits is a document for Kevin's review.
-      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON });
+      // BULLPEN-163 (BENCH-145): a document Bullpen submits names its review reason; BENCH-255 lets a
+      // routine document (no decision for Kevin) publish without review instead.
+      const body = { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON };
+      await request('POST', `${documentPath(id)}/reviews`, options?.routine === true ? { ...body, routine: true } : body);
     },
     async updateDocument(id, input) {
       const body = { version: input.version, title: input.title, content: input.content, kind: input.kind };
