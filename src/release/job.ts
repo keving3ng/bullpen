@@ -581,7 +581,7 @@ export class ReleaseJob {
     this.event('deploy', { stage: 'release_blocked_unknown', head: plan.head, unknown });
     await this.noticeOnce({
       kind: 'job_report',
-      ref: `release:unknown:${[...unknown].sort().join(',')}`,
+      ref: `release:unknown:blocked:${[...unknown].sort().join(',')}`,
       text: [
         `Bullpen cannot release main at ${plan.head}: its commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket), and Keg will not take a self-deploy for a ticket it cannot find. Either:`,
         `1. Fix or recreate ${unknown.join(', ')} in Workbench, then push the next commit to main (this commit is not retried).`,
@@ -615,7 +615,7 @@ export class ReleaseJob {
     if (unknown.length === 0) return;
     await this.noticeOnce({
       kind: 'job_report',
-      ref: `release:unknown:${[...unknown].sort().join(',')}`,
+      ref: `release:unknown:untrusted:${[...unknown].sort().join(',')}`,
       text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted: the release needs your tap and they are never closed.`,
     });
   }
