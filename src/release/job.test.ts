@@ -543,6 +543,15 @@ test('BULLPEN-331 (review): a credential that straddles the 200-character findin
   assert.equal(String(block['blockReason']).includes('login?t='), false, 'no part of the credential shape is shown');
 });
 
+test('BULLPEN-331: a refusal with no readable finding says so, with the release id, in one event', async () => {
+  const output = ['self-deploy failed: the reviewer blocked the change'].join('\n');
+  const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  const blocks = listEvents(h.db, 0, 500).map((event) => event.payload).filter((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
+  assert.equal(blocks.length, 1, 'exactly one reviewer-blocked event');
+  assert.match(String(blocks[0]?.['blockReason']), /refused, the reviewer gave no readable reason \(release \S+\)/);
+});
+
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
   const h = setup(options);

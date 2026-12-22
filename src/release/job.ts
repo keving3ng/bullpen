@@ -861,9 +861,10 @@ export class ReleaseJob {
       if (blocking.length > 0) {
         recordFindings(this.deps.db, row.id, blocking);
         await this.fileRepeatedFindings(row, plan, blocking);
-        const named = blamedTickets(output);
-        recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: untruncatedBlockingText(output), planHead: plan.mainHead });
       }
+      const named = blamedTickets(output);
+      const blockReason = blocking.length > 0 ? untruncatedBlockingText(output) : `refused, the reviewer gave no readable reason (release ${row.id})`;
+      recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blockReason, planHead: plan.mainHead });
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
       if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
       // Agent-fixable (tests or the reviewer refused the change): the agent gets it on its tickets, Kevin is not told.

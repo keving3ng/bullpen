@@ -22,6 +22,6 @@ On macOS some suites (the dependency snapshot, the screenshot reader) need GNU f
 - **Delete tests with the code they test.** A test for an export used only by tests is dead: remove both.
 - **Never cut security tests**: guarded push, denied paths, redaction and secret leaks, protected-project guards,
   token separation, owner and trust gates, untrusted-content fencing. Merge them only if every assertion survives.
-- **Watch the suite size.** `scripts/check-tests.mjs` fails on duplicate test names in a file and when the suite
-  passes the file or line budget in `scripts/test-budget.json`. If you need more room, raise the budget in the same
-  commit and say why in the commit message; first look for tests to merge or cut.
+- **Watch the suite size in review.** There is no file or line budget (BULLPEN-269). `scripts/check-tests.mjs` still
+  fails on duplicate test names in a file. Merge or cut overlapping tests when you add more, as
+  `docs/test-budget-pilot.md` describes.
