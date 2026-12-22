@@ -19,7 +19,7 @@ const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
 const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview'];
-const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
+const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
 const API_CREDIT = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
 
 interface Harness {

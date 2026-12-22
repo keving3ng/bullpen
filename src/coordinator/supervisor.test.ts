@@ -2365,8 +2365,13 @@ test('in-flight API-credit runs count their reservation toward the cap; the dayt
   const paused = recordingPacer(PAUSED);
   const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
   insertOverflowCost(h.db, now, 80);
-  const first = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, priority: 0, autonomous: false });
-  assert.equal(first.ok, true);
+  // BULLPEN-259: two P0 starts at the same moment: the cap is rechecked with no await before the reservation, so only one runs.
+  const both = await Promise.all([
+    h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, priority: 0, autonomous: false }),
+    h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false }),
+  ]);
+  assert.deepEqual(both.map((guard) => guard.ok), [true, false]);
+  const first = both[0];
   // A P2 start waits for the running coordinator, as on the subscription (concurrency is not a usage reason).
   assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 2, autonomous: true }), { ok: false, reason: 'concurrency' });
   // P0 skips concurrency, but 80 spent + 10 reserved for the run in flight = 90: the cap.

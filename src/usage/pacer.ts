@@ -41,6 +41,8 @@ export interface PacerInput {
   skipConcurrency?: boolean;
   /** BULLPEN-298: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
+  /** BULLPEN-259: runs started since the five-hour reading (or in the last 5 h without one); used only when usage is stale. */
+  runsSinceReading?: number;
 }
 
 export interface UsageStatus {
@@ -53,6 +55,20 @@ export interface UsageStatus {
   weekly?: string;
   /** BULLPEN-146: Kevin's active five-hour target (0-1) and when it ends (Unix seconds); absent when none or ended. */
   fiveHourTarget?: FiveHourTarget;
+  /** BULLPEN-259: whether usage readings are healthy, missing or stale, or a limit is reached. */
+  telemetry: UsageTelemetry;
+}
+
+/**
+ * BULLPEN-259: `normal`: a fresh reading paces runs. `degraded`: no fresh reading, so the pacer uses the recorded-run
+ * estimate, fewer runs at once and important work first. `exhausted`: a pause, a rejected window or an (estimated)
+ * window at the hard ceiling stops new subscription runs. `detail` is one plain sentence (with the probe's reason).
+ */
+export interface UsageTelemetry {
+  state: 'normal' | 'degraded' | 'exhausted';
+  detail: string;
+  /** Newest reading's time (ISO), absent when there is none. */
+  lastReadingAt?: string;
 }
 
 export interface FiveHourTarget {
@@ -66,7 +82,7 @@ export interface PacerDeps {
   tz: string;
   now: () => Date;
   /** Active usage read (Task B4a); undefined keeps the pacer passive. `available() === false`: off until restart. */
-  probe: ((() => Promise<WindowReading[] | undefined>) & { available?: () => boolean }) | undefined;
+  probe: ((() => Promise<WindowReading[] | undefined>) & { available?: () => boolean; lastMiss?: () => string | undefined }) | undefined;
   /** BULLPEN-298: the run ceilings from config; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
 }
@@ -89,6 +105,8 @@ const DEFAULT_PAUSE_S = 30 * 60;
 const STALE_AFTER_MS = 15 * 60_000;
 const PROBE_INTERVAL_MS = 5 * 60_000;
 const RECENT_PAUSE_MS = 5 * 60 * 60_000;
+/** BULLPEN-259: with no five-hour reading, the recorded-run estimate counts the runs of one five-hour window. */
+const FIVE_HOUR_MS = 5 * 60 * 60_000;
 const PREDICTED_COST_RUNS = 10;
 const DEFAULT_PREDICTED_COST = 0.1;
 const PACER_STATE_ID = 1;
@@ -135,12 +153,44 @@ function hasFreshUsage(readings: WindowReading[], now: Date, fiveHour: WindowRea
   return readings.some((reading) => isFresh(reading, now));
 }
 
-/** Unknown usage (no fresh reading within 15 min): overnight allows; otherwise only an idle, unpaused Bullpen. */
+/**
+ * BULLPEN-259: with usage unknown (no fresh reading within 15 min), concurrency drops to these totals, P0 included:
+ * one run in daytime and morning, two overnight. A sprint does not raise them.
+ */
+export const DEGRADED_RUN_LIMITS: Record<Band, number> = { overnight: 2, morning: 1, daytime: 1 };
+/** BULLPEN-259: P3 and below (docs tickets are paced as P3) is discretionary: with usage unknown it runs only alone. */
+const DISCRETIONARY_PRIORITY = 3;
+
+function isDiscretionary(priority: number): boolean {
+  return priority >= DISCRETIONARY_PRIORITY;
+}
+
+/**
+ * Unknown usage (BULLPEN-259, degraded): concurrency drops to DEGRADED_RUN_LIMITS; after a usage pause in the last 5 h
+ * only overnight important work (P0–P2) starts; discretionary work (P3+) starts only on an idle, unpaused Bullpen.
+ * The ceilings then apply to the recorded-call estimate (`estimatedReadings`).
+ */
 function staleDecision(input: PacerInput, band: Band, readings: WindowReading[], fiveHour: WindowReading | undefined): PacerDecision | undefined {
   if (hasFreshUsage(readings, input.now, fiveHour)) return undefined;
-  if (band === 'overnight') return undefined;
-  if (input.activeRuns === 0 && !input.recentPause) return undefined;
-  return deny(band, 'stale_usage', undefined);
+  const discretionary = isDiscretionary(input.priority);
+  const overLimit = input.activeRuns >= DEGRADED_RUN_LIMITS[band] || (discretionary && input.activeRuns > 0);
+  const afterPause = input.recentPause && (band !== 'overnight' || discretionary);
+  return overLimit || afterPause ? deny(band, 'stale_usage', undefined) : undefined;
+}
+
+/**
+ * BULLPEN-259: with usage unknown, every window counts the subscription runs started since its reading (or, with no
+ * five-hour reading, in the last five hours) at the predicted cost each: a conservative estimate from recorded calls.
+ * Fresh usage is used as read.
+ */
+function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 'runsSinceReading'>, readings: WindowReading[], fiveHour: WindowReading | undefined): WindowReading[] {
+  const runs = input.runsSinceReading ?? 0;
+  if (runs === 0 || hasFreshUsage(readings, input.now, fiveHour)) return readings;
+  const fiveHourCost = runs * input.predictedCost;
+  const observedAt = input.now.toISOString();
+  const estimated = readings.map((reading) => ({ ...reading, utilization: reading.utilization + (reading.window === 'five_hour' ? fiveHourCost : fiveHourCost * WEEK_PER_FIVE_HOUR) }));
+  if (fiveHour !== undefined) return estimated;
+  return [...estimated, { window: 'five_hour', utilization: fiveHourCost, resetsAt: undefined, status: 'allowed', observedAt, source: 'coordinator' }];
 }
 
 const MS_PER_HOUR = 3_600_000;
@@ -232,14 +282,18 @@ export function decide(input: PacerInput): PacerDecision {
   const readings = input.readings.map((reading) => effectiveReading(reading, input.now));
   const paused = pauseDecision(input, band, readings);
   if (paused !== undefined) return paused;
-  const fiveHour = readings.find((reading) => reading.window === 'five_hour');
-  const blocked = staleDecision(input, band, readings, fiveHour) ?? hardCeilingDecision(input, band, readings);
+  const read = readings.find((reading) => reading.window === 'five_hour');
+  const stale = staleDecision(input, band, readings, read);
+  if (stale !== undefined) return stale;
+  const estimated = estimatedReadings(input, readings, read);
+  const fiveHour = estimated.find((reading) => reading.window === 'five_hour');
+  const blocked = hardCeilingDecision(input, band, estimated);
   if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision({ ...input, readings }, band);
+  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision({ ...input, readings: estimated }, band);
   if (concurrency !== undefined) return concurrency;
   if (input.override === true) return { allow: true, band };
-  const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, readings);
+  const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, estimated);
   const refusal = warningDecision(band, fiveHour) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
   return refusal ?? { allow: true, band };
 }
@@ -276,10 +330,12 @@ export class Pacer {
     this.resumeIfExpired();
     await this.probeIfStale();
     const now = this.deps.now();
+    const readings = latestReadings(this.deps.db, now);
     const decision = decide({
       now,
       tz: this.deps.tz,
-      readings: latestReadings(this.deps.db, now),
+      readings,
+      runsSinceReading: this.runsSinceReading(readings, now),
       pausedUntil: this.pauseState().pausedUntil,
       predictedCost: predictedRunCost(this.deps.db),
       activeRuns: input.activeRuns,
@@ -344,6 +400,7 @@ export class Pacer {
     const weekly = weeklyPaceLine(windows, now);
     return {
       ...(weekly === undefined ? {} : { weekly }),
+      telemetry: this.telemetry(windows, pause, now),
       band: bandAt(now, this.deps.tz),
       windows,
       pausedUntil: pause.pausedUntil,
@@ -374,6 +431,34 @@ export class Pacer {
   private targetInput(now: Date): { fiveHourTarget?: number } {
     const active = this.activeTarget(now);
     return active === undefined ? {} : { fiveHourTarget: active.target };
+  }
+
+  /**
+   * BULLPEN-259: subscription-or-not, every run started since the five-hour reading (or in the last five hours when
+   * there is none, or it is older): the recorded calls the degraded estimate charges at the predicted cost.
+   */
+  private runsSinceReading(readings: WindowReading[], now: Date): number {
+    const window = now.getTime() - FIVE_HOUR_MS;
+    const fiveHour = readings.find((reading) => reading.window === 'five_hour');
+    const since = new Date(Math.max(window, fiveHour === undefined ? window : Date.parse(fiveHour.observedAt))).toISOString();
+    const row = this.deps.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE started_at > ?').get(since);
+    return Number(row?.['n'] ?? 0);
+  }
+
+  private telemetry(readings: WindowReading[], pause: PauseState, now: Date): UsageTelemetry {
+    const newest = readings.map((reading) => reading.observedAt).sort().at(-1);
+    const at = newest === undefined ? {} : { lastReadingAt: newest };
+    const predictedCost = predictedRunCost(this.deps.db);
+    const estimated = estimatedReadings({ now, predictedCost, runsSinceReading: this.runsSinceReading(readings, now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
+    const atCeiling = estimated.find((reading) => reading.status === 'rejected' || reading.utilization >= HARD_CEILING);
+    if ((pause.pausedUntil !== undefined && pause.pausedUntil > nowSeconds(now)) || atCeiling !== undefined) {
+      const why = atCeiling === undefined ? (pause.reason ?? 'usage pause') : `${atCeiling.window} at ${Math.round(atCeiling.utilization * 100)}%`;
+      return { state: 'exhausted', detail: `Usage limit reached (${why}): new subscription runs wait for the reset.`, ...at };
+    }
+    if (hasFreshUsage(readings, now, readings.find((reading) => reading.window === 'five_hour'))) return { state: 'normal', detail: 'Usage readings are fresh.', ...at };
+    const miss = this.deps.probe?.lastMiss?.();
+    const cause = miss === undefined ? '' : ` Probe: ${miss}.`;
+    return { state: 'degraded', detail: `No fresh usage reading: pacing on recorded runs, fewer runs at once, important work first.${cause}`, ...at };
   }
 
   private pauseState(): PauseState {

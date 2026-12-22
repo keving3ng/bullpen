@@ -65,11 +65,14 @@ test('BULLPEN-167: a null rate_limits is a miss: logged once with its cause, ret
   const { fn, state } = fakeQuery(async () => responses.shift());
   const { probe, unavailableEvents } = makeProbe(fn);
   assert.equal(await probe(), undefined);
+  // BULLPEN-259: the cause seen in production: the token has no profile scope, so Claude Code never asks the endpoint.
+  assert.match(probe.lastMiss() ?? '', /rate_limits_available=false, subscription_type=null\): the OAuth token likely lacks the user:profile scope/);
   assert.equal(await probe(), undefined);
   assert.equal(state.queries, 2, 'the next call asks again');
   assert.equal(unavailableEvents(), 1);
   assert.equal(probe.available(), true, 'the pacer keeps refreshing');
   assert.equal((await probe())?.length, 1);
+  assert.equal(probe.lastMiss(), undefined, 'a success clears the miss');
 });
 
 test('BULLPEN-157: a hung token read times out once and leaves the probe on', async () => {
