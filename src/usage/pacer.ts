@@ -41,8 +41,13 @@ export interface PacerInput {
   skipConcurrency?: boolean;
   /** BULLPEN-298: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
-  /** BULLPEN-259: start times (ISO) of the runs of the last 7 days; charged against stale readings only. */
-  runStarts?: string[];
+  /** BULLPEN-259: the runs of the last 7 days (ISO times; no end while running); charged against stale readings only. */
+  recentRuns?: RecordedRun[];
+}
+
+export interface RecordedRun {
+  startedAt: string;
+  endedAt: string | undefined;
 }
 
 export interface UsageStatus {
@@ -180,15 +185,15 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
 }
 
 /**
- * BULLPEN-259: with usage unknown, every window counts the runs started since its own reading at the predicted cost
- * each (the five-hour window at most its last five hours; with no five-hour reading, all runs of the last five hours):
- * a conservative estimate from recorded calls. Fresh usage is used as read.
+ * BULLPEN-259: with usage unknown, every window counts each run still running after its own reading (started since,
+ * or in flight when it was taken) at the full predicted cost (the five-hour window at most its last five hours; with no
+ * five-hour reading, every run of the last five hours): a conservative estimate from recorded calls. Fresh usage is used as read.
  */
-function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 'runStarts'>, readings: WindowReading[], fiveHour: WindowReading | undefined): WindowReading[] {
-  const starts = input.runStarts ?? [];
-  if (starts.length === 0 || hasFreshUsage(readings, input.now, fiveHour)) return readings;
+function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 'recentRuns'>, readings: WindowReading[], fiveHour: WindowReading | undefined): WindowReading[] {
+  const runs = input.recentRuns ?? [];
+  if (runs.length === 0 || hasFreshUsage(readings, input.now, fiveHour)) return readings;
   const windowStart = new Date(input.now.getTime() - FIVE_HOUR_MS).toISOString();
-  const runsSince = (iso: string) => starts.filter((start) => start > iso).length;
+  const runsSince = (iso: string) => runs.filter((run) => run.endedAt === undefined || run.endedAt > iso).length;
   const estimated = readings.map((reading) => {
     const fiveHourWindow = reading.window === 'five_hour';
     const since = fiveHourWindow && reading.observedAt < windowStart ? windowStart : reading.observedAt;
@@ -343,7 +348,7 @@ export class Pacer {
       now,
       tz: this.deps.tz,
       readings,
-      runStarts: this.recentRunStarts(now),
+      recentRuns: this.recentRuns(now),
       pausedUntil: this.pauseState().pausedUntil,
       predictedCost: predictedRunCost(this.deps.db),
       activeRuns: input.activeRuns,
@@ -441,17 +446,18 @@ export class Pacer {
     return active === undefined ? {} : { fiveHourTarget: active.target };
   }
 
-  /** BULLPEN-259: start times of every run (subscription or not, conservatively) of the last 7 days. */
-  private recentRunStarts(now: Date): string[] {
+  /** BULLPEN-259: every run (subscription or not, conservatively) started in the last 7 days. */
+  private recentRuns(now: Date): RecordedRun[] {
     const since = new Date(now.getTime() - WEEK_MS).toISOString();
-    return this.deps.db.prepare('SELECT started_at FROM runs WHERE started_at > ?').all(since).map((row) => String(row['started_at']));
+    const rows = this.deps.db.prepare('SELECT started_at, ended_at FROM runs WHERE started_at > ?').all(since);
+    return rows.map((row) => ({ startedAt: String(row['started_at']), endedAt: row['ended_at'] === null ? undefined : String(row['ended_at']) }));
   }
 
   private telemetry(readings: WindowReading[], pause: PauseState, now: Date): UsageTelemetry {
     const newest = readings.map((reading) => reading.observedAt).sort().at(-1);
     const at = newest === undefined ? {} : { lastReadingAt: newest };
     const predictedCost = predictedRunCost(this.deps.db);
-    const estimated = estimatedReadings({ now, predictedCost, runStarts: this.recentRunStarts(now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
+    const estimated = estimatedReadings({ now, predictedCost, recentRuns: this.recentRuns(now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
     // As decide's hard ceiling: exhausted once the next run (at the predicted cost) would pass it.
     const nextRun = (reading: WindowReading) => reading.utilization + predictedCost * (reading.window === 'five_hour' ? 1 : WEEK_PER_FIVE_HOUR);
     const atCeiling = estimated.find((reading) => reading.status === 'rejected' || nextRun(reading) > HARD_CEILING);

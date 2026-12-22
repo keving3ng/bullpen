@@ -91,7 +91,7 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
   }
 
   function reportMiss(reason: string): void {
-    lastMiss = reason;
+    lastMiss = deps.redactor.redact(reason);
     if (missReported) return;
     missReported = true;
     appendEvent(deps.db, deps.redactor, { actor: PROBE_ACTOR, kind: 'error', payload: { stage: UNAVAILABLE_STAGE, message: reason } });
