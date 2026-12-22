@@ -105,8 +105,8 @@ export type HeldResult = 'sent' | 'not_waiting' | 'untrusted';
  */
 export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string): Promise<HeldResult> {
   const state = await deps.workbench.getTicketState(ticketId);
-  if (!(await deps.isTrusted(state.ticket))) return 'untrusted';
   if (!waitsOnRelease(state)) return 'not_waiting';
+  if (!(await deps.isTrusted(state.ticket))) return 'untrusted';
   const blocker = { cause: HELD_CAUSE, reason: deps.redact(reason), resolution: HELD_RESOLUTION };
   await deps.workbench.updateTicket(ticketId, state.ticket.version, { status: BLOCKED, blocker });
   return 'sent';

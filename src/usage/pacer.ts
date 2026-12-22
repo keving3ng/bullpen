@@ -416,7 +416,7 @@ export class Pacer {
     // Another window still rejected keeps the pause: the one a reset lifted is not the only limit in force.
     const others = latestReadings(this.deps.db, this.deps.now()).filter((other) => other.window !== reading.window);
     if (others.some((other) => other.status === 'rejected')) return;
-    // BULLPEN-295 review: only a reading taken after the pause was set (or one showing the window dropped) lifts it.
+    // BULLPEN-295 review: only a reading taken after the pause was set lifts it.
     if (!this.readingPostdatesPause(reading)) return;
     this.writePause(undefined, undefined);
     this.event('usage_resume', { pausedUntil: pause.pausedUntil, reason: pause.reason, lifted: reading.window });

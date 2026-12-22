@@ -51,7 +51,7 @@ const BIG_MODEL = /\b(?:max(?:imum)?\s+effort|effort\s+max|bigger\s+model|ultrat
 const DEPLOY = /\b(?:deploy(?:ed|ing|s)?|go(?:es)?\s+live|live\s+via|ship\s+to\s+production|self-deploy)\b/i;
 const BULLPEN_DATA = /\b(?:read|reads|query|queries|look\s+at|inspect|pull|count|from)\s+(?:the\s+)?(?:bullpen'?s\s+(?:own\s+)?(?:database|db|sqlite)|bullpen\.db|(?:production|live)\s+database)\b/i;
 const NAMED_REPO = /\b(?:the|in|from|to)\s+([a-z][\w.-]{2,})\s+(?:repo|repository)\b/gi;
-const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?(?![\w.-])/gi;
+const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?(?![\w-]|\.[\w-])/gi;
 /** Words before "repo" that name no particular repository. */
 const NOT_A_REPO_NAME = new Set(['this', 'that', 'same', 'other', 'another', 'project', 'project\'s', 'its', 'own', 'main', 'docs', 'code', 'new', 'right', 'wrong', 'shared', 'git', 'github', 'remote', 'local', 'upstream', 'target', 'source', 'whole', 'entire', 'kevin\'s', 'his', 'a', 'an', 'the', 'one', 'each', 'every', 'any']);
 

@@ -762,6 +762,12 @@ test('BULLPEN-304 (review 3): a refused change does not tell Kevin about a ticke
   assert.equal(h.sent.length, 0, 'a done ticket is not left open by the refusal, so Kevin is not told it is');
 });
 
+test('BULLPEN-304 (review 4): an untrusted ticket that is already done is not reported to Kevin', async () => {
+  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, tickets: { ...ALL_WAITING, 'BULLPEN-94': { status: 'done', createdBy: UNTRUSTED_CREATOR } } });
+  await h.beats(1);
+  assert.equal(h.sent.length, 0, 'a done ticket is not left open, trusted or not');
+});
+
 test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tells Kevin once, and the trusted tickets still go back', async () => {
   const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, tickets: { ...ALL_WAITING, 'BULLPEN-94': { ...WAITING, createdBy: UNTRUSTED_CREATOR } } });
   await h.beats(1);

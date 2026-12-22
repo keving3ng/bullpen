@@ -67,3 +67,8 @@ test('BULLPEN-203 (review): a dotted repo name is matched whole, not cut at its 
   assert.notEqual(result.verdict, undefined);
   assert.doesNotMatch(capabilityRefusal(result) ?? '', /kgeng(?!\.dev)/, 'the name is not cut short');
 });
+
+test('BULLPEN-203 (review 4): a repo URL at the end of a sentence keeps only the repo name', () => {
+  const result = preflightTicket(ticket('BULLPEN-313', 'Fix the footer link in https://github.com/kev/bullpen.'), BULLPEN, PROJECTS, PROTECTED.has(BULLPEN.name));
+  assert.equal(capabilityRefusal(result), undefined, 'the repo is bullpen, not bullpen.');
+});
