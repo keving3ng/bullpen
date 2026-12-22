@@ -269,6 +269,8 @@ export interface SupervisorDeps {
   prototypeExec?: CoordExec;
   /** BULLPEN-94: readies a coord run's node_modules; default createDepsReadier when depsUser and coordUser are set. */
   depsReadier?: DepsReadier;
+  /** BULLPEN-307: the files a run changed against a base ref; default reads git in the run's worktree. */
+  changedFiles?: (worktreeDir: string, baseRef: string) => Promise<string[]>;
   /**
    * BULLPEN-73: the self-check's dispatch hold (memory pressure, a full data disk, Workbench/Keg/GitHub unreachable).
    * A reason refuses every dispatch (`healing_hold`) until it returns undefined. None: never held.
@@ -698,6 +700,7 @@ export class Supervisor {
   private readonly fs: FsOps;
   private readonly exec: CoordExec;
   private readonly depsReadier: DepsReadier | undefined;
+  private readonly changedFiles: (worktreeDir: string, baseRef: string) => Promise<string[]>;
   /** Dispatches run one at a time, so a pacer verdict (taken across an await) still holds when the run starts. */
   private readonly dispatching = new SerialQueue();
   /** Per-service and minter token reads, through `secret` (so every value is registered with the redactor). */
@@ -735,6 +738,7 @@ export class Supervisor {
       exec: deps.prototypeExec ?? createCoordExec(prototypeUser),
     };
     const { coordUser, depsUser } = deps.config;
+    this.changedFiles = deps.changedFiles ?? ((worktreeDir, baseRef) => changedFiles(deps.git, worktreeDir, baseRef));
     this.depsReadier = deps.depsReadier ?? (coordUser === undefined || depsUser === undefined ? undefined : createDepsReadier({
       dataDir: deps.config.dataDir,
       fs: this.fs,
@@ -2598,21 +2602,20 @@ export class Supervisor {
     const first = await this.runModelPass(run, env);
     const from = run.model;
     if (from === undefined || isOpusModel(from)) return first.decision;
-    if (first.decision.kind === 'blocked') {
-      if (!first.modelFixable) return first.decision;
-      return this.rerunOnFrontier(run, env, from, first.decision.reason, first.decision.reason);
-    }
+    if (!first.modelFixable) return first.decision;
+    if (first.decision.kind === 'blocked') return this.rerunOnFrontier(run, env, from, first.decision.reason, first.decision.reason);
+    if (first.decision.kind !== 'done') return first.decision;
     if (await this.touchedVisualWork(run)) return this.rerunOnFrontier(run, env, from, 'visual_files_touched', 'the run changed visual files, which need the frontier model');
     return first.decision;
   }
 
-  /** BULLPEN-307: whether a non-Opus run changed visual files. If git cannot say, the ticket was already routed upfront: record it and do not rerun. */
+  /** BULLPEN-307: whether a non-Opus run changed visual files. If git cannot say, it reruns on Opus: frontier when unsure. */
   private async touchedVisualWork(run: ActiveRun): Promise<boolean> {
     try {
-      return (await changedFiles(run.paths.worktreeDir, 'origin/main')).some(isVisualPath);
+      return (await this.changedFiles(run.paths.worktreeDir, 'origin/main')).some(isVisualPath);
     } catch (error) {
-      this.runEvent(run, 'warn', { runId: run.runId, stage: 'visual_check', message: `could not read the run's changed files: ${errorMessage(error)}` });
-      return false;
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'visual_check', message: `could not read the run's changed files, so it reruns on the frontier model: ${errorMessage(error)}` });
+      return true;
     }
   }
 
@@ -2621,6 +2624,7 @@ export class Supervisor {
     run.model = OPUS_MODEL;
     run.modelRetryNote = note;
     this.deps.db.prepare('UPDATE runs SET retry_model = ? WHERE id = ?').run(OPUS_MODEL, run.runId);
+    this.runEvent(run, 'model_choice', { runId: run.runId, model: OPUS_MODEL, reason, from });
     this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason });
     return (await this.runModelPass(run, env)).decision;
   }

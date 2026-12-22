@@ -1,8 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { changedFiles, isVisualPath } from './visual-files.js';
 
 test('BULLPEN-307: component, style, markup, template and image files are visual; code and docs are not', () => {
@@ -26,7 +23,14 @@ test('BULLPEN-307: component, style, markup, template and image files are visual
   }
 });
 
-test('BULLPEN-307: a directory git cannot read makes changedFiles reject, so the caller can say so', async () => {
-  const notARepo = mkdtempSync(join(tmpdir(), 'bullpen-307-'));
-  await assert.rejects(changedFiles(notARepo, 'origin/main'));
+test('BULLPEN-307: committed and untracked changes are listed; a git failure rejects so the caller can fail safe', async () => {
+  const runs: string[][] = [];
+  const git = (args: string[]) => {
+    runs.push(args);
+    if (args[0] === 'diff') return Promise.resolve({ code: 0, stdout: 'web/app.css\nsrc/a.ts\n', stderr: '' });
+    return Promise.resolve({ code: 0, stdout: 'web/new.svg\n', stderr: '' });
+  };
+  assert.deepEqual(await changedFiles(git, '/wt', 'origin/main'), ['web/app.css', 'src/a.ts', 'web/new.svg']);
+  const failing = () => Promise.resolve({ code: 128, stdout: '', stderr: 'not a repository' });
+  await assert.rejects(changedFiles(failing, '/wt', 'origin/main'), /not a repository/);
 });

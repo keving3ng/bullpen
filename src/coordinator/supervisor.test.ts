@@ -127,6 +127,8 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  /** BULLPEN-307: the files the run changed (default: none). A throw means git could not say. */
+  changedFiles?: () => Promise<string[]>;
   /** The `overpour` project's denied_paths (BULLPEN-62; default: none). */
   overpourDeniedPaths?: string[];
   /** What the fake guarded push answers (default: pushed). */
@@ -832,6 +834,7 @@ function makeHarness(options: FakeOptions): Harness {
     ...(options.onOverflowCap === undefined ? {} : { onOverflowCap: options.onOverflowCap }),
     ...(options.notify === undefined ? {} : { notify: options.notify }),
     ...(options.depsReadier === undefined ? {} : { depsReadier: options.depsReadier }),
+    changedFiles: (_worktreeDir: string, _baseRef: string) => (options.changedFiles ?? (() => Promise.resolve([])))(),
     ...(options.transcripts === true ? { transcriptsDir: join(dataDir, 'transcripts') } : {}),
     ...(options.noMinter === true ? {} : { kegMinter }),
     ...(options.selfDeployViews === undefined && options.selfDeployList === undefined ? {} : { kegSelfDeploys }),
@@ -4416,6 +4419,28 @@ test('BULLPEN-71: a blocked Haiku run is retried once on Opus in the same worktr
   assert.deepEqual([row?.['status'], row?.['model'], row?.['retry_model'], row?.['cost_usd']], ['done', 'haiku', OPUS, 5]);
   assert.equal(row?.['cost_complete'], 1, 'BULLPEN-96: every attempt reported');
   assert.deepEqual(h.events().find((e) => e.kind === 'model_retry')?.payload, { runId, from: 'haiku', to: OPUS, reason: 'tests fail and I cannot see why' });
+});
+
+test('BULLPEN-307: a Haiku run that changed a visual file reruns on Opus in the same worktree, and the switch is logged as a model_choice', async () => {
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [DONE_RESULT, DONE_RESULT], changedFiles: async () => ['web/app.css'] });
+  await dispatchAndWait(h);
+  assert.deepEqual(h.spawns.map(modelArg), ['haiku', OPUS]);
+  assert.equal(h.spawns[1]?.cwd, h.spawns[0]?.cwd);
+  const choice = h.events().find((e) => e.kind === 'model_choice' && (e.payload as { reason?: string }).reason === 'visual_files_touched');
+  assert.deepEqual(choice?.payload && { model: (choice.payload as { model?: string }).model, from: (choice.payload as { from?: string }).from }, { model: OPUS, from: 'haiku' });
+});
+
+test('BULLPEN-307: a Haiku run whose changed files git cannot read reruns on Opus, frontier when unsure', async () => {
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [DONE_RESULT, DONE_RESULT], changedFiles: async () => { throw new Error('not a repository'); } });
+  await dispatchAndWait(h);
+  assert.deepEqual(h.spawns.map(modelArg), ['haiku', OPUS]);
+  assert.ok(h.events().some((e) => e.kind === 'warn' && String((e.payload as { message?: string }).message).includes('reruns on the frontier model')));
+});
+
+test('BULLPEN-307: a Haiku run that changed no visual file is not rerun', async () => {
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', ticketFields: { implementationModel: 'haiku' }, result: DONE_RESULT, changedFiles: async () => ['src/lexer.ts'] });
+  await dispatchAndWait(h);
+  assert.deepEqual(h.spawns.map(modelArg), ['haiku']);
 });
 
 test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected project, or a block that asks Kevin for input', async () => {
