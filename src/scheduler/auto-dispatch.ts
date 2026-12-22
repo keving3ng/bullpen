@@ -20,7 +20,7 @@ import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { isSubscriptionUsageRefusal } from '../usage/failover.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
-import { kevinAskedAbout, selfStartWindowAllows } from './self-start-window.js';
+import { everDeniedStart, selfStartWindowAllows } from './self-start-window.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
 
@@ -158,8 +158,8 @@ async function candidateFor(
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const asked = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
   // BULLPEN-326: in Kevin's sprint window a trusted, non-sensitive Bullpen ticket needs no keg-stamper approval, unless
-  // Kevin was ever asked about it in keg-stamper (his answer stands, whatever the text says now).
-  const window = asked === 'unasked' && selfStartWindowAllows(project, ticket, deps.now()) && !kevinAskedAbout(deps.db, ticket.id);
+  // Kevin was already asked about it (his answer stands) or ever denied it.
+  const window = asked === 'unasked' && selfStartWindowAllows(project, ticket, deps.now()) && !everDeniedStart(deps.db, ticket.id);
   const status: StartStatus | undefined = window ? 'approved' : asked;
   const start = status === undefined ? undefined : { fingerprint: ticketFingerprint(ticket), status, ...(trusted ? { trusted: true as const } : {}), ...(window ? { window: true as const } : {}) };
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
