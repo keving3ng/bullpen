@@ -169,12 +169,27 @@ export function recordTold(db: DatabaseSync, key: string, now: Date): void {
   db.prepare('INSERT OR IGNORE INTO prototype_told (key, at) VALUES (?, ?)').run(key, now.toISOString());
 }
 
-/** BULLPEN-197: the final status ('done' or 'cancelled') Workbench reported for the ticket; undefined while it is open. */
-export function findFinishedPrototypeTicket(db: DatabaseSync, ticket: string): string | undefined {
-  const row = db.prepare('SELECT status FROM prototype_finished_tickets WHERE ticket = ?').get(ticket);
-  return row === undefined ? undefined : String(row['status']);
+/** BULLPEN-197: a ticket Workbench reported done or cancelled, and when the sync should read it again. */
+export interface FinishedPrototypeTicket {
+  status: string;
+  nextCheckAt: Date;
 }
 
-export function recordFinishedPrototypeTicket(db: DatabaseSync, ticket: string, status: string, now: Date): void {
-  db.prepare('INSERT OR IGNORE INTO prototype_finished_tickets (ticket, status, at) VALUES (?, ?, ?)').run(ticket, status, now.toISOString());
+/** BULLPEN-197: the final status Workbench reported for the ticket; undefined while it is open. */
+export function findFinishedPrototypeTicket(db: DatabaseSync, ticket: string): FinishedPrototypeTicket | undefined {
+  const row = db.prepare('SELECT status, next_check_at FROM prototype_finished_tickets WHERE ticket = ?').get(ticket);
+  if (row === undefined) return undefined;
+  return { status: String(row['status']), nextCheckAt: new Date(String(row['next_check_at'])) };
+}
+
+/** Records (or refreshes) the ticket's final status and the time of its next check. */
+export function recordFinishedPrototypeTicket(db: DatabaseSync, ticket: string, finished: FinishedPrototypeTicket, now: Date): void {
+  db.prepare(`INSERT INTO prototype_finished_tickets (ticket, status, at, next_check_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(ticket) DO UPDATE SET status = excluded.status, at = excluded.at, next_check_at = excluded.next_check_at`)
+    .run(ticket, finished.status, now.toISOString(), finished.nextCheckAt.toISOString());
+}
+
+/** A reopened ticket is open again: the sync follows it on every pass. */
+export function forgetFinishedPrototypeTicket(db: DatabaseSync, ticket: string): void {
+  db.prepare('DELETE FROM prototype_finished_tickets WHERE ticket = ?').run(ticket);
 }

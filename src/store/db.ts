@@ -283,11 +283,13 @@ CREATE TABLE IF NOT EXISTS bot_proposals (
   created_at TEXT NOT NULL,
   acked_at TEXT
 );
--- BULLPEN-197: prototype tickets Workbench reported done or cancelled; the prototype sync never reads them again.
+-- BULLPEN-197: prototype tickets Workbench reported done or cancelled. The prototype sync reads one again only at
+-- next_check_at (about hourly, spread per ticket), to notice a reopen; a reopened ticket's row is deleted.
 CREATE TABLE IF NOT EXISTS prototype_finished_tickets (
   ticket TEXT PRIMARY KEY,
   status TEXT NOT NULL,
-  at TEXT NOT NULL
+  at TEXT NOT NULL,
+  next_check_at TEXT NOT NULL
 );
 -- Tickets that carry a change Kevin typed himself: they never count against a prototype's run budget.
 CREATE TABLE IF NOT EXISTS prototype_changes (

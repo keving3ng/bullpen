@@ -4,6 +4,7 @@
  * first tickets, and Kevin is told as each stage lands. `projects` is the one list every part of Bullpen reads, so
  * it is changed in place.
  */
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { KegPrototypesClient, PrototypeRecord } from '../clients/keg-prototypes.js';
 import { KegError } from '../clients/keg.js';
@@ -12,7 +13,7 @@ import type { WorkbenchProjectSaver } from '../clients/workbench-projects.js';
 import type { ProjectConfig } from '../config.js';
 import { appendEvent } from '../store/events.js';
 import {
-  adoptLegacyPrototypeTickets, findFinishedPrototypeTicket, findPrototype, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets,
+  adoptLegacyPrototypeTickets, findFinishedPrototypeTicket, findPrototype, forgetFinishedPrototypeTicket, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets,
   recordFinishedPrototypeTicket, recordPrototypeTicket, recordTold, savePrototype, setPrototypeBotStatus, setPrototypeState, wasTold,
 } from '../store/prototypes.js';
 import type { PrototypeStep } from '../store/prototypes.js';
@@ -101,16 +102,33 @@ async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord
 /** A finished ticket's status, as remembered, or an open ticket as Workbench has it now. */
 type TicketRead = { finished: true; status: string } | { finished: false; status: string; ticket: WorkbenchTicket };
 
+const FINISHED_CHECK_MS = 60 * 60_000;
+/** Each ticket waits up to this much longer than the hour, so tickets finished on the same pass are checked apart. */
+const FINISHED_CHECK_SPREAD_MS = 15 * 60_000;
+const HASH_PREFIX_HEX_DIGITS = 8;
+const HEX_RADIX = 16;
+
+/** The next time a finished ticket is read: an hour from now plus the ticket's own fixed share of the spread. */
+function nextFinishedCheck(id: string, now: Date): Date {
+  const hashed = Number.parseInt(createHash('sha256').update(id).digest('hex').slice(0, HASH_PREFIX_HEX_DIGITS), HEX_RADIX);
+  return new Date(now.getTime() + FINISHED_CHECK_MS + (hashed % FINISHED_CHECK_SPREAD_MS));
+}
+
 /**
- * BULLPEN-197: reads a prototype ticket from Workbench until it is done or cancelled. The final status is kept in the
- * database, so a finished ticket is never read again, even after a restart.
+ * BULLPEN-197: reads a prototype ticket from Workbench while it is open. Once it is done or cancelled its status is
+ * kept in the database (so a restart does not read it either) and it is read again only at its next check, about
+ * hourly, to notice a reopen. A reopened ticket is forgotten as finished and followed on every pass again.
  */
 async function readPrototypeTicket(deps: PrototypeSyncDeps, id: string): Promise<TicketRead> {
+  const now = deps.now();
   const remembered = findFinishedPrototypeTicket(deps.db, id);
-  if (remembered !== undefined) return { finished: true, status: remembered };
+  if (remembered !== undefined && now < remembered.nextCheckAt) return { finished: true, status: remembered.status };
   const ticket = await deps.workbench.getTicket(id);
-  if (!FINISHED_STATUSES.includes(ticket.status)) return { finished: false, status: ticket.status, ticket };
-  recordFinishedPrototypeTicket(deps.db, id, ticket.status, deps.now());
+  if (!FINISHED_STATUSES.includes(ticket.status)) {
+    if (remembered !== undefined) forgetFinishedPrototypeTicket(deps.db, id);
+    return { finished: false, status: ticket.status, ticket };
+  }
+  recordFinishedPrototypeTicket(deps.db, id, { status: ticket.status, nextCheckAt: nextFinishedCheck(id, now) }, now);
   return { finished: true, status: ticket.status };
 }
 

@@ -41,6 +41,7 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
   const filed: CreateTicketInput[] = [];
   const told: Notice[] = [];
   const projects: ProjectConfig[] = [OWN];
+  let clock = new Date('2026-12-08T10:00:00Z');
   const keg = createKegPrototypesClient({
     baseUrl: 'http://keg',
     agent: 'bullpen',
@@ -50,7 +51,7 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
   const sync = () => syncPrototypes({
     db,
     redactor: new Redactor(),
-    now: () => new Date('2026-12-08T10:00:00Z'),
+    now: () => clock,
     notify: async (notice) => {
       told.push(notice);
       return 'sent';
@@ -76,7 +77,8 @@ function setup(db = openDatabase(':memory:'), tickets = new Map<string, Workbenc
     (tickets.get(id) as WorkbenchTicket).status = 'done';
     recordTicketSummary(db, { ticket: id, runId: 'r', what, why: undefined, codePrefixes: [], now: new Date() });
   };
-  return { db, projects, filed, told, tickets, reads, sync, finish, list: (next: Record<string, unknown>[]) => void (items = next) };
+  const advance = (minutes: number): void => void (clock = new Date(clock.getTime() + minutes * 60_000));
+  return { db, projects, filed, told, tickets, reads, sync, finish, advance, list: (next: Record<string, unknown>[]) => void (items = next) };
 }
 
 test('an approved prototype becomes a fixed-shape project with three chained tickets, once', async () => {
@@ -193,4 +195,43 @@ test('BULLPEN-197: a done or cancelled prototype ticket is not read again, even 
   assert.deepEqual([new Set(app.reads), new Set(restarted.reads)], [new Set(['P-3']), new Set(['P-3'])]);
   restarted.db.close();
   rmSync(dirname(path), { recursive: true, force: true });
+});
+
+test('BULLPEN-197: a finished prototype ticket that is reopened is followed again once its hourly check comes round', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.finish('P-1', 'It will log meals');
+  await app.sync();
+  (app.tickets.get('P-1') as WorkbenchTicket).status = 'ready';
+  app.reads.length = 0;
+  await app.sync();
+  const beforeCheck = app.reads.includes('P-1');
+  app.advance(120);
+  await app.sync();
+  app.reads.length = 0;
+  await app.sync();
+  assert.deepEqual([beforeCheck, app.reads.includes('P-1')], [false, true]);
+});
+
+test('BULLPEN-197: a prototype ticket that stays finished is read only at its hourly check', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.finish('P-1', 'It will log meals');
+  await app.sync();
+  const readsOfP1 = (): number => app.reads.filter((id) => id === 'P-1').length;
+  const counts: number[] = [];
+  for (const minutes of [10, 20, 20]) {
+    app.reads.length = 0;
+    app.advance(minutes);
+    await app.sync();
+    counts.push(readsOfP1());
+  }
+  app.reads.length = 0;
+  app.advance(70);
+  await app.sync();
+  await app.sync();
+  counts.push(readsOfP1());
+  assert.deepEqual(counts, [0, 0, 0, 1]);
 });
