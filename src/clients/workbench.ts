@@ -246,7 +246,7 @@ function ticketFromJson(raw: unknown): WorkbenchTicket {
     acceptance: stringField(raw, 'acceptance'),
     status: stringField(raw, 'status'),
     version: typeof version === 'number' ? version : 0,
-    ...((raw['project_id'] === 'bench' || raw['project_id'] === 'bullpen') && (!Array.isArray(labels) || labels.some((value) => typeof value !== 'string')) ? { labelsUnreadable: true as const } : {}),
+    ...(!Array.isArray(labels) || labels.some((value) => typeof value !== 'string') ? { labelsUnreadable: true as const } : {}),
     labels: Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : [],
     priority: priorityField(raw['priority']),
     createdBy: stringField(raw, 'created_by'),

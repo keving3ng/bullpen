@@ -42,8 +42,8 @@ function clientWith(fake: { fetch: typeof fetch }): ReturnType<typeof createWork
   return createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-leon', fetch: fake.fetch });
 }
 
-test('BULLPEN-287: malformed labels cannot look like an empty Workbench approval scope, in bench or bullpen', async () => {
-  for (const project of ['bench', 'bullpen']) {
+test('BULLPEN-287: malformed labels cannot look like an empty Workbench approval scope, in any project', async () => {
+  for (const project of ['bench', 'bullpen', 'agentconfig', 'overpour']) {
     for (const labels of [undefined, ['security', null]]) {
       const fake = makeFake(200, { items: [{ ...TASK_JSON, project_id: project, labels }] });
       assert.equal((await clientWith(fake).listReady(project))[0]?.labelsUnreadable, true, `${project} ${String(labels)}`);
