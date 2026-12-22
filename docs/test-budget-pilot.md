@@ -20,6 +20,9 @@ Per the ticket, the caps are the measured baseline plus 10%, rounded up:
 This gives headroom for real new tests during the pilot. It is not a quota: nothing requires a test to be added, and
 the duplicate-name check still runs on every file.
 
+BULLPEN-356 (release review): the budget is set to the measured suite at this head, not the 10% headroom, so the check
+does not hide growth. The measured counts are in scripts/test-budget.json; the headroom above is the pilot's limit only.
+
 ## Review evidence
 
 Past reviews on main, from git history:

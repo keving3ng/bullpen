@@ -6,7 +6,7 @@ import type { WorkbenchComment, WorkbenchTaskDetail } from '../clients/workbench
  * can only make triage do less, so an untrusted commenter gains nothing by writing one.
  *
  * Triage's own comments ("Triage (Tess): cancelled as a duplicate ...") never count. A negation covers the rest of
- * its sentence, commas included, until a new clause starts with "please" (BULLPEN-358 review): "Please don't, under any
+ * its sentence, commas included, until a new clause starts with "please" (BULLPEN-357 review): "Please don't, under any
  * circumstances, cancel this" does not count, "We do not need this anymore, please cancel this ticket" does.
  */
 
@@ -40,7 +40,7 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
 ];
 
 /** A negation and the rest of its sentence, up to a new clause that starts with "please" (or the sentence end). */
-const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b.*?(?=\bplease\b|$)`, 'gi');
+const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b[^;]*?(?=\bplease\b(?!,)|$)`, 'gi');
 
 function sentenceAsksToCancel(sentence: string): boolean {
   if (CONDITION.test(sentence)) return false;

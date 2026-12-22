@@ -457,7 +457,7 @@ function cancelComment(body: string, actor = 'human'): WorkbenchComment {
   return { actor, body };
 }
 
-test('BULLPEN-231 / BULLPEN-358: a cancel request counts unless a negation covers it; a negation covers the rest of its sentence until a new clause starts with "please"', () => {
+test('BULLPEN-231 / BULLPEN-357: a cancel request counts unless a negation covers it; a negation covers the rest of its sentence until a new clause starts with "please"', () => {
   const cases: Array<[string, boolean]> = [
     ['please cancel this', true],
     ['this should be cancelled', true],
@@ -474,7 +474,7 @@ test('BULLPEN-231 / BULLPEN-358: a cancel request counts unless a negation cover
     ['this is no longer needed.', true], ['if the cache is full, drop it', false], ['drop the request body', false],
     ['the old flag is no longer needed', false], ['it was closed unexpectedly', false], ['please close the modal on save', false],
     // BULLPEN-315: a semicolon ends a negation's scope, so the request after it counts; otherwise main's sentence rule holds.
-    // BULLPEN-358 (release review): a negation covers the rest of its sentence until a new clause that starts with "please".
+    // BULLPEN-357 (release review): a negation covers the rest of its sentence until a new clause that starts with "please".
     // A negated sentence never counts, so "Don't merge the PR, cancel this ticket." stays open; a request after "please" counts.
     ["Don't stop the build; please cancel this ticket.", true], ["Don't close the PR, cancel this ticket.", false],
     ["Please don't, under any circumstances, cancel this.", false], ["Please don't cancel, close, or drop this ticket.", false],
@@ -483,6 +483,7 @@ test('BULLPEN-231 / BULLPEN-358: a cancel request counts unless a negation cover
     ["Please don't for now, cancel this ticket.", false], ["Please don't yet, close this ticket.", false],
     ["Don't merge the PR, cancel this ticket.", false], ["We do not need this anymore, please cancel this ticket.", true],
     ["I don't think we should cancel this.", false], ["the docs say: cancel this.", true],
+    ["Don't stop the build; cancel this ticket.", true], ["Don't, please, cancel this ticket.", false],
   ];
   for (const [body, expected] of cases) {
     assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);
