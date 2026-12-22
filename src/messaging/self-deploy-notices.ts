@@ -131,27 +131,26 @@ function resolvedLabel(resolution: SelfDeployResolution): string {
 }
 
 /**
- * BULLPEN-100: the park notice as sent, edited once the self-deploy resolved: its "needs your OK" lead and the
- * keg-stamper step are replaced by one status line; the title, words and size lines stay as Kevin saw them.
+ * BULLPEN-100: the park notice as sent, edited once the self-deploy resolved: its "needs your OK" lead becomes one status
+ * line and the keg-stamper step becomes the resolution line (LEON-NOTICE); the title, words and size lines stay as Kevin saw them.
  */
-export function resolvedParkText(sent: string, resolution: SelfDeployResolution): string {
+export function resolvedParkText(sent: string, about: TicketAbout, resolution: SelfDeployResolution): string {
   const status = `Bullpen update: ${resolvedLabel(resolution)}.`;
   // BULLPEN-101: a ticket header may sit above the lead line; the status line takes the lead's place, under the header.
   const lead = sent.split('\n').findIndex((line) => line.startsWith('Bullpen update ready'));
   const lines = sent.split('\n').map((line, index) => (index === lead ? status : line));
   const withStatus = lead === -1 ? [status, ...lines] : lines;
-  return withStatus.filter((line) => !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`)).join('\n');
+  const kept = withStatus.filter((line) => !line.startsWith(`Check the change in ${KEG_STAMP_BOT}`));
+  return [...kept, resolutionText(about, resolution)].join('\n');
+}
+
+function resolutionText(about: TicketAbout, resolution: SelfDeployResolution): string {
+  const phrase = phraseOf(about);
+  if (resolution.kind === 'done') return `Live now: ${phrase}. Nothing for you to do.`;
+  if (resolution.kind === 'blocked') return blockedText(phrase, resolution.reason);
+  return `Lost track of a deploy: ${phrase}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`;
 }
 
 export function resolutionNotice(about: TicketAbout, selfDeployId: string, resolution: SelfDeployResolution): Notice {
-  const phrase = phraseOf(about);
-  let text: string;
-  if (resolution.kind === 'done') {
-    text = `Live now: ${phrase}. Nothing for you to do.`;
-  } else if (resolution.kind === 'blocked') {
-    text = blockedText(phrase, resolution.reason);
-  } else {
-    text = `Lost track of a deploy: ${phrase}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`;
-  }
-  return { kind: 'job_report', text, ref: resolutionNoticeRef(selfDeployId), tickets: [{ id: about.ticket, title: titleOf(about) }] };
+  return { kind: 'job_report', text: resolutionText(about, resolution), ref: resolutionNoticeRef(selfDeployId), tickets: [{ id: about.ticket, title: titleOf(about) }] };
 }

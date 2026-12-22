@@ -97,7 +97,7 @@ import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, configChangeWaitOf, waitersOf } from './config-change.js';
 import { DEPLOY_PAUSED, deployPauseOf } from './deploy-pause.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
-import type { Notice } from '../messaging/notifier.js';
+import type { EditResult, Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
 import type { AwaitingDecision, AwaitingRow } from './awaiting-deploy.js';
 import { approvalWaitReason, evaluateSelfDeploy, readSelfDeployRecord } from './self-deploy-record.js';
@@ -215,7 +215,7 @@ export interface SupervisorDeps {
    */
   notify?: (notice: Notice) => Promise<unknown>;
   /** BULLPEN-100: edits sent notices with a ref in place (the park notice once its self-deploy resolved). */
-  editNotice?: (ref: string, update: (sentText: string) => string) => Promise<unknown>;
+  editNotice?: (ref: string, update: (sentText: string) => string) => Promise<readonly EditResult[]>;
   /** Where each run's redacted stream lines are teed (`<run-id>.jsonl`, root-only) for the self-audit. None: no tee. */
   transcriptsDir?: string;
   /**
