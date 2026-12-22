@@ -65,15 +65,24 @@ export function queuePrototypeMessage(db: DatabaseSync, name: string, text: stri
     .run(name, text, now.toISOString(), buttons === undefined ? null : JSON.stringify(buttons));
 }
 
+function toMessage(row: Record<string, unknown>): PrototypeMessage {
+  return {
+    id: String(row['id']),
+    text: String(row['text']),
+    ...(typeof row['buttons'] === 'string' ? { buttons: JSON.parse(row['buttons']) as PrototypeButton[] } : {}),
+  };
+}
+
 /** Messages botkit has not confirmed delivering, oldest first. */
 export function listUnackedMessages(db: DatabaseSync, name: string, limit: number): PrototypeMessage[] {
   return db.prepare('SELECT id, text, buttons FROM prototype_messages WHERE name = ? AND acked_at IS NULL ORDER BY id LIMIT ?')
     .all(name, limit)
-    .map((row) => ({
-      id: String(row['id']),
-      text: String(row['text']),
-      ...(typeof row['buttons'] === 'string' ? { buttons: JSON.parse(row['buttons']) as PrototypeButton[] } : {}),
-    }));
+    .map(toMessage);
+}
+
+export function newestPrototypeMessage(db: DatabaseSync, name: string): PrototypeMessage | undefined {
+  const row = db.prepare('SELECT id, text, buttons FROM prototype_messages WHERE name = ? ORDER BY id DESC LIMIT 1').get(name);
+  return row === undefined ? undefined : toMessage(row);
 }
 
 export function ackPrototypeMessages(db: DatabaseSync, ids: readonly string[], now: Date): void {
