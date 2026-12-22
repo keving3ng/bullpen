@@ -211,3 +211,17 @@ test('a notice dropped on a permanent resend failure leaves no row, so its ref d
   assert.equal(await notifier.notify({ kind: 'exception', ref: 'disk', text: 'disk full' }), 'sent');
   assert.deepEqual(t.state.delivered, ['disk full']);
 });
+
+test('LEON-REPLY-7: when the note for a refused part cannot reach Telegram yet, the send stays retryable and a resend delivers the note and the rest', async () => {
+  const t = fakeTelegram([]);
+  const long = `${'a'.repeat(4000)}\n${'b'.repeat(4000)}\n${'c'.repeat(4000)}`;
+  const REFUSED = (): Response => new Response('bad', { status: 400 });
+  t.state.failNext.push(() => OK(), REFUSED, DOWN);
+  let failure: SendFailure | undefined;
+  await t.telegram.send(long).catch((e: unknown) => { failure = e as SendFailure; });
+  assert.equal(failure?.retryable, true);
+  assert.equal(failure?.deliveredChunks, 1);
+  t.state.failNext.push(REFUSED);
+  await t.telegram.send(long, { skipChunks: 1 });
+  assert.deepEqual(t.state.delivered.map((text) => text.slice(0, 1)), ['a', '(', 'c']);
+});

@@ -633,7 +633,7 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     if (outcome.ok || total === 1 || !isRefusal(outcome.cause)) return outcome;
     logError(`${outcome.cause.message}; part ${index + 1} of ${total} refused, the other parts still go out`);
     const reported = await attempted(() => sendText(refusedPartText(index, total)));
-    return reported.ok ? reported : outcome;
+    return reported.ok || !isRefusal(reported.cause) ? reported : outcome;
   }
 
   return {
