@@ -104,7 +104,7 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
  */
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
-/** BULLPEN-306: in a sprint a waiting release holds new starts only for this drain window, at most once per gap. */
+/** BULLPEN-309: in a sprint a waiting release holds new starts only for this drain window, at most once per gap. */
 export const SPRINT_DRAIN_MS = 30 * 60 * 1000;
 export const SPRINT_DRAIN_GAP_MS = 4 * 60 * 60 * 1000;
 
@@ -352,9 +352,9 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   private waiting: ReleaseWait | undefined;
-  /** BULLPEN-306: whether the current wait holds new starts, set on each look; outside a sprint always true. */
+  /** BULLPEN-309: whether the current wait holds new starts, set on each look; outside a sprint always true. */
   private holdingStarts = true;
-  /** BULLPEN-306: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
+  /** BULLPEN-309: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
   private drainEndsMs = 0;
   private nextDrainMs = 0;
   /** Live candidates main is known to carry (joined), so main is not fetched again for them. */
@@ -456,7 +456,7 @@ export class ReleaseJob {
   }
 
   /**
-   * BULLPEN-306: whether a wait holds new starts now. Outside a sprint it always does. In a sprint it holds for
+   * BULLPEN-309: whether a wait holds new starts now. Outside a sprint it always does. In a sprint it holds for
    * SPRINT_DRAIN_MS, then lets starts through until SPRINT_DRAIN_GAP_MS has passed since that drain began.
    */
   private updateHold(now: Date): boolean {

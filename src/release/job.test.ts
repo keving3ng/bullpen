@@ -808,7 +808,7 @@ test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried,
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127', 'BULLPEN-127'], 'the retry lands');
   assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
 });
-test('BULLPEN-306: in a sprint a waiting release holds new starts for one drain window, then lets them through', async () => {
+test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain window, then lets them through', async () => {
   const sprint = new Date('2026-12-23T17:00:00Z');
   const h = setup({ activeRuns: [run('T-1', 'overpour')] });
   h.clock.now = sprint;
