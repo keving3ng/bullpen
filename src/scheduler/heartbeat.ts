@@ -23,7 +23,7 @@ import type { CandidateVerdict, ReadyCandidate, ReadyCandidateDeps } from './aut
 import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
-import { repoFull } from '../repo-limit.js';
+import { effectivePerRepoRuns, repoFull } from '../repo-limit.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -697,7 +697,7 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
 
 function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
   const running = deps.supervisor.activeRuns().map((run) => run.project);
-  const perRepoRuns = deps.perRepoRuns ?? 1;
+  const perRepoRuns = effectivePerRepoRuns(deps.perRepoRuns ?? 1, deps.now());
   const now = deps.now();
   let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
   for (const project of remaining) {
@@ -766,7 +766,7 @@ async function askForStarts(deps: HeartbeatDeps, state: StoredHeartbeat, project
   for (const project of projects.filter(isProtectedProject)) {
     const running = deps.supervisor.activeRuns().map((run) => run.project);
     // A failed Workbench check leaves the last beat's candidates, which may be stale.
-    if (repoFull(project.name, running, deps.perRepoRuns ?? 1) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
+    if (repoFull(project.name, running, effectivePerRepoRuns(deps.perRepoRuns ?? 1, deps.now())) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const next = pickStartQuestion(deps, state, project.name, deps.now());
     if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
   }

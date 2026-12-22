@@ -50,7 +50,8 @@ const DEFAULT_HEARTBEAT_MINUTES = '30';
 /** BULLPEN-297: run-limit defaults (see AppConfig.runLimits); the upper bound is the largest a setting may take. */
 const DEFAULT_DAYTIME_MAX_RUNS = 1;
 const DEFAULT_SPRINT_MAX_RUNS = 5;
-const DEFAULT_PER_REPO_RUNS = 1;
+/** Sprint only (repo-limit.ts): five is the sprint ceiling, so the default imposes no per-repo limit then. */
+const DEFAULT_PER_REPO_RUNS = 5;
 const MAX_RUN_LIMIT = 16;
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 
@@ -300,8 +301,8 @@ export interface AppConfig {
   allowUnisolated: boolean;
   /**
    * BULLPEN-297: concurrency ceilings, read at start. BULLPEN_DAYTIME_MAX_RUNS (default 1) and BULLPEN_SPRINT_MAX_RUNS
-   * (default 5) cap runs in the whole process by band; BULLPEN_PER_REPO_RUNS (default 1) caps runs per repo. The bullpen
-   * repo stays at one (Keg allows one self-deploy in flight). A limit only counts toward a ceiling, so 1 keeps today's rule.
+   * (default 5) cap runs in the whole process by band. BULLPEN_PER_REPO_RUNS (default 5) caps runs per repo during a
+   * sprint only; outside one it is 1 (the old rule). The bullpen repo stays at one (Keg allows one self-deploy in flight).
    */
   runLimits: { daytime: number; sprint: number; perRepo: number };
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */
