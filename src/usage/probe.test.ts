@@ -66,7 +66,7 @@ test('BULLPEN-167: a null rate_limits is a miss: logged once with its cause, ret
   const { probe, unavailableEvents } = makeProbe(fn);
   assert.equal(await probe(), undefined);
   // BULLPEN-259: the cause seen in production: the token has no profile scope, so Claude Code never asks the endpoint.
-  assert.match(probe.lastMiss() ?? '', /rate_limits_available=false, subscription_type=null\): the OAuth token likely lacks the user:profile scope/);
+  assert.match(probe.lastMiss() ?? '', /rate_limits_available=false, subscription_type=null\): Claude Code sees no claude.ai plan profile for this token/);
   assert.equal(await probe(), undefined);
   assert.equal(state.queries, 2, 'the next call asks again');
   assert.equal(unavailableEvents(), 1);

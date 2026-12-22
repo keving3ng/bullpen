@@ -41,8 +41,8 @@ export interface PacerInput {
   skipConcurrency?: boolean;
   /** BULLPEN-298: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
-  /** BULLPEN-259: runs started since the five-hour reading (or in the last 5 h without one); used only when usage is stale. */
-  runsSinceReading?: number;
+  /** BULLPEN-259: start times (ISO) of the runs of the last 7 days; charged against stale readings only. */
+  runStarts?: string[];
 }
 
 export interface UsageStatus {
@@ -107,6 +107,7 @@ const PROBE_INTERVAL_MS = 5 * 60_000;
 const RECENT_PAUSE_MS = 5 * 60 * 60_000;
 /** BULLPEN-259: with no five-hour reading, the recorded-run estimate counts the runs of one five-hour window. */
 const FIVE_HOUR_MS = 5 * 60 * 60_000;
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 const PREDICTED_COST_RUNS = 10;
 const DEFAULT_PREDICTED_COST = 0.1;
 const PACER_STATE_ID = 1;
@@ -179,18 +180,24 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
 }
 
 /**
- * BULLPEN-259: with usage unknown, every window counts the subscription runs started since its reading (or, with no
- * five-hour reading, in the last five hours) at the predicted cost each: a conservative estimate from recorded calls.
- * Fresh usage is used as read.
+ * BULLPEN-259: with usage unknown, every window counts the runs started since its own reading at the predicted cost
+ * each (the five-hour window at most its last five hours; with no five-hour reading, all runs of the last five hours):
+ * a conservative estimate from recorded calls. Fresh usage is used as read.
  */
-function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 'runsSinceReading'>, readings: WindowReading[], fiveHour: WindowReading | undefined): WindowReading[] {
-  const runs = input.runsSinceReading ?? 0;
-  if (runs === 0 || hasFreshUsage(readings, input.now, fiveHour)) return readings;
-  const fiveHourCost = runs * input.predictedCost;
-  const observedAt = input.now.toISOString();
-  const estimated = readings.map((reading) => ({ ...reading, utilization: reading.utilization + (reading.window === 'five_hour' ? fiveHourCost : fiveHourCost * WEEK_PER_FIVE_HOUR) }));
+function estimatedReadings(input: Pick<PacerInput, 'now' | 'predictedCost' | 'runStarts'>, readings: WindowReading[], fiveHour: WindowReading | undefined): WindowReading[] {
+  const starts = input.runStarts ?? [];
+  if (starts.length === 0 || hasFreshUsage(readings, input.now, fiveHour)) return readings;
+  const windowStart = new Date(input.now.getTime() - FIVE_HOUR_MS).toISOString();
+  const runsSince = (iso: string) => starts.filter((start) => start > iso).length;
+  const estimated = readings.map((reading) => {
+    const fiveHourWindow = reading.window === 'five_hour';
+    const since = fiveHourWindow && reading.observedAt < windowStart ? windowStart : reading.observedAt;
+    const cost = runsSince(since) * input.predictedCost * (fiveHourWindow ? 1 : WEEK_PER_FIVE_HOUR);
+    return { ...reading, utilization: reading.utilization + cost };
+  });
   if (fiveHour !== undefined) return estimated;
-  return [...estimated, { window: 'five_hour', utilization: fiveHourCost, resetsAt: undefined, status: 'allowed', observedAt, source: 'coordinator' }];
+  const utilization = runsSince(windowStart) * input.predictedCost;
+  return [...estimated, { window: 'five_hour', utilization, resetsAt: undefined, status: 'allowed', observedAt: input.now.toISOString(), source: 'coordinator' }];
 }
 
 const MS_PER_HOUR = 3_600_000;
@@ -335,7 +342,7 @@ export class Pacer {
       now,
       tz: this.deps.tz,
       readings,
-      runsSinceReading: this.runsSinceReading(readings, now),
+      runStarts: this.recentRunStarts(now),
       pausedUntil: this.pauseState().pausedUntil,
       predictedCost: predictedRunCost(this.deps.db),
       activeRuns: input.activeRuns,
@@ -433,23 +440,17 @@ export class Pacer {
     return active === undefined ? {} : { fiveHourTarget: active.target };
   }
 
-  /**
-   * BULLPEN-259: subscription-or-not, every run started since the five-hour reading (or in the last five hours when
-   * there is none, or it is older): the recorded calls the degraded estimate charges at the predicted cost.
-   */
-  private runsSinceReading(readings: WindowReading[], now: Date): number {
-    const window = now.getTime() - FIVE_HOUR_MS;
-    const fiveHour = readings.find((reading) => reading.window === 'five_hour');
-    const since = new Date(Math.max(window, fiveHour === undefined ? window : Date.parse(fiveHour.observedAt))).toISOString();
-    const row = this.deps.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE started_at > ?').get(since);
-    return Number(row?.['n'] ?? 0);
+  /** BULLPEN-259: start times of every run (subscription or not, conservatively) of the last 7 days. */
+  private recentRunStarts(now: Date): string[] {
+    const since = new Date(now.getTime() - WEEK_MS).toISOString();
+    return this.deps.db.prepare('SELECT started_at FROM runs WHERE started_at > ?').all(since).map((row) => String(row['started_at']));
   }
 
   private telemetry(readings: WindowReading[], pause: PauseState, now: Date): UsageTelemetry {
     const newest = readings.map((reading) => reading.observedAt).sort().at(-1);
     const at = newest === undefined ? {} : { lastReadingAt: newest };
     const predictedCost = predictedRunCost(this.deps.db);
-    const estimated = estimatedReadings({ now, predictedCost, runsSinceReading: this.runsSinceReading(readings, now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
+    const estimated = estimatedReadings({ now, predictedCost, runStarts: this.recentRunStarts(now) }, readings, readings.find((reading) => reading.window === 'five_hour'));
     const atCeiling = estimated.find((reading) => reading.status === 'rejected' || reading.utilization >= HARD_CEILING);
     if ((pause.pausedUntil !== undefined && pause.pausedUntil > nowSeconds(now)) || atCeiling !== undefined) {
       const why = atCeiling === undefined ? (pause.reason ?? 'usage pause') : `${atCeiling.window} at ${Math.round(atCeiling.utilization * 100)}%`;

@@ -19,7 +19,7 @@ const NULL_LIMITS_MESSAGE = 'usage response has no rate_limits';
  * BULLPEN-259: Claude Code asks the plan's usage endpoint only for a claude.ai subscriber whose token carries the
  * profile scope; a long-lived `claude setup-token` token is inference-only, so `rate_limits_available` is false.
  */
-const NO_PROFILE_SCOPE_HINT = 'the OAuth token likely lacks the user:profile scope (a setup-token is inference-only)';
+const NO_PROFILE_SCOPE_HINT = 'Claude Code sees no claude.ai plan profile for this token (not a subscriber, or no user:profile scope, as with an inference-only setup-token)';
 
 /** Why the SDK says plan limits are missing (`rate_limits_available`, `subscription_type`), so the event names the cause. */
 function nullLimitsDetail(response: unknown): string {
@@ -27,6 +27,7 @@ function nullLimitsDetail(response: unknown): string {
   const available = 'rate_limits_available' in response ? String(response.rate_limits_available) : 'absent';
   const subscription = 'subscription_type' in response ? String(response.subscription_type) : 'absent';
   const hint = available === 'false' ? `: ${NO_PROFILE_SCOPE_HINT}` : '';
+  // Claude Code's own rule (SDK 0.3.334 binary): rate_limits_available = claude.ai subscriber && profile scope.
   return `${NULL_LIMITS_MESSAGE} (rate_limits_available=${available}, subscription_type=${subscription})${hint}`;
 }
 

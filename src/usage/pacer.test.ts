@@ -158,6 +158,8 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
 test('BULLPEN-259: stale or missing usage lowers concurrency, runs important work first and paces on the recorded-run estimate', () => {
   const SPRINT_DAY = new Date('2026-12-22T17:00:00Z');
   const staleAt = (at: Date, used = 0.1) => [reading('five_hour', used, new Date(at.getTime() - 16 * MINUTE_MS))];
+  const starts = (count: number, minutesAgo = 1) => Array.from({ length: count }, () => new Date(DAYTIME.getTime() - minutesAgo * MINUTE_MS).toISOString());
+  const oldWeek = reading('seven_day', 0.9, new Date(DAYTIME.getTime() - 48 * HOUR_S * 1000), { resetsAt: nowSeconds(DAYTIME) + 72 * HOUR_S });
   const cases: [string, Partial<PacerInput> & { now: Date }, string | true][] = [
     ['overnight: two runs at most', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 2 }, 'stale_usage'],
     ['overnight: important work beside one run', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 1 }, true],
@@ -165,10 +167,11 @@ test('BULLPEN-259: stale or missing usage lowers concurrency, runs important wor
     ['overnight: discretionary work waits after a pause', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), recentPause: true, priority: 3 }, 'stale_usage'],
     ['daytime: discretionary work alone', { now: DAYTIME, readings: staleAt(DAYTIME), priority: 3 }, true],
     ['a sprint does not raise the limit', { now: SPRINT_DAY, readings: staleAt(SPRINT_DAY), activeRuns: 1, priority: 1 }, 'stale_usage'],
-    ['stale 30% + two recorded runs + this run passes the daytime 50%', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), runsSinceReading: 2 }, 'daytime_reserve'],
-    ['stale 30% + one recorded run fits', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), runsSinceReading: 1 }, true],
-    ['no reading and nine recorded runs: the hard ceiling stops P0 too', { now: DAYTIME, readings: [], runsSinceReading: 9, priority: 0 }, 'daytime_reserve'],
-    ['a fresh reading ignores recorded runs', { now: DAYTIME, readings: [reading('five_hour', 0.3, DAYTIME)], runsSinceReading: 9 }, true],
+    ['stale 30% + two recorded runs + this run passes the daytime 50%', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), runStarts: starts(2) }, 'daytime_reserve'],
+    ['stale 30% + one recorded run fits', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), runStarts: [...starts(1), ...starts(5, 400)] }, true],
+    ['no reading and nine recorded runs: the hard ceiling stops P0 too', { now: DAYTIME, readings: [], runStarts: starts(9), priority: 0 }, 'daytime_reserve'],
+    ['a fresh reading ignores recorded runs', { now: DAYTIME, readings: [reading('five_hour', 0.3, DAYTIME)], runStarts: starts(9) }, true],
+    ['a two-day-old weekly reading counts the ten runs since it: P0 stops at the hard ceiling', { now: DAYTIME, readings: [...staleAt(DAYTIME), oldWeek], runStarts: starts(10, 24 * 60), priority: 0 }, 'weekly_reserve'],
   ];
   for (const [label, { now, ...overrides }, expected] of cases) {
     const decision = decide(input(now, overrides));

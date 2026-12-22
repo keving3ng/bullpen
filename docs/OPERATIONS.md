@@ -1007,15 +1007,20 @@ otherwise the reason is `daytime_reserve`.
   `telemetry`: `normal` (fresh readings), `degraded` (readings missing or stale; its detail names the
   probe's last miss) or `exhausted` (a pause, a rejected window, or a window at the hard ceiling,
   estimate included: every new subscription run waits). The monthly API-credit cap is separate and holds
-  in every state: the cap is rechecked with no await before the run's $10 reservation is logged, so
-  simultaneous starts cannot both pass it, and a run that reports no cost is charged its token estimate.
-- **Why the probe reports no rate_limits (BULLPEN-259):** Claude Code asks the plan usage endpoint
-  only for a claude.ai subscriber whose token has the `user:profile` scope. The vault's
-  `claude-oauth-token` comes from `claude setup-token`, which is inference-only, so the SDK answers
-  `rate_limits_available=false` and `rate_limits: null`; the `usage_probe_unavailable` event and
-  `telemetry.detail` say so. Readings then come only from coordinator and Leon `rate_limit_event`s,
-  and the pacer runs degraded between runs. Restoring the probe needs a token with the profile scope
-  (a full `claude login` credential); check it with the probe check below.
+  in every state: dispatches run one at a time (the supervisor's dispatch queue) and the cap is rechecked
+  with no await before the run's $10 reservation is logged, so simultaneous starts cannot both pass it
+  (supervisor test "in-flight API-credit runs count their reservation toward the cap"); a run that
+  reports no cost is charged its streamed token cost (BULLPEN-172 test); and missing or stale usage
+  (`stale_usage`) is never a reason to fall over to the API credit at all.
+- **Why the probe reports no rate_limits (BULLPEN-259):** in the SDK 0.3.334 binary Claude Code sets
+  `rate_limits_available` to "claude.ai subscriber and the token has the `user:profile` scope", and asks
+  the plan usage endpoint only then; otherwise `rate_limits` is null. A bare long-lived token in
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, inference-only) is the likely cause; this was
+  read from the SDK code, not checked against the production token. The `usage_probe_unavailable` event and
+  `telemetry.detail` carry the SDK's `rate_limits_available` and `subscription_type`. Until a token
+  with the profile scope is in the vault, readings come only from coordinator and Leon
+  `rate_limit_event`s and the pacer runs degraded between runs. To check live (prints no secret):
+  `docker exec bullpen node dist/usage/probe-check.js`; its `probe error:` line names the cause.
 - **Usage probe check (Task B4a Step 0).** Before the probe is wired in, run once on Jonas:
   `docker exec bullpen node dist/usage/probe-check.js`. It reads the OAuth token from the vault the
   way the app does, prints the latest stored `five_hour`/`seven_day` readings, runs the probe,
