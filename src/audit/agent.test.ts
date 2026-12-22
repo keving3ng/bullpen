@@ -44,6 +44,7 @@ function recordingWorkbench(calls: WbCall[], statuses: Record<string, string> = 
     get: (_target, property) => async (...args: unknown[]) => {
       calls.push({ method: String(property), args });
       if (property === 'createDocument') return { id: `DOC-${calls.filter((call) => call.method === 'createDocument').length}`, version: 1, revision: 1 };
+      if (property === 'getTicketState' && statuses[String(args[0])] === 'lookup fails') throw new Error('Workbench unavailable');
       if (property === 'getTicketState') return { ticket: { id: args[0], status: statuses[String(args[0])] ?? 'in_progress' }, blocker: undefined };
       return undefined;
     },
@@ -482,6 +483,15 @@ test('BULLPEN-262: distinct causes get distinct ids; a named id keeps one identi
   assert.deepEqual([h.finding(timeout)['state'], h.finding(timeout)['recurrences'], h.finding(timeout)['tasks']], ['waiting', 1, ['POUR-7']]);
   assert.deepEqual(auditFindingsView(h.s.db, false)['counts'], { new: 1, open: 0, waiting: 1, resolved: 0, reopened: 0 });
   assert.ok(h.calls.some((call) => call.method === 'getTicketState' && call.args[0] === 'POUR-7'));
+  for (const status of ['blocked', 'lookup fails']) {
+    assert.equal(await h.audit(2, DAILY_AUDIT_SCOPE, [submit([])], { 'POUR-7': status }), undefined, status);
+    assert.equal(h.finding(timeout)['state'], 'waiting', `BULLPEN-339: ${status} keeps the finding waiting`);
+  }
+  const unblocked = await h.audit(3, DAILY_AUDIT_SCOPE, [submit([])], { 'POUR-7': 'in_progress' });
+  assert.match(unblocked?.content ?? '', new RegExp(`## No longer waiting\\n\\n- ${timeout}: open, linked tasks POUR-7 are no longer blocked or waiting`));
+  assert.match(unblocked?.content ?? '', /Findings to date: 1 new, 1 open, 0 waiting, 0 resolved, 0 reopened\./);
+  assert.equal(h.finding(timeout)['state'], 'open', 'BULLPEN-339: a finding not reported again leaves waiting once its linked task unblocks');
+  assert.equal((h.finding(timeout)['history'] as unknown[]).length, 3);
 });
 
 test('BULLPEN-262: only a verified fix with full run coverage resolves; silence and old evidence never do; later evidence reopens it', async () => {

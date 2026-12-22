@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import type { RunCoverage } from './coverage.js';
 import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
-import type { DatedEvidence, FindingObservation, FindingState, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
+import type { DatedEvidence, FindingObservation, FindingState, FindingRelease, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
 /**
  * The self-audit's findings (Task B14): their schema, the evidence check, the proposal document Kevin
@@ -117,6 +117,12 @@ function fixesSection(fixes: readonly FixDecision[]): string[] {
   return [['## Verified fixes', '', ...fixes.map(fixLine)].join('\n')];
 }
 
+function releasesSection(releases: readonly FindingRelease[]): string[] {
+  if (releases.length === 0) return [];
+  const lines = releases.map((release) => `- ${release.id}: ${release.next}, linked tasks ${release.tickets.join(', ')} are no longer blocked or waiting`);
+  return [['## No longer waiting', '', ...lines].join('\n')];
+}
+
 function droppedNote(dropped: number): string {
   if (dropped === 0) return 'No findings were dropped.';
   const noun = dropped === 1 ? 'finding was' : 'findings were';
@@ -159,7 +165,7 @@ export function renderAuditReport(
     countsLine(counts),
   ].join('\n');
   const sections = plan.observations.map((observation, index) => findingSection(observation, index));
-  return { title, content: [header, ...sections, ...fixesSection(plan.fixes)].join('\n\n') };
+  return { title, content: [header, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
 }
 
 /** How one week's audit ended: ok (filed or nothing to file), deferred (pacer, will retry), gave_up, failed. */

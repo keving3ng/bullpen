@@ -214,7 +214,7 @@ test('BULLPEN-203: /api/capability lists and details stored verdicts, read-only,
 function seedAuditFinding(db: DatabaseSync, title: string): void {
   const event = String(db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'blocked', '{}')").run(NOW.toISOString()).lastInsertRowid);
   const plan = planLifecycle(db, {
-    window: { cadence: 'weekly', start: '2026-12-12T06:00:00.000Z', end: NOW.toISOString() }, observedAt: NOW, fixes: [], waitingTickets: new Set(), coverageComplete: true,
+    window: { cadence: 'weekly', start: '2026-12-12T06:00:00.000Z', end: NOW.toISOString() }, observedAt: NOW, fixes: [], waitingTickets: new Set(), unblockedTickets: new Set(), coverageComplete: true,
     findings: [{ title, category: 'failure', evidence: [{ kind: 'event', ref: event }], recommendation: 'fix it' }],
   });
   applyLifecycle(db, plan, 'DOC-7');
