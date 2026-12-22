@@ -21,7 +21,7 @@ This gives headroom for real new tests during the pilot. It is not a quota: noth
 the duplicate-name check still runs on every file.
 
 BULLPEN-356 (release review): the budget is set to the measured suite at this head, not the 10% headroom, so the check
-does not hide growth. The measured counts are in scripts/test-budget.json; the headroom above is the pilot's limit only.
+does not hide growth. The measured counts were kept in scripts/test-budget.json, which is now deleted; the headroom above was the pilot's limit only.
 
 ## Review evidence
 
@@ -31,10 +31,10 @@ Past reviews on main, from git history:
 - Valuable, kept (adbfaf8): security and contract assertions stayed, including the directive and dispatch refusals, which were merged into a table-driven preview test with every case kept.
 - Merged only to fit the line budget (81470b3): three weekly-only pacer tests were folded into one test to get under a line cap. Every assertion survived, but the merged test is harder to read. This is the pattern the transition removes: a size cap caused the merge, not a redundant case.
 
-Still owed before the total gates come out:
+Owed before the total gates came out, and now done:
 
-- Runtime and flake reruns of the Linux suite, measured in this pilot (see the section below).
-- A reviewer check that the new suite keeps security assertions: the change itself removes no tests.
+- Runtime and flake reruns, measured in this pilot (see the section below).
+- A reviewer check that the suite keeps its security assertions: the change itself removes no tests.
 
 ## Runtime and flakes
 
