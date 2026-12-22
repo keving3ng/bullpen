@@ -158,13 +158,20 @@ export interface WorkbenchClientOptions {
 /**
  * BULLPEN-214: a read or claim that could not reach Workbench is tried twice more, after 2 s and then 5 s, so the
  * budget is three tries (at most 3 × REQUEST_TIMEOUT_MS + 7 s). A claim is retried only while Workbench still shows
- * the ticket Ready and unclaimed. A ticket create is retried with its idempotency key (LEON-RETRY-1); other writes are not.
+ * the ticket Ready and unclaimed. A ticket create is retried with its idempotency key (LEON-RETRY-1), also on a 502 or 503 (LEON-RETRY-3); other writes are not.
  */
 export const WORKBENCH_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 
 /** BULLPEN-214: the request never reached Workbench or got no answer in time (status 0, code `unavailable`). */
 export function isWorkbenchUnreachable(error: unknown): boolean {
   return error instanceof WorkbenchError && error.status === STATUS_UNREACHABLE;
+}
+
+const GATEWAY_DOWN_STATUSES: readonly number[] = [502, 503];
+
+function isCreateRetryable(error: unknown): boolean {
+  if (isWorkbenchUnreachable(error)) return true;
+  return error instanceof WorkbenchError && GATEWAY_DOWN_STATUSES.includes(error.status);
 }
 
 export interface WorkbenchClient {
@@ -636,12 +643,12 @@ export function createWorkbenchHistoryReader(opts: WorkbenchClientOptions): Work
 export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchClient {
   const request = (method: string, path: string, body?: JsonRecord, claimToken?: string): Promise<unknown> =>
     workbenchRequest(opts, method, path, body, claimToken);
-  /** BULLPEN-214: a GET (or a keyed ticket create) retried with backoff while Workbench is unreachable; any answer is final. */
-  const retried = async (method: string, path: string, body?: JsonRecord): Promise<unknown> => {
+  /** BULLPEN-214: a GET (or a keyed ticket create) retried with backoff while `isRetryable` holds; any other answer is final. */
+  const retried = async (method: string, path: string, body?: JsonRecord, isRetryable = isWorkbenchUnreachable): Promise<unknown> => {
     for (const delay of opts.retryDelaysMs ?? WORKBENCH_RETRY_DELAYS_MS) {
       const outcome = await request(method, path, body).then((payload) => ({ payload }), (error: unknown) => ({ error }));
       if (!('error' in outcome)) return outcome.payload;
-      if (!isWorkbenchUnreachable(outcome.error)) throw outcome.error;
+      if (!isRetryable(outcome.error)) throw outcome.error;
       await sleep(delay);
     }
     return request(method, path, body);
@@ -720,7 +727,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await retried('GET', taskPath(id)));
     },
     async createTicket(input) {
-      return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input)));
+      return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input), isCreateRetryable));
     },
     async updateTicket(id, version, patch, claimToken) {
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
