@@ -11,6 +11,7 @@ import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
+import type { Job } from '../store/jobs.js';
 import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
@@ -21,7 +22,7 @@ import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js'
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
 import type { Notice, Notifier, TicketHeading } from './notifier.js';
-import { recordReport } from '../store/report-details.js';
+import { latestReport, recordReport } from '../store/report-details.js';
 import type { ReportKind } from '../store/report-details.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
 import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './plain-words.js';
@@ -789,6 +790,23 @@ function previousFire(lastFireAt: string | undefined, now: Date, fallbackMs: num
   return lastFireAt === undefined ? new Date(now.getTime() - fallbackMs) : new Date(lastFireAt);
 }
 
+function lastReportAt(deps: BriefRunnerDeps, kind: ReportKind): Date | undefined {
+  const report = latestReport(deps.db, kind);
+  return report === undefined ? undefined : new Date(report.at);
+}
+
+function reportWindowStart(deps: BriefRunnerDeps, kind: ReportKind, job: Job, now: Date, fallbackMs: number): Date {
+  const fired = previousFire(job.lastFireAt, now, fallbackMs);
+  const reported = lastReportAt(deps, kind);
+  if (reported === undefined || reported <= fired || reported > now) return fired;
+  return reported;
+}
+
+function alreadyReported(deps: BriefRunnerDeps, kind: ReportKind, fireAt: Date): boolean {
+  const reported = lastReportAt(deps, kind);
+  return reported !== undefined && reported >= fireAt;
+}
+
 async function readyCountOrUndefined(deps: BriefRunnerDeps): Promise<number | undefined> {
   try {
     return await deps.readyCount();
@@ -973,9 +991,10 @@ async function sendReport(deps: BriefRunnerDeps, kind: ReportKind, summary: stri
 
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
 export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
-  return async (job) => {
+  return async (job, fireAt) => {
+    if (alreadyReported(deps, 'brief', fireAt)) return 'ok';
     const now = deps.now();
-    const since = previousFire(job.lastFireAt, now, FIRST_BRIEF_LOOKBACK_MS);
+    const since = reportWindowStart(deps, 'brief', job, now, FIRST_BRIEF_LOOKBACK_MS);
     // Asked before the held notices are taken, so a slow Keg or Workbench never delays a brief that already holds them.
     const selfDeploys = await selfDeploysOrUndefined(deps, now);
     const decisions = await openDecisions(deps, now);
@@ -1031,9 +1050,10 @@ function capabilityLineOf(deps: BriefRunnerDeps): { capabilityLine?: string } {
 }
 
 export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
-  return async (job) => {
+  return async (job, fireAt) => {
+    if (alreadyReported(deps, 'digest', fireAt)) return 'ok';
     const now = deps.now();
-    const since = previousFire(job.lastFireAt, now, FIRST_DIGEST_LOOKBACK_MS);
+    const since = reportWindowStart(deps, 'digest', job, now, FIRST_DIGEST_LOOKBACK_MS);
     const { titles, resolved } = await readTickets(deps, since, now);
     // BULLPEN-201: Keg's newest self-deploys join the record before the 30-day approval rate is read from it.
     await selfDeploysOrUndefined(deps, now, APPROVAL_WINDOW_MS);
