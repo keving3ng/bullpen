@@ -337,11 +337,12 @@ function median(values: number[]): number {
   return ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
 }
 
-/** Median five-hour delta of the last 10 runs that recorded one; 0.10 when none has. */
+/** Median five-hour delta of the last 10 runs that recorded one, at least MIN_PREDICTED_COST; 0.10 when none has. */
 export function predictedRunCost(db: DatabaseSync): number {
   const rows = db.prepare('SELECT usage_delta FROM runs WHERE usage_delta IS NOT NULL ORDER BY started_at DESC LIMIT ?').all(PREDICTED_COST_RUNS);
   if (rows.length === 0) return DEFAULT_PREDICTED_COST;
-  return median(rows.map((row) => costedAsDefault(Number(row['usage_delta']))));
+  // BULLPEN-313: floored, so runs that recorded no (or almost no) gain cannot make admission look free.
+  return Math.max(MIN_PREDICTED_COST, median(rows.map((row) => costedAsDefault(Number(row['usage_delta'])))));
 }
 
 /** BULLPEN-313: a run that recorded no usage gain is costed as a default run, so it cannot make admission look free. */

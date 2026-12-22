@@ -469,11 +469,15 @@ test('predicted run cost is the median of the last 10 non-null deltas, default 0
   assert.equal(predictedRunCost(db), 0.25);
 });
 
-test('BULLPEN-313: runs that recorded no usage gain are costed as a default run, not as zero', () => {
-  const db = openDatabase(':memory:');
-  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, usage_delta) VALUES (?, 'p', 't', 0, 'done', ?, ?)");
-  for (let i = 0; i < 10; i += 1) insert.run(`z${i}`, `2026-11-02T00:00:${String(i).padStart(2, '0')}Z`, 0);
-  assert.equal(predictedRunCost(db), 0.1);
+test('BULLPEN-313: runs that recorded no (or almost no) usage gain cannot make a run look free to the pacer', async () => {
+  // [five-hour use, delta of each of the last ten runs]: the default 0.10 cost refuses both.
+  for (const [fiveHour, delta] of [[0.5, 0], [0.45, 0.001]] as const) {
+    const db = openDatabase(':memory:');
+    for (let i = 0; i < 10; i += 1) db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, usage_delta) VALUES (?, 'p', 't', 0, 'done', '2026-11-02T00:00:00Z', ?)").run(`z${i}`, delta);
+    const pacer = pacerAt(db, DAYTIME);
+    pacer.observe([reading('five_hour', fiveHour, DAYTIME)]);
+    assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined }, `${fiveHour} with deltas ${delta}`);
+  }
 });
 
 test('status reports band, windows, pause and the last decision', async () => {
