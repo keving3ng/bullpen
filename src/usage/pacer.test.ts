@@ -625,12 +625,21 @@ test('BULLPEN-305: mid-sprint at 90% used keeps the full sprint ceiling', () => 
   assert.equal(decide(input(sprintDay, { readings, activeRuns: 5, limits })).allow, false);
 });
 
-test('BULLPEN-305: overnight with no fresh reading respects the sprint ceiling; with fresh usage it stays uncapped', () => {
-  const limits = { daytime: 1, sprint: 5 };
+test('BULLPEN-305 with BULLPEN-259: overnight with no fresh reading is held to the degraded limit; with fresh usage it stays uncapped', () => {
   const sprintNight = new Date('2026-12-22T06:30:00Z');
   const staleNight = [reading('five_hour', 0.1, new Date('2026-12-22T00:00:00Z'))];
-  assert.equal(decide(input(sprintNight, { readings: staleNight, activeRuns: 4, limits, skipWeeklyPace: true })).allow, true);
-  assert.deepEqual(decide(input(sprintNight, { readings: staleNight, activeRuns: 5, limits, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'concurrency', retryAt: undefined });
+  assert.equal(decide(input(sprintNight, { readings: staleNight, activeRuns: 1, skipWeeklyPace: true })).allow, true);
+  assert.deepEqual(decide(input(sprintNight, { readings: staleNight, activeRuns: 2, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'stale_usage', retryAt: undefined });
   const freshNight = [reading('five_hour', 0.1, sprintNight)];
-  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 8, limits, skipWeeklyPace: true })).allow, true);
+  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 8, skipWeeklyPace: true })).allow, true);
+});
+
+test('BULLPEN-305 (review): a zero or near-zero predicted run cost is costed as a default run, so it does not lift the deadline ceiling', () => {
+  const now = new Date('2026-12-17T16:00:00Z');
+  const weekly = [reading('seven_day', 0.5, now, { resetsAt: nowSeconds(now) + 5 * 24 * HOUR_S })];
+  const ceiling = (predictedCost: number): number => deadlineRunLimit({ daytime: 1, cap: 5, predictedCost, now, readings: weekly });
+  const normal = ceiling(0.1);
+  for (const cost of [0, 1e-12, 0.001]) {
+    assert.equal(ceiling(cost), normal, `cost ${cost}: the same as a default run`);
+  }
 });

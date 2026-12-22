@@ -115,6 +115,8 @@ const FIVE_HOUR_MS = 5 * 60 * 60_000;
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 const PREDICTED_COST_RUNS = 10;
 const DEFAULT_PREDICTED_COST = 0.1;
+/** BULLPEN-305 review: a run that recorded no usage gain (delta 0, or near it) must not lift the deadline ceiling; it is costed as a default run. */
+const MIN_PREDICTED_COST = DEFAULT_PREDICTED_COST;
 const PACER_STATE_ID = 1;
 const PACER_ACTOR = 'bullpen';
 const LIMIT_HIT_REASON = 'coordinator limit_hit';
@@ -230,7 +232,7 @@ export function deadlineRunLimit(input: { daytime: number; cap: number; predicte
   const headroom = PACE_TARGET - week.utilization;
   const hoursLeft = (week.resetsAt * 1000 - input.now.getTime()) / MS_PER_HOUR;
   if (headroom <= 0 || hoursLeft <= 0) return input.daytime;
-  const runsNeeded = headroom / (input.predictedCost * WEEK_PER_FIVE_HOUR);
+  const runsNeeded = headroom / (Math.max(input.predictedCost, MIN_PREDICTED_COST) * WEEK_PER_FIVE_HOUR);
   const runsThatFit = hoursLeft / ASSUMED_RUN_HOURS;
   return Math.min(input.cap, Math.max(input.daytime, Math.ceil(runsNeeded / runsThatFit)));
 }
