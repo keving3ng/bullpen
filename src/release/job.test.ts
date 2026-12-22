@@ -395,7 +395,7 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   assert.match(alone.sent[0] ?? '', /1\. Fix or recreate BULLPEN-9999 in Workbench[^\n]*\n2\. Or ship main yourself as admin: run `keg deploy bullpen`/);
   alone.clock.head = NEXT_HEAD;
   await alone.beats(1);
-  assert.equal(alone.sent.length, 2, 'a new commit is a new head: still blocked, told once more');
+  assert.equal(alone.sent.length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-297 noise)');
 });
 
 test('BULLPEN-163: a Workbench outage or a failed fetch of main backs off an hour instead of crashing or retrying each beat', async () => {
@@ -505,8 +505,10 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
       h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
     }
     assert.equal(h.runs.length, 1, name);
-    assert.equal(h.sent.length, 1, name);
-    assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open/, name);
+    // BULLPEN-297 (noise): a refused change is the agent's to fix, so Kevin is not told; a Keg-side end still is.
+    const refused = options.outcome !== undefined;
+    assert.equal(h.sent.length, refused ? 0 : 1, name);
+    if (!refused) assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open/, name);
     h.clock.head = NEXT_HEAD;
     await h.beats(1);
     assert.equal(h.runs.length, 2, `${name}: main moved`);
@@ -610,8 +612,8 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, name
   const event = String(listEvents(h.db, 0, 50).find((entry) => entry.payload['stage'] === 'release_failed')?.payload['findings']);
   assert.match(event, /^reviewer important \[BULLPEN-94\]: .*\nreviewer critical: the token \S+ is logged\nreviewer minor: x/);
   assert.ok(!event.includes('minted-secret') && event.length <= 4000);
-  assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0] ?? '', /The reviewer found 2 problems: 1\. in BULLPEN-94's change: a file: setup waits in one queue\. 2\. the token \S+ is logged\. Bullpen will not retry/);
+  // Refused change: the agent gets the findings on its tickets, Kevin is not told (noise).
+  assert.equal(h.sent.length, 0, 'a refused change is not news to Kevin');
   assert.equal(h.filed.length, 0, 'a first refusal files nothing');
   // Main moves; the reviewer words the same finding (same ticket, same file) differently and adds a new one.
   h.clock.head = NEXT_HEAD;

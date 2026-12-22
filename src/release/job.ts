@@ -545,7 +545,7 @@ export class ReleaseJob {
     this.event('deploy', { stage: 'release_blocked_unknown', head: plan.head, unknown });
     await this.noticeOnce({
       kind: 'job_report',
-      ref: `release:${plan.head}:unknown`,
+      ref: `release:unknown:${[...unknown].sort().join(',')}`,
       text: [
         `Bullpen cannot release main at ${plan.head}: its commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket), and Keg will not take a self-deploy for a ticket it cannot find. Either:`,
         `1. Fix or recreate ${unknown.join(', ')} in Workbench, then push the next commit to main (this commit is not retried).`,
@@ -579,7 +579,7 @@ export class ReleaseJob {
     if (unknown.length === 0) return;
     await this.noticeOnce({
       kind: 'job_report',
-      ref: `release:${head}:unknown`,
+      ref: `release:unknown:${[...unknown].sort().join(',')}`,
       text: `Main's unreleased commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket). Bullpen treats them as untrusted: the release needs your tap and they are never closed.`,
     });
   }
@@ -807,7 +807,10 @@ export class ReleaseJob {
       }
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
       if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
-      await this.end(row, 'failed', `the change was refused: ${said}`, undefined, findings === undefined ? {} : { findings }, blocking);
+      // Agent-fixable (tests or the reviewer refused the change): the agent gets it on its tickets, Kevin is not told.
+      const reason = `the change was refused: ${said}`;
+      await this.end(row, 'failed', reason, undefined, findings === undefined ? {} : { findings }, blocking, { tellKevin: false });
+      await this.returnToAgent(row, reason, findings);
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
@@ -1147,6 +1150,7 @@ export class ReleaseJob {
     deferral?: { retryAfter: string; countsTowardCap: boolean },
     detail: { findings?: string } = {},
     blocking: readonly StoredFinding[] = [],
+    options: { tellKevin: boolean } = { tellKevin: true },
   ): Promise<void> {
     endRelease(this.deps.db, row.id, {
       state,
@@ -1155,10 +1159,22 @@ export class ReleaseJob {
       ...deferral,
     });
     this.event(state === 'failed' ? 'error' : 'deploy', { stage: `release_${state}`, release: row.id, reason, tickets: row.tickets, ...detail });
-    if (state === 'failed') await this.noticeFailed(row.tickets, reason, blocking);
+    if (state === 'failed' && options.tellKevin) await this.noticeFailed(row.tickets, reason, blocking);
   }
 
   /** One notice per failure reason and tickets (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. BULLPEN-236: it names the reviewer's blocking findings. */
+  /** A refused change is the agent's to fix: its trusted tickets go back to the agent with the reason and the findings. */
+  private async returnToAgent(row: ReleaseRow, reason: string, findings: string | undefined): Promise<void> {
+    const text = `${reason}. Bullpen will not retry this commit; fix what is wrong and merge the fix to main.${findings === undefined ? '' : `\n\n${findings}`}`;
+    for (const id of row.tickets) {
+      try {
+        await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value) => this.deps.redactor.redact(value) }, id, text);
+      } catch (error) {
+        this.event('error', { stage: 'release_return_ticket', release: row.id, ticket: id, message: errorMessage(error) });
+      }
+    }
+  }
+
   private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {
     // Keyed on the reason and the tickets: the same refusal for the same tickets is one notice, while a refusal that
     // holds other tickets still reaches Kevin.
