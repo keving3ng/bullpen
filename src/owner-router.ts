@@ -45,6 +45,11 @@ function commandNotice(reply: string): Notice {
   return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };
 }
 
+function newestNoticeId(db: DatabaseSync): number {
+  const row = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM notices').get();
+  return Number(row?.['id'] ?? 0);
+}
+
 /**
  * Routes one of Kevin's Telegram messages (already past the owner gate) and sends the reply through
  * the notifier. Owner commands are answered by Bullpen and never reach Leon (a `command_reply`);
@@ -69,7 +74,9 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       const text = note === undefined ? message.text : `${message.text}\n\n${note}`;
       // BULLPEN-122: a message from the group's General topic is answered in Kevin's private chat: the group may have
       // other members, and Leon's conversation is Kevin's alone.
-      await deliverTurnReply(deps.notifier, origin, await deps.leon.handle(text, origin));
+      const noticesBefore = newestNoticeId(deps.db);
+      const answer = await deps.leon.handle(text, origin);
+      await deliverTurnReply(deps.notifier, origin, answer, newestNoticeId(deps.db) > noticesBefore);
     };
     // The indicator never changes the outcome: it returns or throws exactly what the turn does.
     await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));

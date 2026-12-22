@@ -56,11 +56,11 @@ test('system reply never reaches telegram', async () => {
     { kind: 'system' },
     { kind: 'job', jobId: 1, directiveId: 4 },
   ];
-  for (const origin of origins) await deliverTurnReply(t.notifier, origin, 'Everything is quiet.');
+  for (const origin of origins) await deliverTurnReply(t.notifier, origin, 'Everything is quiet.', false);
   assert.deepEqual(t.sent, []);
   assert.equal(t.db.prepare('SELECT COUNT(*) AS n FROM notices').get()?.['n'], 0);
 
-  await deliverTurnReply(t.notifier, { kind: 'kevin_telegram', messageId: 9, text: 'hi' }, 'Hello Kevin');
+  await deliverTurnReply(t.notifier, { kind: 'kevin_telegram', messageId: 9, text: 'hi' }, 'Hello Kevin', false);
   assert.deepEqual(t.sent, [{ text: 'Hello Kevin', silent: false }]);
   assert.equal(t.db.prepare('SELECT kind FROM notices').get()?.['kind'], 'conversation_reply');
 });
@@ -74,7 +74,7 @@ test('BULLPEN-183: Leon\'s NO_REPLY after a tap sends nothing; typed text always
   ];
   for (const [origin, reply, expected] of cases) {
     const t = setup();
-    await deliverTurnReply(t.notifier, origin, reply);
+    await deliverTurnReply(t.notifier, origin, reply, false);
     assert.equal(t.sent.length, expected, JSON.stringify([origin, reply]));
   }
 });

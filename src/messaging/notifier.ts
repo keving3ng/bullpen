@@ -730,6 +730,8 @@ export async function runPendingResend(notifier: Pick<Notifier, 'resendPending'>
 /** BULLPEN-183: what Leon replies to a tap that needs no answer. Only a tapped turn may be silent: typed text always gets a reply. */
 export const NO_REPLY = 'NO_REPLY';
 
+const WORDLESS_TURN_REPLY = 'I finished that without writing a reply. Ask again if you expected one.';
+
 function isNoReply(reply: string): boolean {
   const trimmed = reply.trim();
   return trimmed === '' || trimmed.replace(/[^A-Za-z_]/g, '') === NO_REPLY;
@@ -739,9 +741,13 @@ function isNoReply(reply: string): boolean {
  * Sends a Leon turn's reply to Kevin. Only a turn Kevin started on Telegram has a voice: replies of
  * heartbeat, job and system turns are never sent (they speak through notify_kevin or code-sent notices).
  */
-export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string): Promise<void> {
+export async function deliverTurnReply(notifier: Pick<Notifier, 'notify'>, origin: TurnOrigin, reply: string, spokeInTurn: boolean): Promise<void> {
   if (origin.kind !== 'kevin_telegram') return;
+  if (!isNoReply(reply)) {
+    await notifier.notify({ kind: 'conversation_reply', text: reply });
+    return;
+  }
   // BULLPEN-183: a tap is acknowledged by the edited message itself; Leon stays quiet when it needs nothing more.
-  if (origin.tapped === true && isNoReply(reply)) return;
-  await notifier.notify({ kind: 'conversation_reply', text: reply });
+  if (origin.tapped === true || spokeInTurn) return;
+  await notifier.notify({ kind: 'conversation_reply', text: WORDLESS_TURN_REPLY });
 }
