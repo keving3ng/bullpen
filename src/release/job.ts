@@ -1175,15 +1175,19 @@ export class ReleaseJob {
     const targets = named.length > 0 ? named : row.tickets;
     const unhandled: string[] = [];
     for (const id of targets) {
-      try {
-        const sent = await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value) => this.deps.redactor.redact(value) }, id, text);
-        if (!sent) unhandled.push(id);
-      } catch (error) {
-        this.event('error', { stage: 'release_return_ticket', release: row.id, ticket: id, message: errorMessage(error) });
-        unhandled.push(id);
-      }
+      if (!(await this.handBack(row, id, text))) unhandled.push(id);
     }
     return unhandled;
+  }
+
+  /** One ticket goes back to the agent; false when it cannot be (not trusted, unknown, or Workbench refused). */
+  private async handBack(row: ReleaseRow, id: string, text: string): Promise<boolean> {
+    try {
+      return await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value) => this.deps.redactor.redact(value) }, id, text);
+    } catch (error) {
+      this.event('error', { stage: 'release_return_ticket', release: row.id, ticket: id, message: errorMessage(error) });
+      return false;
+    }
   }
 
   private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {
