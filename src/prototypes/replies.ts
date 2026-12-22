@@ -9,7 +9,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import { clearPendingChange, confirmAnswer, pendingChange, rememberTurn, savePendingChange, titleFromText } from '../message-router.js';
 import type { Route } from '../message-router.js';
-import { findPrototype, isReplyHandled, queuePrototypeMessage, recordPrototypeChange, recordReplyHandled } from '../store/prototypes.js';
+import { findPrototype, isReplyHandled, newestPrototypeMessage, queuePrototypeMessage, recordPrototypeChange, recordReplyHandled } from '../store/prototypes.js';
 import type { Prototype } from '../store/prototypes.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -61,7 +61,13 @@ function commandOf(text: string, name: string): Command {
   return 'change';
 }
 
+const STALE_CONFIRM_REPLY = 'That yes or no question is no longer open, so nothing was filed.';
 const CONFIRM_BUTTONS = [{ label: 'Yes, file it', reply: 'yes' }, { label: 'No', reply: 'no' }];
+
+function isConfirmStillLast(db: DatabaseSync, name: string): boolean {
+  const newest = newestPrototypeMessage(db, name);
+  return newest !== undefined && JSON.stringify(newest.buttons) === JSON.stringify(CONFIRM_BUTTONS);
+}
 
 async function fileChange(deps: PrototypeReplyDeps, prototype: Prototype, change: { title: string; text: string; key: string }): Promise<void> {
   const ticket = await deps.workbench.createTicket({
@@ -109,6 +115,10 @@ async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply
   const pending = pendingChange(deps.db, place, deps.now());
   const yesNo = pending === undefined ? undefined : confirmAnswer(reply.text);
   if (pending !== undefined && yesNo !== undefined) {
+    if (!isConfirmStillLast(deps.db, prototype.name)) {
+      clearPendingChange(deps.db, place);
+      return { text: STALE_CONFIRM_REPLY };
+    }
     // Filed before the question is cleared: if filing fails, botkit's retry of the same yes files it then.
     if (yesNo === 'yes') await fileChange(deps, prototype, pending);
     clearPendingChange(deps.db, place);

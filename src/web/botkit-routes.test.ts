@@ -202,3 +202,15 @@ test('BULLPEN-179: a message from anyone but Kevin is ignored before any routing
   assert.equal(app.filed.length, 1);
   app.close();
 });
+
+test('BULLPEN-360: a go-ahead sent after Bullpen\'s later news in the bot does not file the older confirm question', async () => {
+  for (const later of [{ action: 'answer', reply: 'Starting it.' }, { action: 'file', reply: 'Adding a dark mode.', title: 'Add a dark mode' }]) {
+    const app = await setup(TOKEN, [{ action: 'confirm', reply: 'Add a dark mode?', title: 'Add a dark mode' }, later]);
+    await app.call('bot', { prototype: 'gut-check', status: 'connected' });
+    await app.call('replies', { id: '9:1', prototype: 'gut-check', text: 'dark?' });
+    queuePrototypeMessage(app.db, 'gut-check', 'gut-check: one of its first steps was edited, so I will not start it by myself. Tell me to start it if the edit is fine.', NOW);
+    await app.call('replies', { id: '9:2', prototype: 'gut-check', text: 'go ahead' });
+    assert.deepEqual(app.filed.map((ticket) => ticket.title), [], later.action);
+    app.close();
+  }
+});
