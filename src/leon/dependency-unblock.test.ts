@@ -166,6 +166,16 @@ test('an open declared dependency holds the ticket even when the blocker task is
   assert.deepEqual(await h.run(), []);
 });
 
+test('BULLPEN-PICK-2: a cancelled declared dependency does not hold the ticket once the blocker task is done, as in Workbench', async () => {
+  const h = harness({
+    'BULLPEN-62': { status: 'done' },
+    'BULLPEN-61': { status: 'cancelled' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62'), dependsOn: ['BULLPEN-62', 'BULLPEN-61'] },
+  });
+  assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
+  assert.deepEqual(h.updates, [['BULLPEN-63', { status: 'ready', blocker: null }]]);
+});
+
 test('a user-owned dependency blocker clears when its dependency is done', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'done' },

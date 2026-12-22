@@ -42,6 +42,8 @@ const READY_STATUS = 'ready';
 /** Only a blocker of this cause is cleared by the sweep: a user_input or other blocker that merely names a task waits for Kevin. */
 const DEPENDENCY_CAUSE = 'dependency';
 const CANCELLED_STATUS = 'cancelled';
+/** Workbench's terminal statuses: a declared dependency in one no longer holds its dependent. */
+const FINISHED_STATUSES: readonly string[] = [DONE_STATUS, CANCELLED_STATUS];
 
 /**
  * BULLPEN-216: a deploy waiting on Keg's change request (cause external_system with Bullpen's own action, written by
@@ -83,9 +85,12 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
   // BULLPEN-216: a cancelled change request will never let the deploy pass: Kevin decides, and the sweep stops looking.
   if (configChange && (await statusOf(dependency)) === CANCELLED_STATUS) return handBackCancelled(deps, state.ticket, dependency);
-  // Every dependency must be done: the blocker's task, every declared depends_on and anything still in blocked_by.
-  for (const id of new Set([dependency, ...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {
-    if ((await statusOf(id)) !== DONE_STATUS) return undefined;
+  // The blocker's task must be done.
+  if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
+  // Every other declared depends_on and anything still in blocked_by must be finished. BULLPEN-PICK-2: cancelled counts as
+  // finished, as Workbench counts it (blocked_by and the claim check), or the ticket waited forever on a dropped task.
+  for (const id of new Set([...(state.ticket.dependsOn ?? []), ...(state.ticket.blockedBy ?? [])])) {
+    if (!FINISHED_STATUSES.includes(await statusOf(id))) return undefined;
   }
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, { status: READY_STATUS, blocker: null });
   // The ticket is Ready now: a failed comment must not leave the move unrecorded.
