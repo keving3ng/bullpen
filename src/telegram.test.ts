@@ -176,6 +176,16 @@ test('long text split into <=4096 chunks on line boundaries', async () => {
   }
 });
 
+test('LEON-REPLY-2: a long reply is never cut inside an emoji, so no bubble carries half a character', async () => {
+  const t = setup(() => new Response(JSON.stringify({ ok: true, result: {} })));
+  const text = `${'a'.repeat(4095)}\u{1F600}b`;
+  await t.telegram.send(text);
+  const texts = t.calls.map((call) => (JSON.parse(String(call.init?.body)) as { text: string }).text);
+  assert.deepEqual(texts.map((piece) => Buffer.from(piece, 'utf8').toString('utf8') === piece), texts.map(() => true));
+  assert.equal(texts.join(''), text);
+  assert.ok(texts.every((piece) => piece.length <= 4096));
+});
+
 test('send marks every chunk silent only when asked', async () => {
   const t = setup(() => new Response(JSON.stringify({ ok: true, result: {} })));
   await t.telegram.send('quiet', { silent: true });
