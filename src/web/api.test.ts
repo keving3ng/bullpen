@@ -482,10 +482,8 @@ test('BULLPEN-331: a reviewer block is one open event naming the blocked tickets
   await withApi(async (h) => {
     const { events } = (await getJson(h, '/api/events')).body as { events: Array<{ payload: Record<string, unknown> }> };
     assert.equal(events.length, 1);
-    const { blockReason, ...rest } = events[0]?.payload ?? {};
-    assert.deepEqual(rest, { stage: 'release_reviewer_blocked', release: 'rel-1', blocked: ['BULLPEN-1', 'BULLPEN-2'], planHead });
-    assert.match(String(blockReason), /^reviewer critical \[BULLPEN-1\]: the retry loop leaks \[redacted\] and \[redacted\] npm ERR!/);
-    assert.ok(String(blockReason).length <= 300, 'one short line, never the raw log');
+    // BULLPEN-331 (security review): the reviewer's words stay off the public page; the names and the head remain.
+    assert.deepEqual(events[0]?.payload, { stage: 'release_reviewer_blocked', release: 'rel-1', blocked: ['BULLPEN-1', 'BULLPEN-2'], planHead });
     // The stored event too, not only the page: no known secret, no credential shape.
     const stored = JSON.stringify(h.db.prepare('SELECT payload FROM events').all());
     for (const secret of [SECRET, unknownToken]) assert.equal(stored.includes(secret), false, secret);

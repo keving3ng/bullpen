@@ -16,8 +16,8 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['test', ['command']],
   ['commit', ['command']],
   ['push', ['command']],
-  // BULLPEN-331: a reviewer block names its tickets, a short redacted reason and the head the plan covered.
-  ['deploy', ['command', 'runId', 'selfDeployId', 'stage', 'release', 'blocked', 'blockReason', 'planHead']],
+  // BULLPEN-331: a reviewer block names its tickets and the head the plan covered. Its reason is reviewer free text, so it stays off the public page.
+  ['deploy', ['command', 'runId', 'selfDeployId', 'stage', 'release', 'blocked', 'planHead']],
   ['health', ['runId', 'stage', 'source', 'result', 'ok', 'commit', 'note', 'reason']],
   ['stuck', ['runId', 'reason']],
   ['blocked', ['runId', 'reason', 'cause', 'awaitingSelfDeploy']],
