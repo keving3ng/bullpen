@@ -453,6 +453,14 @@ CREATE TABLE IF NOT EXISTS inferred_edges (
   created_at TEXT NOT NULL,
   PRIMARY KEY (ticket, waits_on)
 );
+CREATE TABLE IF NOT EXISTS inbound_messages (
+  chat TEXT NOT NULL,
+  message_id INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  settled INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat, message_id)
+);
 `;
 
 /**
