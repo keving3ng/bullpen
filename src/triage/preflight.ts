@@ -68,11 +68,18 @@ function ticketLines(ticket: Pick<WorkbenchTicket, 'id' | 'title' | 'description
 const NEGATION = /\b(?:no|not|never|without|don'?t|doesn'?t|needn'?t|nothing|skip)\b/i;
 const DOCUMENTATION = /\b(?:document|documents|documenting|docs?|explain|describe)\b/i;
 
+/** The text before a match in its own clause: a word in an earlier sentence or clause does not negate or document it (BULLPEN-312). */
+function clauseBefore(line: string, index: number): string {
+  const head = line.slice(0, index);
+  const boundary = [...head.matchAll(/(?<!\b(?:e\.g|i\.e))[.;!?](?=\s|$)/gi)].at(-1);
+  return boundary === undefined ? head : head.slice(boundary.index + 1);
+}
+
 function unnegatedMatch(line: string, pattern: RegExp): string | undefined {
   const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
   for (const match of line.matchAll(new RegExp(pattern.source, flags))) {
-    const before = line.slice(0, match.index);
-    if (!NEGATION.test(before.slice(-40)) && !DOCUMENTATION.test(before)) return match[0].trim().slice(0, 60);
+    const clause = clauseBefore(line, match.index);
+    if (!NEGATION.test(clause.slice(-40)) && !DOCUMENTATION.test(clause)) return match[0].trim().slice(0, 60);
   }
   return undefined;
 }

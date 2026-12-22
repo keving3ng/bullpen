@@ -56,9 +56,16 @@ test('BULLPEN-203: supported and unknown tickets are never refused', () => {
 test('BULLPEN-203 (review): a negated or documentation-only keyword does not refuse a ticket', () => {
   const negated = ticket('BULLPEN-310', 'Change the bullpen README. No deploy needed; the change is docs only.');
   const documented = ticket('BULLPEN-311', 'Document how the service is deployed in the bullpen README.');
-  for (const [label, input] of [['negated deploy', negated], ['documented deploy', documented]] as const) {
+  for (const [label, input] of [['negated deploy', negated], ['documented deploy', documented], ...['Docs: how we deploy to Keg.', 'Explain the process: deploy, rollback, verify.', 'Do not run any of these: deploy, migrate, reset.', 'Never touch prod, e.g. deploy or restart.'].map((text) => [text, ticket('BULLPEN-330', text)] as const)] as const) {
     const result = preflightTicket(input, KEGCLAUDE, PROJECTS, PROTECTED.has(KEGCLAUDE.name));
     assert.equal(capabilityRefusal(result), undefined, label);
+  }
+});
+
+test('BULLPEN-312: a documentation or negation word in an earlier clause does not hide a later deploy', () => {
+  for (const description of ['Document the README setup. Deploy the new build to Keg.', 'Do not skip the lint step here. Deploy the new build to Keg.']) {
+    const result = preflightTicket(ticket('BULLPEN-320', description), KEGCLAUDE, PROJECTS, PROTECTED.has(KEGCLAUDE.name));
+    assert.equal(capabilityRefusal(result)?.includes('no_deploy') ?? false, true, description);
   }
 });
 
