@@ -319,6 +319,26 @@ test('LEON-NOTICE-2: a brief re-run for the same fire time after a restart sends
   assert.equal(h.sent.length, sentBefore, h.sent.join('\n---\n'));
 });
 
+test('LEON-NOTICE-3: a brief report stamped ahead by a fast clock does not silence the next brief', async () => {
+  const h = tessQuestionHarness();
+  h.db.prepare("INSERT INTO report_details (kind, at, summary, detail) VALUES ('brief', '2026-12-05T13:00:00Z', 's', 'd')").run();
+  assert.equal(await createBriefRunner(h.runAt(WED_BRIEF_FIRE))(briefJob(TUE_BRIEF_FIRE.toISOString()), WED_BRIEF_FIRE), 'ok');
+  assert.equal(h.sent.length, 2, h.sent.join('\n---\n'));
+});
+
+test('LEON-NOTICE-4: a brief cut off before its Tess question went out sends it on the restart', async () => {
+  const h = tessQuestionHarness();
+  const cutOff: BriefRunnerDeps = {
+    ...h.runAt(TUE_LATE_RUN),
+    notifier: createNotifier({ db: h.db, redactor: new Redactor(), tz: TZ, now: () => TUE_LATE_RUN, send: (text) => (text.includes('Tess asks') ? new Promise(() => {}) : Promise.resolve()) }),
+  };
+  void createBriefRunner(cutOff)(briefJob(BRIEF_SINCE.toISOString()), TUE_BRIEF_FIRE);
+  await new Promise((resolve) => setImmediate(resolve));
+  const restarted = new Date(TUE_LATE_RUN.getTime() + 60_000);
+  assert.equal(await createBriefRunner(h.runAt(restarted))(briefJob(BRIEF_SINCE.toISOString()), TUE_BRIEF_FIRE), 'ok');
+  assert.equal(tessAsks(h.sent), 1, h.sent.join('\n---\n'));
+});
+
 test('BULLPEN-358: a failed stale-waits read costs the brief that section only, and is logged', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
