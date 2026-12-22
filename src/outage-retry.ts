@@ -10,6 +10,8 @@ import type { Redactor } from './store/redact.js';
  * ("Retry?"): Bullpen moves the ticket back to Ready itself once that service answers again, at most twice per day.
  * A ticket that stays with Kevin (security, decision or human labels) is never moved; neither is one whose blocker
  * someone has changed since. After the second retry, a third such failure is left blocked for Leon to raise.
+ * BULLPEN-258: retries back off. A retry waits OUTAGE_RETRY_BACKOFF_MS after the failure, doubled for each retry
+ * already made in the window, so a service that answers and fails again is not hit on every sweep.
  */
 
 export type OutageService = 'GitHub' | 'vault';
@@ -17,6 +19,7 @@ export type OutageService = 'GitHub' | 'vault';
 export const OUTAGE_RETRY_MAX = 2;
 export const OUTAGE_RETRY_WINDOW_MS = 24 * 60 * 60_000;
 export const OUTAGE_RETRY_SWEEP_MS = 5 * 60_000;
+export const OUTAGE_RETRY_BACKOFF_MS = 15 * 60_000;
 const ACTOR = 'bullpen';
 const READY_STATUS = 'ready';
 const BLOCKED_STATUS = 'blocked';
@@ -40,8 +43,8 @@ export function outageReason(service: OutageService): string {
   return `${service === 'vault' ? 'the vault' : 'GitHub'} was down; Bullpen moves the ticket back to Ready once it answers again (at most ${OUTAGE_RETRY_MAX} times a day)`;
 }
 
-export function recordOutageFailure(db: DatabaseSync, redactor: Redactor, failure: { project: string; ticket: string; runId: string; service: OutageService }): void {
-  appendEvent(db, redactor, { actor: ACTOR, kind: 'outage_retry', project: failure.project, ticket: failure.ticket, payload: { action: 'failed', service: failure.service, runId: failure.runId } });
+export function recordOutageFailure(db: DatabaseSync, redactor: Redactor, failure: { project: string; ticket: string; runId: string; service: OutageService; failedAt: Date }): void {
+  appendEvent(db, redactor, { actor: ACTOR, kind: 'outage_retry', project: failure.project, ticket: failure.ticket, payload: { action: 'failed', service: failure.service, runId: failure.runId, failedAt: failure.failedAt.toISOString() } });
 }
 
 interface PendingRetry {
@@ -49,6 +52,10 @@ interface PendingRetry {
   project: string;
   service: OutageService;
   runId: string;
+  /** When the run failed, by the caller's clock; undefined for a failure recorded before BULLPEN-258 (retried at once). */
+  failedAt: Date | undefined;
+  /** Retries already made in the window. */
+  retries: number;
 }
 
 function retriesSince(db: DatabaseSync, ticket: string, since: string): number {
@@ -65,9 +72,18 @@ function pendingRetries(db: DatabaseSync, now: Date): PendingRetry[] {
   return rows.flatMap((row) => {
     const ticket = String(row['ticket']);
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
-    if (retriesSince(db, ticket, since) >= OUTAGE_RETRY_MAX) return [];
-    return [{ ticket, project: String(row['project'] ?? ''), service: payload['service'] === 'vault' ? 'vault' : 'GitHub', runId: String(payload['runId'] ?? '') }];
+    const retries = retriesSince(db, ticket, since);
+    if (retries >= OUTAGE_RETRY_MAX) return [];
+    const failedAt = typeof payload['failedAt'] === 'string' ? new Date(payload['failedAt']) : undefined;
+    return [{ ticket, project: String(row['project'] ?? ''), service: payload['service'] === 'vault' ? 'vault' : 'GitHub', runId: String(payload['runId'] ?? ''), failedAt, retries }];
   });
+}
+
+/** True once the backoff after this failure has passed: OUTAGE_RETRY_BACKOFF_MS, doubled per retry already made. */
+function isRetryDue(pending: PendingRetry, now: Date): boolean {
+  if (pending.failedAt === undefined) return true;
+  const delayMs = OUTAGE_RETRY_BACKOFF_MS * 2 ** pending.retries;
+  return now.getTime() - pending.failedAt.getTime() >= delayMs;
 }
 
 /** Why a question about this ticket is not for Kevin (Bullpen retries it itself), or undefined. */
@@ -114,11 +130,15 @@ async function retryOne(deps: OutageRetryDeps, each: PendingRetry): Promise<bool
   return true;
 }
 
-/** One pass: the tickets moved back to Ready. A service still down leaves its tickets for the next pass. */
+/**
+ * One pass: the tickets moved back to Ready. A service still down, or a failure still in its backoff, leaves its
+ * tickets for a later pass; the question to Kevin stays refused meanwhile (outageRetryRefusal).
+ */
 export async function retryOutageFailures(deps: OutageRetryDeps): Promise<string[]> {
   const health = new Map<OutageService, Promise<boolean>>();
   const moved: string[] = [];
-  for (const each of pendingRetries(deps.db, deps.now())) {
+  const now = deps.now();
+  for (const each of pendingRetries(deps.db, now).filter((pending) => isRetryDue(pending, now))) {
     if (!health.has(each.service)) health.set(each.service, Promise.resolve().then(() => deps.healthy(each.service)).catch(() => false));
     if (!(await health.get(each.service))) continue;
     // Workbench may be down too: logged, and the next pass tries again.

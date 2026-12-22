@@ -7,6 +7,7 @@ import type { Redactor } from '../store/redact.js';
 import { unblockRefusal } from './ticket-decisions.js';
 import type { TicketBlocker } from '../clients/workbench.js';
 import { CONFIG_CHANGE_ACTION, configChangeResumeFields, EXTERNAL_SYSTEM_CAUSE } from '../coordinator/config-change.js';
+import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 
 /**
  * BULLPEN-66:
@@ -56,7 +57,9 @@ function isConfigChangeWait(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAc
   return blocker?.cause === EXTERNAL_SYSTEM_CAUSE && blocker.resolutionAction === CONFIG_CHANGE_ACTION;
 }
 
+/** BULLPEN-258: a release wait is closed by the release job and never requeued here, even when it names a task. */
 function isSweptBlocker(blocker: Pick<TicketBlocker, 'cause' | 'resolutionAction'> | undefined): boolean {
+  if (blocker?.resolutionAction === AWAITING_RELEASE_ACTION) return false;
   return blocker?.cause === DEPENDENCY_CAUSE || isConfigChangeWait(blocker);
 }
 

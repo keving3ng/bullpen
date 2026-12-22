@@ -8,6 +8,7 @@ import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { createDependencySweeper, FULL_SWEEP_INTERVAL_MS, unblockDoneDependencies } from './dependency-unblock.js';
 import { protectedUnblockRefusal } from '../dispatch-authority.js';
+import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import type { DependencyWorkbench } from './dependency-unblock.js';
 
 const BULLPEN_PROJECT: ProjectConfig = {
@@ -23,6 +24,8 @@ interface Spec {
   blockedBy?: string[];
   /** Default: the blocker's task, when it names one. */
   dependsOn?: string[];
+  /** Default 3; the harness bumps it on each accepted update, as Workbench does. */
+  version?: number;
 }
 
 function specOf(tickets: Record<string, Spec>, id: string): Spec {
@@ -33,7 +36,7 @@ function specOf(tickets: Record<string, Spec>, id: string): Spec {
 
 function detail(id: string, spec: Spec): WorkbenchTaskDetail {
   return {
-    id, projectId: spec.projectId ?? 'bullpen', title: id, description: '', acceptance: '', status: spec.status, version: 3, labels: spec.labels ?? [],
+    id, projectId: spec.projectId ?? 'bullpen', title: id, description: '', acceptance: '', status: spec.status, version: spec.version ?? 3, labels: spec.labels ?? [],
     priority: 2, createdBy: 'human', createdAt: 1, claimActive: false, workType: '', dependsOn: spec.dependsOn ?? (spec.blocker?.resolutionTaskId === undefined ? [] : [spec.blocker.resolutionTaskId]), externalSource: false, blockedBy: spec.blockedBy ?? [],
   };
 }
@@ -56,9 +59,12 @@ function harness(tickets: Record<string, Spec>, failComment = false, projects: P
       if (spec === undefined) throw new Error('missing');
       return detail(id, spec);
     },
-    async updateTicket(id, _version, patch) {
+    async updateTicket(id, version, patch) {
       updates.push([id, patch]);
-      return detail(id, { status: String(patch['status']) });
+      const spec = specOf(tickets, id);
+      if (version !== (spec.version ?? 3)) throw new WorkbenchError('version conflict', 409); // as Workbench refuses a stale read
+      tickets[id] = { ...spec, status: String(patch['status']), version: version + 1, ...(patch['blocker'] === null ? { blocker: undefined } : {}) };
+      return detail(id, specOf(tickets, id));
     },
     async comment(id, body) {
       if (failComment) throw new Error('comment failed');
@@ -89,7 +95,7 @@ test('a dependency-blocked ticket goes Ready once its dependency is done', async
   assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 2);
 });
 
-test('nothing moves while the dependency is open, another dependency is open, or a guard refuses', async () => {
+test('nothing moves while the dependency is open, another dependency is open, or a guard refuses; BULLPEN-258: nor while merged work waits for its release', async () => {
   const h = harness({
     'BULLPEN-62': { status: 'in_progress' },
     'BULLPEN-61': { status: 'done' },
@@ -99,9 +105,22 @@ test('nothing moves while the dependency is open, another dependency is open, or
     'BULLPEN-66': { status: 'blocked', blocker: waitsOn('BULLPEN-61', 'human') },
     'BULLPEN-67': { status: 'blocked', blocker: { cause: 'user_input', reason: 'q', resolutionOwner: 'user' } },
     'BULLPEN-68': { status: 'blocked', blocker: { cause: 'user_input', reason: 'decide', resolutionOwner: 'user', resolutionTaskId: 'BULLPEN-61' } },
+    // BULLPEN-258: merged work waiting for a release is closed by the release job, never requeued, even once its dependencies are done.
+    'BULLPEN-69': { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION }, dependsOn: ['BULLPEN-61'] },
+    'BULLPEN-75': { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: AWAITING_RELEASE_ACTION, resolutionTaskId: 'BULLPEN-61' }, dependsOn: ['BULLPEN-61'] },
   });
   assert.deepEqual(await h.run(), []);
   assert.deepEqual(h.updates, []);
+});
+
+test('BULLPEN-258: a finished dependency wakes its ticket once; a duplicate sweep at the same moment or a later poll does not wake it again', async () => {
+  const tickets: Record<string, Spec> = { 'BULLPEN-62': { status: 'done' }, 'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') } };
+  const h = harness(tickets);
+  const woken = [...(await Promise.all([h.run(), h.run()])).flat(), ...(await h.run())];
+  assert.deepEqual(woken, ['BULLPEN-63 (BULLPEN-62 done)']);
+  assert.equal(h.comments.length, 1);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision').length, 1);
+  assert.equal(tickets['BULLPEN-63']?.status, 'ready');
 });
 
 test('BULLPEN-214: a project whose listing times out is logged and skipped; the other projects are still swept', async () => {
