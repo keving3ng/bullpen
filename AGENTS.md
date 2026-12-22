@@ -3,7 +3,10 @@
 ## Testing
 
 Tests are `src/**/*.test.ts` and `web/**/*.test.ts` (node:test). `npm test` runs `scripts/check-tests.mjs` first, then
-builds and runs the suite. Follow these rules when you add or change tests (BULLPEN-68):
+builds and runs the suite.
+
+On macOS some suites (the dependency snapshot, the screenshot reader) need GNU flags that production Linux has, so
+`npm test` cannot be green there. Run `npm run test:linux` (the Dockerfile test stage, Linux) for the true result. Follow these rules when you add or change tests (BULLPEN-68):
 
 - **Test behaviour through public interfaces**, not internals. Assert what a caller or Kevin sees (results, events,
   Workbench calls, messages), not which private helper ran.
