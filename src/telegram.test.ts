@@ -306,3 +306,21 @@ test('BULLPEN-124: setProfilePhoto uploads a static setMyProfilePhoto, setChatPh
   await assert.rejects(t.telegram.setProfilePhoto(new Uint8Array([1])), (e: Error) => e.message === 'setMyProfilePhoto failed: HTTP 400' && !e.message.includes('SECRET'));
   await assert.rejects(t.telegram.setChatPhoto(1, new Uint8Array([1])), (e: Error) => e.message === 'setChatPhoto failed: HTTP 400' && !e.message.includes('SECRET'));
 });
+
+test('LEON-REPLY-7: a long reply with one part Telegram refuses still sends the other parts, and says which part is missing', async () => {
+  const parts = ['a'.repeat(4000), 'b'.repeat(4000), 'c'.repeat(4000)];
+  const buttons = [{ label: 'Yes', data: 'ask:1:0' }];
+  for (const refused of [0, 1, 2]) {
+    const t = setup((call) => {
+      const body = JSON.parse(String(call.init?.body)) as { text: string };
+      return body.text === parts[refused] ? new Response('bad', { status: 400 }) : new Response(JSON.stringify({ ok: true, result: { message_id: 5 } }));
+    });
+    await t.telegram.send(parts.join('\n'), { buttons });
+    const sent = t.calls.map((call) => JSON.parse(String(call.init?.body)) as { text: string; reply_markup?: unknown }).filter((body) => body.text !== parts[refused]);
+    const label = `part ${refused + 1} refused`;
+    assert.deepEqual(sent.map((body) => body.text.slice(0, 1)), parts.map((part, index) => (index === refused ? '(' : part.slice(0, 1))), label);
+    assert.match(sent[refused]?.text ?? '', new RegExp(`part ${refused + 1} of 3`, 'i'), label);
+    assert.ok(sent[2]?.reply_markup !== undefined, label);
+    assert.ok(t.events.some((event) => event.kind === 'error' && /HTTP 400/.test(String(event.payload['message']))), label);
+  }
+});
