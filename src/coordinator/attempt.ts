@@ -20,6 +20,8 @@ export interface ChildExit {
   spawnError: string | undefined;
   /** BULLPEN-336: set when reading stdout failed; the attempt lost its output and the child was stopped. */
   stdoutError?: string;
+  /** BULLPEN-336: set when reading stderr failed; the child was stopped. */
+  stderrError?: string;
   stderrTail: string;
 }
 
@@ -86,13 +88,25 @@ function waitForStdout(child: ChildProcessLike, onLine: (line: string) => void):
   });
 }
 
-function collectStderr(child: ChildProcessLike, redact: (text: string) => string): () => string {
+interface StderrCollector {
+  tail: () => string;
+  /** The first read error on stderr, if any (BULLPEN-336). */
+  error: () => string | undefined;
+}
+
+/** Keeps the last MAX_STDERR_CHARS of stderr. A read error stops the child, as on stdout, rather than crashing Bullpen. */
+function collectStderr(child: ChildProcessLike, redact: (text: string) => string): StderrCollector {
   let tail = '';
+  let readError: string | undefined;
   child.stderr?.on('data', (chunk: Buffer) => {
     // Redact before slicing so the cut can never leave an unmatchable fragment of a secret.
     tail = redact(tail + chunk.toString('utf8')).slice(-MAX_STDERR_CHARS);
   });
-  return () => tail;
+  child.stderr?.on('error', (error: Error) => {
+    readError ??= error.message;
+    killProcessGroup(child, 'SIGKILL');
+  });
+  return { tail: () => tail, error: () => readError };
 }
 
 function waitForClose(child: ChildProcessLike): Promise<{ code: number; spawnError: string | undefined }> {
@@ -114,12 +128,15 @@ export async function streamChild(
   onLine: (line: string) => void,
   redact: (text: string) => string,
 ): Promise<ChildExit> {
-  const stderrTail = collectStderr(child, redact);
+  const stderr = collectStderr(child, redact);
   const closed = waitForClose(child);
   const drained = waitForStdout(child, onLine);
   const exit = await closed;
-  if (exit.spawnError !== undefined) return { ...exit, stderrTail: stderrTail() };
+  if (exit.spawnError !== undefined) return { ...exit, stderrTail: stderr.tail() };
   const stdoutError = await drained;
-  if (stdoutError === undefined) return { ...exit, stderrTail: stderrTail() };
-  return { ...exit, stdoutError, stderrTail: stderrTail() };
+  const stderrError = stderr.error();
+  const result: ChildExit = { ...exit, stderrTail: stderr.tail() };
+  if (stdoutError !== undefined) result.stdoutError = stdoutError;
+  if (stderrError !== undefined) result.stderrError = stderrError;
+  return result;
 }
