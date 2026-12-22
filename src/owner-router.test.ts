@@ -195,26 +195,33 @@ test('BULLPEN-359: a forwarded "approve <ticket>" never reaches the ticket answe
 });
 
 test('LEON-REPLY-1: a typed message whose turn ends with no words still gets one readable reply, and none when Leon already spoke in the turn', async () => {
-  const cases: [string, boolean, number][] = [
-    ['', false, 1], ['   ', false, 1], ['\n\n', false, 1], ['NO_REPLY', false, 1],
-    ['', true, 1], ['NO_REPLY', true, 1],
+  type During = 'nothing' | 'leon asked' | 'leon asked, queue held it' | 'a job failed';
+  const cases: [string, During, boolean][] = [
+    ['', 'nothing', true], ['   ', 'nothing', true], ['\n\n', 'nothing', true], ['NO_REPLY', 'nothing', true],
+    ['', 'leon asked', false], ['NO_REPLY', 'leon asked', false], ['', 'leon asked, queue held it', false], ['', 'a job failed', true],
   ];
-  for (const [reply, spokeInTurn, expected] of cases) {
+  for (const [reply, during, expectsFallback] of cases) {
     const db = openDatabase(':memory:');
     const redactor = new Redactor();
     seedDirectiveZero(db);
     const sent: string[] = [];
-    const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => new Date('2026-12-03T15:00:00Z'), send: async (text) => { sent.push(text); } });
+    const queued = during === 'leon asked, queue held it';
+    const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => new Date(queued ? '2026-12-03T03:00:00Z' : '2026-12-03T15:00:00Z'), decisionQueue: queued, send: async (text) => { sent.push(text); } });
+    let leonNotices = 0;
     const leon = {
       handle: async (): Promise<string> => {
-        if (spokeInTurn) await notifier.notify({ kind: 'question', text: 'Which project?' });
+        if (during === 'a job failed') await notifier.notify({ kind: 'exception', ref: 'job-x', text: 'nightly job failed' });
+        if (during.startsWith('leon asked')) {
+          leonNotices += 1;
+          await notifier.notify({ kind: 'question', text: 'Which project?' });
+        }
         return reply;
       },
     };
-    const route = createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+    const route = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticeCount: () => leonNotices, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
     await route({ text: 'status?', messageId: 3 });
-    const label = `${JSON.stringify(reply)} spoke=${spokeInTurn}`;
-    assert.equal(sent.length, expected, label);
+    const label = `${JSON.stringify(reply)} ${during}`;
+    assert.equal(sent.some((text) => /without writing a reply/.test(text)), expectsFallback, label);
     for (const text of sent) assert.ok(text.trim() !== '' && text !== 'NO_REPLY', label);
   }
 });

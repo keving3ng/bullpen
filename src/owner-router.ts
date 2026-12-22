@@ -30,6 +30,7 @@ export interface OwnerMessageRouterDeps {
   failover?: FailoverCommandDeps;
   /** BULLPEN-39: shows Telegram's "typing…" while Leon works on the message, until the reply is sent. Absent = none. */
   typing?: TypingIndicator;
+  leonNoticeCount?: () => number;
   /**
    * BULLPEN-66: maps Kevin's reply to an open ticket question and applies it in code (createTicketAnswerHandler).
    * Its note, if any, is appended to the text of Leon's turn. Absent = none.
@@ -43,11 +44,6 @@ const VOICE_NOTE = '(Bullpen: this is a transcript of a voice message and may be
 function commandNotice(reply: string): Notice {
   if (!carriesLoginLink(reply)) return { kind: 'command_reply', text: reply };
   return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };
-}
-
-function newestNoticeId(db: DatabaseSync): number {
-  const row = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM notices').get();
-  return Number(row?.['id'] ?? 0);
 }
 
 /**
@@ -74,9 +70,9 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       const text = note === undefined ? message.text : `${message.text}\n\n${note}`;
       // BULLPEN-122: a message from the group's General topic is answered in Kevin's private chat: the group may have
       // other members, and Leon's conversation is Kevin's alone.
-      const noticesBefore = newestNoticeId(deps.db);
+      const noticesBefore = deps.leonNoticeCount?.() ?? 0;
       const answer = await deps.leon.handle(text, origin);
-      await deliverTurnReply(deps.notifier, origin, answer, newestNoticeId(deps.db) > noticesBefore);
+      await deliverTurnReply(deps.notifier, origin, answer, (deps.leonNoticeCount?.() ?? 0) > noticesBefore);
     };
     // The indicator never changes the outcome: it returns or throws exactly what the turn does.
     await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));
