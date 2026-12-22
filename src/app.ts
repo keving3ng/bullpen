@@ -67,6 +67,7 @@ import { createOrderingSweeper } from './scheduler/inferred-order.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
 import { createInboundLedger } from './messaging/inbound-ledger.js';
+import { reportSafely } from './async.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
 import type { BotPhotoDeps } from './messaging/bot-photo.js';
 import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
@@ -732,7 +733,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ...(config.guardedCoordUser === undefined ? {} : { guardedExec: createCoordExec(config.guardedCoordUser) }),
     ...(config.prototypeCoordUser === undefined ? {} : { prototypeExec: createCoordExec(config.prototypeCoordUser) }),
   };
-  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => notifier.notify(notice), turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
+  let leonNotices = 0;
+  const leonTools = buildLeonTools({ db, redactor, projects: config.projects, workbench: leonWorkbench, keg, selfDeploys: listOwnSelfDeploys, supervisor, notify: (notice) => { leonNotices += 1; return notifier.notify(notice); }, turn, pacer, tz: config.tz, selfTrustedCreators: config.selfTrustedCreators, authCutover, memory: leonMemory, ticketStarts, prototypes: prototypeKeg, actThenTell: config.actThenTell, ticketPriority: config.ticketPriority, usageTarget: config.usageTarget, usageOverride: config.usageOverride, runtimeSettings: config.runtimeSettings, failoverLine: () => failoverStatusLine(db, config.failoverCaps, new Date(), config.tz) });
   const leon = createLeon({
     // BULLPEN-129: the Haiku-plus-Opus-advisor trial, only with BULLPEN_LEON_ADVISOR=on.
     ...(config.leonAdvisor ? LEON_ADVISOR_TRIAL : {}),
@@ -981,7 +983,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
   });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, typing, ticketAnswers });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticeCount: () => leonNotices, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, typing, ticketAnswers });
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
   const capture = createCaptureHandler({
@@ -1057,8 +1059,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message: reason } });
-      } finally {
+      }
+      try {
         onSettled?.();
+      } catch (error) {
+        reportSafely(loopCrash('telegram_turn_settle'), error);
       }
     });
   };
