@@ -339,6 +339,24 @@ test('LEON-NOTICE-4: a brief cut off before its Tess question went out sends it 
   assert.equal(tessAsks(h.sent), 1, h.sent.join('\n---\n'));
 });
 
+const THU_BRIEF_FIRE = new Date('2026-12-03T13:00:00Z');
+
+test('LEON-NOTICE-8: after a skipped brief, the next brief covers the missed day once, and the brief after it does not repeat it', async () => {
+  const h = tessQuestionHarness();
+  h.db.prepare("INSERT INTO report_details (kind, at, summary, detail) VALUES ('brief', ?, 's', 'd')").run(BRIEF_SINCE.toISOString());
+  const insert = h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, 'pour', 'POUR-9', ?)");
+  insert.run('2026-11-30T19:00:00Z', 'run_start', '{}');
+  insert.run('2026-11-30T20:00:00Z', 'done', JSON.stringify({ title: 'Missed day work' }));
+  insertTriageEvent(h.db, '2026-11-30T21:00:00Z', 'POUR-5', { action: 'blocked', question: 'Monday question?', options: ['Yes', 'No'], provenance: false });
+  const mondayAsks = (): number => h.sent.filter((text) => text.includes('Monday question?')).length;
+  assert.equal(await createBriefRunner(h.runAt(WED_BRIEF_FIRE))(briefJob(TUE_BRIEF_FIRE.toISOString()), WED_BRIEF_FIRE), 'ok');
+  assert.equal(latestReport(h.db, 'brief')?.detail.split('Missed day work').length, 2, latestReport(h.db, 'brief')?.detail);
+  assert.equal(mondayAsks(), 1, h.sent.join('\n---\n'));
+  assert.equal(await createBriefRunner(h.runAt(THU_BRIEF_FIRE))(briefJob(WED_BRIEF_FIRE.toISOString()), THU_BRIEF_FIRE), 'ok');
+  assert.doesNotMatch(latestReport(h.db, 'brief')?.detail ?? '', /Missed day work/);
+  assert.equal(mondayAsks(), 1, h.sent.join('\n---\n'));
+});
+
 test('BULLPEN-358: a failed stale-waits read costs the brief that section only, and is logged', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
