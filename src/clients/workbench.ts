@@ -127,7 +127,7 @@ export interface CreateTicketInput {
 
 export interface CreateDocumentInput {
   projectId: string;
-  kind: 'proposal';
+  kind: 'proposal' | 'research';
   title: string;
   content: string;
 }
@@ -188,8 +188,20 @@ export interface WorkbenchClient {
   comment(id: string, body: string): Promise<void>;
   /** POST /api/documents. */
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
-  /** Submits a document version for Kevin's review (POST /api/documents/{id}/reviews, action submit). */
-  submitDocument(id: string, version: number, revision: number): Promise<void>;
+  /**
+   * Submits a document version for Kevin's review (POST /api/documents/{id}/reviews, action submit). `routine` publishes
+   * it without review instead; Workbench allows that only for proposal and research documents with no decision.
+   */
+  submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean }): Promise<void>;
+  /** BULLPEN-301: updates a document Bullpen created, in place (PATCH /api/documents/{id}). Other documents get 403. */
+  updateDocument?(id: string, input: UpdateDocumentInput): Promise<WorkbenchDocumentRef>;
+}
+
+export interface UpdateDocumentInput {
+  version: number;
+  title: string;
+  content: string;
+  kind: 'proposal' | 'research';
 }
 
 export class WorkbenchError extends Error {
@@ -738,9 +750,17 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       const body = { project_id: input.projectId, kind: input.kind, title: input.title, content: input.content };
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
-    async submitDocument(id, version, revision) {
+    async submitDocument(id, version, revision, options) {
+      if (options?.routine === true) {
+        await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, routine: true });
+        return;
+      }
       // BULLPEN-163 (BENCH-145): every document Bullpen submits is a document for Kevin's review.
       await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON });
+    },
+    async updateDocument(id, input) {
+      const body = { version: input.version, title: input.title, content: input.content, kind: input.kind };
+      return documentRefFromJson(await request('PATCH', documentPath(id), body));
     },
   };
 }

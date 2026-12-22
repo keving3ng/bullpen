@@ -179,7 +179,8 @@ test('audit has read-only tools and writes no tickets or directives', async () =
   assert.ok((capture.outputs.get('audit_memory_read') ?? '').includes('[untrusted-tag removed]'));
   // Authority is unchanged and Workbench saw only the proposal document.
   assert.deepEqual(snapshot(s.db), before);
-  assert.deepEqual(wbCalls.map((call) => call.method), ['createDocument', 'submitDocument']);
+  // The findings report, then the BULLPEN-301 summary document (created once, published without review).
+  assert.deepEqual(wbCalls.map((call) => call.method), ['createDocument', 'submitDocument', 'createDocument', 'submitDocument']);
   const created = wbCalls[0]?.args[0] as Record<string, unknown>;
   assert.equal(created['projectId'], 'bullpen');
   assert.equal(created['kind'], 'proposal');

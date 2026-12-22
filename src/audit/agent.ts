@@ -11,8 +11,10 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
-import { evidenceTicketsByFingerprint, recordFilingFindings } from './findings-lifecycle.js';
+import { evidenceTicketsByFingerprint, findingCounts, recordFilingFindings } from './findings-lifecycle.js';
+import { publishSummaryDocument, renderSummaryContent } from './summary-document.js';
 import { RUN_READ_CAP, runCoverage } from './coverage.js';
+import type { RunCoverage } from './coverage.js';
 import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FINDINGS_SHAPE } from './report.js';
 import type { AuditRecord, AuditStatus, Finding } from './report.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
@@ -102,7 +104,7 @@ export function auditSystemPrompt(scope: AuditScope): string {
 
 const DAILY_AUDIT_NOTE = 'This is the daily audit: Bullpen is early in its life, so look hard at the harness and tooling (Workbench, Keg, kegclaude, botkit) as well as Bullpen. Events of kind "retro" are coordinators\' own end-of-ticket notes on what slowed them and what was wrong or missing; read them with audit_events (kind retro) and weigh any gap that appears more than once.';
 
-export type AuditWorkbench = Pick<WorkbenchClient, 'createDocument' | 'submitDocument' | 'getTicketState'>;
+export type AuditWorkbench = Pick<WorkbenchClient, 'createDocument' | 'submitDocument' | 'getTicketState' | 'updateDocument'>;
 
 export interface AuditDeps {
   query: QueryFn;
@@ -303,6 +305,15 @@ function lookupIsWaiting(deps: AuditDeps, lookup: PromiseSettledResult<TicketSta
   return false;
 }
 
+/** BULLPEN-301: the summary document is best-effort. The findings report is already filed, so a failure is logged, not thrown. */
+async function publishSummary(deps: AuditDeps, now: Date, coverage: RunCoverage): Promise<void> {
+  try {
+    await publishSummaryDocument(deps.db, deps.workbench, AUDIT_WORKBENCH_PROJECT, renderSummaryContent(findingCounts(deps.db), coverage, now));
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'error', payload: { stage: 'audit summary publish', message: errorMessage(error) } });
+  }
+}
+
 async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope: AuditScope): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, submitted);
   if (kept.length === 0) return undefined;
@@ -318,6 +329,7 @@ async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope:
   });
   await deps.workbench.submitDocument(doc.id, doc.version, doc.revision);
   recordFilingFindings(deps.db, kept, deps.now(), doc.id, waiting);
+  await publishSummary(deps, now, coverage);
   return { docId: doc.id, findings: kept.length };
 }
 

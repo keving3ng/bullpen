@@ -335,6 +335,12 @@ CREATE TABLE IF NOT EXISTS decision_queue (
   message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+CREATE TABLE IF NOT EXISTS audit_summary_document (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  doc_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  revision INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_findings (
   fingerprint TEXT PRIMARY KEY,
   category TEXT NOT NULL,
