@@ -3352,7 +3352,8 @@ export class Supervisor {
     if (startWriteError !== undefined) throw startWriteError;
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.stdoutError !== undefined) return { kind: 'error', message: `lost claude's output: ${exit.stdoutError}` };
-    if (exit.stderrError !== undefined) return { kind: 'error', message: `lost claude's stderr: ${exit.stderrError}` };
+    // BULLPEN-336: stderr only carries diagnostics, so losing it is noted and the attempt's outcome stands.
+    if (exit.stderrError !== undefined) this.runEvent(run, 'warn', { runId: run.runId, stage: 'stderr_lost', message: `stderr lost: ${exit.stderrError}` });
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
     }

@@ -20,7 +20,7 @@ export interface ChildExit {
   spawnError: string | undefined;
   /** BULLPEN-336: set when reading stdout failed; the attempt lost its output and the child was stopped. */
   stdoutError?: string;
-  /** BULLPEN-336: set when reading stderr failed; the child was stopped. */
+  /** BULLPEN-336: set when reading stderr failed; the child was left to finish, since its result comes over stdout. */
   stderrError?: string;
   stderrTail: string;
 }
@@ -94,7 +94,10 @@ interface StderrCollector {
   error: () => string | undefined;
 }
 
-/** Keeps the last MAX_STDERR_CHARS of stderr. A read error stops the child, as on stdout, rather than crashing Bullpen. */
+/**
+ * Keeps the last MAX_STDERR_CHARS of stderr. A read error is recorded rather than crashing Bullpen; the child is left
+ * to finish, because stderr only carries diagnostics and stopping it would throw away a run that may still succeed.
+ */
 function collectStderr(child: ChildProcessLike, redact: (text: string) => string): StderrCollector {
   let tail = '';
   let readError: string | undefined;
@@ -104,7 +107,6 @@ function collectStderr(child: ChildProcessLike, redact: (text: string) => string
   });
   child.stderr?.on('error', (error: Error) => {
     readError ??= error.message;
-    killProcessGroup(child, 'SIGKILL');
   });
   return { tail: () => tail, error: () => readError };
 }

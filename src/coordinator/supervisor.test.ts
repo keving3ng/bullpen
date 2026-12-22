@@ -267,6 +267,8 @@ interface FakeOptions {
   proposalOutcome?: RepoProposalOutcome | Error;
   /** BULLPEN-186: runs while the fake filer works (a slow step after the coordinator). */
   duringProposal?: () => Promise<void>;
+  /** BULLPEN-336: reading the coordinator's stderr fails with this message as soon as it starts. */
+  stderrError?: string;
 }
 
 interface MintCall {
@@ -696,6 +698,7 @@ function makeHarness(options: FakeOptions): Harness {
       detached: true,
     });
     record.pid = child.pid;
+    if (options.stderrError !== undefined) child.stderr.destroy(new Error(options.stderrError));
     return child;
   };
   const secretReads = new Map<string, number>();
@@ -1194,6 +1197,15 @@ test('limit fixture → released, usage_pause with resetsAt', async () => {
   assert.equal(h.spawns.length, 1);
   assert.equal(h.events().find((e) => e.kind === 'usage_pause')?.payload['resetsAt'], 1796200000);
   assert.equal(h.runRow(runId)?.['status'], 'released');
+});
+
+test('BULLPEN-336: a stderr error does not fail the run: the coordinator finishes, the ticket is done, and stderr lost is recorded', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, stderrError: 'stderr broke' });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1, 'no retry: the attempt was not an error');
+  assert.equal(h.runRow(runId)?.['outcome'], 'done');
+  assert.equal(kinds(h.events()).at(-2), 'done');
+  assert.ok(h.events().some((e) => e.kind === 'warn' && e.payload['stage'] === 'stderr_lost' && e.payload['message'] === 'stderr lost: stderr broke'));
 });
 
 test('error outcome retries once in the same worktree, then blocked', async () => {

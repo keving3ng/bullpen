@@ -65,9 +65,15 @@ test('BULLPEN-336: a stdout error ends streamChild with a reported failure and s
   assert.equal(exit.code, SIGNAL_EXIT_CODE);
 });
 
-test('BULLPEN-336: a stderr error ends streamChild with a reported failure and stops the child, not a crash', { timeout: 5_000 }, async () => {
-  const child = spawn(process.execPath, ['-e', 'console.log("a"); setTimeout(() => {}, 30_000)'], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const exit = await streamChild(child, () => child.stderr.destroy(new Error('stderr broke')), (text) => text);
+test('BULLPEN-336: a stderr error leaves the child to finish normally and records stderr lost, without failing the run', { timeout: 5_000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'console.log("a"); setTimeout(() => console.log("b"), 200)'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const lines: string[] = [];
+  const exit = await streamChild(child, (line) => {
+    lines.push(line);
+    child.stderr.destroy(new Error('stderr broke'));
+  }, (text) => text);
+  assert.deepEqual(lines, ['a', 'b'], 'stdout, which carries the result, is read to the end');
   assert.equal(exit.stderrError, 'stderr broke');
-  assert.equal(exit.code, SIGNAL_EXIT_CODE);
+  assert.equal(exit.stdoutError, undefined);
+  assert.equal(exit.code, 0, 'the child was not killed');
 });
