@@ -296,6 +296,14 @@ function oneLine(text: string, limit: number): string {
   return flat.length <= limit ? flat : `${flat.slice(0, limit - 1)}…`;
 }
 
+/** BULLPEN-331: the blocking findings' full text, so a credential shape is redacted before any truncation. */
+function untruncatedBlockingText(output: string): string {
+  return parsedFindings(output)
+    .filter((finding) => BLOCKING_SEVERITIES.includes(finding.severity))
+    .map((finding) => finding.text)
+    .join(' ');
+}
+
 /** BULLPEN-236: the blocking findings of a refused release, bounded, as they are stored for Leon. */
 function blockingFindings(output: string): StoredFinding[] {
   return parsedFindings(output)
@@ -854,7 +862,7 @@ export class ReleaseJob {
         recordFindings(this.deps.db, row.id, blocking);
         await this.fileRepeatedFindings(row, plan, blocking);
         const named = blamedTickets(output);
-        recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blocking.map((finding) => finding.text).join(' '), planHead: plan.mainHead });
+        recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: untruncatedBlockingText(output), planHead: plan.mainHead });
       }
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
       if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;
