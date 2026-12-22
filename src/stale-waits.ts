@@ -57,7 +57,8 @@ function isStale(row: WaitRow, now: Date): boolean {
 }
 
 function groupKey(row: WaitRow): string {
-  return `${row.blocker?.cause ?? 'unknown'}\u0000${row.blocker?.resolutionOwner ?? UNKNOWN_OWNER}`;
+  const timed = row.blockedSince === undefined ? 'no-block-time' : 'timed';
+  return `${row.blocker?.cause ?? 'unknown'}\u0000${row.blocker?.resolutionOwner ?? UNKNOWN_OWNER}\u0000${timed}`;
 }
 
 function groupOf(rows: readonly WaitRow[], now: Date): StaleWaitGroup {

@@ -478,6 +478,7 @@ test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording d
     ["Please don't, under any circumstances, cancel this.", false], ["Please don't cancel, close, or drop this ticket.", false],
     ["Don't cancel this ticket.", false],
     ["Please do not under any circumstances, cancel this.", false],
+    ["Don't merge the PR, cancel this ticket.", true], ["We do not need this anymore, please cancel this ticket.", true],
     ["I don't think we should cancel this.", false], ["the docs say: cancel this.", false],
   ];
   for (const [body, expected] of cases) {

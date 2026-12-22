@@ -46,7 +46,7 @@ const NEGATED = new RegExp(String.raw`${NEGATION}\b.*\b${VERB}\b`, 'i');
  */
 const DANGLING_NEGATION = new RegExp(String.raw`${NEGATION}(?:\s+(?:\w+\s+){0,2}${VERB})?\s*$`, 'i');
 /** A negation with no verb after it in its clause ("Please do not under any circumstances"): it negates the clauses after it. */
-const NEGATION_WITHOUT_VERB = new RegExp(String.raw`${NEGATION}\b(?!.*\b${VERB}\b)`, 'i');
+const NEGATION_WITHOUT_VERB = new RegExp(String.raw`${NEGATION}\b(?!.*\b${VERB}\b)(?=.*\b(?:under|ever|at\s+all|in\s+any|for\s+any|anyway)\b)`, 'i');
 
 /**
  * BULLPEN-315: a negation only hides a request in its own clause, so "Don't stop the build; please cancel this ticket."

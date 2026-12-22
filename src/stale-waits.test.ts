@@ -39,6 +39,16 @@ test('BULLPEN-258: a wait with no owner is flagged, and a wait with no recorded 
   assert.equal(unknown?.oldestDays, undefined);
 });
 
+test('BULLPEN-258 (review): a wait with no recorded block time does not hide an aged wait of the same cause and owner', () => {
+  const groups = groupStaleWaits([
+    { ticket: 'B-1', blocker: blocker('user_input', 'user'), blockedSince: daysAgo(10) },
+    { ticket: 'B-2', blocker: blocker('user_input', 'user'), blockedSince: undefined },
+  ], NOW);
+  assert.equal(groups.length, 2);
+  const aged = groups.find((g) => !g.inconclusive);
+  assert.deepEqual([aged?.tickets, aged?.oldestDays], [['B-1'], 10]);
+});
+
 function task(id: string, status: string, listedBlocker: TicketBlocker | null): WorkbenchTaskDetail {
   return { id, status, listedBlocker } as unknown as WorkbenchTaskDetail;
 }
