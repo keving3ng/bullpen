@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
 import type { Stats } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
@@ -20,8 +20,11 @@ function inside(root: string, path: string): boolean {
   return rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel);
 }
 
-function sameFile(a: Stats, b: Stats): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
+/** Linux: the opened file's real path (from /proc) must be inside. macOS has no /proc, so the path must still resolve to the same file that was opened. */
+function openedInside(root: string, name: string, resolved: string, fd: number, stat: Stats): boolean {
+  if (process.platform !== 'darwin') return inside(root, readlinkSync(`/proc/self/fd/${fd}`));
+  const again = realpathSync(join(root, name));
+  return again === resolved && statSync(again).dev === stat.dev && statSync(again).ino === stat.ino;
 }
 
 function isImage(bytes: Buffer): boolean {
@@ -43,10 +46,8 @@ function readOne(root: string, name: string): Buffer {
     const resolved = realpathSync(join(root, name));
     if (!inside(root, resolved)) throw new Error(`${shown} leads outside the worktree`);
     fd = openSync(resolved, READ_SAFELY);
-    // The path must still name the same place, and the file it names must be the one opened: a swap after realpath is refused.
-    const again = realpathSync(join(root, name));
     const stat = fstatSync(fd);
-    if (again !== resolved || !sameFile(statSync(again), stat)) throw new Error(`${shown} leads outside the worktree`);
+    if (!openedInside(root, name, resolved, fd, stat)) throw new Error(`${shown} leads outside the worktree`);
     if (!stat.isFile()) throw new Error(`${shown} is not a regular file`);
     // A hard link can name a file outside the worktree under a path inside it.
     if (stat.nlink !== 1) throw new Error(`${shown} has other links, so it may live outside the worktree`);

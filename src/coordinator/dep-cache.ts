@@ -144,6 +144,27 @@ function failedStep(step: string, result: CoordExecResult): string | undefined {
   return `${step} exited ${result.code}${why === '' ? '' : `: ${why}`}`;
 }
 
+/** Linux (GNU) and macOS (BSD) tools disagree on flags. Linux keeps exactly the flags it always had; macOS gets the same effect without the ones it rejects. */
+const ON_MACOS = process.platform === 'darwin';
+
+/** GNU tools take `--` to end the options; macOS chown and cp read `--` as a file name. Paths here are absolute. */
+function endOfOptions(): string[] {
+  return ON_MACOS ? [] : ['--'];
+}
+
+/** The move that lands the built modules at the snapshot. GNU `mv -T` never moves into an existing folder; BSD mv has no -T, so macOS first refuses a target that already exists. */
+function moveCommand(fs: FsOps, from: string, to: string): string[] {
+  if (!ON_MACOS) return ['mv', '-T', '--', from, to];
+  if (fs.kind(to) !== 'missing') throw new Error(`${to} already exists, so the snapshot is not moved over it`);
+  return ['mv', from, to];
+}
+
+/** Copy of a snapshot: GNU keeps mode and links with --preserve; BSD cp takes -p, which keeps the same modes. */
+function copyCommand(snapshot: string, target: string): string[] {
+  if (ON_MACOS) return ['cp', '-R', '-P', '-p', snapshot, target];
+  return ['cp', '-R', '-P', '--preserve=mode,links', '--', snapshot, target];
+}
+
 export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
   const { fs, dataDir } = deps;
   const root = depCacheDirFor(dataDir);
@@ -181,12 +202,10 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
       if (failure !== undefined) throw new Error(failure);
       const modules = join(buildDir, MODULES);
       if (fs.kind(modules) !== 'directory') throw new Error('npm ci made no node_modules');
-      // The path is absolute (under the cache root), so no `--` is needed: macOS chown and mv read it as a file name.
-      await asBullpen('chown', ['chown', '-R', '-P', `${deps.owner.uid}:${deps.owner.gid}`, modules]);
-      await asBullpen('chmod', ['chmod', '-R', 'u+rwX,go+rX,go-w', modules]);
+      await asBullpen('chown', ['chown', '-R', '-P', `${deps.owner.uid}:${deps.owner.gid}`, ...endOfOptions(), modules]);
+      await asBullpen('chmod', ['chmod', '-R', 'u+rwX,go+rX,go-w', ...endOfOptions(), modules]);
       fs.mkdir(snapDir, PUBLIC_DIR_MODE);
-      // The snapshot dir is new and empty, so a plain move renames the modules dir into it on both Linux and macOS.
-      await asBullpen('mv', ['mv', modules, join(snapDir, MODULES)]);
+      await asBullpen('mv', moveCommand(fs, modules, join(snapDir, MODULES)));
     } finally {
       await deps.bullpenExec(removeTreeCommand(buildDir), root);
     }
@@ -225,8 +244,7 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     if (built) await build(snapDir, manifest, lockfile);
     fs.writeFile(join(snapDir, USED_FILE), new Date().toISOString(), PUBLIC_FILE_MODE);
     if (built) await prune(projectDir);
-    // -p keeps the modes (the run user cannot change owners anyway); the paths are absolute, so no `--` is needed. Both work on macOS and Linux.
-    const copied = failedStep('copy', await deps.runExec(['cp', '-R', '-P', '-p', snapshot, target], input.worktreeDir));
+    const copied = failedStep('copy', await deps.runExec(copyCommand(snapshot, target), input.worktreeDir));
     const rebuilt = copied !== undefined || !checked.scripts
       ? undefined
       : failedStep('npm rebuild', await deps.runExec(['env', `HOME=${input.homeDir}`, 'npm', 'rebuild', '--no-audit', '--no-fund', '--loglevel=error'], input.worktreeDir));
