@@ -83,6 +83,18 @@ test('BULLPEN-258: a project that cannot be listed is left out and reported; blo
     onError: () => undefined,
   });
   assert.deepEqual(paused, ['alpha']);
+  const shared: string[] = [];
+  const sharedRows = await currentWaitRows({
+    db,
+    projects: [{ workbenchProject: 'alpha' }, { workbenchProject: 'alpha' }],
+    listTasks: async (projectId) => {
+      shared.push(projectId);
+      return [task('B-1', 'blocked', blocker('user_input', 'user'))];
+    },
+    onError: () => undefined,
+  });
+  assert.deepEqual(shared, ['alpha']);
+  assert.deepEqual(sharedRows.map((row) => row.ticket), ['B-1']);
   assert.equal(pausedRows.length, 1);
   const noEvent = await currentWaitRows({
     db,

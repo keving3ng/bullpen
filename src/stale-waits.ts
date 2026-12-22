@@ -24,7 +24,12 @@ export interface WaitSource {
 
 export async function currentWaitRows(source: WaitSource): Promise<WaitRow[]> {
   const inactive = source.inactiveProjects === undefined ? new Set<string>() : await source.inactiveProjects();
-  const active = source.projects.filter((project) => !inactive.has(project.workbenchProject));
+  const seen = new Set<string>();
+  const active = source.projects.filter((project) => {
+    if (inactive.has(project.workbenchProject) || seen.has(project.workbenchProject)) return false;
+    seen.add(project.workbenchProject);
+    return true;
+  });
   const perProject = await Promise.all(active.map(async (project) => {
     try {
       return await source.listTasks(project.workbenchProject, 'active');
