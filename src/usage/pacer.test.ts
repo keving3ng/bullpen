@@ -469,6 +469,13 @@ test('predicted run cost is the median of the last 10 non-null deltas, default 0
   assert.equal(predictedRunCost(db), 0.25);
 });
 
+test('BULLPEN-313: runs that recorded no usage gain are costed as a default run, not as zero', () => {
+  const db = openDatabase(':memory:');
+  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, usage_delta) VALUES (?, 'p', 't', 0, 'done', ?, ?)");
+  for (let i = 0; i < 10; i += 1) insert.run(`z${i}`, `2026-11-02T00:00:${String(i).padStart(2, '0')}Z`, 0);
+  assert.equal(predictedRunCost(db), 0.1);
+});
+
 test('status reports band, windows, pause and the last decision', async () => {
   const db = openDatabase(':memory:');
   const pacer = pacerAt(db, DAYTIME);

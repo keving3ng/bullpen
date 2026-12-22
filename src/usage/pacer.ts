@@ -341,7 +341,12 @@ function median(values: number[]): number {
 export function predictedRunCost(db: DatabaseSync): number {
   const rows = db.prepare('SELECT usage_delta FROM runs WHERE usage_delta IS NOT NULL ORDER BY started_at DESC LIMIT ?').all(PREDICTED_COST_RUNS);
   if (rows.length === 0) return DEFAULT_PREDICTED_COST;
-  return median(rows.map((row) => Number(row['usage_delta'])));
+  return median(rows.map((row) => costedAsDefault(Number(row['usage_delta']))));
+}
+
+/** BULLPEN-313: a run that recorded no usage gain is costed as a default run, so it cannot make admission look free. */
+function costedAsDefault(delta: number): number {
+  return delta > 0 ? delta : DEFAULT_PREDICTED_COST;
 }
 
 interface PauseState {
