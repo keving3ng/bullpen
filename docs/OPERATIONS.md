@@ -985,8 +985,15 @@ otherwise the reason is `daytime_reserve`.
   zero, so P1 to P3 start up to 95% of the week. It ends by itself. Every other limit still applies.
 - **Hard ceiling:** nothing starts when use plus run cost would pass 0.98 on the weekly or five-hour
   window, P0 and Kevin's override included.
+- **Sprint, Dec 22 01:00 to Dec 25 02:00 Toronto (Kevin, 21 and 22 Dec):** each five-hour block is used to the
+  0.98 hard ceiling at any hour (the band ceilings below do not apply), and a five-hour `allowed_warning` does not
+  block; only a limit or the 0.98 ceiling does. The weekly target stays 0.98. Outside a sprint the 0.50, 0.70 and
+  0.90 ceilings stand, and they do not lower the BULLPEN-305 run ceiling near a weekly reset.
 - **`allowed_warning`** on the five-hour window blocks new dispatch until its `resetsAt` (reason
-  `usage_warning`). On a weekly window it no longer blocks by itself: the pace decides.
+  `usage_warning`), outside a sprint only. On a weekly window it no longer blocks by itself: the pace decides.
+- **Release headroom (Kevin, 22 Dec):** a release (the release job, which skips the weekly pace) with less than
+  3% of the five-hour block left is refused as `release_waits_for_reset`, with `retryAt` at the block's reset,
+  so it waits for the reset instead of failing. It is not a reason to fall over to the API credit.
 - **Kevin's override** (`src/usage/override.ts`): a ticket starts despite the five-hour warning, the weekly
   pace and the five-hour ceiling when Kevin's own typed Telegram message names its id and says
   regardless, anyway, override, or despite/ignore the usage limit or warning (with no "not" or "don't"), and Leon dispatches it with `override_usage`. Button
