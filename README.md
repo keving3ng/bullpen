@@ -32,7 +32,11 @@ than install it. Licensed under the MIT license (see `LICENSE`).
   four numbers for the last 4 weeks, ids and numbers only, `unknown` where the record cannot say. It answers
   503 until the first build; it rebuilds hourly when read. Definitions are in `src/history/`. The web page shows
   the four numbers as a scoreboard to a signed-in viewer, and the kgeng.dev/world feed sends the same history's
-  `{project, day}` pairs, so the city and the scoreboard count the same changes.
+  `{project, day}` pairs, so the city and the scoreboard count the same changes. Its `flow` (BULLPEN-267,
+  `src/history/flow.ts`) says where work waits: tickets queued, active, implemented and verified (done, no release
+  on record), waiting for release, live (a release id and a passed health check, never a merge alone) and on outside
+  waits, now and over 7 and 30 days, with median implementation and release waits. The morning brief's and weekly
+  digest's details carry it as "Where work waits", so Leon can answer from it.
 - **Public office snapshot:** feeds the office map at kgeng.dev/bullpen. See
   [Public office snapshot](docs/OPERATIONS.md#public-office-snapshot).
 - **Triage:** Tess triages `needs_spec` tickets and writes the missing spec; Ready tickets skip triage. See

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { listEvents } from '../store/events.js';
+import { flowOf } from '../history/flow.js';
 import type { HistoryFeed } from '../history/feed.js';
 import { buildWorldFeed } from './world-feed.js';
 import { createWorldFeedPusher, worldFeedOutages } from './world-feed-push.js';
@@ -19,6 +20,7 @@ const change = (project: string, shippedAt: string) => ({
 const HISTORY: HistoryFeed = {
   generated_at: NOW.toISOString(),
   time_zone: TZ,
+  flow: flowOf([], new Set(), NOW),
   days: [
     { day: '2026-12-08', changes: [change('pour', '2026-12-08T10:30:00Z'), change('sec', '2026-12-08T22:10:00Z')] },
     { day: '2026-12-09', changes: [change('site', '2026-12-10T04:30:00Z'), change('unconfigured', '2026-12-10T04:40:00Z')] },

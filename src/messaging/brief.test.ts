@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { briefDetail, buildBrief, buildDigest, digestDetail, createBriefRunner, createDigestRunner } from './brief.js';
 import type { BriefRunnerDeps } from './brief.js';
+import type { Flow } from '../history/flow.js';
 import type { KegSelfDeployRow } from '../clients/keg-self-deploys.js';
 import { createNotifier } from './notifier.js';
 import type { Notice } from './notifier.js';
@@ -291,6 +292,34 @@ test('BULLPEN-358: a failed stale-waits read costs the brief that section only, 
   assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.equal(sent.length, 1, 'the brief still goes out');
   assert.equal(listEvents(db, 0, 50).find((entry) => entry.payload['stage'] === 'brief_stale_waits')?.payload['message'], 'workbench read failed');
+});
+
+test('BULLPEN-267: the brief and digest details show where work waits; a failed read drops only that section, logged', async () => {
+  const flow: Flow = {
+    now: { queued: 3, active: 1, implemented_verified: 0, waiting_for_release: 5, live: 0, external: 2 },
+    windows: [{
+      days: 7, from: '2026-11-24T13:00:00.000Z', to: BRIEF_NOW.toISOString(),
+      entered: { queued: 6, active: 4, implemented_verified: 1, waiting_for_release: 3, live: 2, external: 1 },
+      implementation_hours: { value: 2.5, known: 4, tickets: 5 },
+      release_wait_hours: { value: 'unknown', known: 0, tickets: 2 },
+    }],
+  };
+  const expected = [
+    'Where work waits:',
+    '- Now: 3 queued, 1 active, 5 waiting for release, 2 outside waits (blocked on Kevin, someone else or another ticket, or in his review).',
+    '- Last 7 days, tickets that reached each stage: 6 queued, 4 active, 1 implemented and verified (no release on record), 3 waiting for release, '
+      + '2 live, 1 outside wait; median implementation (claim to finished) 2.5 h (4 of 5 known), median release wait (waiting for release to live) unknown (0 of 2 known).',
+  ].join('\n');
+  for (const [read, shown] of [[async () => flow, true], [async () => { throw new Error('history down'); }, false]] as const) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async () => undefined });
+    const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [], flow: read };
+    assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+    assert.equal(await createDigestRunner(deps)({ ...briefJob(DIGEST_SINCE.toISOString()), kind: 'digest' }, BRIEF_NOW), 'ok');
+    for (const kind of ['brief', 'digest'] as const) assert.equal(latestReport(db, kind)?.detail.includes(expected), shown, `${kind}, shown ${shown}`);
+    assert.equal(listEvents(db, 0, 50).some((entry) => entry.payload['stage'] === 'brief_flow'), !shown);
+  }
 });
 
 test('the brief counts active holds without codes or reasons', () => {

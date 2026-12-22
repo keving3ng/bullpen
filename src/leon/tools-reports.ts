@@ -22,7 +22,7 @@ export function buildReportTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     defineTool(
       deps,
       'report_details',
-      'The full detail behind the last morning brief or weekly digest Kevin got (what finished, what is stuck and why, alerts, holds, usage), stored when it was sent. Use it to answer his follow-up ("details", "more on X", "what shipped?"), with only the part he asked about. '
+      'The full detail behind the last morning brief or weekly digest Kevin got (what finished, what is stuck and why, where work waits between implementation and a healthy release, alerts, holds, usage), stored when it was sent. Use it to answer his follow-up ("details", "more on X", "what shipped?"), with only the part he asked about. '
         + 'kind shadow: the last 30 days of the Haiku-with-Opus-advisor trial against live Opus (judge verdicts, cost per turn, latency, advisor call rate). '
         + 'kind model_calls: per kind of model call over the last 30 days, calls a day, tokens per call, list-price cost per call and per month (what it would take from the API credit).',
       REPORT_DETAILS_SHAPE,

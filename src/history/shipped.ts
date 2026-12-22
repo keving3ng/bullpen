@@ -116,10 +116,23 @@ function changeOf(task: DoneTask, events: TaskEvent[], finish: Finish, records: 
   };
 }
 
+function notAChange(task: DoneTask, umbrellas: ReadonlySet<string>): boolean {
+  if (task.labels.some((label) => IMPORT_LABELS.has(label))) return true;
+  return NOT_A_CHANGE_TYPES.has(task.workType) || AUDIT_TITLE.test(task.title) || umbrellas.has(task.id);
+}
+
 function isChange(task: DoneTask, umbrellas: ReadonlySet<string>): boolean {
-  if (task.labels.some((label) => IMPORT_LABELS.has(label))) return false;
-  if (NOT_A_CHANGE_TYPES.has(task.workType) || AUDIT_TITLE.test(task.title)) return false;
-  return !umbrellas.has(task.id) && task.completedAt !== undefined;
+  return !notAChange(task, umbrellas) && task.completedAt !== undefined;
+}
+
+function umbrellasOf(tasks: DoneTask[]): Set<string> {
+  return new Set(tasks.flatMap((task) => (task.parentId === undefined ? [] : [task.parentId])));
+}
+
+/** BULLPEN-267: done tickets the scoreboard never counts as a change (imports, research, audits, umbrellas). */
+export function notChanges(tasks: DoneTask[]): Set<string> {
+  const umbrellas = umbrellasOf(tasks);
+  return new Set(tasks.filter((task) => notAChange(task, umbrellas)).map((task) => task.id));
 }
 
 function byTask(events: TaskEvent[]): Map<string, TaskEvent[]> {
@@ -134,7 +147,7 @@ function byTask(events: TaskEvent[]): Map<string, TaskEvent[]> {
 
 /** Every shipped change, oldest first. */
 export function shippedChanges(tasks: DoneTask[], events: TaskEvent[], records: BullpenRecords): ShippedChange[] {
-  const umbrellas = new Set(tasks.flatMap((task) => (task.parentId === undefined ? [] : [task.parentId])));
+  const umbrellas = umbrellasOf(tasks);
   const grouped = byTask(events);
   // Offset paging can return a task twice when another finishes between pages.
   const unique = [...new Map(tasks.map((task) => [task.id, task])).values()];

@@ -31,6 +31,8 @@ import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys }
 import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
+import { flowLines } from '../history/flow.js';
+import type { Flow } from '../history/flow.js';
 import type { StaleWaitGroup } from '../stale-waits.js';
 
 /**
@@ -100,6 +102,8 @@ export interface BriefInput {
   resolved?: ReadonlySet<string>;
   /** Ticket titles by id, for tickets whose events carry none (looked up in Workbench by the runner). */
   titles?: ReadonlyMap<string, string>;
+  /** BULLPEN-267: where work waits (the shipped history's flow); absent before the history is built. */
+  flow?: Flow;
 }
 
 export interface DigestInput {
@@ -116,6 +120,7 @@ export interface DigestInput {
   approvalLine?: string;
   titles?: ReadonlyMap<string, string>;
   resolved?: ReadonlySet<string>;
+  flow?: Flow;
 }
 
 interface BlockedItem {
@@ -549,6 +554,7 @@ export function briefDetail(input: BriefInput): string {
     quiet,
     ...done,
     ...stuck,
+    ...(input.flow === undefined ? [] : flowLines(input.flow)),
     ...fyiSection([
       selfDeployTrouble(input.selfDeploys ?? []),
       highUsageLine(input.readings, input.tz),
@@ -612,6 +618,7 @@ export function digestDetail(input: DigestInput): string {
     quiet,
     ...done,
     ...stuck,
+    ...(input.flow === undefined ? [] : flowLines(input.flow)),
     ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine)]),
   ]).join('\n');
 }
@@ -770,6 +777,8 @@ export interface BriefRunnerDeps {
    * BULLPEN-50: also names tickets whose events carry no title. Absent: those are counted, not named.
    */
   ticketState?: (id: string) => Promise<TicketState>;
+  /** BULLPEN-267: the shipped history's flow for the detail; undefined (not built, or failed): no section. */
+  flow?: () => Promise<Flow | undefined>;
 }
 
 function previousFire(lastFireAt: string | undefined, now: Date, fallbackMs: number): Date {
@@ -805,6 +814,17 @@ async function staleWaitsOrUndefined(deps: BriefRunnerDeps): Promise<StaleWaitGr
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_stale_waits', message } });
     return undefined;
+  }
+}
+
+/** The flow, or nothing: a failed read costs the report only its "Where work waits" section (logged). */
+async function flowOrEmpty(deps: BriefRunnerDeps): Promise<{ flow?: Flow }> {
+  try {
+    const flow = await deps.flow?.();
+    return flow === undefined ? {} : { flow };
+  } catch (error) {
+    logSendFailure(deps, 'brief_flow', error);
+    return {};
   }
 }
 
@@ -959,6 +979,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
     const staleWaits = await staleWaitsOrUndefined(deps);
+    const flow = await flowOrEmpty(deps);
     const held = deps.notifier.takeHeld();
     const input: BriefInput = {
       db: deps.db,
@@ -978,6 +999,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
       ...(staleWaits === undefined ? {} : { staleWaits }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
+      ...flow,
     };
     if (!(await sendReport(deps, 'brief', buildBrief(input), briefDetail(input), now))) return 'error';
     held.clear();
@@ -1011,6 +1033,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       resolved,
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
+      ...(await flowOrEmpty(deps)),
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
     return (await sendReport(deps, 'digest', buildDigest(input), digestDetail(input), now)) ? 'ok' : 'error';

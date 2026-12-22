@@ -853,6 +853,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // Without the minter token the brief omits the self-deploy lines.
     selfDeploys: listOwnSelfDeploys,
     ticketState: (id: string) => leonWorkbench.getTicketState(id),
+    // BULLPEN-267: the brief's "Where work waits" reads the scoreboard's history (one source for both).
+    flow: async () => (await history.current())?.flow,
   };
   // The self-audit: a separate read-only query (never Leon's conversation) that files a proposal document.
   const audit = createAuditRunner({

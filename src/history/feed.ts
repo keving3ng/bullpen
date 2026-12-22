@@ -1,4 +1,5 @@
 import { rounded, UNKNOWN } from './shipped.js';
+import type { Flow } from './flow.js';
 import type { Known, ShippedChange } from './shipped.js';
 
 const WEEKS_SHOWN = 4;
@@ -39,6 +40,8 @@ export interface HistoryFeed {
   days: Day[];
   /** Newest first; none from before the first shipped change. */
   weeks: Week[];
+  /** BULLPEN-267: where work waits between implementation and a healthy release. */
+  flow: Flow;
 }
 
 /** YYYY-MM-DD of an instant in the given zone. */
@@ -101,12 +104,12 @@ function weeksOf(days: Day[], today: string): Week[] {
 }
 
 /** The daily history and the weekly numbers, both from the same changes (oldest first). */
-export function historyFeed(changes: ShippedChange[], now: Date, timeZone: string): HistoryFeed {
+export function historyFeed(changes: ShippedChange[], flow: Flow, now: Date, timeZone: string): HistoryFeed {
   const byDay = new Map<string, ShippedChange[]>();
   for (const change of changes) {
     const day = dayIn(new Date(change.shipped_at), timeZone);
     byDay.set(day, [...(byDay.get(day) ?? []), change]);
   }
   const days = [...byDay].map(([day, entries]) => ({ day, changes: entries }));
-  return { generated_at: now.toISOString(), time_zone: timeZone, days, weeks: weeksOf(days, dayIn(now, timeZone)) };
+  return { generated_at: now.toISOString(), time_zone: timeZone, days, weeks: weeksOf(days, dayIn(now, timeZone)), flow };
 }

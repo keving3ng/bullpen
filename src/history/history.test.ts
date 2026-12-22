@@ -160,3 +160,41 @@ test('BULLPEN-96: a failed rebuild is reported, retried ever more slowly, and le
     assert.equal(errors.length, expected, `after ${seconds}s`);
   }
 });
+
+test('BULLPEN-267: ticket timelines give stage counts and median waits, each ticket once per stage, never a merge as live', async () => {
+  const awaiting = { status: 'blocked', blocker: { cause: 'dependency', reason: 'PRIVATE', resolution: { owner: 'agent', action: 'ships with next self-deploy' } } };
+  const failedCheck = { status: 'blocked', blocker: { cause: 'verification', reason: 'PRIVATE', resolution: { owner: 'agent', action: 'Leon reviews' } } };
+  const liveEvidence = { result: `PRIVATE\n\nEvidence: ${JSON.stringify({ commit: 'abc', release_id: 'rel-1', health: 'watch passed' })}` };
+  const releaseJobProof = { result: 'Live: shipped by Bullpen\'s release job in Keg release rel-2 (self-deploy sd-2) at abc.\n\n## Proof\nlive: Keg release rel-2, self-deploy sd-2 succeeded, commit abc, health watch passed' };
+  const merged = { result: `PRIVATE\n\nEvidence: ${JSON.stringify({ commit: 'abc', health: 'pushed to main by Bullpen after the denied-paths check' })}` };
+  const feed = await build([
+    // Released by its own run, but no claim is logged: neither wait is known.
+    { id: 'A-1', steps: [CREATED, done(3, liveEvidence)] },
+    // Merged, waited 6 h for the release job, then live.
+    { id: 'A-2', steps: [CREATED, [2, 'claim', 'claim', COORDINATOR], [4, 'updated', awaiting, COORDINATOR], [10, 'updated', { status: 'done', blocker: null, ...releaseJobProof }]] },
+    // A retry: failed a check, back to Ready, claimed again, now waiting for release. Queued and active count once.
+    { id: 'A-3', steps: [CREATED, CLAIM, [2, 'updated', failedCheck, COORDINATOR], [5, 'updated', { status: 'ready' }], [6, 'claim', 'claim', COORDINATOR], [9, 'updated', awaiting, COORDINATOR]] },
+    // A failed release: waiting for release, then held for rework, so it is an outside wait and never live.
+    { id: 'A-4', steps: [CREATED, CLAIM, [3, 'updated', awaiting, COORDINATOR], [5, 'updated', { blocker: failedCheck.blocker }]] },
+    // A merge closed as done with no release: implemented and verified, not live.
+    { id: 'A-5', steps: [CREATED, CLAIM, done(2, merged)] },
+    { id: 'A-6', steps: [CREATED] },
+    // Handed in for review after 2 h and approved much later: implemented at the hand-in, still not live.
+    { id: 'A-7', steps: [CREATED, CLAIM, [3, 'updated', { status: 'review' }, COORDINATOR], [20, 'review_decided', { to: 'done' }, 'kevin']] },
+  ]);
+  const counts = (queued: number, active: number, implemented: number, release: number, live: number, external: number) => ({
+    queued, active, implemented_verified: implemented, waiting_for_release: release, live, external,
+  });
+  assert.deepEqual(feed.flow.now, counts(1, 0, 2, 1, 2, 1));
+  assert.deepEqual(feed.flow.windows.map((window) => window.days), [7, 30]);
+  for (const window of feed.flow.windows) {
+    assert.equal(window.to, NOW.toISOString());
+    assert.deepEqual(window.entered, counts(7, 5, 2, 3, 2, 3), `${window.days} days`);
+    // A-2 2 h, A-3 8 h (claim to its wait for release), A-4 2 h, A-5 1 h, A-7 2 h; A-1 unknown.
+    assert.deepEqual(window.implementation_hours, { value: 2, known: 5, tickets: 6 });
+    // A-2 waited 6 h; A-1 went live in its run.
+    assert.deepEqual(window.release_wait_hours, { value: 6, known: 1, tickets: 2 });
+  }
+  const reviewed = await build([{ id: 'A-7', steps: [CREATED, CLAIM, [3, 'updated', { status: 'review' }, COORDINATOR], [20, 'review_decided', { to: 'done' }, 'kevin']] }]);
+  assert.equal(reviewed.flow.windows[0]?.implementation_hours.value, 2, 'implemented at the hand-in, not at the approval');
+});

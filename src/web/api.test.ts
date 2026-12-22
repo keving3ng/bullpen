@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { flowOf } from '../history/flow.js';
 import type { AddressInfo } from 'node:net';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -43,7 +44,7 @@ function apiDeps(db: DatabaseSync, redactor: Redactor, now: () => Date, usage: U
     usage: () => usage, apiCredit,
     serviceKeys: ['alpha-svc', 'beta-svc', 'gamma-svc'],
     tz: 'America/Toronto',
-    history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [] }),
+    history: () => ({ generated_at: NOW.toISOString(), time_zone: 'UTC', days: [], weeks: [], flow: flowOf([], new Set(), new Date(NOW_MS)) }),
   };
 }
 

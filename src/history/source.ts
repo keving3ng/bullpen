@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchHistoryReader } from '../clients/workbench.js';
 import { historyFeed } from './feed.js';
+import { flowOf } from './flow.js';
 import type { HistoryFeed } from './feed.js';
 import { doneTaskFromJson, taskEventFromJson } from './records.js';
-import { shippedChanges } from './shipped.js';
+import { notChanges, shippedChanges } from './shipped.js';
 import type { BullpenRecords } from './shipped.js';
 
 /** The history is daily; an hourly rebuild keeps today's changes close enough. */
@@ -70,7 +71,8 @@ export class HistorySource {
       const tasks = rawTasks.flatMap((raw) => doneTaskFromJson(raw) ?? []);
       const events = rawEvents.flatMap((raw) => taskEventFromJson(raw) ?? []);
       const now = this.deps.now();
-      this.feed = historyFeed(shippedChanges(tasks, events, bullpenRecords(this.deps.db)), now, this.deps.timeZone);
+      const flow = flowOf(events, notChanges(tasks), now);
+      this.feed = historyFeed(shippedChanges(tasks, events, bullpenRecords(this.deps.db)), flow, now, this.deps.timeZone);
       this.nextBuildMs = now.getTime() + REFRESH_MS;
       this.failures = 0;
     } catch (error) {
