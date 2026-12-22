@@ -147,7 +147,7 @@ function failedStep(step: string, result: CoordExecResult): string | undefined {
 /** Linux (GNU) and macOS (BSD) tools disagree on flags. Linux keeps exactly the flags it always had; macOS gets the same effect without the ones it rejects. */
 const ON_MACOS = process.platform === 'darwin';
 
-/** GNU tools take `--` to end the options; macOS chown and cp read `--` as a file name. Paths here are absolute. */
+/** GNU tools take `--` to end the options. macOS chown rejects it after the owner operand, so it is left out there; the paths are absolute, so nothing can start with a dash. */
 function endOfOptions(): string[] {
   return ON_MACOS ? [] : ['--'];
 }
