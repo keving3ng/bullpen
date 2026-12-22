@@ -512,6 +512,19 @@ test('BULLPEN-262: only a verified fix with full run coverage resolves; silence 
   assert.match(reopened?.content ?? '', /Findings to date: 0 new, 0 open, 0 waiting, 0 resolved, 1 reopened\./);
 });
 
+test('release review (audit window): a run that starts after the window ends is not read or counted, so it cannot fill a page or mark coverage complete', async () => {
+  const h = lifecycle();
+  const insert = h.s.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES (?, 'overpour', 'POUR-2', 5, 'done', 't', ?)");
+  insert.run('run-in-window', new Date(h.t0 - HOUR).toISOString());
+  insert.run('run-after-window', new Date(h.t0 + HOUR).toISOString());
+  const e1 = eventAt(h.s.db, h.t0 - HOUR);
+  const report = [submit([finding([{ kind: 'event', ref: e1 }], 'Late run')])] as Array<[string, unknown]>;
+  const out = await h.audit(0, DAILY_AUDIT_SCOPE, [['audit_runs', {}], ...report]);
+  assert.match(h.outputs.get('audit_runs') ?? '', /run-in-window/);
+  assert.doesNotMatch(h.outputs.get('audit_runs') ?? '', /run-after-window/);
+  assert.match(out?.content ?? '', /Coverage: read 2 of 2 runs and/, 'only the two in-window runs are counted');
+});
+
 test('BULLPEN-262: audit_runs pages past 100 runs, and a report that read fewer runs than its window holds flags partial coverage', async () => {
   const h = lifecycle();
   const insert = h.s.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES (?, 'overpour', 'POUR-2', 5, 'done', 't', ?)");

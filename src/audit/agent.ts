@@ -197,6 +197,11 @@ function sinceIso(deps: AuditReadDeps): string {
   return new Date(deps.now().getTime() - (deps.windowMs ?? WEEKLY_AUDIT_SCOPE.windowMs)).toISOString();
 }
 
+/** The window's fixed end: rows that start after it are not part of this audit, so they neither fill a page nor count. */
+function untilIso(deps: AuditReadDeps): string {
+  return deps.now().toISOString();
+}
+
 function truncated(text: string): string {
   return text.length <= MAX_PAYLOAD_CHARS ? text : `${text.slice(0, MAX_PAYLOAD_CHARS)}…`;
 }
@@ -210,11 +215,11 @@ type EventsInput = z.output<z.ZodObject<typeof EVENTS_SHAPE>>;
 
 async function readEvents(deps: AuditReadDeps, session: ReadToolSession, input: EventsInput): Promise<string> {
   const kindFilter = input.kind === undefined ? '' : ' AND kind = ?';
-  const params: Array<string | number> = [input.afterId ?? 0, sinceIso(deps)];
+  const params: Array<string | number> = [input.afterId ?? 0, sinceIso(deps), untilIso(deps)];
   if (input.kind !== undefined) params.push(input.kind);
   params.push(input.limit ?? DEFAULT_EVENT_LIMIT);
   const rows = deps.db
-    .prepare(`SELECT id, ts, actor, kind, project, ticket, directive, payload FROM events WHERE id > ? AND ts >= ?${kindFilter} ORDER BY id ASC LIMIT ?`)
+    .prepare(`SELECT id, ts, actor, kind, project, ticket, directive, payload FROM events WHERE id > ? AND ts >= ? AND ts <= ?${kindFilter} ORDER BY id ASC LIMIT ?`)
     .all(...params);
   for (const row of rows) session.ledger?.events.add(Number(row['id']));
   const events = rows.map((row) => ({ ...row, payload: truncated(String(row['payload'])) }));
@@ -234,12 +239,12 @@ async function readRuns(deps: AuditReadDeps, session: ReadToolSession, input: Ru
   const rows = deps.db
     .prepare(
       'SELECT id, project, ticket, directive, status, outcome, started_at, ended_at, usage_delta, model, retry_model, cost_usd FROM runs '
-        + 'WHERE started_at >= ? ORDER BY started_at DESC, id ASC LIMIT ? OFFSET ?',
+        + 'WHERE started_at >= ? AND started_at <= ? ORDER BY started_at DESC, id ASC LIMIT ? OFFSET ?',
     )
-    .all(since, input.limit ?? DEFAULT_RUN_LIMIT, offset);
+    .all(since, untilIso(deps), input.limit ?? DEFAULT_RUN_LIMIT, offset);
   for (const row of rows) session.ledger?.runs.add(String(row['id']));
   // BULLPEN-262: a window with more runs than one page says so, so the audit pages on instead of stopping at 100.
-  const totalRow = deps.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE started_at >= ?').get(since);
+  const totalRow = deps.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE started_at >= ? AND started_at <= ?').get(since, untilIso(deps));
   const total = totalRow === undefined ? 0 : Number(totalRow['n']);
   const end = offset + rows.length;
   const more = end < total ? `; call again with offset ${end} for more` : '; no more runs';
