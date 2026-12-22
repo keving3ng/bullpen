@@ -376,6 +376,53 @@ test('sprint (Dec 22 1 AM ET to Dec 25 2 AM ET): five-hour windows run to the ha
   assert.equal(decide(input(normalDay, { readings: weekly(normalDay), predictedCost: 0.01 })).allow, false);
 });
 
+test('Kevin 21 Dec: in the sprint the five-hour ceiling is 98% at any hour, and a five-hour warning blocks only outside it', () => {
+  const sprintMorning = new Date('2026-12-23T12:30:00Z'); // 07:30 Toronto, morning band
+  const normalMorning = new Date('2026-12-21T12:30:00Z');
+  const resetsAt = nowSeconds(sprintMorning) + HOUR_S;
+  const warned = (at: Date): WindowReading[] => [reading('five_hour', 0.5, at, { status: 'allowed_warning', resetsAt })];
+  const cases: [string, PacerInput, string | true][] = [
+    ['sprint morning at 85% + 10% is under 98%', input(sprintMorning, { readings: [reading('five_hour', 0.85, sprintMorning)] }), true],
+    ['sprint morning at 89% + 10% passes 98%', input(sprintMorning, { readings: [reading('five_hour', 0.89, sprintMorning)] }), 'daytime_reserve'],
+    ['a sprint five-hour warning does not block', input(sprintMorning, { readings: warned(sprintMorning) }), true],
+    ['outside a sprint a five-hour warning blocks', input(normalMorning, { readings: warned(normalMorning) }), 'usage_warning'],
+  ];
+  for (const [name, asked, expected] of cases) {
+    const decision = decide(asked);
+    assert.equal(decision.allow ? true : decision.reason, expected, name);
+  }
+});
+
+test('Kevin 22 Dec: outside a sprint the 50/70/90 five-hour ceilings stand, and the BULLPEN-305 run ceiling near a weekly reset survives them', () => {
+  const normalDay = new Date('2026-12-21T17:00:00Z');
+  const fiveHour = (at: Date, utilization: number): WindowReading => reading('five_hour', utilization, at);
+  const cases: [string, Date, number, string | true][] = [
+    ['daytime 40% + 10% is at the 50% ceiling', DAYTIME, 0.4, true],
+    ['daytime 41% + 10% passes it', DAYTIME, 0.41, 'daytime_reserve'],
+    ['morning 61% + 10% passes 70%', MORNING, 0.61, 'daytime_reserve'],
+    ['overnight 81% + 10% passes 90%', OVERNIGHT, 0.81, 'daytime_reserve'],
+    ['overnight 80% + 10% is at 90%', OVERNIGHT, 0.8, true],
+  ];
+  for (const [name, at, utilization, expected] of cases) {
+    const decision = decide(input(at, { readings: [fiveHour(at, utilization)] }));
+    assert.equal(decision.allow ? true : decision.reason, expected, name);
+  }
+  const nearReset = [fiveHour(normalDay, 0.3), reading('seven_day', 0.58, normalDay, { resetsAt: nowSeconds(normalDay) + 3 * HOUR_S })];
+  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 4 })).allow, true, 'BULLPEN-305: five runs at once under the daytime ceiling');
+  assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 5 })).allow, false, 'BULLPEN-305: the run ceiling is five');
+});
+
+test('Kevin 22 Dec: a release with under 3% of the five-hour block left waits for the reset (release_waits_for_reset)', () => {
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const resetsAt = nowSeconds(sprintDay) + HOUR_S;
+  const release = (utilization: number): PacerInput =>
+    input(sprintDay, { priority: 1, skipWeeklyPace: true, skipConcurrency: true, predictedCost: 0.01, readings: [reading('five_hour', utilization, sprintDay, { resetsAt })] });
+  assert.deepEqual(decide(release(0.975)), { allow: false, band: 'daytime', reason: 'release_waits_for_reset', retryAt: resetsAt });
+  assert.equal(decide(release(0.96)).allow, true, 'with 4% left the release starts');
+  const run = decide({ ...release(0.975), skipWeeklyPace: false, skipConcurrency: false });
+  assert.equal(run.allow ? '' : run.reason, 'daytime_reserve', 'an ordinary run at 97.5% keeps its own reason');
+});
+
 test('BULLPEN-295: an allowed reading for the window that paused dispatch lifts the pause (manual reset)', () => {
   const db = openDatabase(':memory:');
   const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;

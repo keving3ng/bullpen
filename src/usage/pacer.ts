@@ -8,7 +8,7 @@ import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordRea
 import type { WindowReading } from './readings.js';
 import { HARD_CEILING, isSprint, PACE_TARGET, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
-export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
+export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage' | 'release_waits_for_reset';
 
 /**
  * `retryAt` is Unix epoch seconds, when known. `usageRefresh: 'failed'` marks a `stale_usage` refusal made after the
@@ -299,9 +299,27 @@ function overnightCap(input: ConcurrencyInput, limits: RunLimits): number | unde
   return limits.sprint;
 }
 
-/** A five-hour warning blocks; a weekly warning is left to the weekly pace. */
-function warningDecision(band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
+/**
+ * A five-hour warning blocks outside a sprint; a weekly warning is left to the weekly pace. Kevin (21 Dec): in a sprint
+ * a five-hour warning does not block; only a limit or the 98% ceiling does.
+ */
+function warningDecision(band: Band, fiveHour: WindowReading | undefined, now: Date): PacerDecision | undefined {
+  if (isSprint(now)) return undefined;
   return fiveHour?.status === 'allowed_warning' ? deny(band, 'usage_warning', fiveHour.resetsAt) : undefined;
+}
+
+/** Kevin (22 Dec): a release needs this much of the five-hour block left; with less it waits for the reset. */
+const RELEASE_HEADROOM = 0.03;
+
+/**
+ * Kevin (22 Dec): a release (the only caller that sets `skipWeeklyPace`, src/release/job.ts) with less than
+ * RELEASE_HEADROOM of the five-hour block left is refused as `release_waits_for_reset`, retrying at the reset, so the
+ * release job can wait for it instead of failing.
+ */
+function releaseHeadroomDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
+  if (input.skipWeeklyPace !== true || fiveHour === undefined) return undefined;
+  if (1 - fiveHour.utilization >= RELEASE_HEADROOM) return undefined;
+  return deny(band, 'release_waits_for_reset', fiveHour.resetsAt);
 }
 
 function weeklyDecision(input: PacerInput, band: Band, readings: WindowReading[]): PacerDecision | undefined {
@@ -341,8 +359,8 @@ export function decideOffSubscription(input: { now: Date; tz: string; activeRuns
 }
 
 /**
- * Pure dispatch verdict. Order: pause and stale usage (everyone) → hard ceiling (everyone) → P0 allowed →
- * concurrency → Kevin's override allowed → five-hour warning → weekly pace → five-hour ceiling (reported as
+ * Pure dispatch verdict. Order: pause and stale usage (everyone) → release headroom (releases) → hard ceiling
+ * (everyone) → P0 allowed → concurrency → Kevin's override allowed → five-hour warning (outside a sprint) → weekly pace → five-hour ceiling (reported as
  * `daytime_reserve` in every band).
  */
 export function decide(input: PacerInput): PacerDecision {
@@ -355,6 +373,8 @@ export function decide(input: PacerInput): PacerDecision {
   if (stale !== undefined) return stale;
   const estimated = estimatedReadings(input, readings, read);
   const fiveHour = estimated.find((reading) => reading.window === 'five_hour');
+  const releaseWaits = releaseHeadroomDecision(input, band, fiveHour);
+  if (releaseWaits !== undefined) return releaseWaits;
   const blocked = hardCeilingDecision(input, band, estimated);
   if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
@@ -362,7 +382,7 @@ export function decide(input: PacerInput): PacerDecision {
   if (concurrency !== undefined) return concurrency;
   if (input.override === true) return { allow: true, band };
   const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, estimated);
-  const refusal = warningDecision(band, fiveHour) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
+  const refusal = warningDecision(band, fiveHour, input.now) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
   return refusal ?? { allow: true, band };
 }
 
