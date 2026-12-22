@@ -600,3 +600,15 @@ test('LEON-REPLY-6: a resumed turn that fails after its tools already messaged K
     assert.deepEqual(attempts, ['s-1'], failure);
   }
 });
+
+test('LEON-REPLY-8: after a resumed turn fails following a tool call, the next message starts a fresh session instead of resuming the failed one', async () => {
+  const toolUse = { type: 'assistant', session_id: 's-1', message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__bullpen__notify_kevin', input: { text: 'Deployed vball' } }] } } as unknown as SDKMessage;
+  for (const failure of ['api error', AUTH_ERROR]) {
+    const { db, fake, leon } = setup([[toolUse, errorResult([failure])], [successResult('Hi.', 's-2')]]);
+    saveConversationSession(db, MAIN_CONVERSATION, 's-1');
+    await leon.handle('deploy vball', kevin('deploy vball'));
+    await leon.handle('hi', kevin('hi'));
+    assert.deepEqual(fake.calls.map((options) => options.resume), ['s-1', undefined], failure);
+    assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-2', failure);
+  }
+});
