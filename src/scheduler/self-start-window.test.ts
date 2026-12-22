@@ -5,62 +5,68 @@ import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { SELF_START_GRANTS, SELF_START_WINDOW_ENDS, selfStartWindowAllows, windowAllowsClaim, type SelfStartGrant, type WindowTicket } from './self-start-window.js';
 
-function firstGrant(): SelfStartGrant {
-  const first = SELF_START_GRANTS[0];
-  if (first === undefined) throw new Error('the window has no grants');
-  return first;
+function grantFor(ticket: string): SelfStartGrant {
+  const grant = SELF_START_GRANTS.find((entry) => entry.ticket === ticket);
+  if (grant === undefined) throw new Error(`${ticket} is not on the window list`);
+  return grant;
 }
 
-const grant = firstGrant();
 const OPEN = new Date('2026-12-23T12:00:00Z');
 
-function windowTicket(overrides: Partial<WindowTicket> = {}): WindowTicket {
-  return {
-    id: grant.ticket,
-    digest: grant.digest,
-    status: 'unasked',
-    denied: false,
-    projectId: 'bullpen',
-    title: 'Fix the report layout',
-    description: 'The totals row overlaps the table.',
-    acceptance: '',
-    labels: [],
-    createdBy: 'claude-mac',
-    createdByAuthenticated: true,
-    ...overrides,
-  };
+function windowTicket(id: string, overrides: Partial<WindowTicket> = {}): WindowTicket {
+  const grant = grantFor(id);
+  return { id, digest: grant.digest, status: 'unasked', denied: false, labels: [], labelsUnreadable: undefined, ...overrides };
 }
 
-test('BULLPEN-326: a granted, trusted, unasked ticket starts in the window only when nothing else is open', () => {
+test('BULLPEN-326: a listed ticket with its real labels starts in the window', () => {
+  const real: Array<[string, string[]]> = [
+    ['BULLPEN-239', ['release-reviewer']],
+    ['BULLPEN-252', ['release-finding']],
+    ['BULLPEN-267', []],
+    ['BULLPEN-271', ['modular-orchestration']],
+  ];
+  for (const [id, labels] of real) {
+    assert.equal(selfStartWindowAllows(SELF_START_GRANTS, windowTicket(id, { labels }), OPEN), true, id);
+  }
+});
+
+test('BULLPEN-326: the window refuses any ticket not on the list, whatever else holds', () => {
+  assert.equal(selfStartWindowAllows(SELF_START_GRANTS, { id: 'BULLPEN-340', digest: grantFor('BULLPEN-239').digest, status: 'unasked', denied: false, labels: [] }, OPEN), false);
+});
+
+test('BULLPEN-326: the window refuses a shipped ticket (263) even with its own digest', () => {
+  assert.equal(SELF_START_GRANTS.some((grant) => grant.ticket === 'BULLPEN-263'), false);
+});
+
+test('BULLPEN-326: the window refuses on the window end, a denial, an open request, a text change, a sensitive label, a human-held label and unreadable labels', () => {
   const cases: Array<[string, WindowTicket, Date, boolean]> = [
-    ['granted, trusted, unasked, in the window', windowTicket(), OPEN, true],
-    ['window closed', windowTicket(), SELF_START_WINDOW_ENDS, false],
-    ['recorded denial', windowTicket({ denied: true }), OPEN, false],
-    ['open request: may hide a denial Bullpen has not read, so refused', windowTicket({ status: 'waiting' }), OPEN, false],
-    ['text changed since the grant', windowTicket({ digest: 'changed' }), OPEN, false],
-    ['sensitive label added after the grant', windowTicket({ labels: ['secrets'] }), OPEN, false],
-    ['untrusted creator', windowTicket({ createdBy: 'outside-user' }), OPEN, false],
-    ['creator not authenticated', windowTicket({ createdByAuthenticated: false }), OPEN, false],
-    ['labels unreadable', windowTicket({ labelsUnreadable: true }), OPEN, false],
+    ['window closed', windowTicket('BULLPEN-239'), SELF_START_WINDOW_ENDS, false],
+    ['recorded denial', windowTicket('BULLPEN-239', { denied: true }), OPEN, false],
+    ['open request, may hide a denial not yet read', windowTicket('BULLPEN-239', { status: 'waiting' }), OPEN, false],
+    ['text changed since the grant', windowTicket('BULLPEN-239', { digest: 'changed' }), OPEN, false],
+    ['sensitive label added after the grant', windowTicket('BULLPEN-239', { labels: ['secrets'] }), OPEN, false],
+    ['human-held label added after the grant', windowTicket('BULLPEN-239', { labels: ['human-only'] }), OPEN, false],
+    ['labels unreadable', windowTicket('BULLPEN-239', { labelsUnreadable: true }), OPEN, false],
   ];
   for (const [name, ticket, now, expected] of cases) {
     assert.equal(selfStartWindowAllows(SELF_START_GRANTS, ticket, now), expected, name);
   }
 });
 
-test('BULLPEN-326: a claimed window start is refused once the window closes, a denial is recorded, the text changed, or a sensitive label appears', () => {
-  const claim = (fields: Partial<WindowTicket>, now: Date, record?: 'denied'): boolean => {
+test('BULLPEN-326: a claimed window start is refused once the window closes, a denial is recorded, the text changed, or a sensitive or human-held label appears', () => {
+  const claim = (fields: { labels?: string[]; labelsUnreadable?: true; digest?: string }, now: Date, record?: 'denied'): boolean => {
     const db = openDatabase(':memory:');
-    if (record !== undefined) appendEvent(db, new Redactor(), { actor: 'test', kind: 'ticket_start', ticket: grant.ticket, payload: { request: 'r1', state: record } });
-    const ticket = windowTicket(fields);
-    return windowAllowsClaim(db, { id: ticket.id, digest: ticket.digest, projectId: ticket.projectId, title: ticket.title, description: ticket.description, acceptance: ticket.acceptance, labels: ticket.labels, createdBy: ticket.createdBy, createdByAuthenticated: ticket.createdByAuthenticated }, now);
+    if (record !== undefined) appendEvent(db, new Redactor(), { actor: 'test', kind: 'ticket_start', ticket: 'BULLPEN-239', payload: { request: 'r1', state: record } });
+    return windowAllowsClaim(db, { id: 'BULLPEN-239', digest: fields.digest ?? grantFor('BULLPEN-239').digest, labels: fields.labels ?? [], labelsUnreadable: fields.labelsUnreadable }, now);
   };
   const cases: Array<[string, boolean, boolean]> = [
-    ['in the window, granted text, no denial, no sensitive label', claim({}, OPEN), true],
-    ['window closed at claim', claim({}, SELF_START_WINDOW_ENDS), false],
-    ['text changed since the grant', claim({ digest: 'changed' }, OPEN), false],
-    ['sensitive label added after the grant', claim({ labels: ['secrets'] }, OPEN), false],
-    ['denial recorded', claim({}, OPEN, 'denied'), false],
+    ['in the window, granted text, no denial, no label change', true, claim({}, OPEN)],
+    ['window closed at claim', false, claim({}, SELF_START_WINDOW_ENDS)],
+    ['text changed since the grant', false, claim({ digest: 'changed' }, OPEN)],
+    ['sensitive label added after the grant', false, claim({ labels: ['secrets'] }, OPEN)],
+    ['human-held label added after the grant', false, claim({ labels: ['human-only'] }, OPEN)],
+    ['labels unreadable at claim', false, claim({ labelsUnreadable: true }, OPEN)],
+    ['denial recorded', false, claim({}, OPEN, 'denied')],
   ];
   for (const [name, expected, actual] of cases) assert.equal(actual, expected, name);
 });
