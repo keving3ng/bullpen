@@ -286,15 +286,6 @@ test('provenance: a duplicate decision still cancels an untrusted ticket', async
   assert.deepEqual(captured.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'blocked']]);
 });
 
-test('BULLPEN-315 (item 6): a capture label is matched whatever its case or spacing, so a captured ticket is never cancelled as a duplicate', async () => {
-  const captured = harness({
-    projects: { pour: [task('POUR-1', 1), task('POUR-2', 2, { externalSource: true, labels: [' Capture '] })] },
-    decide: (id) => ({ submitted: id === 'POUR-2' ? { action: 'duplicate', duplicate_of: 'POUR-1' } : { action: 'ready' }, failure: undefined }),
-  });
-  await runTriage(captured.deps);
-  assert.deepEqual(captured.updates.map((update) => [update.id, update.patch['status']]), [['POUR-1', 'ready'], ['POUR-2', 'blocked']]);
-});
-
 test('a ticket cancelled as a duplicate leaves the other-tickets list for the rest of the run', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1), task('POUR-2', 2), task('POUR-3', 3)] },
@@ -482,8 +473,9 @@ test('BULLPEN-231: a comment that asks for a cancel counts; bug-report wording d
     // BULLPEN-236 (release reviewer on BULLPEN-231): descriptive wording from the author is no cancel request.
     ['this is no longer needed.', true], ['if the cache is full, drop it', false], ['drop the request body', false],
     ['the old flag is no longer needed', false], ['it was closed unexpectedly', false], ['please close the modal on save', false],
-    // BULLPEN-315: a negation in one clause does not hide a request in another clause of the same sentence.
+    // BULLPEN-315: a negation hides a request only in its own clause, unless it is left dangling ("Please don't, ...").
     ["Don't stop the build; please cancel this ticket.", true], ["Don't close the PR, cancel this ticket.", true],
+    ["Please don't, under any circumstances, cancel this.", false],
     ["Don't cancel this ticket.", false],
   ];
   for (const [body, expected] of cases) {

@@ -38,13 +38,28 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
   new RegExp(String.raw`\b(?:i|we)\s+withdraw\b`, 'i'),
 ];
 
-const NEGATED = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\s+(?:\w+\s+){0,2}${VERB}\b`, 'i');
+const NEGATION = String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)`;
+const NEGATED = new RegExp(String.raw`${NEGATION}\s+(?:\w+\s+){0,2}${VERB}\b`, 'i');
+/** "Please don't, under any circumstances, cancel this": a negation that ends its clause applies to the clauses after it. */
+const DANGLING_NEGATION = new RegExp(String.raw`${NEGATION}\s*$`, 'i');
+
+/**
+ * BULLPEN-315: a negation only hides a request in its own clause, so "Don't stop the build; please cancel this ticket."
+ * still counts. A dangling negation ("Please don't, ...") negates the rest of the sentence.
+ */
+function sentenceAsksToCancel(sentence: string): boolean {
+  if (CONDITION.test(sentence)) return false;
+  for (const clause of sentence.split(/[,;]\s*/)) {
+    if (DANGLING_NEGATION.test(clause)) return false;
+    if (!NEGATED.test(clause) && REQUEST_PATTERNS.some((pattern) => pattern.test(clause))) return true;
+  }
+  return false;
+}
 
 function asksToCancel(body: string): boolean {
   if (body.trimStart().startsWith(TRIAGE_COMMENT_PREFIX)) return false;
-  // Each clause is tested alone ("Please cancel this ticket, the app is going away"); a sentence with a negation or under a condition never counts.
-  return body.split(/(?<=[.!?\n])\s*/).some((sentence) => !CONDITION.test(sentence)
-    && sentence.split(/[,;]\s*/).some((clause) => !NEGATED.test(clause) && REQUEST_PATTERNS.some((pattern) => pattern.test(clause))));
+  // Each clause is tested alone ("Please cancel this ticket, the app is going away"); a sentence under a condition never counts.
+  return body.split(/(?<=[.!?\n])\s*/).some(sentenceAsksToCancel);
 }
 
 /**
