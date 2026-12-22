@@ -40,6 +40,7 @@ import { BLOCKED_TICKETS_PREFIX, EXIT_CHANGE_REFUSED, EXIT_KEG_BUSY, KEG_BUSY_CO
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { KegError } from '../clients/keg.js';
 import type { PacerDecision } from '../usage/pacer.js';
+import { isSprint } from '../usage/weekly-pace.js';
 import { notesLines, plainProblem, RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import type { ReleaseNotes, ReleaseTicketInput } from '../selfdeploy/plain-notes.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
@@ -95,6 +96,10 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
  * or release that is stuck cannot hold the queue for good.
  */
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
+
+/** BULLPEN-306: in a sprint a waiting release holds new starts only for this drain window, at most once per gap. */
+export const SPRINT_DRAIN_MS = 30 * 60 * 1000;
+export const SPRINT_DRAIN_GAP_MS = 4 * 60 * 60 * 1000;
 
 /** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
 export const MAX_DEFERRED_TRIES = 3;
@@ -332,6 +337,11 @@ function runRef(run: RunSummary): { runId: string; project: string; ticket: stri
 export class ReleaseJob {
   private busy: Promise<void> | undefined;
   private waiting: ReleaseWait | undefined;
+  /** BULLPEN-306: whether the current wait holds new starts, set on each look; outside a sprint always true. */
+  private holdingStarts = true;
+  /** BULLPEN-306: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
+  private drainEndsMs = 0;
+  private nextDrainMs = 0;
   /** Live candidates main is known to carry (joined), so main is not fetched again for them. */
   private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
@@ -362,7 +372,7 @@ export class ReleaseJob {
    */
   holdReason(): string | undefined {
     if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
-    if (this.waiting !== undefined) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    if (this.waiting !== undefined && this.holdingStarts) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     return undefined;
   }
 
@@ -395,6 +405,7 @@ export class ReleaseJob {
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
+    this.holdingStarts = this.updateHold(this.deps.now());
     if (this.waitsForRuns(waiting)) return;
     const auth = await this.releaseAuth(ready.head);
     if (auth === undefined) {
@@ -426,6 +437,20 @@ export class ReleaseJob {
     if (active.length === 0) return false;
     if (!waiting.announced) this.event('deploy', { stage: 'release_waiting', head: waiting.head, runs: active.map(runRef) });
     waiting.announced = true;
+    return true;
+  }
+
+  /**
+   * BULLPEN-306: whether a wait holds new starts now. Outside a sprint it always does. In a sprint it holds for
+   * SPRINT_DRAIN_MS, then lets starts through until SPRINT_DRAIN_GAP_MS has passed since that drain began.
+   */
+  private updateHold(now: Date): boolean {
+    if (!isSprint(now)) return true;
+    const nowMs = now.getTime();
+    if (nowMs < this.drainEndsMs) return true;
+    if (nowMs < this.nextDrainMs) return false;
+    this.drainEndsMs = nowMs + SPRINT_DRAIN_MS;
+    this.nextDrainMs = nowMs + SPRINT_DRAIN_GAP_MS;
     return true;
   }
 
