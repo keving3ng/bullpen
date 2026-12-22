@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { McpSdkServerConfigWithInstance, Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { QueryFn } from '../leon/agent.js';
 import { MEMORY_LIST_SHAPE, MEMORY_READ_SHAPE } from '../leon/tools-memory.js';
 import type { MemoryReader } from '../leon/tools-memory.js';
@@ -281,15 +281,26 @@ function tokensOf(message: SDKMessage): number | undefined {
 /** BULLPEN-300: Workbench statuses that mean a finding's linked ticket is waiting on someone. */
 const WAITING_TICKET_STATUSES: readonly string[] = ['blocked', 'waiting_for_results'];
 
-/** The fingerprints whose evidence tickets are blocked or waiting. Throws when Workbench can't be read. */
+/**
+ * The fingerprints whose evidence tickets are blocked or waiting. A failed lookup is best-effort: the finding counts
+ * as not waiting, the failure is recorded as an event, and the report is still filed. Event ticket ids come from
+ * untrusted logs, so one bad id must not stop filing.
+ */
 async function waitingFingerprints(deps: AuditDeps, kept: readonly Finding[]): Promise<Set<string>> {
   const ticketsByFingerprint = evidenceTicketsByFingerprint(deps.db, kept);
   const entries = await Promise.all([...ticketsByFingerprint].map(async ([fingerprint, ids]) => {
-    const states = await Promise.all(ids.map((id) => deps.workbench.getTicketState(id)));
-    const waiting = states.some((state) => WAITING_TICKET_STATUSES.includes(state.ticket.status));
+    const lookups = await Promise.allSettled(ids.map((id) => deps.workbench.getTicketState(id)));
+    const waiting = lookups.some((lookup) => lookupIsWaiting(deps, lookup));
     return { fingerprint, waiting };
   }));
   return new Set(entries.filter((entry) => entry.waiting).map((entry) => entry.fingerprint));
+}
+
+function lookupIsWaiting(deps: AuditDeps, lookup: PromiseSettledResult<TicketState>): boolean {
+  if (lookup.status === 'fulfilled') return WAITING_TICKET_STATUSES.includes(lookup.value.ticket.status);
+  const message = lookup.reason instanceof Error ? lookup.reason.message : String(lookup.reason);
+  appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'error', payload: { stage: 'ticket lookup for waiting state', message } });
+  return false;
 }
 
 async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope: AuditScope): Promise<AuditResult | undefined> {
