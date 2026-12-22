@@ -37,7 +37,7 @@ export function selfStartWindowAllows(
   now: Date,
 ): boolean {
   if (now.getTime() >= SELF_START_WINDOW_ENDS.getTime()) return false;
-  if (ticket.status !== 'unasked' || ticket.denied) return false;
+  if (ticket.denied || (ticket.status !== 'unasked' && ticket.status !== 'waiting')) return false;
   return grants.some((grant) => grant.ticket === ticket.id && grant.digest === ticket.digest);
 }
 
