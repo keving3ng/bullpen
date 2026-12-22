@@ -296,6 +296,8 @@ interface SpawnRecord {
   /** Every file under the run dir at spawn time, path and content. */
   runDirFiles: Record<string, string>;
   user: CoordUser | undefined;
+  /** The fake coordinator's pid, once spawned. */
+  pid: number | undefined;
 }
 
 interface FsCall {
@@ -670,7 +672,7 @@ function makeHarness(options: FakeOptions): Harness {
     const tokenFile = opts.env['KEG_TOKEN_FILE'] ?? '';
     const recordFile = opts.env['BULLPEN_SELF_DEPLOY_FILE'];
     if (options.selfDeployRecord !== undefined && recordFile !== undefined) writeFileSync(recordFile, JSON.stringify(options.selfDeployRecord));
-    spawns.push({
+    const record: SpawnRecord = {
       args,
       cwd: opts.cwd,
       env: opts.env,
@@ -678,19 +680,23 @@ function makeHarness(options: FakeOptions): Harness {
       kegTokenValue: readFileSync(tokenFile, 'utf8'),
       runDirFiles: filesUnder(dirname(tokenFile)),
       user: opts.user,
-    });
+      pid: undefined,
+    };
+    spawns.push(record);
     for (const [path, bytes] of Object.entries(options.worktreeFiles ?? {})) writeFileSync(join(opts.cwd, path), bytes);
     if (options.plantDirAtToken === true) {
       rmSync(tokenFile);
       mkdirSync(join(tokenFile, 'inside'), { recursive: true });
     }
     const result = options.results?.[Math.min(spawns.length, options.results.length) - 1];
-    return spawn(process.execPath, [FAKE_CLAUDE], {
+    const child = spawn(process.execPath, [FAKE_CLAUDE], {
       cwd: opts.cwd,
       env: { ...opts.env, ...fixtureEnv(result === undefined ? options : { ...options, result }, spawns.length) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
+    record.pid = child.pid;
+    return child;
   };
   const secretReads = new Map<string, number>();
   const mints: MintCall[] = [];
@@ -2359,6 +2365,45 @@ test('BULLPEN-159: a usage refusal runs on the API credit for autonomous and Kev
     const raw = JSON.stringify(h.events());
     assert.ok(raw.includes('[redacted]'), `${label}: echo line was not logged`);
     assert.ok(!raw.includes(OVERFLOW_KEY), `${label}: overflow key leaked`);
+  }
+});
+
+/** True while a process with this pid exists (signal 0 only checks). */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntilDead(pid: number, timeoutMs: number): Promise<boolean> {
+  const stopAt = Date.now() + timeoutMs;
+  while (isAlive(pid) && Date.now() < stopAt) await new Promise((resolve) => setTimeout(resolve, 20));
+  return !isAlive(pid);
+}
+
+test('BULLPEN-337: a db write that fails after the coordinator starts still charges the attempt and ends the child', async () => {
+  const cases: [string, string][] = [
+    ['the pid write', 'UPDATE OF pid ON runs WHEN NEW.pid IS NOT NULL'],
+    ['the cost_complete write', 'UPDATE OF cost_complete ON runs WHEN NEW.cost_complete = 0'],
+  ];
+  for (const [label, when] of cases) {
+    const refusing = recordingPacer(PAUSED);
+    const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', pacer: () => refusing.pacer, failoverCaps: API_CREDIT_ONLY, delayMs: 20_000, killGraceMs: 200 });
+    h.db.exec(`CREATE TRIGGER fail_write BEFORE ${when} BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+    const guard = await h.sup.dispatch(AUTONOMOUS);
+    const runId = guard.runId ?? '';
+    await h.sup.whenIdle(runId);
+    const pid = h.spawns[0]?.pid ?? 0;
+    const dead = await waitUntilDead(pid, 2_000);
+    if (!dead) process.kill(-pid, 'SIGKILL');
+    assert.ok(dead, `${label}: the coordinator is still running after its run ended`);
+    // Charged its reported cost, or the no-usage floor when it was ended before it reported (a race).
+    const charged = Number(overflowPayloads(h).at(-1)?.['costUsd'] ?? 0);
+    assert.ok(charged > 0, `${label}: the attempt is charged, got ${charged}`);
+    assert.equal(h.spawns.length, 1, `${label}: no second coordinator`);
   }
 });
 

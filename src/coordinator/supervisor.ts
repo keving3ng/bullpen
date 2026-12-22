@@ -1450,7 +1450,7 @@ export class Supervisor {
     return true;
   }
 
-  /** SIGTERM to the attempt's process group, SIGKILL after the grace period; the run goes on to its next attempt. */
+  /** SIGTERM to the attempt's process group now, SIGKILL after the grace period if it has not closed by then. */
   private endAttempt(run: ActiveRun, child: ChildProcessLike): void {
     killProcessGroup(child, 'SIGTERM');
     // Cleared when this attempt's child closes (runAttempt), so it never reaches the next attempt.
@@ -3337,9 +3337,7 @@ export class Supervisor {
     const started = child.pid !== undefined;
     if (started) run.attemptsStarted += 1;
     run.stage = `coordinator attempt ${run.attemptsStarted} on ${model ?? 'the default model'}`;
-    this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
-    // BULLPEN-96: incomplete until the attempt reports, so a crash or restart in between leaves it so.
-    if (started) this.deps.db.prepare('UPDATE runs SET cost_complete = 0 WHERE id = ?').run(run.runId);
+    const startWriteError = this.recordAttemptStart(run, child, started);
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
     const exit = await streamChild(child, (line) => this.recordLine(run, tracker, line), redact);
@@ -3351,11 +3349,28 @@ export class Supervisor {
     run.outputCutShort ||= started && !run.attemptResultSeen;
     this.recordReportedCost(run);
     if (started) this.recordCostCompleteness(run);
+    if (startWriteError !== undefined) throw startWriteError;
     if (exit.spawnError !== undefined) return { kind: 'error', message: `could not start claude: ${exit.spawnError}` };
     if (exit.code !== 0 && exit.code !== SIGNAL_EXIT_CODE && exit.stderrTail !== '') {
       this.runEvent(run, 'error', { runId: run.runId, message: 'claude stderr', stderr: exit.stderrTail });
     }
     return tracker.outcome(exit.code, run.overflow !== undefined);
+  }
+
+  /**
+   * The started child's pid and its cost marked incomplete (BULLPEN-96: so a crash or restart before the attempt reports
+   * leaves it so). BULLPEN-337: a failed write ends the child and is returned, not thrown, so runAttempt still waits for
+   * the child to close and charges what it spent before it throws the error.
+   */
+  private recordAttemptStart(run: ActiveRun, child: ChildProcessLike, started: boolean): Error | undefined {
+    try {
+      this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
+      if (started) this.deps.db.prepare('UPDATE runs SET cost_complete = 0 WHERE id = ?').run(run.runId);
+      return undefined;
+    } catch (error) {
+      this.endAttempt(run, child);
+      return new Error(`could not record the coordinator's start: ${errorMessage(error)}`, { cause: error });
+    }
   }
 
   /**
@@ -3670,9 +3685,7 @@ export class Supervisor {
     run.termination = termination;
     const child = run.child;
     if (child === undefined) return;
-    killProcessGroup(child, 'SIGTERM');
-    run.killTimer = setTimeout(() => killProcessGroup(child, 'SIGKILL'), this.killGraceMs);
-    run.killTimer.unref();
+    this.endAttempt(run, child);
   }
 
   // ---- finalize --------------------------------------------------------------------------------
