@@ -518,6 +518,16 @@ test('LEON-NOTICE-5: the brief does not re-send decisions Kevin already has; one
   assert.deepEqual(h.sent.slice(1).map((text) => text.split('\n')[0]), ['BULLPEN-64']);
 });
 
+test('LEON-NOTICE-6: a decision still waiting for Telegram to recover counts as sent, so the brief does not send it a second time', async () => {
+  const h = runnerHarness();
+  const ts = new Date(BRIEF_NOW.getTime() - 60_000).toISOString();
+  const payload = JSON.stringify({ question: 'BULLPEN-62: ship it?', options: ['Yes', 'No'], ticket: 'BULLPEN-62', resolving: [0] });
+  const id = Number(h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'BULLPEN-62', ?)").run(ts, payload).lastInsertRowid);
+  h.db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text, pending_send) VALUES (?, 'question', ?, 0, 0, 'BULLPEN-62: ship it?', ?)").run(ts, `ask:${id}`, JSON.stringify({ layout: true, deliveredChunks: 0 }));
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(h.sent.filter((text) => text.includes('ship it?')).length, 1, h.sent.join('\n---\n'));
+});
+
 // ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
 
 interface BusyEvent {
