@@ -12,6 +12,7 @@ import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
 import { recordFilingFindings } from './findings-lifecycle.js';
+import { RUN_READ_CAP, runCoverage } from './coverage.js';
 import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FINDINGS_SHAPE } from './report.js';
 import type { AuditRecord, AuditStatus, Finding } from './report.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
@@ -53,7 +54,7 @@ const DEFAULT_EVENT_LIMIT = 100;
 const MAX_EVENT_LIMIT = 200;
 const MAX_PAYLOAD_CHARS = 2000;
 const DEFAULT_RUN_LIMIT = 50;
-const MAX_RUN_LIMIT = 100;
+const MAX_RUN_LIMIT = RUN_READ_CAP;
 const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
 const STALE_TOOL_CALL_ERROR = 'error: the audit has ended; nothing was done';
 const NO_MEMORY_ERROR = 'memory areas are not available to this audit';
@@ -280,7 +281,9 @@ function tokensOf(message: SDKMessage): number | undefined {
 async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope: AuditScope): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, submitted);
   if (kept.length === 0) return undefined;
-  const report = renderAuditReport(kept, dropped, deps.now(), scope);
+  const now = deps.now();
+  const coverage = runCoverage(deps.db, new Date(now.getTime() - scope.windowMs).toISOString());
+  const report = renderAuditReport(kept, dropped, now, scope, coverage);
   const doc = await deps.workbench.createDocument({
     projectId: AUDIT_WORKBENCH_PROJECT,
     kind: 'proposal',

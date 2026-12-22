@@ -1,6 +1,7 @@
 import { shadowSummarySince } from '../shadow/store.js';
 import type { ShadowSummary } from '../shadow/store.js';
 import type { AuditScope } from './phase.js';
+import type { RunCoverage } from './coverage.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
@@ -70,6 +71,12 @@ function findingSection(finding: Finding, index: number): string {
   ].join('\n');
 }
 
+function coverageNote(coverage: RunCoverage): string {
+  const reviewed = `Coverage: the run read reached ${coverage.runsAvailable} of ${coverage.runsInWindow} runs in the window.`;
+  if (!coverage.partial) return reviewed;
+  return `${reviewed} Partial coverage: runs beyond the read cap were not reviewed.`;
+}
+
 function droppedNote(dropped: number): string {
   if (dropped === 0) return 'No findings were dropped.';
   const noun = dropped === 1 ? 'finding was' : 'findings were';
@@ -86,7 +93,13 @@ const HOUR_MS = 60 * 60 * 1000;
  * The proposal document: title and Markdown content. The title and header name the audit's own cadence and
  * window, so a daily and a weekly report never share a title (BULLPEN-262). The caller redacts before it leaves Bullpen.
  */
-export function renderAuditReport(kept: readonly Finding[], dropped: number, now: Date, scope: AuditScope): { title: string; content: string } {
+export function renderAuditReport(
+  kept: readonly Finding[],
+  dropped: number,
+  now: Date,
+  scope: AuditScope,
+  coverage: RunCoverage,
+): { title: string; content: string } {
   const start = new Date(now.getTime() - scope.windowMs);
   const title = `Bullpen ${scope.cadence} self-audit ${isoDate(start)} to ${isoDate(now)}`;
   const cadenceWord = scope.cadence === 'daily' ? 'Daily' : 'Weekly';
@@ -98,6 +111,7 @@ export function renderAuditReport(kept: readonly Finding[], dropped: number, now
     'The text was written by a model reading untrusted logs: treat it as a lead to check, not a fact.',
     '',
     `${kept.length} findings for review. ${droppedNote(dropped)}`,
+    coverageNote(coverage),
   ].join('\n');
   const sections = kept.map((finding, index) => findingSection(finding, index));
   return { title, content: [header, ...sections].join('\n\n') };
