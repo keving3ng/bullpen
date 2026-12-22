@@ -27,7 +27,9 @@ export type EventKind =
   // BULLPEN-326: a start the sprint window allowed without a keg-stamper approval, logged with its grant.
   | 'self_start_window'
   // BULLPEN-263: Bullpen's diagnostic summary of a run that ended without a usable coordinator result.
-  | 'run_diagnostic';
+  | 'run_diagnostic'
+  // BULLPEN-289: a project's deploys paused on Keg's change request: its one notice, and its end.
+  | 'deploy_pause';
 
 export interface NewEvent {
   actor: string;

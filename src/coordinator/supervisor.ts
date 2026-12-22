@@ -94,6 +94,7 @@ import {
 import type { RunPaths } from './paths.js';
 import { buildCoordinatorPrompt, limitsSection } from './prompt.js';
 import { configChangeResumeNote, configChangeWaitOf, waitersOf } from './config-change.js';
+import { DEPLOY_PAUSED, deployPauseOf } from './deploy-pause.js';
 import { deadlockPromptNote } from './reviewer-deadlock.js';
 import type { Notice } from '../messaging/notifier.js';
 import { AWAITING_DEPLOY_STATUS, AwaitingDeploys } from './awaiting-deploy.js';
@@ -795,6 +796,12 @@ export class Supervisor {
       this.logHoldRefusal(input, releaseHold, request, RELEASE_WAITING);
       return { ok: false, reason: RELEASE_WAITING };
     }
+    // BULLPEN-289: while the project's Keg deploy waits on an infra change request, no automatic run starts there.
+    const deployPause = input.autonomous ? await this.deployPause(input.project, input.ticket) : undefined;
+    if (deployPause !== undefined) {
+      this.logHoldRefusal(input, `Keg change request ${deployPause} is open`, request, DEPLOY_PAUSED);
+      return { ok: false, reason: DEPLOY_PAUSED };
+    }
     // BULLPEN-151: GitHub rejected a credential this project's setup uses: a start would claim, fail its setup in
     // seconds and go back to Ready. Every dispatch path ends here (Leon's, Kevin's, the heartbeat's), not only auto-starts.
     const authPause = this.githubAuthRefusal(input);
@@ -922,6 +929,12 @@ export class Supervisor {
     const project = this.deps.config.projects.find((candidate) => candidate.name === projectName);
     if (project !== undefined && sandboxOf(project) !== 'coord') return true;
     return [...this.active.values()].some((run) => sandboxOf(run.project) !== 'coord');
+  }
+
+  /** BULLPEN-289: the open Keg change request pausing the project's deploys (sends its one notice), or undefined. */
+  private async deployPause(project: string, ticket: string): Promise<string | undefined> {
+    const wb = this.deps.workbench(coordinatorAgent(project, ticket));
+    return deployPauseOf({ db: this.deps.db, redactor: this.deps.redactor, notify: this.deps.notify, requestStatus: async (request) => (await wb.getTicket(request)).status }, project);
   }
 
   private refuseGuardedConflict(input: DispatchRequest, request: Record<string, unknown>): GuardResult {
@@ -1368,7 +1381,7 @@ export class Supervisor {
    * One `refused` event per ticket and holding condition every HOLD_REFUSAL_LOG_MS. The key is the condition id (the
    * text before the first `:`), never the full reason, whose live figures change at every check.
    */
-  private logHoldRefusal(input: DispatchRequest, hold: string, request: Record<string, unknown>, reason: 'healing_hold' | typeof RELEASE_WAITING = 'healing_hold'): void {
+  private logHoldRefusal(input: DispatchRequest, hold: string, request: Record<string, unknown>, reason: 'healing_hold' | typeof RELEASE_WAITING | typeof DEPLOY_PAUSED = 'healing_hold'): void {
     const condition = hold.split(':', 1)[0] ?? hold;
     const key = `${input.project}:${input.ticket}:${reason}:${condition}`;
     const now = this.deps.now().getTime();
@@ -3620,6 +3633,10 @@ export class Supervisor {
       if (outcome !== undefined) this.runEvent(run, outcome.kind, { runId: run.runId, ...named, ...outcome.payload });
       // BULLPEN-115: only a coordinator's own blocker_reason counts, never one Bullpen made (setup, live check, push guards, no result).
       if (decision.kind === 'blocked' && decision.fromCoordinator === true && decision.cause !== 'user_input' && decision.configChange === undefined) await this.fileCheckForRecurringBlocker(run, decision.reason);
+      // BULLPEN-289: the first ticket blocked on an open change request pauses the project's deploys, with one notice.
+      if (decision.kind === 'blocked' && decision.configChange !== undefined) await this.deployPause(run.project.name, run.ticketId).catch((error: unknown) => {
+        this.runEvent(run, 'error', { runId: run.runId, message: `deploy pause: ${errorMessage(error)}` });
+      });
       await this.recordMicroRetro(run, decision);
       // Logged after the outcome so the run's latest error-ish event is the finalize failure.
       if (failure !== undefined) {

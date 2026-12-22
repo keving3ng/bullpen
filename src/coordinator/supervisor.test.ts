@@ -4314,6 +4314,19 @@ test('BULLPEN-191: while a release waits, automatic starts are refused with the 
   assert.equal(late.spawns.length, 0);
 });
 
+test('BULLPEN-289: a deploy blocked on Keg\'s open change request pauses the project\'s automatic starts with one notice; Kevin\'s own start still goes', async () => {
+  const notices: Notice[] = [];
+  const result = { status: 'blocked', summary: 's', evidence: {}, blocker_reason: 'deploy refused', deploy_failure: { code: 'configuration_change_required', request: 'INFRA-221' } };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result, notify: async (notice) => { notices.push(notice); return 'sent'; } });
+  await dispatchAndWait(h);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.deepEqual(await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH }), { ok: false, reason: 'deploy_paused' });
+  }
+  await dispatchAndWait(h, false);
+  assert.equal(h.spawns.length, 2, "only Kevin's own start ran while the request is open");
+  assert.deepEqual(notices.map((notice) => [notice.kind, notice.topic, notice.text.includes('INFRA-221')]), [['exception', 'overpour', true]], 'one notice for the block, not one per ticket or refusal');
+});
+
 test('BULLPEN-73: unpushed commits on the ticket branch are saved on a branch before the worktree of a run that did not finish done is removed', async () => {
   const h = makeHarness({
     fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 5_000, runId: 'abcdef0123456789',

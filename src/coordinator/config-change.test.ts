@@ -12,6 +12,7 @@ import { applyDecisionToWorkbench, decisionFromResult, outcomeEventFor } from '.
 import { CoordinatorResult } from './result.js';
 import { configChangeResumeNote, configChangeWaitOf, waitersOf } from './config-change.js';
 import { buildCoordinatorPrompt } from './prompt.js';
+import { deployPauseOf } from './deploy-pause.js';
 
 // BULLPEN-216: VIVI-109's deploy failed with configuration_change_required and the ticket showed the coordinator's
 // "All code already on main" and looped, instead of waiting on Keg's infra change request.
@@ -188,4 +189,29 @@ test('BULLPEN-216: a job id or commit that is not a plain id never reaches the w
   const parsed = CoordinatorResult.parse({ status: 'blocked', summary: 's', evidence: {}, deploy_failure: failure });
   assert.equal(configChangeWaitOf(parsed.deploy_failure, 'VIVI-109')?.request, 'OPS-12', 'BULLPEN-216 (review): a malformed commit keeps the report; only the commit is dropped');
   assert.equal(configChangeWaitOf({ ...failure, job_id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', commit: 'ae9512d325de4aa38616f9c281e80813b68a4049' }, 'VIVI-109')?.jobId, 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
+});
+
+test('BULLPEN-289: the deploy pause holds while the request is open, ends once it is done or cancelled, and never holds on an unreadable request', async () => {
+  for (const closed of ['done', 'cancelled']) {
+    const db = openDatabase(':memory:');
+    appendEvent(db, new Redactor(), { actor: 'bullpen', kind: 'blocked', project: 'vivisualizer', ticket: 'VIVI-1', payload: { configChangeRequest: 'INFRA-221' } });
+    const statuses: Array<string | Error> = [new Error('Workbench 503'), 'in_progress', closed];
+    let reads = 0;
+    const notices: string[] = [];
+    const deps = {
+      db, redactor: new Redactor(),
+      notify: async (notice: { text: string }) => { notices.push(notice.text); },
+      requestStatus: async () => {
+        const status = statuses[Math.min(reads++, statuses.length - 1)];
+        if (status instanceof Error) throw status;
+        return status ?? '';
+      },
+    };
+    const seen = [];
+    for (let call = 0; call < 4; call += 1) seen.push(await deployPauseOf(deps, 'vivisualizer'));
+    assert.deepEqual(seen, [undefined, 'INFRA-221', undefined, undefined], closed);
+    assert.equal(reads, 3, `${closed}: a cleared pause is not read again`);
+    assert.equal(notices.length, 1, closed);
+    assert.equal(await deployPauseOf(deps, 'overpour'), undefined, 'another project is not paused');
+  }
 });
