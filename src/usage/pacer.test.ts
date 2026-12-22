@@ -564,3 +564,13 @@ test('BULLPEN-305: mid-sprint at 90% used keeps the full sprint ceiling', () => 
   assert.equal(decide(input(sprintDay, { readings, activeRuns: 4, limits })).allow, true);
   assert.equal(decide(input(sprintDay, { readings, activeRuns: 5, limits })).allow, false);
 });
+
+test('BULLPEN-305: overnight with no fresh reading respects the sprint ceiling; with fresh usage it stays uncapped', () => {
+  const limits = { daytime: 1, sprint: 5 };
+  const sprintNight = new Date('2026-12-22T06:30:00Z');
+  const staleNight = [reading('five_hour', 0.1, new Date('2026-12-22T00:00:00Z'))];
+  assert.equal(decide(input(sprintNight, { readings: staleNight, activeRuns: 4, limits, skipWeeklyPace: true })).allow, true);
+  assert.deepEqual(decide(input(sprintNight, { readings: staleNight, activeRuns: 5, limits, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'concurrency', retryAt: undefined });
+  const freshNight = [reading('five_hour', 0.1, sprintNight)];
+  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 8, limits, skipWeeklyPace: true })).allow, true);
+});
