@@ -946,6 +946,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
+    const staleWaits = deps.staleWaits === undefined ? undefined : await deps.staleWaits();
     const held = deps.notifier.takeHeld();
     const input: BriefInput = {
       db: deps.db,
@@ -963,7 +964,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
-      ...(deps.staleWaits === undefined ? {} : { staleWaits: await deps.staleWaits() }),
+      ...(staleWaits === undefined ? {} : { staleWaits }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
     };
     if (!(await sendReport(deps, 'brief', buildBrief(input), briefDetail(input), now))) return 'error';
