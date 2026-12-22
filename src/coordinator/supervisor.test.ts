@@ -169,7 +169,7 @@ interface FakeOptions {
   /** BULLPEN-182: files the fake coordinator leaves in its worktree (path relative to it). */
   worktreeFiles?: Record<string, Uint8Array>;
   exit?: number;
-  delayMs?: number;
+  delayMs?: number | number[]; // BULLPEN-311: a list gives each successive spawn its own wait (the last repeats)
   echo?: string;
   heartbeatError?: number;
   /** true: Workbench refuses the claim (409); 'unreachable': it never answers (status 0, after the client's retries). */
@@ -472,12 +472,12 @@ function makeFakeGit(calls: GitCall[], failToolClone: boolean, onGit: FakeOption
   };
 }
 
-function fixtureEnv(options: FakeOptions): Record<string, string> {
+function fixtureEnv(options: FakeOptions, spawnCount = 1): Record<string, string> {
   const env: Record<string, string> = {};
   if (options.fixture !== undefined) env['FAKE_CLAUDE_FIXTURE'] = join(FIXTURE_DIR, options.fixture);
   if (options.result !== undefined) env['FAKE_CLAUDE_RESULT'] = JSON.stringify(options.result);
   if (options.exit !== undefined) env['FAKE_CLAUDE_EXIT'] = String(options.exit);
-  if (options.delayMs !== undefined) env['FAKE_CLAUDE_DELAY_MS'] = String(options.delayMs);
+  if (options.delayMs !== undefined) env['FAKE_CLAUDE_DELAY_MS'] = String([options.delayMs].flat().slice(0, spawnCount).at(-1));
   if (options.echo !== undefined) env['FAKE_CLAUDE_ECHO'] = options.echo;
   if (options.ignoreSigterm === true) env['FAKE_CLAUDE_IGNORE_SIGTERM'] = '1';
   return env;
@@ -677,7 +677,7 @@ function makeHarness(options: FakeOptions): Harness {
     const result = options.results?.[Math.min(spawns.length, options.results.length) - 1];
     return spawn(process.execPath, [FAKE_CLAUDE], {
       cwd: opts.cwd,
-      env: { ...opts.env, ...fixtureEnv(result === undefined ? options : { ...options, result }) },
+      env: { ...opts.env, ...fixtureEnv(result === undefined ? options : { ...options, result }, spawns.length) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -4461,9 +4461,9 @@ test('BULLPEN-71: a blocked Haiku run is retried once on Opus in the same worktr
 });
 
 test('BULLPEN-307: a Haiku run that edits a visual file is stopped and reruns on Opus; model_choice records the switch', async () => {
-  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [DONE_RESULT, DONE_RESULT], delayMs: 10_000 });
-  const runId = await dispatchAndWait(h);
-  assert.deepEqual(h.spawns.map(modelArg), ['haiku', OPUS], 'the Haiku attempt (which would have run 10 s) was cut short');
+  const h = makeHarness({ fixture: 'stream-visual-edit.jsonl', ticketFields: { implementationModel: 'haiku' }, results: [DONE_RESULT, DONE_RESULT], delayMs: [10_000, 0] });
+  const [started, runId] = [Date.now(), await dispatchAndWait(h)];
+  assert.deepEqual([h.spawns.map(modelArg), Date.now() - started < 9_000], [['haiku', OPUS], true], 'BULLPEN-311: the Haiku attempt (which would run 10 s) was cut short; the Opus rerun ends at once');
   assert.ok((h.spawns[0]?.args[1] ?? '').includes('## Visual changes need the frontier model'), 'Haiku is told visual changes are not its to make');
   assert.equal((h.spawns[1]?.args[1] ?? '').includes('## Visual changes need the frontier model'), false, 'Opus is not');
   assert.deepEqual(h.events().filter((e) => e.kind === 'model_choice').map((e) => e.payload), [
