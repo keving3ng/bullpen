@@ -31,7 +31,8 @@ export const DeployFailure = z.object({
   /** The canonical Keg change request (a Workbench ticket id) Keg returned or named, never an example id. */
   request: z.string().min(1).max(40).optional(),
   job_id: z.string().min(1).max(100).optional(),
-  commit: z.string().regex(/^[0-9a-f]{7,40}$/).optional(),
+  /** Any string here: configChangeWaitOf drops one that is not a commit id, so a malformed commit keeps the report. */
+  commit: z.string().min(1).max(100).optional(),
 });
 export type DeployFailure = z.infer<typeof DeployFailure>;
 

@@ -206,7 +206,7 @@ async function blockStopped(target: FinalizeTarget, reason: string): Promise<voi
 export async function applyDecisionToWorkbench(target: FinalizeTarget, decision: Decision): Promise<void> {
   if (decision.kind === 'blocked' && decision.configChange !== undefined) {
     const wait = decision.configChange;
-    const requestStatus = await requestStatusOf(target.wb, wait.request);
+    const requestStatus = await requestStatusOf(target, wait.request);
     const withdraw = target.withdrawReason !== undefined ? { reason: target.withdrawReason } : {};
     await updateWithRetry(target, (ticket) => ({ ...configChangePatch(ticket, wait, requestStatus, decision.reason), ...withdraw }));
     return;
@@ -224,12 +224,25 @@ export async function applyDecisionToWorkbench(target: FinalizeTarget, decision:
   if (decision.kind === 'requeued' && target.claimToken !== undefined) await target.wb.release(target.ticketId, target.claimToken, target.redact(requeueReason(decision.reason)));
 }
 
-/** The change request's Workbench status, or undefined when it cannot be read (then it is named, never linked). */
-async function requestStatusOf(wb: WorkbenchClient, request: string): Promise<string | undefined> {
+/**
+ * The change request's Workbench status, or undefined when it cannot be read (then it is named, never linked). A
+ * transient error (unreachable, 5xx) is retried like the PATCH, so a passing glitch does not leave the wait unlinked.
+ */
+async function requestStatusOf(target: FinalizeTarget, request: string): Promise<string | undefined> {
+  for (let attempt = 1; ; attempt += 1) {
+    const read = await requestReadOnce(target.wb, request);
+    if (!('error' in read)) return read.status;
+    if (attempt >= FINALIZE_ATTEMPTS || !isRetryable(read.error)) return undefined;
+    await sleep(target.retryDelayMs * attempt);
+  }
+}
+
+/** One read of the change request: its status, or the error Workbench threw. */
+async function requestReadOnce(wb: WorkbenchClient, request: string): Promise<{ status: string } | { error: unknown }> {
   try {
-    return (await wb.getTicket(request)).status;
-  } catch {
-    return undefined;
+    return { status: (await wb.getTicket(request)).status };
+  } catch (error) {
+    return { error };
   }
 }
 

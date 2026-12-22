@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { WorkbenchError } from '../clients/workbench.js';
 import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { openDatabase } from '../store/db.js';
@@ -20,6 +21,7 @@ const VIVI: ProjectConfig = {
   deploy: { kind: 'keg', kegService: 'vivi', deployCommand: ['keg', 'deploy'] },
 };
 const COMMIT = 'abc1234def5678';
+const HTTP_UNAVAILABLE = 503;
 const FAILURE = { code: 'configuration_change_required', request: 'infra-221', job_id: 'c05bc9e8', commit: COMMIT };
 
 interface Row { status: string; dependsOn?: string[]; projectId?: string; blocker?: Record<string, unknown> }
@@ -144,6 +146,21 @@ test('BULLPEN-216: a cancelled, already done or unreadable request never resumes
   assert.equal(configChangeResumeNote(db, 'VIVI-109'), '');
 });
 
+test('BULLPEN-216 (review): a transient Workbench error reading the request is retried, so the wait is still linked', async () => {
+  const db = openDatabase(':memory:');
+  const rows: Record<string, Row> = { 'INFRA-221': { status: 'todo', projectId: 'infra' }, 'VIVI-109': { status: 'in_progress' } };
+  const h = world(rows);
+  const getTicket = h.wb.getTicket;
+  let unavailable = true;
+  h.wb.getTicket = async (id: string) => {
+    if (id !== 'INFRA-221' || !unavailable) return getTicket(id);
+    unavailable = false;
+    throw new WorkbenchError('Workbench unavailable', HTTP_UNAVAILABLE);
+  };
+  await finalizeBlocked(h, db, 'VIVI-109');
+  assert.deepEqual(rows['VIVI-109']?.dependsOn, ['INFRA-221'], 'linked, so the sweep resumes it');
+});
+
 test('BULLPEN-216: only a configuration_change_required report naming a request id is a Keg wait; the Keg prompt asks for it', () => {
   const cases: ReadonlyArray<readonly [Record<string, unknown> | undefined, boolean]> = [
     [FAILURE, true],
@@ -168,5 +185,7 @@ test('BULLPEN-216: a job id or commit that is not a plain id never reaches the w
   assert.equal(wait?.request, 'OPS-12');
   assert.equal(wait?.jobId, undefined);
   assert.equal(wait?.commit, undefined);
+  const parsed = CoordinatorResult.parse({ status: 'blocked', summary: 's', evidence: {}, deploy_failure: failure });
+  assert.equal(configChangeWaitOf(parsed.deploy_failure, 'VIVI-109')?.request, 'OPS-12', 'BULLPEN-216 (review): a malformed commit keeps the report; only the commit is dropped');
   assert.equal(configChangeWaitOf({ ...failure, job_id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', commit: 'ae9512d325de4aa38616f9c281e80813b68a4049' }, 'VIVI-109')?.jobId, 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
 });
