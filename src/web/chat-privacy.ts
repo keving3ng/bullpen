@@ -16,7 +16,8 @@ const PUBLIC_FIELDS: ReadonlyMap<string, readonly string[]> = new Map<string, re
   ['test', ['command']],
   ['commit', ['command']],
   ['push', ['command']],
-  ['deploy', ['command', 'runId', 'selfDeployId', 'stage']],
+  // BULLPEN-331: a reviewer block names its tickets, a short redacted reason and the head the plan covered.
+  ['deploy', ['command', 'runId', 'selfDeployId', 'stage', 'release', 'blocked', 'blockReason', 'planHead']],
   ['health', ['runId', 'stage', 'source', 'result', 'ok', 'commit', 'note', 'reason']],
   ['stuck', ['runId', 'reason']],
   ['blocked', ['runId', 'reason', 'cause', 'awaitingSelfDeploy']],
@@ -58,7 +59,7 @@ const LEON_ACTOR = 'leon';
 /** Errors of a chat turn: the message may quote what was said. */
 const CHAT_ERROR_STAGES: ReadonlySet<string> = new Set(['telegram_turn', 'voice_turn', 'voice']);
 /** Free text of a prototype's run: its tickets are Kevin's replies to the prototype's bot, word for word. */
-const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set(['command', 'summary', 'evidence', 'reason', 'detail', 'message', 'note']);
+const FREE_TEXT_FIELDS: ReadonlySet<string> = new Set(['command', 'summary', 'evidence', 'reason', 'detail', 'message', 'note', 'blockReason']);
 export const PROTOTYPE_PROJECT_PREFIX = 'proto-';
 
 function isHiddenField(event: StoredEvent, field: string): boolean {

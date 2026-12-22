@@ -12,6 +12,7 @@ import { Redactor } from '../store/redact.js';
 import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { applyLifecycle, planLifecycle } from '../audit/findings-lifecycle.js';
+import { recordReviewerBlock } from '../release/block-event.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 import type { ApiDeps } from './api.js';
@@ -473,4 +474,24 @@ test('BULLPEN-125: the overview tells Kevin what is running, done today, waiting
     recordWriteup(db, { runId: 'run-done', project: 'alpha', ticket: 'ALPHA-0', text: 'The camera now goes straight to what you click.', link: 'https://alpha.example.com/', codePrefixes: [], now: new Date(NOW_MS - 30 * 60_000) });
     recordWriteup(db, { runId: 'run-old', project: 'alpha', ticket: 'ALPHA-9', text: 'Yesterday news.', link: undefined, codePrefixes: [], now: new Date(NOW_MS - 30 * 3_600_000) });
   }, { ...USAGE, pausedUntil: Date.parse('2026-12-03T23:10:00Z') / 1000, pauseReason: '5-hour limit' });
+});
+
+test('BULLPEN-331: a reviewer block is one open event naming the blocked tickets, a short redacted reason and the plan head', async () => {
+  const planHead = 'a1b2c3d4e5f67890abcdef1234567890abcdef12';
+  const unknownToken = `ghp_${'a1B2'.repeat(9)}`;
+  await withApi(async (h) => {
+    const { events } = (await getJson(h, '/api/events')).body as { events: Array<{ payload: Record<string, unknown> }> };
+    assert.equal(events.length, 1);
+    const { blockReason, ...rest } = events[0]?.payload ?? {};
+    assert.deepEqual(rest, { stage: 'release_reviewer_blocked', release: 'rel-1', blocked: ['BULLPEN-1', 'BULLPEN-2'], planHead });
+    assert.match(String(blockReason), /^reviewer critical \[BULLPEN-1\]: the retry loop leaks \[redacted\] and \[redacted\] npm ERR!/);
+    assert.ok(String(blockReason).length <= 300, 'one short line, never the raw log');
+    // The stored event too, not only the page: no known secret, no credential shape.
+    const stored = JSON.stringify(h.db.prepare('SELECT payload FROM events').all());
+    for (const secret of [SECRET, unknownToken]) assert.equal(stored.includes(secret), false, secret);
+  }, (db, redactor) => {
+    redactor.register(SECRET);
+    const reason = `reviewer critical [BULLPEN-1]: the retry\nloop leaks ${SECRET} and ${unknownToken}\n${'npm ERR! line\n'.repeat(200)}`;
+    recordReviewerBlock(db, redactor, 'bullpen', { release: 'rel-1', blocked: ['BULLPEN-1', 'BULLPEN-2'], reason, planHead });
+  });
 });
