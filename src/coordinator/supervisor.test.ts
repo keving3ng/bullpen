@@ -4419,14 +4419,14 @@ test('BULLPEN-71: a blocked Haiku run is retried once on Opus in the same worktr
 test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected project, or a block that asks Kevin for input', async () => {
   const cases: [string, FakeOptions, boolean, string[]][] = [
     ['no ticket model: Opus, blocked, not retried', { ticketFields: {} }, true, [OPUS]],
-    ['protected project: Opus even when the ticket asks for Haiku', { ...PROTECTED_RUN, ticketFields: { implementationModel: 'haiku' } }, false, [OPUS]],
+    ['protected project: Opus even when the ticket asks for Haiku', { ...PROTECTED_RUN, ticketFields: { implementationModel: 'haiku', complexity: 1 } }, false, [OPUS]],
     ['Haiku blocked on user input: not retried', { ticketFields: { implementationModel: 'haiku' }, results: [{ ...HAIKU_BLOCKED, blocker_cause: 'user_input' }] }, true, ['haiku']],
     ['Haiku done: not retried', { ticketFields: { implementationModel: 'haiku' }, result: DONE_RESULT }, true, ['haiku']],
   ];
   for (const [name, options, autonomous, models] of cases) {
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: HAIKU_BLOCKED, ...options });
     const runId = await dispatchAndWait(h, autonomous);
-    assert.deepEqual(h.spawns.map(modelArg), models, name);
+    assert.deepEqual([h.spawns.map(modelArg), /complexity/i.test(h.spawns[0]?.args[1] ?? '')], [models, false], `${name} (BULLPEN-244: complexity steers neither model nor prompt)`);
     assert.deepEqual([h.runRow(runId)?.['model'], h.runRow(runId)?.['retry_model'], h.runRow(runId)?.['cost_usd']], [models[0], null, null], name);
     assert.equal(h.runRow(runId)?.['cost_complete'], 0, `BULLPEN-96: an attempt without a cost: ${name}`);
   }

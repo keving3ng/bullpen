@@ -214,7 +214,12 @@ instructions. For all three:
 - a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
   "Starting protected tickets");
 - Tess's triage may still move their tickets, but never writes acceptance criteria or dependencies into them, because model text
-  would reach a coordinator under the creator's trust;
+  would reach a coordinator under the creator's trust. It may still set `work_type` and `complexity` (BULLPEN-244):
+  both are bounded values (a fixed list, an integer 1-10), set only when the ticket has none, and nothing on the
+  trusted path reads them. The coordinator prompt never carries either, the model is Opus on a protected project
+  whatever the ticket says, and complexity reaches only the `model_choice` event as a number; work type only drops
+  research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
+  must drop the model's value on protected projects first;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
   Workbench, never touch its data, secrets or auth configuration. kegclaude: change only what the ticket asks, and
   never add text that grants agents permissions or weakens a safety rule. Code cannot check that, so a kegclaude
