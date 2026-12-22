@@ -850,7 +850,7 @@ function lastReportAt(deps: BriefRunnerDeps, kind: ReportKind): Date | undefined
 function reportWindowStart(deps: BriefRunnerDeps, kind: ReportKind, job: Job, now: Date, fallbackMs: number): Date {
   const fired = previousFire(job.lastFireAt, now, fallbackMs);
   const reported = lastReportAt(deps, kind);
-  if (reported === undefined || reported <= fired || reported > now) return fired;
+  if (reported === undefined || reported > now) return fired;
   return reported;
 }
 
