@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 /**
@@ -17,6 +18,10 @@ const JPEG_HEAD = Buffer.from([0xff, 0xd8, 0xff]);
 function inside(root: string, path: string): boolean {
   const rel = relative(root, path);
   return rel !== '' && !rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel);
+}
+
+function sameFile(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
 }
 
 function isImage(bytes: Buffer): boolean {
@@ -38,9 +43,10 @@ function readOne(root: string, name: string): Buffer {
     const resolved = realpathSync(join(root, name));
     if (!inside(root, resolved)) throw new Error(`${shown} leads outside the worktree`);
     fd = openSync(resolved, READ_SAFELY);
-    // The file actually opened, whatever happened to the path since realpath.
-    if (!inside(root, readlinkSync(`/proc/self/fd/${fd}`))) throw new Error(`${shown} leads outside the worktree`);
+    // The path must still name the same place, and the file it names must be the one opened: a swap after realpath is refused.
+    const again = realpathSync(join(root, name));
     const stat = fstatSync(fd);
+    if (again !== resolved || !sameFile(statSync(again), stat)) throw new Error(`${shown} leads outside the worktree`);
     if (!stat.isFile()) throw new Error(`${shown} is not a regular file`);
     // A hard link can name a file outside the worktree under a path inside it.
     if (stat.nlink !== 1) throw new Error(`${shown} has other links, so it may live outside the worktree`);

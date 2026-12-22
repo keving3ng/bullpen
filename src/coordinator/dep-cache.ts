@@ -181,10 +181,12 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
       if (failure !== undefined) throw new Error(failure);
       const modules = join(buildDir, MODULES);
       if (fs.kind(modules) !== 'directory') throw new Error('npm ci made no node_modules');
-      await asBullpen('chown', ['chown', '-R', '-P', `${deps.owner.uid}:${deps.owner.gid}`, '--', modules]);
-      await asBullpen('chmod', ['chmod', '-R', 'u+rwX,go+rX,go-w', '--', modules]);
+      // The path is absolute (under the cache root), so no `--` is needed: macOS chown and mv read it as a file name.
+      await asBullpen('chown', ['chown', '-R', '-P', `${deps.owner.uid}:${deps.owner.gid}`, modules]);
+      await asBullpen('chmod', ['chmod', '-R', 'u+rwX,go+rX,go-w', modules]);
       fs.mkdir(snapDir, PUBLIC_DIR_MODE);
-      await asBullpen('mv', ['mv', '-T', '--', modules, join(snapDir, MODULES)]);
+      // The snapshot dir is new and empty, so a plain move renames the modules dir into it on both Linux and macOS.
+      await asBullpen('mv', ['mv', modules, join(snapDir, MODULES)]);
     } finally {
       await deps.bullpenExec(removeTreeCommand(buildDir), root);
     }
@@ -223,7 +225,8 @@ export function createDepsReadier(deps: DepCacheDeps): DepsReadier {
     if (built) await build(snapDir, manifest, lockfile);
     fs.writeFile(join(snapDir, USED_FILE), new Date().toISOString(), PUBLIC_FILE_MODE);
     if (built) await prune(projectDir);
-    const copied = failedStep('copy', await deps.runExec(['cp', '-R', '-P', '--preserve=mode,links', '--', snapshot, target], input.worktreeDir));
+    // -p keeps the modes (the run user cannot change owners anyway); the paths are absolute, so no `--` is needed. Both work on macOS and Linux.
+    const copied = failedStep('copy', await deps.runExec(['cp', '-R', '-P', '-p', snapshot, target], input.worktreeDir));
     const rebuilt = copied !== undefined || !checked.scripts
       ? undefined
       : failedStep('npm rebuild', await deps.runExec(['env', `HOME=${input.homeDir}`, 'npm', 'rebuild', '--no-audit', '--no-fund', '--loglevel=error'], input.worktreeDir));
