@@ -101,7 +101,7 @@ function codeGap(lines: readonly string[], project: ProjectConfig, protectedProj
   if (evidence === undefined) return undefined;
   return protectedProject
     ? { reason: 'code_in_docs_project', evidence, route: 'handoff', owner: 'foreground_agent', remedy: `${project.name} is a protected docs-only project: hand the code part to Kevin's foreground agent` }
-    : { reason: 'code_in_docs_project', evidence, route: 'config_change', owner: 'kevin', remedy: `${project.name} allows documentation only: make it a code project (kind "code" with a test command) or split the code part into a code project's ticket` };
+    : { reason: 'code_in_docs_project', evidence, route: 'config_change', owner: 'kevin', remedy: `${project.name} allows documentation only: Kevin's answer "Let runs there change code" makes it a code project, or split the code part into a code project's ticket` };
 }
 
 function deployGap(lines: readonly string[], project: ProjectConfig): CapabilityGap | undefined {

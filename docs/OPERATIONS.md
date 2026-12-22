@@ -204,6 +204,14 @@ The owner's real list sets each project's kind. In outline:
 - `none`: projects Bullpen never deploys, `workbench` (Workbench id `bench`) among them.
 - `docs`: `kegclaude` (Workbench id `agentconfig`) and other Markdown-only repos.
 
+BULLPEN-199: Kevin can switch an unprotected docs project to the normal code lifecycle without editing the projects
+file. His answer "Let runs there change code" on a blocked ticket of that project is recorded in Bullpen's database
+(`project_lifecycles`, src/project-lifecycle.ts) and applied at once and at every start; the ticket goes to Ready.
+A protected project (`kegclaude`, see BULLPEN-175) never changes. A switched project with no `test_command` tells
+its runs to use the repo's own tests, add tests for what they change, and never reach a real device or live service.
+`tv-but-better` was switched this way (Kevin's answer on TV-16, 2026-12-15); it had been docs-only since BULLPEN-58
+only because it had no real test gate (its old gate was a Python compile check), not for a device-safety reason.
+
 Protected projects (BULLPEN-58; `PROTECTED_PROJECTS` in src/dispatch-authority.ts): `bullpen`, `workbench` and
 `kegclaude`, matched by Bullpen name or by Workbench id (`bullpen`, `bench`, `agentconfig`), so the rule holds even
 for a renamed or unmanaged entry. Their changes reach Bullpen's own authority: Bullpen deploys itself, Workbench

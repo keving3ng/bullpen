@@ -124,6 +124,20 @@ CREATE TABLE IF NOT EXISTS push_mute_seeded (id INTEGER PRIMARY KEY CHECK(id = 1
 -- Kevin muted kegclaude on 2026-12-10, once: later /unmute-pushes must not bring the row back.
 INSERT INTO push_mutes (project, set_by, set_at) SELECT 'kegclaude', 'kevin', '2026-12-10T00:00:00.000Z' WHERE NOT EXISTS (SELECT 1 FROM push_mute_seeded);
 INSERT OR IGNORE INTO push_mute_seeded (id) VALUES (1);
+-- BULLPEN-199: unprotected docs projects Kevin switched to the code lifecycle (src/project-lifecycle.ts). ticket is the
+-- blocked ticket his answer was about; requeued_at is set once Bullpen has moved it back to Ready (or found nothing to do).
+CREATE TABLE IF NOT EXISTS project_lifecycles (
+  project TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind = 'code'),
+  ticket TEXT,
+  decision TEXT NOT NULL,
+  decided_at TEXT NOT NULL,
+  requeued_at TEXT
+);
+CREATE TABLE IF NOT EXISTS project_lifecycle_seeded (id INTEGER PRIMARY KEY CHECK(id = 1));
+-- Kevin answered "Let runs there change code" on TV-16 on 2026-12-15, before Bullpen could act on it: seeded once.
+INSERT OR IGNORE INTO project_lifecycles (project, kind, ticket, decision, decided_at) SELECT 'tv-but-better', 'code', 'TV-16', 'Let runs there change code', '2026-12-15T00:00:00.000Z' WHERE NOT EXISTS (SELECT 1 FROM project_lifecycle_seeded);
+INSERT OR IGNORE INTO project_lifecycle_seeded (id) VALUES (1);
 CREATE TABLE IF NOT EXISTS auth_cutover (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   since REAL,

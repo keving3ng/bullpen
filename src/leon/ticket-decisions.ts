@@ -1,9 +1,10 @@
 import { findPrototypeTicket } from '../store/prototypes.js';
+import { letsRunsChangeCode, recordCodeLifecycle } from '../project-lifecycle.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
-import { isHumanOnlyTicket, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
+import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -368,6 +369,10 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     return { result: 'refused', reason: refusal };
   }
   if (answer.closes !== undefined) return closeTicket(deps, state, answer.closes, line);
+  // BULLPEN-199: "Let runs there change code" on an unprotected docs project switches it to the code lifecycle.
+  const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
+  const switched = project !== undefined && letsRunsChangeCode(answer.answer)
+    && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, deps.now());
   // The answer text may be an option label Leon wrote: never fold it into a protected ticket's spec (Bullpen's own tickets
   // included), whose creator the dispatch gate trusts. There the decision is recorded in the comment only.
   // A first-version prototype ticket is also left as filed: its text is what Kevin's tap approved.
@@ -380,7 +385,8 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
   // The ticket is Ready now: a failed comment must not report the answer as unapplied.
   try {
     const where = fold ? '' : (isPrototypeFiled ? ' Its acceptance was left as the approved brief wrote it.' : ' The ticket is in a protected project, so its acceptance was left as written.');
-    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.${where}`);
+    const lifecycle = switched ? ` ${project.name} runs now follow the normal code lifecycle and may change code and tests.` : '';
+    await deps.workbench.comment(state.ticket.id, `${line} Bullpen cleared the blocker and moved the ticket to Ready on Kevin's answer.${where}${lifecycle}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     appendEvent(deps.db, deps.redactor, { actor: BULLPEN_ACTOR, kind: 'error', ticket: state.ticket.id, payload: { stage: 'ticket_answer_comment', message } });

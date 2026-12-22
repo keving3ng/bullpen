@@ -487,3 +487,28 @@ test('BULLPEN-100: an unanswered ticket question is edited in place once its tic
     if (label !== undefined && before !== 'topic') assert.equal(queueView(db).open.length, 0, `${name}: the withdrawn question no longer holds the queue`);
   }
 });
+
+test('BULLPEN-199: "Let runs there change code" switches an unprotected docs project to code; kegclaude and other answers do not', async () => {
+  const cases: Array<[string, string, ProjectConfig['kind']]> = [
+    ['notes', 'Let runs there change code', 'code'],
+    ['notes', 'Container', 'docs'],
+    ['agentconfig', 'Let runs there change code', 'docs'],
+  ];
+  for (const [projectId, option, expected] of cases) {
+    const label = `${projectId} / ${option}`;
+    const notes = { name: 'sample-notes', kind: 'docs', workbenchProject: 'notes', repo: 'https://example.invalid/notes.git', testCommand: [], deploy: { kind: 'none' } } as ProjectConfig;
+    const kegclaude = { ...PROJECTS[3] } as ProjectConfig;
+    const projects = [...PROJECTS.slice(0, 3), kegclaude, notes];
+    const { db, calls, deps } = setup({ projectId });
+    const ticket = projectId === 'notes' ? 'NOTES-4' : 'AGENTCONFIG-4';
+    const askId = storeAsk(db, { options: [option, 'Not yet'], resolving: [0] }, ticket);
+    const answer = answerFromTap(db, askId, 0, NOW);
+    assert.ok(answer !== undefined, label);
+    await applyTicketAnswer({ ...deps, projects }, KEVIN, answer);
+    assert.equal((projectId === 'notes' ? notes : kegclaude).kind, expected, label);
+    const row = db.prepare('SELECT project FROM project_lifecycles WHERE project != ?').all('tv-but-better');
+    assert.equal(row.length, expected === 'code' ? 1 : 0, label);
+    if (projectId === 'notes') assert.equal(calls.updates[0]?.[2]['status'], 'ready', label);
+    assert.equal(/may change code and tests/.test(calls.comments[0]?.[1] ?? ''), expected === 'code', label);
+  }
+});

@@ -172,13 +172,21 @@ Do not add, edit, delete or rename anything matching them, even if the ticket as
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
 
+/**
+ * Step 3 of the code lifecycle. BULLPEN-199: a docs project Kevin let change code may configure no test command; its
+ * runs then use the repository's own tests and add their own, and never reach a real device or live service from one.
+ */
+function codeTestStep(project: ProjectConfig): string {
+  if (project.testCommand.length > 0) return `3. Run the test command and make it pass: \`${project.testCommand.join(' ')}\``;
+  return "3. This project configures no test command. Run the repository's own tests if it has any (see its README, package.json, Makefile or pyproject) and make them pass, and add tests for the code you change. Tests must never reach a real device or live service (no adb to a real device, no real endpoints): use fakes. Name the commands you ran in your summary.";
+}
+
 /** The lifecycle of a code project: implement, test, push, then deploy and verify by deploy kind. */
 function codeLifecycle(project: ProjectConfig): string {
-  const testCommand = project.testCommand.join(' ');
   return `## Lifecycle (follow in order)
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
-3. Run the test command and make it pass: \`${testCommand}\`
+${codeTestStep(project)}
 4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 ${deployAndVerifySteps(project)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;

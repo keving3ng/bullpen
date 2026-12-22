@@ -341,7 +341,7 @@ test('BULLPEN-203: a Ready ticket a run cannot do is refused before the pacer wi
   const docs = { ...ticket('N-2', 'notes', 2), description: 'Document how the index is rebuilt.' };
   const [refused, offered] = await s.run({ projects: [notes], ready: { notes: [code, docs] } });
   assert.equal(refused?.verdict, 'refused');
-  assert.match(refused?.reason ?? '', /^capability_mismatch: code_in_docs_project .*make it a code project/);
+  assert.match(refused?.reason ?? '', /^capability_mismatch: code_in_docs_project .*Let runs there change code/);
   assert.equal(offered?.verdict, 'admissible');
   assert.deepEqual(s.admitted, [3], 'only the docs ticket reached the pacer');
 });

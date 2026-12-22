@@ -33,7 +33,7 @@ import { HistorySource } from './history/source.js';
 import { logWebError } from './web/log-error.js';
 import type { WorkbenchClient } from './clients/workbench.js';
 import { githubTokenSecretOf, hasGuardedPush, healthServiceKey, kegServicesOf, PUSH_HEALTH_KEY_PREFIX } from './config.js';
-import { isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
+import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, refuseUntrustedSelfTicket, SELF_PROJECT } from './dispatch-authority.js';
 import type { AppConfig, CoordUser, ProjectConfig } from './config.js';
 import { spawnClaudeFromPath } from './coordinator/attempt.js';
 import { createCoordExec } from './coordinator/coord-exec.js';
@@ -105,6 +105,7 @@ import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.j
 import { SecretError, createSecretReader } from './secrets.js';
 import type { SecretName } from './secrets.js';
 import { DB_FILE_NAME, openDatabase } from './store/db.js';
+import { applyCodeLifecycles, requeueCodeLifecycleTickets } from './project-lifecycle.js';
 import { appendEvent } from './store/events.js';
 import type { NewEvent } from './store/events.js';
 import { jobReports, ROTATION_JOB_NAME, seedBuiltinJobs, syncAuditJobs, syncBlogJob, syncShadowJudgeJob } from './store/jobs.js';
@@ -333,6 +334,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   }, { user: config.prototypeCoordUser, projectNames: [] });
   assertNoCriticalLayoutProblems(layoutProblems);
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
+  // BULLPEN-199: docs projects Kevin let change code run the code lifecycle, before anything reads a project's kind.
+  applyCodeLifecycles(db, config.projects, isProtectedProject);
   seedDirectiveZero(db);
   seedBuiltinJobs(db, config.heartbeatMinutes);
   syncAuditJobs(db, config.factoryPhase);
@@ -1276,6 +1279,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const app: App = {
     async start() {
       await supervisor.reconcileOnStartup();
+      // BULLPEN-199: the ticket a lifecycle switch was decided on goes back to Ready once (never blocks start on failure).
+      await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       scheduling.start();
       // After a deploy with no proven canary write: one delayed rotation run (never blocks start).
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
