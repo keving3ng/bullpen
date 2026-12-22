@@ -681,33 +681,33 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
     return state !== undefined && state.claimActive !== true && state.ticket.status === 'ready';
   };
 
+  /** Every page of a project's tasks in one status, as Workbench returns them. */
+  const listTaskPages = async (projectId: string, status: string): Promise<unknown[]> => {
+    const tasks: unknown[] = [];
+    for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
+      const query = new URLSearchParams({
+        project_id: projectId, status, limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE),
+      });
+      const items = itemsOf(await retried('GET', `/api/tasks?${query.toString()}`), 'task');
+      tasks.push(...items);
+      if (items.length < TASK_PAGE_SIZE) return tasks;
+    }
+    throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+  };
+
   const taskPath = (id: string): string => `/api/tasks/${encodeURIComponent(id)}`;
   const documentPath = (id: string): string => `/api/documents/${encodeURIComponent(id)}`;
 
   return {
     async listReady(projectId) {
-      const query = new URLSearchParams({ project_id: projectId, status: 'ready' });
-      const payload = await retried('GET', `/api/tasks?${query.toString()}`);
-      const items = isRecord(payload) ? payload['items'] : undefined;
-      if (!Array.isArray(items)) {
-        throw new WorkbenchError('workbench task list missing items', STATUS_BAD_RESPONSE);
-      }
-      return items.map(ticketFromJson);
+      // BULLPEN-PICK-1: every page; Workbench returns 100 tasks when no limit is given, so later Ready tickets were never offered.
+      return (await listTaskPages(projectId, 'ready')).map(ticketFromJson);
     },
     async listProjects() {
       return itemsOf(await retried('GET', '/api/projects'), 'project').map(projectFromJson);
     },
     async listTasks(projectId, status) {
-      const tasks: WorkbenchTaskDetail[] = [];
-      for (let page = 0; page < MAX_TASK_PAGES; page += 1) {
-        const query = new URLSearchParams({
-          project_id: projectId, status, limit: String(TASK_PAGE_SIZE), offset: String(page * TASK_PAGE_SIZE),
-        });
-        const items = itemsOf(await retried('GET', `/api/tasks?${query.toString()}`), 'task');
-        tasks.push(...items.map(taskDetailFromJson));
-        if (items.length < TASK_PAGE_SIZE) return tasks;
-      }
-      throw new WorkbenchError(`workbench task list for ${projectId} exceeded ${MAX_TASK_PAGES} pages`, STATUS_BAD_RESPONSE);
+      return (await listTaskPages(projectId, status)).map(taskDetailFromJson);
     },
     async getTicketState(id) {
       return ticketStateFromJson(await retried('GET', taskPath(id)));
