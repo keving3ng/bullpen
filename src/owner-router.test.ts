@@ -171,3 +171,25 @@ test('BULLPEN-198: a tap carries the option Kevin chose, read from the stored qu
   await route({ text: 'Add to the queue', messageId: 3 });
   assert.deepEqual(origins.map((origin) => origin.kind === 'kevin_telegram' ? origin.outsideAnswer : 'none'), ['Add to the queue', undefined], 'typed text is never a tapped option');
 });
+
+test('BULLPEN-359: a forwarded /approve is someone else\'s words and never activates a standing rule', async () => {
+  const { db, redactor, route } = setup();
+  const proposed = proposeStandingDirective(db, redactor, 'Keep deps patched');
+  await route({ text: `/approve ${proposed.id}`, messageId: 5, forwarded: true });
+  assert.equal(getDirective(db, proposed.id)?.active, false);
+});
+
+test('BULLPEN-359: a forwarded "approve <ticket>" never reaches the ticket answer handler', async () => {
+  const db = openDatabase(':memory:');
+  const answered: string[] = [];
+  const route = createOwnerMessageRouter({
+    db,
+    redactor: new Redactor(),
+    leon: { handle: async (): Promise<string> => 'leon reply' },
+    notifier: { notify: async (): Promise<'sent'> => 'sent' },
+    holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' },
+    ticketAnswers: async (reply) => { answered.push(reply.text); return undefined; },
+  });
+  await route({ text: 'approve BULLPEN-62', messageId: 7, forwarded: true });
+  assert.deepEqual(answered, []);
+});

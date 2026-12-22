@@ -54,17 +54,18 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
   return async (message) => {
     // BULLPEN-88: a transcript is never a command (so never an approval) and never answers a ticket question.
     const voice = message.voice === true;
-    const commandReply = voice ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web, deps.failover);
+    const forwarded = message.forwarded === true;
+    const commandReply = voice || forwarded ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web, deps.failover);
     if (commandReply !== undefined) {
       await deps.notifier.notify(commandNotice(commandReply));
       return;
     }
     const option = message.askTap === undefined ? undefined : askOutsideAnswer(deps.db, message.askTap);
     const tapped = message.askTap === undefined ? {} : { tapped: true, ...(option === undefined ? {} : { outsideAnswer: option }) };
-    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(voice ? { voice } : {}) };
+    const origin: TurnOrigin = { kind: 'kevin_telegram', messageId: message.messageId, text: message.text, ...tapped, ...(voice || forwarded ? { voice: true } : {}) };
     const leonTurn = async (): Promise<void> => {
       const reply: KevinReply = message.askTap === undefined ? { text: message.text } : { text: message.text, askTap: message.askTap };
-      const note = voice ? VOICE_NOTE : deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
+      const note = voice ? VOICE_NOTE : forwarded || deps.ticketAnswers === undefined ? undefined : await deps.ticketAnswers(reply, origin);
       const text = note === undefined ? message.text : `${message.text}\n\n${note}`;
       // BULLPEN-122: a message from the group's General topic is answered in Kevin's private chat: the group may have
       // other members, and Leon's conversation is Kevin's alone.
