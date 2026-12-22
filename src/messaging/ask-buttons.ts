@@ -106,7 +106,7 @@ export function recordAskTap(db: DatabaseSync, redactor: Redactor, data: string)
     appendEvent(db, redactor, { actor: 'bullpen', kind: 'warn', payload: { stage: 'ask_tap_repeat', askEventId: tap.eventId, optionIndex: tap.optionIndex } });
     return 'repeat';
   }
-  // The chosen option's words are stored with the index, so the answer reads on its own (auto-answer logs use the same words).
+  // The chosen option's words are stored with the index, so the answer reads on its own.
   const option = storedAsk(db, tap.eventId)?.options[tap.optionIndex];
   appendEvent(db, redactor, { actor: 'kevin', kind: 'answer', payload: { command: ASK_TAP_COMMAND, askEventId: tap.eventId, optionIndex: tap.optionIndex, ...(option === undefined ? {} : { option }) } });
   return 'first';

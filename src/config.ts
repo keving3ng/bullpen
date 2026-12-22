@@ -261,8 +261,6 @@ export interface AppConfig {
    * prompt, tools and questions exactly as before (docs/OPERATIONS.md, "Act, then tell").
    */
   actThenTell: boolean;
-  /** BULLPEN_AUTO_ANSWER=on: routine ask_kevin questions the agent answers with its recommended option, logged as auto_answer. Off by default. */
-  autoAnswer: boolean;
   /** BULLPEN_CAPTURE (BULLPEN-95, on by default since BULLPEN-163): Kevin's links, pictures and forwarded messages are filed as parked tickets with Undo. `off`: they go to Leon as before. */
   capture: boolean;
   /** BULLPEN_DECISION_QUEUE (BULLPEN-174, on by default): Kevin's questions and notices wait in one self-updating "N in decision queue" message and come one at a time on his Ready tap. `off`: each is sent as before. */
@@ -497,7 +495,6 @@ const envSchema = z.object({
   ),
   BULLPEN_ROTATION_WRITES: z.string().optional(),
   BULLPEN_ACT_THEN_TELL: z.string().optional(),
-  BULLPEN_AUTO_ANSWER: z.string().optional(),
   BULLPEN_CAPTURE: z.string().optional(),
   BULLPEN_DECISION_QUEUE: z.string().optional(),
   BULLPEN_CREDENTIAL_PROBE: z.string().optional(),
@@ -860,7 +857,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: defaultOn(values.BULLPEN_ACT_THEN_TELL),
-    autoAnswer: values.BULLPEN_AUTO_ANSWER === 'on', // BULLPEN-304: off by default; `on` enables it.
     capture: defaultOn(values.BULLPEN_CAPTURE),
     decisionQueue: defaultOn(values.BULLPEN_DECISION_QUEUE),
     credentialProbe: defaultOn(values.BULLPEN_CREDENTIAL_PROBE),

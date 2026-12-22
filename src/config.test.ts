@@ -107,16 +107,10 @@ test('rejects duplicate project names', () => {
 
 /** Every AppConfig field: a retired or unknown env var must never add one. */
 const CONFIG_KEYS = [
-  'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'autoAnswer', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
+  'actThenTell', 'allowUnisolated', 'apiCreditKeyId', 'baoAddr', 'baoRoleId', 'baoSecretIdFile', 'blogPrivateTerms', 'blogPublishUrl', 'blogSchedule', 'canaryMaxAgeDays', 'capture', 'commandMaxMinutes', 'coordMemoryCapMiB', 'coordUser',
   'credentialProbe', 'dataDir', 'decisionQueue', 'depCache', 'depsUser', 'factoryPhase', 'failoverCaps', 'gitIdentity', 'guardedCoordUser', 'healing', 'heartbeatMinutes', 'kegCliRepo', 'kegUrl', 'leonAdvisor', 'liveCheck', 'liveCheckProjects', 'projects', 'prototypeCoordUser', 'publicProjects', 'publicUrl', 'rotationWrites', 'runLimits', 'runtimeSettings', 'screenshotDiffRoutes', 'screenshotUser', 'screenshots', 'selfTrustedCreators', 'setupTiming', 'shadow', 'sttUrl', 'telegramOwnerId', 'ticketPriority', 'trustedProxies', 'trustedStarts', 'tz', 'usageOverride', 'usageTarget',
   'webClientNets', 'workbenchUrl',
 ];
-
-test('BULLPEN-304: auto-answer is off by default and only BULLPEN_AUTO_ANSWER=on turns it on', () => {
-  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).autoAnswer, false);
-  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_AUTO_ANSWER: 'on' }, PROJECTS_JSON).autoAnswer, true);
-  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_AUTO_ANSWER: 'off' }, PROJECTS_JSON).autoAnswer, false);
-});
 
 test('unknown and retired env vars are ignored silently, whatever their value', () => {
   // Retired variables may linger in the deploy env: invalid values beside http URLs must still load.

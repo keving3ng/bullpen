@@ -13,7 +13,6 @@ import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
 import { decisionKeyOf, repeatedAsk, sameKeyAsk } from './repeat-ask.js';
-import { autoAnswerRefusal, recordAutoAnswer } from './auto-answer.js';
 import { outageRetryRefusal } from '../outage-retry.js';
 import { deadlockAskRefusal } from '../coordinator/reviewer-deadlock.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -66,10 +65,6 @@ export const ASK_KEVIN_SHAPE = {
     .describe('2-4 short answers Kevin can tap as buttons (e.g. "Ship it", "Hold"). Required whenever the answer is a choice: put the choices here, never as a list in the question text.'),
   ticket: z.string().min(1).max(64).optional()
     .describe('The Workbench ticket this decision is about (e.g. BULLPEN-62), in a managed project. Set it for every question about a blocked ticket: Kevin\'s answer is then recorded on it and, if it resolves the blocker, Bullpen moves the ticket to Ready in code.'),
-  recommended: z.string().min(1).max(ASK_OPTION_MAX_CHARS).optional()
-    .describe('Only with routine: your recommended option, copied exactly from options. Bullpen then answers with it instead of asking Kevin when the question qualifies.'),
-  routine: z.boolean().optional()
-    .describe('Set only for an easy-to-undo question with no ticket that touches no money, security, access, or anything public. Bullpen may then answer it with your recommended option and log it; anything unclear is asked.'),
   decision: z.string().min(1).max(64).optional()
     .describe('A short name for the decision, the same words every time it comes up (e.g. "retire old overpour copy"). Questions with the same name or ticket collapse into one item in Kevin\'s decision queue, the newest kept; asking again with the same ticket and name updates his open question in place.'),
   urgent: z.boolean().optional()
@@ -194,12 +189,6 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     async (input) => {
       const resolved = resolveAskOptions(input.question, input.options);
       if (!resolved.ok) return resolved.reason;
-      // BULLPEN_AUTO_ANSWER: a routine question with no ticket is answered by Leon's recommendation, logged, and not sent.
-      const auto = autoAnswerRefusal(deps.autoAnswer === true, { question: input.question, options: resolved.options, recommended: input.recommended, routine: input.routine === true, ticket: input.ticket });
-      if (auto === undefined && input.recommended !== undefined) {
-        recordAutoAnswer(deps.db, deps.redactor, { question: input.question, options: resolved.options, recommended: input.recommended, routine: true, ticket: undefined });
-        return `auto-answered: Bullpen chose "${input.recommended}" for a routine question and did not ask Kevin. Act on that choice now and say so in your reply.`;
-      }
       // BULLPEN-127: with act-then-tell on, a reviewer deadlock is split by the coordinator, never handed to Kevin.
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;

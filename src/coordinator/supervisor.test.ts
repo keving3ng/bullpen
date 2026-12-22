@@ -600,7 +600,7 @@ function makeHarness(options: FakeOptions): Harness {
     guardedCoordUser: options.guardedCoordUser,
     prototypeCoordUser: options.prototypeCoordUser,
     screenshotUser: undefined,
-    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, autoAnswer: false, capture: false, decisionQueue: false, credentialProbe: false, setupTiming: options.setupTiming === true, depsUser: undefined, depCache: options.depsReadier !== undefined, ticketPriority: false, usageTarget: false, usageOverride: false, runtimeSettings: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
+    screenshots: false, screenshotDiffRoutes: false, liveCheck: options.liveCheckOff !== true, actThenTell: false, capture: false, decisionQueue: false, credentialProbe: false, setupTiming: options.setupTiming === true, depsUser: undefined, depCache: options.depsReadier !== undefined, ticketPriority: false, usageTarget: false, usageOverride: false, runtimeSettings: false, trustedStarts: false, liveCheckProjects: false, allowUnisolated: false,
     apiCreditKeyId: undefined,
     failoverCaps: options.failoverCaps ?? { apiCreditMonthlyUsd: 0, openrouterMonthlyUsd: 0 },
     tz: 'America/Toronto',
