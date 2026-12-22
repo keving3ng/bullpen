@@ -147,6 +147,14 @@ test('BULLPEN-122: "None of these" asks for Kevin\'s words; his reply to the que
   assert.deepEqual(t.filed, [], 'a reply to the question is no new ticket');
 });
 
+test('BULLPEN-359: a forwarded reply to a ticket question in a topic never answers it', async () => {
+  const t = await setup();
+  await t.ask();
+  await t.routeGroup({ text: 'Design 1', messageId: 78, forwarded: true, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  assert.deepEqual(t.updates, []);
+  assert.equal(t.comments.some(([, text]) => /answer "Design 1"/.test(text)), false);
+});
+
 test('BULLPEN-122/179: in the overpour topic the router answers, files an overpour ticket or asks first; a group not adopted is ignored', async () => {
   const t = await setup();
   await t.ask();

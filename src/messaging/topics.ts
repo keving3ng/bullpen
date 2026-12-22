@@ -194,7 +194,7 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
     }
     const project = projectOfPlace(deps.db, place);
     if (project === undefined) return deps.route(message);
-    const askEventId = place.replyTo === undefined ? undefined : askOfTopicMessage(deps.db, project, place.replyTo);
+    const askEventId = place.replyTo === undefined || message.forwarded === true ? undefined : askOfTopicMessage(deps.db, project, place.replyTo);
     if (askEventId !== undefined) {
       const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
       return say(note === undefined ? NOT_OPEN : 'Got it: your answer is on the ticket.', project);
