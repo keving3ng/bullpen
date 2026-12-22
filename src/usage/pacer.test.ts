@@ -277,7 +277,7 @@ test('sprint allows five daytime runs at once; outside a sprint the daytime limi
   assert.deepEqual(decide(input(normalDay, { readings: normalQuiet, activeRuns: 1 })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
 });
 
-test('BULLPEN-297: configured run ceilings replace the defaults, daytime and sprint separately', () => {
+test('BULLPEN-298: configured run ceilings replace the defaults, daytime and sprint separately', () => {
   const limits = { daytime: 2, sprint: 3 };
   const sprintDay = new Date('2026-12-23T17:00:00Z');
   const normalDay = new Date('2026-12-21T17:00:00Z');

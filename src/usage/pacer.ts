@@ -39,7 +39,7 @@ export interface PacerInput {
   skipWeeklyPace?: boolean;
   /** BULLPEN-168: skips the daytime one-coordinator limit only (the release job); the rest of the checks still apply. */
   skipConcurrency?: boolean;
-  /** BULLPEN-297: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
+  /** BULLPEN-298: the run ceilings; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
 }
 
@@ -67,13 +67,13 @@ export interface PacerDeps {
   now: () => Date;
   /** Active usage read (Task B4a); undefined keeps the pacer passive. `available() === false`: off until restart. */
   probe: ((() => Promise<WindowReading[] | undefined>) & { available?: () => boolean }) | undefined;
-  /** BULLPEN-297: the run ceilings from config; absent: DEFAULT_RUN_LIMITS. */
+  /** BULLPEN-298: the run ceilings from config; absent: DEFAULT_RUN_LIMITS. */
   limits?: RunLimits;
 }
 
 /** Five-hour ceiling per band: utilization + predicted run cost must stay at or below it. */
 const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
-/** BULLPEN-297: whole-process run ceilings by band (overnight is not counted here: its limit is per repo, see repo-limit.ts). */
+/** BULLPEN-298: whole-process run ceilings by band (overnight is not counted here: its limit is per repo, see repo-limit.ts). */
 export interface RunLimits {
   daytime: number;
   sprint: number;

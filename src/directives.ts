@@ -30,7 +30,7 @@ export interface DispatchInput {
   ticket: string;
   directiveId: number | undefined;
   knownProjects: string[];
-  /** BULLPEN-297: runs one repo may hold (config runLimits.perRepo); absent: 1. */
+  /** BULLPEN-298: runs one repo may hold (config runLimits.perRepo); absent: 1. */
   perRepoRuns?: number;
 }
 
@@ -153,7 +153,7 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
   return row === undefined ? undefined : Number(row['directive']);
 }
 
-/** Runs in the repo that hold it (running, or awaiting Keg's self-deploy outcome) fill its limit (BULLPEN-297). */
+/** Runs in the repo that hold it (running, or awaiting Keg's self-deploy outcome) fill its limit (BULLPEN-298). */
 function isRepoBusy(db: DatabaseSync, project: string, perRepoRuns: number): boolean {
   const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE project = ? AND status IN (?, ?)').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
   return Number(row?.['holding'] ?? 0) >= repoRunLimit(project, perRepoRuns);

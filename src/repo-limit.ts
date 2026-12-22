@@ -1,5 +1,5 @@
 /**
- * BULLPEN-297: how many runs one repo may hold at once. The bullpen repo keeps one: Keg allows one self-deploy in flight
+ * BULLPEN-298: how many runs one repo may hold at once. The bullpen repo keeps one: Keg allows one self-deploy in flight
  * and a run awaiting Keg's outcome holds its repo. Every other repo uses the configured per-repo limit (BULLPEN_PER_REPO_RUNS).
  */
 export const SELF_DEPLOY_PROJECT = 'bullpen';

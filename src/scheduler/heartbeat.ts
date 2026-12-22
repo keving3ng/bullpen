@@ -63,7 +63,7 @@ export type HeartbeatChange = {
 };
 
 export interface HeartbeatDeps extends ReadyCandidateDeps {
-  /** BULLPEN-297: runs one repo may hold (config runLimits.perRepo); absent: 1, the rule before the limit was configurable. */
+  /** BULLPEN-298: runs one repo may hold (config runLimits.perRepo); absent: 1, the rule before the limit was configurable. */
   perRepoRuns?: number;
   redactor: Redactor;
   tz: string;

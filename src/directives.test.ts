@@ -74,7 +74,7 @@ test('second dispatch while a run is running → repo_busy', () => {
   assert.deepEqual(checkDispatch(db, { ...input, project: 'vivisualizer' }), { ok: true, directiveId: 0 });
 });
 
-test('BULLPEN-297: a repo takes runs up to its per-repo limit, and bullpen stays at one', () => {
+test('BULLPEN-298: a repo takes runs up to its per-repo limit, and bullpen stays at one', () => {
   const db = freshDb();
   insertRun(db, 'overpour', 'running');
   const input = { project: 'overpour', ticket: 'T3', directiveId: 0, knownProjects: [...PROJECTS, 'bullpen'] };
@@ -151,7 +151,7 @@ test('setDirectiveUrgent sets and clears the urgent flag; new directives are not
   assert.equal(getDirective(db, d.id)?.urgent, false);
 });
 
-test('BULLPEN-297: bullpen keeps one run whatever the per-repo limit, other repos follow it', () => {
+test('BULLPEN-298: bullpen keeps one run whatever the per-repo limit, other repos follow it', () => {
   assert.equal(repoRunLimit('bullpen', 4), 1);
   assert.equal(repoRunLimit('overpour', 4), 4);
   assert.equal(repoFull('bullpen', ['bullpen'], 4), true);
