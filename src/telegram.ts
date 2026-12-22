@@ -402,6 +402,14 @@ class SendChunkError extends Error {
   }
 }
 
+function isRefusal(cause: unknown): cause is SendChunkError {
+  return cause instanceof SendChunkError && !cause.retryable;
+}
+
+function refusedPartText(index: number, total: number): string {
+  return `(Part ${index + 1} of ${total} of this message is missing: Telegram refused it.)`;
+}
+
 function waitFor(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
@@ -620,6 +628,14 @@ export function createTelegram(opts: TelegramOptions): Telegram {
     }
   }
 
+  async function sendPartOrReportIt(chunk: string, index: number, total: number, sendText: (text: string) => Promise<number | undefined>): Promise<Attempt<number | undefined>> {
+    const outcome = await attempted(() => sendText(chunk));
+    if (outcome.ok || total === 1 || !isRefusal(outcome.cause)) return outcome;
+    logError(`${outcome.cause.message}; part ${index + 1} of ${total} refused, the other parts still go out`);
+    const reported = await attempted(() => sendText(refusedPartText(index, total)));
+    return reported.ok ? reported : outcome;
+  }
+
   return {
     async pollOnce() {
       await poll(undefined);
@@ -634,7 +650,8 @@ export function createTelegram(opts: TelegramOptions): Telegram {
       const messageIds: number[] = [];
       for (let index = skip; index < chunks.length; index += 1) {
         const chunk = chunks[index] ?? '';
-        const outcome = await attempted(() => sendChunk(chunk, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs, sendOptions?.target));
+        const sendText = (text: string): Promise<number | undefined> => sendChunk(text, silent, index === chunks.length - 1 ? sendOptions?.buttons : undefined, sendOptions?.noLinkPreview === true, sendOptions?.noRetry === true ? [] : sendRetryDelaysMs, sendOptions?.target);
+        const outcome = await sendPartOrReportIt(chunk, index, chunks.length, sendText);
         // Bubbles before `index` were delivered: a resend skips them.
         if (!outcome.ok) throw outcome.cause instanceof SendChunkError ? new SendFailure(outcome.cause.message, outcome.cause.retryable, index) : outcome.cause;
         if (outcome.value !== undefined) messageIds.push(outcome.value);
