@@ -117,8 +117,6 @@ const PREDICTED_COST_RUNS = 10;
 const DEFAULT_PREDICTED_COST = 0.1;
 /** BULLPEN-313 / BULLPEN-355: a recorded delta below this is as good as zero (a measurement gap), so it is costed as a default run. */
 const NEAR_ZERO_DELTA = 0.01;
-/** BULLPEN-305 review: a run that recorded no usage gain (delta 0, or near it) must not lift the deadline ceiling; it is costed as a default run. */
-const MIN_PREDICTED_COST = DEFAULT_PREDICTED_COST;
 const PACER_STATE_ID = 1;
 const PACER_ACTOR = 'bullpen';
 const LIMIT_HIT_REASON = 'coordinator limit_hit';
@@ -234,7 +232,7 @@ export function deadlineRunLimit(input: { daytime: number; cap: number; predicte
   const headroom = PACE_TARGET - week.utilization;
   const hoursLeft = (week.resetsAt * 1000 - input.now.getTime()) / MS_PER_HOUR;
   if (headroom <= 0 || hoursLeft <= 0) return input.daytime;
-  const runsNeeded = headroom / (Math.max(input.predictedCost, MIN_PREDICTED_COST) * WEEK_PER_FIVE_HOUR);
+  const runsNeeded = headroom / (costedAsDefault(input.predictedCost) * WEEK_PER_FIVE_HOUR);
   const runsThatFit = hoursLeft / ASSUMED_RUN_HOURS;
   return Math.min(input.cap, Math.max(input.daytime, Math.ceil(runsNeeded / runsThatFit)));
 }

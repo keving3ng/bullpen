@@ -662,6 +662,7 @@ test('BULLPEN-305 (review): a zero or near-zero predicted run cost is costed as 
   for (const cost of [0, 1e-12, 0.001]) {
     assert.equal(ceiling(cost), normal, `cost ${cost}: the same as a default run`);
   }
+  assert.notEqual(ceiling(0.03), normal, 'BULLPEN-355: a real 0.03 cost is not lifted to the default 0.10 in the deadline ceiling');
 });
 
 test('BULLPEN-295 (review): a reading observed before the pause was set does not lift it', () => {
