@@ -37,8 +37,16 @@ export function selfStartWindowAllows(
   now: Date,
 ): boolean {
   if (now.getTime() >= SELF_START_WINDOW_ENDS.getTime()) return false;
-  if (ticket.denied || (ticket.status !== 'unasked' && ticket.status !== 'waiting')) return false;
+  if (ticket.status !== 'unasked' || ticket.denied) return false;
   return grants.some((grant) => grant.ticket === ticket.id && grant.digest === ticket.digest);
+}
+
+/**
+ * Whether a claimed window start may still run: the window is open, no denial is recorded, and the text matches its grant.
+ * A read error throws, and the claim is then refused.
+ */
+export function windowAllowsClaim(db: DatabaseSync, ticket: { readonly id: string; readonly digest: string }, now: Date): boolean {
+  return selfStartWindowAllows(SELF_START_GRANTS, { id: ticket.id, digest: ticket.digest, status: 'unasked', denied: hasRecordedDenial(db, ticket.id) }, now);
 }
 
 /** The ticket-start outcomes that record a denial by Kevin (ticket-starts.ts applyDenial), whatever the text now is. */

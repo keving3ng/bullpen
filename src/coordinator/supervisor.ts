@@ -83,7 +83,7 @@ import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
 import { CHEAPER_MODEL_VISUAL_NOTE, chooseModel, isVisualPath, OPUS_MODEL } from './model.js';
 import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
-import { SELF_START_WINDOW_ENDS, SELF_START_WINDOW_EVENT } from '../scheduler/self-start-window.js';
+import { SELF_START_WINDOW_ENDS, SELF_START_WINDOW_EVENT, windowAllowsClaim } from '../scheduler/self-start-window.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
@@ -549,6 +549,8 @@ interface ActiveRun {
   depsReady: boolean;
   /** BULLPEN-74: see DispatchRequest. */
   approvedFingerprint: string | undefined;
+  /** BULLPEN-326: the start rests on the sprint window's grant, so the claim rechecks the window. */
+  selfStartWindow: boolean;
   /** BULLPEN-71: the model the next attempt runs on; chosen at the first attempt (model.ts), Opus after a retry. */
   model: string | undefined;
   /** BULLPEN-71: the blocker reason of the smaller model's run, for the Opus retry's first prompt only. */
@@ -623,6 +625,7 @@ interface RunRequest {
   autonomous: boolean;
   approvedFingerprint?: string;
   usageOverride?: boolean;
+  selfStartWindow?: true;
 }
 
 /** What a run works on, as resolved by the dispatch guard. */
@@ -1568,6 +1571,7 @@ export class Supervisor {
       restarted: false,
       depsReady: false,
       approvedFingerprint: request.approvedFingerprint,
+      selfStartWindow: request.selfStartWindow === true,
       model: undefined,
       modelRetryNote: undefined,
       visualSwitch: undefined,
@@ -1615,6 +1619,10 @@ export class Supervisor {
         return;
       }
       if (run.approvedFingerprint !== undefined && (run.ticket === undefined || ticketFingerprint(run.ticket) !== run.approvedFingerprint)) {
+        await this.refuseChangedText(run);
+        return;
+      }
+      if (run.selfStartWindow && (run.ticket === undefined || !windowAllowsClaim(this.deps.db, { id: run.ticket.id, digest: ticketFingerprint(run.ticket) }, this.deps.now()))) {
         await this.refuseChangedText(run);
         return;
       }
