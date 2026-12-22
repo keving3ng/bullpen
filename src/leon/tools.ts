@@ -368,6 +368,7 @@ function usageStatusJson(status: UsageStatus, backupBilling: string | undefined)
     weekly: status.weekly ?? null,
     fiveHourTarget: status.fiveHourTarget === undefined ? null : { percent: Math.round(status.fiveHourTarget.target * 100), until: status.fiveHourTarget.until },
     backupBilling: backupBilling ?? null,
+    telemetry: status.telemetry,
   });
 }
 
@@ -375,7 +376,7 @@ function buildUsageStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'usage_status',
-    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none), and the backup billing used when the subscription has no room (backupBilling: the API credit and OpenRouter switches and this month\'s spend; only Kevin\'s /apicredit and /openrouter change them).',
+    'Claude subscription usage as the pacer sees it: time band, latest window readings (utilization 0-1, resetsAt in Unix seconds), any pause, its last dispatch decision, the weekly pace in plain words (weekly), and the active five-hour target Kevin set with its end time (fiveHourTarget, null when none), the usage telemetry state (telemetry: normal with fresh readings; degraded when readings are missing or stale, so the pacer uses recorded-run estimates, fewer runs and important work first; exhausted when a limit is reached), and the backup billing used when the subscription has no room (backupBilling: the API credit and OpenRouter switches and this month\'s spend; only Kevin\'s /apicredit and /openrouter change them).',
     USAGE_STATUS_SHAPE,
     async () => usageStatusJson(deps.pacer.status(), deps.failoverLine?.()),
   );

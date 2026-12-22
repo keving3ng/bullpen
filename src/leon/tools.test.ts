@@ -87,6 +87,7 @@ const USAGE_STATUS: UsageStatus = {
   pausedUntil: undefined,
   pauseReason: undefined,
   lastDecision: { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined },
+  telemetry: { state: 'degraded', detail: 'No fresh usage reading.', lastReadingAt: '2026-12-01T17:00:00.000Z' },
 };
 
 function ticket(overrides: Partial<WorkbenchTicket>): WorkbenchTicket {
@@ -388,6 +389,7 @@ test('usage_status returns band, windows, pause and the last decision', async ()
     weekly: null,
     fiveHourTarget: null,
     backupBilling: null,
+    telemetry: { state: 'degraded', detail: 'No fresh usage reading.', lastReadingAt: '2026-12-01T17:00:00.000Z' },
   });
   assert.ok(leonAllowedTools(h.tools).includes('mcp__bullpen__usage_status'));
 });

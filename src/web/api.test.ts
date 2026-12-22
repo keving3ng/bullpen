@@ -19,7 +19,7 @@ const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
 const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview'];
-const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined };
+const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
 const API_CREDIT = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
 
 interface Harness {
@@ -305,7 +305,7 @@ test('usage and holds come from the pacer status and active holds', async () => 
     // BULLPEN-171 (review): the credit scans a month of events, so the polled overview never reads it.
     await getJson(h, '/api/overview');
     assert.equal(h.creditReads(), 0);
-    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [], apiCredit: API_CREDIT, claudeUsage: [] });
+    assert.deepEqual((await getJson(h, '/api/usage')).body, { band: 'daytime', windows: [], telemetry: { state: 'normal', detail: '' }, apiCredit: API_CREDIT, claudeUsage: [] });
     const holds = (await getJson(h, '/api/holds')).body as { ticket: string }[];
     assert.deepEqual(holds.map((hold) => hold.ticket), ['ALPHA-5']);
   }, (db) => {

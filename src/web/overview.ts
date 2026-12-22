@@ -138,7 +138,12 @@ function noteFor(run: RecentRun, deps: OverviewDeps): NoteItem {
 }
 
 function pacerLine(usage: UsageStatus, tz: string): string {
-  if (usage.pausedUntil === undefined) return usage.weekly === undefined ? 'Working normally.' : `Working normally. ${firstPlainLine(usage.weekly)}`;
+  // BULLPEN-259: an exhausted window without a stored pause still says so.
+  if (usage.pausedUntil === undefined && usage.telemetry.state === 'exhausted') return firstPlainLine(usage.telemetry.detail);
+  if (usage.pausedUntil === undefined) {
+    const state = usage.telemetry.state === 'degraded' ? 'Usage readings missing: running carefully, fewer at once, important work first.' : 'Working normally.';
+    return usage.weekly === undefined ? state : `${state} ${firstPlainLine(usage.weekly)}`;
+  }
   const until = clockTime(new Date(usage.pausedUntil * MS_PER_SECOND), tz);
   const why = usage.pauseReason === undefined || usage.pauseReason === '' ? '' : `: ${firstPlainLine(usage.pauseReason)}`;
   return `Paused until ${until} (Toronto time)${why}.`;

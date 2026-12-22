@@ -985,9 +985,14 @@ otherwise the reason is `daytime_reserve`.
   taps, heartbeats and system turns never qualify. Pauses, stale usage, concurrency and the hard
   ceiling still apply. The `dispatch` event carries `usageOverride: true`.
 - `usage_status` has a `weekly` line in plain words; the morning brief shows it while P2/P3 are held.
-- **Stale usage:** the five-hour reading is unknown when there is none from the last 15 min.
-  Overnight allows. Morning and daytime allow only when no coordinator is running and there
-  was no `usage_pause` event in the last 5 h; otherwise the reason is `stale_usage`. Before
+- **Stale usage (degraded, BULLPEN-259):** the five-hour reading is unknown when there is none from the last 15 min.
+  Concurrency then drops to one run in morning and daytime and two overnight, P0 and sprints included.
+  Discretionary work (P3, docs tickets) starts only on an idle Bullpen with no `usage_pause` event in the
+  last 5 h; important work (P0-P2) the same in morning and daytime, and overnight beside one run even after a
+  pause. Otherwise the reason is `stale_usage`. A start that passes is paced on a conservative estimate:
+  every window counts each run started since its reading (all runs of the last 5 h when there is no
+  five-hour reading) at the predicted run cost, and the five-hour ceilings, weekly pace and hard ceiling
+  apply to that. Before
   deciding on a stale reading the pacer refreshes it (BULLPEN-157) with the usage probe: the SDK's
   usage call on a query that never runs a turn (no model tokens; 20 s timeout), at most once every
   5 min. Starts that arrive while a refresh runs wait for it, so a burst makes one refresh. When the
@@ -998,6 +1003,24 @@ otherwise the reason is `daytime_reserve`.
   learns usage only from coordinator and Leon `rate_limit_event`s. The share of start refusals that
   were `stale_usage` over the last day (target under 10%):
   `SELECT COUNT(*) AS refusals, ROUND(100.0 * SUM(json_extract(payload, '$.reason') = 'stale_usage') / COUNT(*), 1) AS stale_pct FROM events WHERE kind = 'refused' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
+- **Usage telemetry state (BULLPEN-259):** `usage_status`, `/api/usage` and the overview line carry
+  `telemetry`: `normal` (fresh readings), `degraded` (readings missing or stale; its detail names the
+  probe's last miss) or `exhausted` (a pause, a rejected window, or a window at the hard ceiling,
+  estimate included: every new subscription run waits). The monthly API-credit cap is separate and holds
+  in every state: dispatches run one at a time (the supervisor's dispatch queue) and the cap is rechecked
+  with no await before the run's $10 reservation is logged, so simultaneous starts cannot both pass it
+  (supervisor test "in-flight API-credit runs count their reservation toward the cap"); a run that
+  reports no cost is charged its streamed token cost (BULLPEN-172 test); and missing or stale usage
+  (`stale_usage`) is never a reason to fall over to the API credit at all.
+- **Why the probe reports no rate_limits (BULLPEN-259):** in the SDK 0.3.334 binary Claude Code sets
+  `rate_limits_available` to "claude.ai subscriber and the token has the `user:profile` scope", and asks
+  the plan usage endpoint only then; otherwise `rate_limits` is null. A bare long-lived token in
+  `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`, inference-only) is the likely cause; this was
+  read from the SDK code, not checked against the production token. The `usage_probe_unavailable` event and
+  `telemetry.detail` carry the SDK's `rate_limits_available` and `subscription_type`. Until a token
+  with the profile scope is in the vault, readings come only from coordinator and Leon
+  `rate_limit_event`s and the pacer runs degraded between runs. To check live (prints no secret):
+  `docker exec bullpen node dist/usage/probe-check.js`; its `probe error:` line names the cause.
 - **Usage probe check (Task B4a Step 0).** Before the probe is wired in, run once on Jonas:
   `docker exec bullpen node dist/usage/probe-check.js`. It reads the OAuth token from the vault the
   way the app does, prints the latest stored `five_hour`/`seven_day` readings, runs the probe,

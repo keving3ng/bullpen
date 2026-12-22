@@ -15,12 +15,20 @@ const UNAVAILABLE_STAGE = 'usage_probe_unavailable';
 const INTERRUPT_TIMEOUT_MS = 2_000;
 const NULL_LIMITS_MESSAGE = 'usage response has no rate_limits';
 
+/**
+ * BULLPEN-259: Claude Code asks the plan's usage endpoint only for a claude.ai subscriber whose token carries the
+ * profile scope; a long-lived `claude setup-token` token is inference-only, so `rate_limits_available` is false.
+ */
+const NO_PROFILE_SCOPE_HINT = 'Claude Code sees no claude.ai plan profile for this token (not a subscriber, or no user:profile scope, as with an inference-only setup-token)';
+
 /** Why the SDK says plan limits are missing (`rate_limits_available`, `subscription_type`), so the event names the cause. */
 function nullLimitsDetail(response: unknown): string {
   if (typeof response !== 'object' || response === null) return NULL_LIMITS_MESSAGE;
   const available = 'rate_limits_available' in response ? String(response.rate_limits_available) : 'absent';
   const subscription = 'subscription_type' in response ? String(response.subscription_type) : 'absent';
-  return `${NULL_LIMITS_MESSAGE} (rate_limits_available=${available}, subscription_type=${subscription})`;
+  const hint = available === 'false' ? `: ${NO_PROFILE_SCOPE_HINT}` : '';
+  // Claude Code's own rule (SDK 0.3.334 binary): rate_limits_available = claude.ai subscriber && profile scope.
+  return `${NULL_LIMITS_MESSAGE} (rate_limits_available=${available}, subscription_type=${subscription})${hint}`;
 }
 
 /** The slice of the SDK `query` the probe uses; tests inject a fake. */
@@ -39,8 +47,11 @@ export interface UsageProbeDeps {
   timeoutMs?: number;
 }
 
-/** One probe run; `available()` is false once the probe has disabled itself (until restart). */
-export type UsageProbe = (() => Promise<WindowReading[] | undefined>) & { available: () => boolean };
+/**
+ * One probe run; `available()` is false once the probe has disabled itself (until restart). `lastMiss()` (BULLPEN-259)
+ * is why the latest probe returned no readings (no secrets: field values and error text, redacted), undefined after a success.
+ */
+export type UsageProbe = (() => Promise<WindowReading[] | undefined>) & { available: () => boolean; lastMiss: () => string | undefined };
 
 /** A streaming prompt that never yields a message; it ends only when `signal` aborts. */
 async function* silentPrompt(signal: AbortSignal): AsyncGenerator<SDKUserMessage, void> {
@@ -71,13 +82,16 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
   const timeoutMs = deps.timeoutMs ?? PROBE_TIMEOUT_MS;
   let disabled = false;
   let missReported = false;
+  let lastMiss: string | undefined;
 
   function disable(reason: string): void {
     disabled = true;
+    lastMiss = deps.redactor.redact(`probe off until restart: ${reason}`);
     appendEvent(deps.db, deps.redactor, { actor: PROBE_ACTOR, kind: 'error', payload: { stage: UNAVAILABLE_STAGE, message: reason } });
   }
 
   function reportMiss(reason: string): void {
+    lastMiss = deps.redactor.redact(reason);
     if (missReported) return;
     missReported = true;
     appendEvent(deps.db, deps.redactor, { actor: PROBE_ACTOR, kind: 'error', payload: { stage: UNAVAILABLE_STAGE, message: reason } });
@@ -106,10 +120,14 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
       const response: unknown = await withTimeout(usage, timeoutMs, 'usage probe');
       const readings = readingsFromUsageResponse(response, deps.now().toISOString());
       if (readings === undefined) reportMiss(nullLimitsDetail(response));
-      else missReported = false;
+      else {
+        missReported = false;
+        lastMiss = undefined;
+      }
       return readings;
     } catch (error) {
-      if (!(error instanceof TimeoutError)) disable(errorMessage(error));
+      if (error instanceof TimeoutError) lastMiss = 'usage probe timed out';
+      else disable(errorMessage(error));
       return undefined;
     } finally {
       abortController.abort();
@@ -117,5 +135,5 @@ export function createUsageProbe(deps: UsageProbeDeps): UsageProbe {
     }
   }
 
-  return Object.assign(probe, { available: () => !disabled });
+  return Object.assign(probe, { available: () => !disabled, lastMiss: () => lastMiss });
 }

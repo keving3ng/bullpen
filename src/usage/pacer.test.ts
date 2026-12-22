@@ -155,6 +155,32 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
   assert.equal(decide(input(DAYTIME, { readings: weekly(DAYTIME, 0.95) })).allow, false, 'the weekly pace still applies');
 });
 
+test('BULLPEN-259: stale or missing usage lowers concurrency, runs important work first and paces on the recorded-run estimate', () => {
+  const SPRINT_DAY = new Date('2026-12-22T17:00:00Z');
+  const staleAt = (at: Date, used = 0.1) => [reading('five_hour', used, new Date(at.getTime() - 16 * MINUTE_MS))];
+  const ago = (minutes: number) => new Date(DAYTIME.getTime() - minutes * MINUTE_MS).toISOString();
+  const starts = (count: number, minutesAgo = 1) => Array.from({ length: count }, () => ({ startedAt: ago(minutesAgo), endedAt: ago(minutesAgo - 0.5) }));
+  const oldWeek = reading('seven_day', 0.9, new Date(DAYTIME.getTime() - 48 * HOUR_S * 1000), { resetsAt: nowSeconds(DAYTIME) + 72 * HOUR_S });
+  const cases: [string, Partial<PacerInput> & { now: Date }, string | true][] = [
+    ['overnight: two runs at most', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 2 }, 'stale_usage'],
+    ['overnight: important work beside one run', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 1 }, true],
+    ['overnight: discretionary work only alone', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 1, priority: 3 }, 'stale_usage'],
+    ['overnight: discretionary work waits after a pause', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), recentPause: true, priority: 3 }, 'stale_usage'],
+    ['daytime: discretionary work alone', { now: DAYTIME, readings: staleAt(DAYTIME), priority: 3 }, true],
+    ['a sprint does not raise the limit', { now: SPRINT_DAY, readings: staleAt(SPRINT_DAY), activeRuns: 1, priority: 1 }, 'stale_usage'],
+    ['stale 30% + two recorded runs + this run passes the daytime 50%', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), recentRuns: starts(2) }, 'daytime_reserve'],
+    ['stale 30% + one recorded run fits', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), recentRuns: [...starts(1), ...starts(5, 400)] }, true],
+    ['no reading and nine recorded runs: the hard ceiling stops P0 too', { now: DAYTIME, readings: [], recentRuns: starts(9), priority: 0 }, 'daytime_reserve'],
+    ['a run in flight when the stale 30% was read still counts', { now: DAYTIME, readings: staleAt(DAYTIME, 0.3), recentRuns: [...starts(1), { startedAt: ago(60), endedAt: undefined }] }, 'daytime_reserve'],
+    ['a fresh reading ignores recorded runs', { now: DAYTIME, readings: [reading('five_hour', 0.3, DAYTIME)], recentRuns: starts(9) }, true],
+    ['a two-day-old weekly reading counts the ten runs since it: P0 stops at the hard ceiling', { now: DAYTIME, readings: [...staleAt(DAYTIME), oldWeek], recentRuns: starts(10, 24 * 60), priority: 0 }, 'weekly_reserve'],
+  ];
+  for (const [label, { now, ...overrides }, expected] of cases) {
+    const decision = decide(input(now, overrides));
+    assert.equal(decision.allow ? true : decision.reason, expected, label);
+  }
+});
+
 test('concurrency: one coordinator in daytime and morning, none enforced overnight', () => {
   assert.deepEqual(decide(input(DAYTIME, { activeRuns: 1 })), {
     allow: false,
@@ -395,6 +421,40 @@ test('BULLPEN-157: a failed refresh refuses as stale_usage, says so, retries in 
   // A probe that turned itself off until restart promises no refresh.
   const off = new Pacer({ db: openDatabase(':memory:'), redactor: new Redactor(), tz: TZ, now: () => DAYTIME, probe: Object.assign(async () => undefined, { available: () => false }) });
   assert.deepEqual(await off.admit({ priority: 2, activeRuns: 1 }), { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined, usageRefresh: 'unavailable' });
+});
+
+test('BULLPEN-259: outage, recovery and reset: status says normal, degraded or exhausted and dispatch follows the recorded runs', async () => {
+  const db = openDatabase(':memory:');
+  let clock = DAYTIME;
+  let fresh: number | undefined;
+  const read = async () => (fresh === undefined ? undefined : [reading('five_hour', fresh, clock, { source: 'probe', resetsAt: nowSeconds(clock) + HOUR_S })]);
+  const pacer = probingPacer(db, () => clock, Object.assign(read, { lastMiss: () => (fresh === undefined ? 'usage response has no rate_limits' : undefined) }));
+  const minutesAgo = (minutes: number) => new Date(clock.getTime() - minutes * MINUTE_MS).toISOString();
+  const insert = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at) VALUES (?, 'p', 't', 0, 'done', ?, ?)");
+  const run = { run: (id: string, startedAt: string) => insert.run(id, startedAt, new Date(Date.parse(startedAt) + MINUTE_MS).toISOString()) };
+  // Outage: no reading at all. Four runs in the last 5 h (one older is not counted) + this one = 50%, the daytime ceiling.
+  for (const [id, minutes] of [['a', 30], ['b', 60], ['c', 90], ['d', 120], ['old', 400]] as const) run.run(id, minutesAgo(minutes));
+  assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'daytime' });
+  assert.equal(pacer.status().telemetry.state, 'degraded');
+  assert.match(pacer.status().telemetry.detail, /Probe: usage response has no rate_limits/);
+  run.run('e', minutesAgo(10));
+  assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined });
+  // Exhausted on the estimate: nine recorded runs at 10% each, and the next would pass the hard ceiling (P0 refused too).
+  for (const id of ['f', 'g', 'h', 'i']) run.run(id, minutesAgo(5));
+  assert.equal(pacer.status().telemetry.state, 'exhausted');
+  assert.equal((await pacer.admit({ priority: 0, activeRuns: 0 })).allow, false);
+  // Recovery: the probe reads 20%; the earlier runs are in that reading, so they no longer count.
+  fresh = 0.2;
+  clock = new Date(DAYTIME.getTime() + 6 * MINUTE_MS);
+  assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'daytime' });
+  assert.deepEqual(pacer.status().telemetry, { state: 'normal', detail: 'Usage readings are fresh.', lastReadingAt: clock.toISOString() });
+  // A rejected window is exhausted until it resets; after the reset dispatch resumes.
+  pacer.observe([reading('five_hour', 1, clock, { status: 'rejected', resetsAt: nowSeconds(clock) + 600 })]);
+  assert.equal(pacer.status().telemetry.state, 'exhausted');
+  assert.equal((await pacer.admit({ priority: 0, activeRuns: 0 })).allow, false);
+  clock = new Date(clock.getTime() + 13 * MINUTE_MS);
+  assert.deepEqual(await pacer.admit({ priority: 2, activeRuns: 0 }), { allow: true, band: 'daytime' });
+  assert.equal(pacer.status().telemetry.state, 'normal');
 });
 
 test('predicted run cost is the median of the last 10 non-null deltas, default 0.10', () => {
