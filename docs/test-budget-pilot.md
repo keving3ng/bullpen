@@ -20,11 +20,23 @@ Per the ticket, the caps are the measured baseline plus 10%, rounded up:
 This gives headroom for real new tests during the pilot. It is not a quota: nothing requires a test to be added, and
 the duplicate-name check still runs on every file.
 
-## Review evidence still owed before the gates are removed
+## Review evidence
 
-- Examples of a redundant case rejected or merged, and of a valuable case kept. Not collected yet.
-- Runtime of the suite and flake reruns. Not measured in this change.
-- Security assertions preserved: the change removes no tests.
+Past reviews on main, from git history:
+
+- Redundant, cut (adbfaf8, BULLPEN-68): "getTicket GETs the task by id" was the same outcome as the ticket-id URL-encoding test and the listReady mapping. "kevin turn still resumes main" repeated "handle resumes stored session". Each cut named the test that kept the behaviour. Also cut: a trivial constant test ("the batch size is 25") and tests of dead exports.
+- Valuable, kept (adbfaf8): security and contract assertions stayed, including the directive and dispatch refusals, which were merged into a table-driven preview test with every case kept.
+- Merged only to fit the line budget (81470b3): three weekly-only pacer tests were folded into one test to get under a line cap. Every assertion survived, but the merged test is harder to read. This is the pattern the transition removes: a size cap caused the merge, not a redundant case.
+
+Still owed before the total gates come out:
+
+- Runtime and flake reruns of the Linux suite, measured in this pilot (see the section below).
+- A reviewer check that the new suite keeps security assertions: the change itself removes no tests.
+
+## Runtime and flakes
+
+Not measured yet. The first attempt ran against a stale `dist/` left by earlier builds, so its failures (tests for code this
+branch does not have) are not evidence about flakiness. A clean `dist/` and three sequential runs are still needed.
 
 ## Removal
 
