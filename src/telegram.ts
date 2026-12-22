@@ -272,8 +272,26 @@ function parseUpdates(payload: unknown): TelegramUpdate[] {
 /** A line cut into pieces of at most MAX_MESSAGE_LENGTH; an empty line is one empty piece. */
 function linePieces(line: string): string[] {
   const pieces: string[] = [];
-  for (let start = 0; start < Math.max(line.length, 1); start += MAX_MESSAGE_LENGTH) pieces.push(line.slice(start, start + MAX_MESSAGE_LENGTH));
+  let start = 0;
+  do {
+    const end = pieceEnd(line, start);
+    pieces.push(line.slice(start, end));
+    start = end;
+  } while (start < line.length);
   return pieces;
+}
+
+function pieceEnd(line: string, start: number): number {
+  const end = Math.min(start + MAX_MESSAGE_LENGTH, line.length);
+  if (end === line.length || !isHighSurrogate(line.charCodeAt(end - 1))) return end;
+  return end - 1;
+}
+
+const HIGH_SURROGATE_FIRST = 0xd800;
+const HIGH_SURROGATE_LAST = 0xdbff;
+
+function isHighSurrogate(code: number): boolean {
+  return code >= HIGH_SURROGATE_FIRST && code <= HIGH_SURROGATE_LAST;
 }
 
 export function splitMessage(text: string): string[] {
