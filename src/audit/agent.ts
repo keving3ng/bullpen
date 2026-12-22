@@ -15,7 +15,7 @@ import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FI
 import type { AuditRecord, AuditStatus, Finding, VerifiedFix } from './report.js';
 import { emptyLedger, runCoverage } from './coverage.js';
 import type { ReadLedger } from './coverage.js';
-import { applyLifecycle, evidenceTickets, isWaitingStatus, knownOpenFindings, planLifecycle, projectedCounts } from './findings-lifecycle.js';
+import { applyLifecycle, evidenceTickets, isWaitingStatus, knownOpenFindings, planLifecycle, projectedCounts, waitingFindings } from './findings-lifecycle.js';
 import type { AuditWindow } from './findings-lifecycle.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
 import { errorMessage } from '../errors.js';
@@ -320,30 +320,33 @@ function tokensOf(message: SDKMessage): number | undefined {
  * BULLPEN-262: the linked Workbench tasks that are waiting on someone. A lookup is a read; a failed one counts as not
  * waiting and is logged, so one bad ticket id from an untrusted log never stops the report.
  */
-async function waitingTickets(deps: AuditDeps, findings: readonly Finding[]): Promise<Set<string>> {
-  const tickets = [...new Set(findings.flatMap((finding) => evidenceTickets(deps.db, finding.evidence)))];
+async function linkedTicketStates(deps: AuditDeps, findings: readonly Finding[]): Promise<{ waiting: Set<string>; unblocked: Set<string> }> {
+  const linked = [...findings.flatMap((finding) => evidenceTickets(deps.db, finding.evidence)), ...waitingFindings(deps.db).flatMap((record) => record.tickets)];
+  const tickets = [...new Set(linked)];
   const states = await Promise.allSettled(tickets.map((ticket) => deps.workbench.getTicketState(ticket)));
   const waiting = new Set<string>();
+  const unblocked = new Set<string>();
   states.forEach((state, index) => {
     const ticket = tickets[index] ?? '';
     if (state.status === 'fulfilled') {
-      if (isWaitingStatus(state.value.ticket.status)) waiting.add(ticket);
+      (isWaitingStatus(state.value.ticket.status) ? waiting : unblocked).add(ticket);
       return;
     }
     appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'error', payload: { stage: 'audit ticket lookup', ticket, message: errorMessage(state.reason) } });
   });
-  return waiting;
+  return { waiting, unblocked };
 }
 
 async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditWindow): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, session.findings ?? []);
   const coverage = runCoverage(deps.db, window.start, window.end, session.ledger ?? emptyLedger());
+  const tickets = await linkedTicketStates(deps, kept);
   const plan = planLifecycle(deps.db, {
     window, observedAt: deps.now(), findings: kept, fixes: session.fixes ?? [],
-    waitingTickets: await waitingTickets(deps, kept), coverageComplete: !coverage.partial,
+    waitingTickets: tickets.waiting, unblockedTickets: tickets.unblocked, coverageComplete: !coverage.partial,
   });
   // Nothing to report and no fix verified: no document, and no finding changes state.
-  if (kept.length === 0 && !plan.fixes.some((fix) => fix.accepted)) return undefined;
+  if (kept.length === 0 && !plan.fixes.some((fix) => fix.accepted) && plan.releases.length === 0) return undefined;
   const report = renderAuditReport(plan, dropped, coverage, projectedCounts(deps.db, plan));
   const doc = await deps.workbench.createDocument({
     projectId: AUDIT_WORKBENCH_PROJECT,

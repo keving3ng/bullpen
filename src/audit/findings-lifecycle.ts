@@ -17,7 +17,8 @@ import type { Evidence, Finding, VerifiedFix } from './report.js';
  * States: new (first report), open (seen again), waiting (a linked Workbench task is blocked or waiting), resolved
  * (only by a verified fix: the auditor cites evidence dated after the finding's last evidence, and the run read was
  * complete), reopened (evidence dated after the evidence that verified the fix: a regression). A report that does not mention a finding,
- * a skipped audit or partial coverage changes nothing: missing data never resolves a finding.
+ * a skipped audit or partial coverage never resolves a finding; a waiting finding returns to open once every linked task
+ * is read as no longer waiting.
  */
 
 export const FINDING_STATES = ['new', 'open', 'waiting', 'resolved', 'reopened'] as const;
@@ -78,11 +79,18 @@ export interface FixDecision {
   evidence: DatedEvidence[];
 }
 
+export interface FindingRelease {
+  id: string;
+  tickets: string[];
+  next: FindingState;
+}
+
 export interface LifecyclePlan {
   window: AuditWindow;
   observedAt: string;
   observations: FindingObservation[];
   fixes: FixDecision[];
+  releases: FindingRelease[];
 }
 
 function normalisedTitle(title: string): string {
@@ -137,6 +145,10 @@ export function listFindings(db: DatabaseSync, limit: number): FindingRecord[] {
 /** Findings still in play (not resolved), for the auditor to name by id when it sees them again. */
 export function knownOpenFindings(db: DatabaseSync, limit: number): FindingRecord[] {
   return db.prepare("SELECT * FROM audit_findings WHERE state != 'resolved' ORDER BY last_seen DESC LIMIT ?").all(limit).map(recordOf);
+}
+
+export function waitingFindings(db: DatabaseSync): FindingRecord[] {
+  return db.prepare("SELECT * FROM audit_findings WHERE state = 'waiting' ORDER BY id ASC").all().map(recordOf);
 }
 
 function evidenceTime(db: DatabaseSync, evidence: Evidence): string | undefined {
@@ -228,6 +240,7 @@ export interface PlanInput {
   fixes: readonly VerifiedFix[];
   /** Linked Workbench tasks whose status is waiting (see isWaitingStatus). */
   waitingTickets: ReadonlySet<string>;
+  unblockedTickets: ReadonlySet<string>;
   /** False when the audit read fewer runs than its window holds: then no fix is accepted. */
   coverageComplete: boolean;
 }
@@ -249,7 +262,15 @@ export function planLifecycle(db: DatabaseSync, input: PlanInput): LifecyclePlan
     fixed.add(fix.finding_id);
     fixes.push(decideFix(db, fix, ids, input.coverageComplete));
   }
-  return { window: input.window, observedAt: input.observedAt.toISOString(), observations, fixes };
+  const settled = new Set([...ids, ...fixes.filter((fix) => fix.accepted).map((fix) => fix.id)]);
+  const releases = planReleases(db, settled, input.unblockedTickets);
+  return { window: input.window, observedAt: input.observedAt.toISOString(), observations, fixes, releases };
+}
+
+function planReleases(db: DatabaseSync, settled: ReadonlySet<string>, unblockedTickets: ReadonlySet<string>): FindingRelease[] {
+  return waitingFindings(db)
+    .filter((record) => !settled.has(record.id) && record.tickets.length > 0 && record.tickets.every((ticket) => unblockedTickets.has(ticket)))
+    .map((record) => ({ id: record.id, tickets: record.tickets, next: record.reopens > 0 ? 'reopened' : 'open' }));
 }
 
 function storeEvidence(db: DatabaseSync, findingId: string, docId: string, role: 'observed' | 'verified', evidence: readonly DatedEvidence[]): void {
@@ -292,10 +313,18 @@ function applyFix(db: DatabaseSync, plan: LifecyclePlan, docId: string, fix: Fix
   storeEvidence(db, fix.id, docId, 'verified', fix.evidence);
 }
 
+function applyRelease(db: DatabaseSync, plan: LifecyclePlan, docId: string, release: FindingRelease): void {
+  db.prepare('UPDATE audit_findings SET state = ? WHERE id = ?').run(release.next, release.id);
+  db.prepare(
+    'INSERT INTO audit_finding_observations (finding_id, doc_id, cadence, window_start, window_end, observed_at, state) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(release.id, docId, plan.window.cadence, plan.window.start, plan.window.end, plan.observedAt, release.next);
+}
+
 /** Writes the plan once its report is filed as `docId`. */
 export function applyLifecycle(db: DatabaseSync, plan: LifecyclePlan, docId: string): void {
   for (const observation of plan.observations) applyObservation(db, plan, docId, observation);
   for (const fix of plan.fixes) applyFix(db, plan, docId, fix);
+  for (const release of plan.releases) applyRelease(db, plan, docId, release);
 }
 
 export function findingCounts(db: DatabaseSync): FindingCounts {
@@ -361,6 +390,7 @@ export function projectedCounts(db: DatabaseSync, plan: LifecyclePlan): FindingC
   for (const fix of plan.fixes) {
     if (fix.accepted) move(readFinding(db, fix.id)?.state, 'resolved');
   }
+  for (const release of plan.releases) move('waiting', release.next);
   return counts;
 }
 
