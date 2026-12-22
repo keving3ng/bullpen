@@ -86,10 +86,14 @@ export function provenanceQuestion(ticket: WorkbenchTicket, cutover: AuthCutover
  * The decision triage may apply: unchanged for a trusted ticket or a duplicate; otherwise blocked with
  * the provenance question, and none of the model's field changes (they were steered by outside text).
  */
+function isCapture(ticket: WorkbenchTicket): boolean {
+  return ticket.labels.some((label) => label.trim().toLowerCase() === 'capture');
+}
+
 export function enforceProvenance(ticket: WorkbenchTicket, decision: TriageDecision, cutover: AuthCutover): TriageDecision {
   if (!hasExternalProvenance(ticket, cutover)) return decision;
   // BULLPEN-95: a capture's outside text must not be able to get it cancelled behind Kevin's back.
-  if (decision.action === 'duplicate' && !ticket.labels.includes('capture')) return decision;
+  if (decision.action === 'duplicate' && !isCapture(ticket)) return decision;
   return {
     action: 'blocked',
     fields: { acceptance: undefined, workType: undefined, addDependsOn: [] },
