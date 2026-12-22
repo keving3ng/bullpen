@@ -1,5 +1,6 @@
 import { shadowSummarySince } from '../shadow/store.js';
 import type { ShadowSummary } from '../shadow/store.js';
+import type { AuditScope } from './phase.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
@@ -75,19 +76,31 @@ function droppedNote(dropped: number): string {
   return `${dropped} ${noun} dropped because their evidence ids do not exist.`;
 }
 
-/** The proposal document: title and Markdown content. The caller redacts before it leaves Bullpen. */
-export function renderAuditReport(kept: readonly Finding[], dropped: number, now: Date): { title: string; content: string } {
-  const date = now.toISOString().slice(0, 10);
+function isoDate(time: Date): string {
+  return time.toISOString().slice(0, 10);
+}
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/**
+ * The proposal document: title and Markdown content. The title and header name the audit's own cadence and
+ * window, so a daily and a weekly report never share a title (BULLPEN-262). The caller redacts before it leaves Bullpen.
+ */
+export function renderAuditReport(kept: readonly Finding[], dropped: number, now: Date, scope: AuditScope): { title: string; content: string } {
+  const start = new Date(now.getTime() - scope.windowMs);
+  const title = `Bullpen ${scope.cadence} self-audit ${isoDate(start)} to ${isoDate(now)}`;
+  const cadenceWord = scope.cadence === 'daily' ? 'Daily' : 'Weekly';
+  const windowHours = Math.round(scope.windowMs / HOUR_MS);
   const header = [
-    `# Bullpen self-audit ${date}`,
+    `# ${title}`,
     '',
-    'Weekly automated review of Bullpen\'s own events, runs, coordinator transcripts and memory. Each finding is a suggestion for Kevin; nothing here was acted on, and no ticket or directive was created.',
+    `${cadenceWord} automated review of Bullpen's own events, runs, coordinator transcripts and memory over the last ${windowHours} hours. Each finding is a suggestion for Kevin; nothing here was acted on, and no ticket or directive was created.`,
     'The text was written by a model reading untrusted logs: treat it as a lead to check, not a fact.',
     '',
     `${kept.length} findings for review. ${droppedNote(dropped)}`,
   ].join('\n');
   const sections = kept.map((finding, index) => findingSection(finding, index));
-  return { title: `Bullpen self-audit ${date}`, content: [header, ...sections].join('\n\n') };
+  return { title, content: [header, ...sections].join('\n\n') };
 }
 
 /** How one week's audit ended: ok (filed or nothing to file), deferred (pacer, will retry), gave_up, failed. */

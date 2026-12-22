@@ -276,10 +276,10 @@ function tokensOf(message: SDKMessage): number | undefined {
   return message.type === 'result' ? message.usage.input_tokens + message.usage.output_tokens : undefined;
 }
 
-async function fileReport(deps: AuditDeps, submitted: readonly Finding[]): Promise<AuditResult | undefined> {
+async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope: AuditScope): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, submitted);
   if (kept.length === 0) return undefined;
-  const report = renderAuditReport(kept, dropped, deps.now());
+  const report = renderAuditReport(kept, dropped, deps.now(), scope);
   const doc = await deps.workbench.createDocument({
     projectId: AUDIT_WORKBENCH_PROJECT,
     kind: 'proposal',
@@ -313,7 +313,7 @@ export async function runAudit(deps: AuditDeps, scope: AuditScope = WEEKLY_AUDIT
     if (failure !== undefined) throw new Error(`audit query failed: ${failure}`);
     return undefined;
   }
-  return fileReport(deps, session.findings);
+  return fileReport(deps, session.findings, scope);
 }
 
 export interface AuditRunnerDeps {
