@@ -35,8 +35,14 @@ Still owed before the total gates come out:
 
 ## Runtime and flakes
 
-Not measured yet. The first attempt ran against a stale `dist/` left by earlier builds, so its failures (tests for code this
-branch does not have) are not evidence about flakiness. A clean `dist/` and three sequential runs are still needed.
+Measured in a clean worktree at f1703ce (`npm run build`, then `node scripts/run-tests.mjs 'dist/**/*.test.js'`, three
+sequential runs, each after a clean build):
+
+- Runtime: 27s, 27s, 28s wall clock.
+- Result: 1834 tests, 1826 pass, 8 fail in every run.
+- Flakes: none. The same 8 tests failed in all three runs, and no other test changed outcome.
+- The 8 failures are the pre-existing ones also present on main: BULLPEN-94 (snapshot tests, 5 cases), BULLPEN-122,
+  BULLPEN-182, and BULLPEN-236. They are not caused by this branch.
 
 ## Removal
 
