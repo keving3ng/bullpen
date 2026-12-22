@@ -412,15 +412,22 @@ test('Kevin 22 Dec: outside a sprint the 50/70/90 five-hour ceilings stand, and 
   assert.equal(decide(input(normalDay, { readings: nearReset, activeRuns: 5 })).allow, false, 'BULLPEN-305: the run ceiling is five');
 });
 
-test('Kevin 22 Dec: a release with under 3% of the five-hour block left waits for the reset (release_waits_for_reset)', () => {
+test('Kevin 22 Dec: a release with under 3% of the five-hour block left, or too little for its predicted cost, waits for the reset (release_waits_for_reset)', () => {
   const sprintDay = new Date('2026-12-23T17:00:00Z');
   const resetsAt = nowSeconds(sprintDay) + HOUR_S;
-  const release = (utilization: number): PacerInput =>
-    input(sprintDay, { priority: 1, skipWeeklyPace: true, skipConcurrency: true, predictedCost: 0.01, readings: [reading('five_hour', utilization, sprintDay, { resetsAt })] });
-  assert.deepEqual(decide(release(0.975)), { allow: false, band: 'daytime', reason: 'release_waits_for_reset', retryAt: resetsAt });
-  assert.equal(decide(release(0.96)).allow, true, 'with 4% left the release starts');
-  const run = decide({ ...release(0.975), skipWeeklyPace: false, skipConcurrency: false });
-  assert.equal(run.allow ? '' : run.reason, 'daytime_reserve', 'an ordinary run at 97.5% keeps its own reason');
+  const release = (utilization: number, predictedCost: number): PacerInput =>
+    input(sprintDay, { priority: 1, skipWeeklyPace: true, skipConcurrency: true, predictedCost, readings: [reading('five_hour', utilization, sprintDay, { resetsAt })] });
+  const waits = { allow: false, band: 'daytime', reason: 'release_waits_for_reset', retryAt: resetsAt };
+  const cases: [string, number, number][] = [
+    ['under 3% left', 0.975, 0.01],
+    ['5% left but the predicted cost would pass the 98% ceiling', 0.95, 0.1],
+  ];
+  for (const [name, utilization, predictedCost] of cases) {
+    assert.deepEqual(decide(release(utilization, predictedCost)), waits, name);
+    const run = decide({ ...release(utilization, predictedCost), skipWeeklyPace: false, skipConcurrency: false });
+    assert.equal(run.allow ? '' : run.reason, 'daytime_reserve', `an ordinary run keeps its own reason: ${name}`);
+  }
+  assert.equal(decide(release(0.96, 0.01)).allow, true, 'with 4% left the release starts');
 });
 
 test('BULLPEN-295: an allowed reading for the window that paused dispatch lifts the pause (manual reset)', () => {

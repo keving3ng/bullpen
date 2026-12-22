@@ -313,12 +313,15 @@ const RELEASE_HEADROOM = 0.03;
 
 /**
  * Kevin (22 Dec): a release (the only caller that sets `skipWeeklyPace`, src/release/job.ts) with less than
- * RELEASE_HEADROOM of the five-hour block left is refused as `release_waits_for_reset`, retrying at the reset, so the
- * release job can wait for it instead of failing.
+ * RELEASE_HEADROOM of the five-hour block left, or whose predicted cost would pass the hard ceiling, is refused as
+ * `release_waits_for_reset`, retrying at the reset, so the release job waits for it instead of failing or switching
+ * to API credit (`daytime_reserve` is a usage reason in failover.ts).
  */
 function releaseHeadroomDecision(input: PacerInput, band: Band, fiveHour: WindowReading | undefined): PacerDecision | undefined {
   if (input.skipWeeklyPace !== true || fiveHour === undefined) return undefined;
-  if (1 - fiveHour.utilization >= RELEASE_HEADROOM) return undefined;
+  const hasHeadroom = 1 - fiveHour.utilization >= RELEASE_HEADROOM;
+  const fitsUnderCeiling = fiveHour.utilization + input.predictedCost <= HARD_CEILING;
+  if (hasHeadroom && fitsUnderCeiling) return undefined;
   return deny(band, 'release_waits_for_reset', fiveHour.resetsAt);
 }
 
