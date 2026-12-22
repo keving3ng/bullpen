@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
 import { refuseHeldTicket } from '../holds.js';
@@ -14,6 +14,7 @@ import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
+import { SELF_START_GRANTS, hasRecordedDenial, selfStartWindowAllows } from './self-start-window.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { refuseUntriagedTicket } from '../triage/events.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
@@ -39,7 +40,7 @@ export interface ReadyCandidate {
    * Protected projects only (BULLPEN-74), on a ticket that passed every check but the pacer: Kevin's keg-stamper
    * decision on the text with this fingerprint.
    */
-  start?: { fingerprint: string; status: StartStatus; /** BULLPEN-126: set for Workbench or with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */ trusted?: true };
+  start?: { fingerprint: string; status: StartStatus; /** BULLPEN-126: set for Workbench or with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */ trusted?: true; /** BULLPEN-326: started in the sprint window without a keg-stamper approval. */ selfWindow?: true };
 }
 
 export interface ReadyCandidateDeps {
@@ -148,7 +149,9 @@ async function candidateFor(
   const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
-  const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket), ...(trusted ? { trusted: true as const } : {}) } : undefined;
+  const realStatus = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
+  const selfWindow = project.name === SELF_PROJECT && realStatus !== undefined && selfStartWindowAllows(SELF_START_GRANTS, { id: ticket.id, digest: ticketFingerprint(ticket), status: realStatus, denied: hasRecordedDenial(deps.db, ticket.id) }, deps.now());
+  const start = isProtectedProject(project) && realStatus !== undefined ? { fingerprint: ticketFingerprint(ticket), status: selfWindow ? 'approved' as const : realStatus, ...(trusted ? { trusted: true as const } : {}), ...(selfWindow ? { selfWindow: true as const } : {}) } : undefined;
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
   const decision = await admitOnce(ticket.priority);
