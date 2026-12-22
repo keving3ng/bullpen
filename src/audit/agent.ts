@@ -11,6 +11,7 @@ import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import { fenceUntrusted } from '../untrusted.js';
+import { recordFilingFindings } from './findings-lifecycle.js';
 import { isAuditWeekSettled, keepEvidencedFindings, renderAuditReport, SUBMIT_FINDINGS_SHAPE } from './report.js';
 import type { AuditRecord, AuditStatus, Finding } from './report.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
@@ -287,6 +288,7 @@ async function fileReport(deps: AuditDeps, submitted: readonly Finding[], scope:
     content: deps.redactor.redact(report.content),
   });
   await deps.workbench.submitDocument(doc.id, doc.version, doc.revision);
+  recordFilingFindings(deps.db, kept, deps.now(), doc.id);
   return { docId: doc.id, findings: kept.length };
 }
 

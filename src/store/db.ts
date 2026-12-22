@@ -335,6 +335,18 @@ CREATE TABLE IF NOT EXISTS decision_queue (
   message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+CREATE TABLE IF NOT EXISTS audit_findings (
+  fingerprint TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  reports_seen INTEGER NOT NULL DEFAULT 1,
+  resolved_at TEXT,
+  first_doc_id TEXT,
+  last_doc_id TEXT
+);
 -- BULLPEN-174: the one summary message in Kevin's chat ("5 in decision queue"); message_id NULL until a send succeeds.
 CREATE TABLE IF NOT EXISTS decision_summary (
   id INTEGER PRIMARY KEY CHECK(id = 1),
