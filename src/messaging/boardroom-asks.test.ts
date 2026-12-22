@@ -121,3 +121,11 @@ test('LEON-NOTICE-2: when the old message cannot be edited, the new version is s
   assert.equal(await approveTapReply({ asks: client, ownerTelegramId: 42 }, staleButton), REFUSED_TEXT);
   assert.deepEqual(approvals, [['BR-A91F515D', '2', '42']]);
 });
+
+test('LEON-NOTICE-7: a lower version listed after a higher one never marks the higher one as replaced', async () => {
+  const chat = telegramChat(false);
+  await chat.post({ ...ASK, version: 3 });
+  await chat.post(ASK);
+  assert.deepEqual(chat.shown.get(101)?.buttons, ['bra:BR-A91F515D:3']);
+  assert.doesNotMatch(chat.shown.get(101)?.text ?? '', /Replaced/);
+});
