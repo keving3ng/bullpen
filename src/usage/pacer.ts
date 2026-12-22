@@ -172,13 +172,30 @@ export function deadlineRunLimit(input: { daytime: number; cap: number; predicte
   return Math.min(input.cap, Math.max(input.daytime, Math.ceil(runsNeeded / runsThatFit)));
 }
 
-function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now' | 'limits' | 'predictedCost'> & { readings: WindowReading[] }, band: Band): PacerDecision | undefined {
-  const limits = input.limits ?? DEFAULT_RUN_LIMITS;
-  const limit = isSprint(input.now)
-    ? limits.sprint
-    : deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: input.predictedCost, now: input.now, readings: input.readings });
-  if (band === 'overnight' || input.activeRuns < limit) return undefined;
+type ConcurrencyInput = Pick<PacerInput, 'activeRuns' | 'now' | 'limits' | 'predictedCost'> & { readings: WindowReading[] };
+
+function concurrencyDecision(input: ConcurrencyInput, band: Band): PacerDecision | undefined {
+  const limit = runCapFor(input, band);
+  if (limit === undefined || input.activeRuns < limit) return undefined;
   return deny(band, 'concurrency', undefined);
+}
+
+/** The run cap in force, or undefined for no cap. */
+function runCapFor(input: ConcurrencyInput, band: Band): number | undefined {
+  const limits = input.limits ?? DEFAULT_RUN_LIMITS;
+  if (band === 'overnight') return overnightCap(input, limits);
+  if (isSprint(input.now)) return limits.sprint;
+  return deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: input.predictedCost, now: input.now, readings: input.readings });
+}
+
+/**
+ * BULLPEN-305: overnight has no run cap while usage is fresh. With no fresh reading during a sprint, the sprint
+ * ceiling still applies, so an unmeasured overnight cannot exceed it.
+ */
+function overnightCap(input: ConcurrencyInput, limits: RunLimits): number | undefined {
+  const fiveHour = input.readings.find((reading) => reading.window === 'five_hour');
+  if (hasFreshUsage(input.readings, input.now, fiveHour) || !isSprint(input.now)) return undefined;
+  return limits.sprint;
 }
 
 /** A five-hour warning blocks; a weekly warning is left to the weekly pace. */
