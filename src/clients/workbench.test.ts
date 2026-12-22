@@ -480,3 +480,16 @@ test('BULLPEN-220: a stale or expired approval (409) is refused, not thrown', as
   const client = createWorkbenchAskClient({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: fake.fetch });
   assert.equal(await client.approveAsk('BR-A91F515D', 2, '42'), 'refused');
 });
+
+test('LEON-RETRY-1: creating a ticket that times out is retried with the same idempotency key instead of asking Kevin to send it again', async () => {
+  const keys: unknown[] = [];
+  const fetchFn = (async (_url: string, init?: RequestInit) => {
+    keys.push((JSON.parse(String(init?.body)) as Record<string, unknown>)['idempotency_key']);
+    if (keys.length === 1) throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    return new Response(JSON.stringify(TASK_JSON), { status: 201 });
+  }) as typeof fetch;
+  const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fetchFn, retryDelaysMs: [0, 0] });
+  const ticket = await client.createTicket({ projectId: 'pour', title: 't', description: 'd', acceptance: 'a', labels: [], status: 'ready', idempotencyKey: 'capture-1' });
+  assert.equal(ticket.id, TASK_JSON.id);
+  assert.deepEqual(keys, ['capture-1', 'capture-1']);
+});
