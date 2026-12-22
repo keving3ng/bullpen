@@ -66,6 +66,7 @@ import { inactiveWorkbenchProjects, readyCandidates } from './scheduler/auto-dis
 import { createOrderingSweeper } from './scheduler/inferred-order.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
+import { createInboundLedger } from './messaging/inbound-ledger.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
 import type { BotPhotoDeps } from './messaging/bot-photo.js';
 import { createGroupRouter, createGroupTapHandler, createTopicRouting, ensureTopic, forgetGoneTopic, sendToTopic, topicTarget } from './messaging/topics.js';
@@ -1049,16 +1050,19 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
-  const enqueueMessage = (message: OwnerMessage): void => {
+  const enqueueMessage = (message: OwnerMessage, onSettled?: () => void): void => {
     turns = turns.then(async () => {
       try {
         await routeInbound(message);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message: reason } });
+      } finally {
+        onSettled?.();
       }
     });
   };
+  const inbound = createInboundLedger({ db, redactor, now });
   // Kevin's tap on a Tess question: Kevin-authority Workbench writes made in code, never a Leon turn.
   const handleTriageTap = createTriageTapHandler({
     db, redactor, workbench: triageWorkbench, notifier,
@@ -1100,9 +1104,10 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
     onMessage: async (message) => {
+      if (!inbound.admit(message)) return;
       // BULLPEN-174: Kevin writing in his own chat answers an open queued question that has no buttons.
       if (message.group === undefined) notifier.kevinWrote();
-      enqueueMessage(message);
+      enqueueMessage(message, () => inbound.settle(message));
     },
     // Queued with the messages, so a voice message keeps its place in the conversation.
     onVoice: async (voice) => {
@@ -1286,6 +1291,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   };
   const spendCheckDeps = { db, redactor, getAdminKey: readAdminKey, apiKeyId: config.apiCreditKeyId, fetch: deps.fetch, now: () => new Date() };
   let apiSpendCheck: Promise<void> = Promise.resolve();
+  const reportInterruptedMessages = async (): Promise<void> => {
+    try {
+      await inbound.reportInterrupted((notice) => notifier.notify(notice));
+    } catch (error) {
+      loopCrash('interrupted_messages')(error);
+    }
+  };
   const app: App = {
     async start() {
       await supervisor.reconcileOnStartup();
@@ -1294,6 +1306,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       scheduling.start();
       // After a deploy with no proven canary write: one delayed rotation run (never blocks start).
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
+      void reportInterruptedMessages();
       polling.start();
       resending = runPendingResend(notifier, abort.signal, loopCrash('notice_resend'));
       // BULLPEN-100: unanswered ticket questions whose ticket moved on are edited in place.
