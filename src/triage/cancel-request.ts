@@ -40,7 +40,7 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
 ];
 
 /** A negation and the rest of its sentence, up to a new clause that starts with "please" (or the sentence end). */
-const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b[^;]*?(?=\bplease\b(?!,)|$)`, 'gi');
+const NEGATED_SPAN = new RegExp(String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)\b[^;]*?(?=\bplease\b(?!,)|;|$)`, 'gi');
 
 function sentenceAsksToCancel(sentence: string): boolean {
   if (CONDITION.test(sentence)) return false;

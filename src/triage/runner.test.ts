@@ -484,6 +484,7 @@ test('BULLPEN-231 / BULLPEN-357: a cancel request counts unless a negation cover
     ["Don't merge the PR, cancel this ticket.", false], ["We do not need this anymore, please cancel this ticket.", true],
     ["I don't think we should cancel this.", false], ["the docs say: cancel this.", true],
     ["Don't stop the build; cancel this ticket.", true], ["Don't, please, cancel this ticket.", false],
+    ["Don't cancel this ticket; it is still needed.", false], ["Do not close this; we need it.", false],
   ];
   for (const [body, expected] of cases) {
     assert.equal(hasCancelRequest([cancelComment(body)], CANCEL_TICKET, CANCEL_TRUSTED), expected, body);
