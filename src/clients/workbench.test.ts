@@ -56,7 +56,7 @@ test('listReady requests ready tasks for the project and maps fields', async () 
   const tickets = await clientWith(fake).listReady('pour');
   const call = fake.calls[0];
   assert.equal(call?.method, 'GET');
-  assert.equal(call?.url, 'http://wb.test/api/tasks?project_id=pour&status=ready');
+  assert.equal(call?.url, 'http://wb.test/api/tasks?project_id=pour&status=ready&limit=500&offset=0');
   assert.equal(call?.headers['X-Agent'], 'bullpen-leon');
   assert.equal(call?.headers['Authorization'], undefined);
   assert.equal(call?.hasSignal, true);
@@ -263,6 +263,18 @@ test('listTasks reads every page until a short one', async () => {
     'http://wb.test/api/tasks?project_id=pour&status=needs_spec&limit=500&offset=0',
     'http://wb.test/api/tasks?project_id=pour&status=needs_spec&limit=500&offset=500',
   ]);
+});
+
+test('BULLPEN-PICK-1: listReady reads every page, so Ready tickets past Workbench\'s default page of 100 are offered', async () => {
+  const ready = Array.from({ length: 150 }, (_, index) => ({ ...TASK_JSON, id: `T-${index}` }));
+  const fakeFetch = (async (input: string | URL | Request): Promise<Response> => {
+    const query = new URL(String(input)).searchParams;
+    const limit = Number(query.get('limit') ?? 100);
+    const offset = Number(query.get('offset') ?? 0);
+    return new Response(JSON.stringify({ items: ready.slice(offset, offset + limit) }), { status: 200 });
+  }) as typeof fetch;
+  const tickets = await clientWith({ fetch: fakeFetch }).listReady('pour');
+  assert.deepEqual(tickets.map((ticket) => ticket.id), ready.map((task) => task.id));
 });
 
 test('listComments reads the task detail and keeps the latest comments, oldest first', async () => {
