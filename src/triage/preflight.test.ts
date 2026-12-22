@@ -52,3 +52,18 @@ test('BULLPEN-203: supported and unknown tickets are never refused', () => {
     assert.equal(capabilityRefusal(result), undefined, label);
   }
 });
+
+test('BULLPEN-203 (review): a negated or documentation-only keyword does not refuse a ticket', () => {
+  const negated = ticket('BULLPEN-310', 'Change the bullpen README. No deploy needed; the change is docs only.');
+  const documented = ticket('BULLPEN-311', 'Document how the service is deployed in the bullpen README.');
+  for (const [label, input] of [['negated deploy', negated], ['documented deploy', documented]] as const) {
+    const result = preflightTicket(input, KEGCLAUDE, PROJECTS, PROTECTED.has(KEGCLAUDE.name));
+    assert.equal(capabilityRefusal(result), undefined, label);
+  }
+});
+
+test('BULLPEN-203 (review): a dotted repo name is matched whole, not cut at its first dot', () => {
+  const result = preflightTicket(ticket('BULLPEN-312', 'Change the kgeng.dev repo: https://github.com/kev/kgeng.dev.git README.'), BULLPEN, PROJECTS, PROTECTED.has(BULLPEN.name));
+  assert.notEqual(result.verdict, undefined);
+  assert.doesNotMatch(capabilityRefusal(result) ?? '', /kgeng(?!\.dev)/, 'the name is not cut short');
+});

@@ -8,7 +8,7 @@ import type { Redactor } from '../store/redact.js';
  * Anything not clearly routine is asked, as before. Every auto-answer is logged as an `auto_answer` event.
  */
 const SENSITIVE_PATTERN =
-  /\b(pay|paid|paying|money|price|cost|invoice|refund|buy|bought|purchase|charge|bank|transfer|charg|pric|releas|purchas|invoic|messag|logg?ed? ?in|log ?in|security|secret|token|password|credential|key|access|permission|auth|login|public|publish|post|blog|delet|remov|drop|release|deploy|ship|cancel|reject|send|sent|email|message)/i;
+  /\b(pay|paid|paying|money|price|cost|invoice|refund|buy|bought|purchase|charge|bank|transfer|charg|pric|releas|purchas|invoic|messag|logg?ed? ?in|log ?in|security|secret|token|password|credential|key|access|permission|auth|login|public|publish|post|blog|delet|remov|drop|release|deploy|ship|cancel|reject|send|sent|email|message|revok|shar|rotat|admin|push|reset|wip|grant|merg|renew|upgrad|tweet|domain|dns|visib|writ)/i;
 
 export interface AutoAnswerRequest {
   question: string;

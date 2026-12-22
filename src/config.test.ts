@@ -112,6 +112,12 @@ const CONFIG_KEYS = [
   'webClientNets', 'workbenchUrl',
 ];
 
+test('BULLPEN-304: auto-answer is off by default and only BULLPEN_AUTO_ANSWER=on turns it on', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).autoAnswer, false);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_AUTO_ANSWER: 'on' }, PROJECTS_JSON).autoAnswer, true);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_AUTO_ANSWER: 'off' }, PROJECTS_JSON).autoAnswer, false);
+});
+
 test('unknown and retired env vars are ignored silently, whatever their value', () => {
   // Retired variables may linger in the deploy env: invalid values beside http URLs must still load.
   const extra = { BULLPEN_RETIRED_IP: 'not-an-ip', SOME_OTHER_IP: '192.0.2.10', UNRELATED: '' };

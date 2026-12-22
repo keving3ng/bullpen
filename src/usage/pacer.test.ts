@@ -643,3 +643,13 @@ test('BULLPEN-305 (review): a zero or near-zero predicted run cost is costed as 
     assert.equal(ceiling(cost), normal, `cost ${cost}: the same as a default run`);
   }
 });
+
+test('BULLPEN-295 (review): a reading observed before the pause was set does not lift it', () => {
+  const db = openDatabase(':memory:');
+  const resetsAt = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
+  pacerAt(db, OVERNIGHT).observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt })]);
+  const stale = new Date(OVERNIGHT.getTime() - MINUTE_MS);
+  pacerAt(db, OVERNIGHT).observe([reading('five_hour', 0, stale)]);
+  assert.notEqual(pacerAt(db, OVERNIGHT).status().pausedUntil, undefined, 'a pre-pause reading keeps the pause');
+  assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 0);
+});

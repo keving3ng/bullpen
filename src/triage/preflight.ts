@@ -51,7 +51,7 @@ const BIG_MODEL = /\b(?:max(?:imum)?\s+effort|effort\s+max|bigger\s+model|ultrat
 const DEPLOY = /\b(?:deploy(?:ed|ing|s)?|go(?:es)?\s+live|live\s+via|ship\s+to\s+production|self-deploy)\b/i;
 const BULLPEN_DATA = /\b(?:read|reads|query|queries|look\s+at|inspect|pull|count|from)\s+(?:the\s+)?(?:bullpen'?s\s+(?:own\s+)?(?:database|db|sqlite)|bullpen\.db|(?:production|live)\s+database)\b/i;
 const NAMED_REPO = /\b(?:the|in|from|to)\s+([a-z][\w.-]{2,})\s+(?:repo|repository)\b/gi;
-const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?\b/gi;
+const REPO_URL = /github\.com\/[\w.-]+\/([\w.-]+?)(?:\.git)?(?![\w.-])/gi;
 /** Words before "repo" that name no particular repository. */
 const NOT_A_REPO_NAME = new Set(['this', 'that', 'same', 'other', 'another', 'project', 'project\'s', 'its', 'own', 'main', 'docs', 'code', 'new', 'right', 'wrong', 'shared', 'git', 'github', 'remote', 'local', 'upstream', 'target', 'source', 'whole', 'entire', 'kevin\'s', 'his', 'a', 'an', 'the', 'one', 'each', 'every', 'any']);
 
@@ -62,6 +62,28 @@ function ticketLines(ticket: Pick<WorkbenchTicket, 'id' | 'title' | 'description
     const cited = line.match(new RegExp(OTHER_TICKET_ID.source, 'g')) ?? [];
     return cited.every((id) => id === own);
   });
+}
+
+/** A keyword the ticket negates ("no deploy needed") or only documents ("Document how it is deployed") does not count. */
+const NEGATION = /\b(?:no|not|never|without|don'?t|doesn'?t|needn'?t|nothing|skip)\b/i;
+const DOCUMENTATION = /\b(?:document|documents|documenting|docs?|explain|describe)\b/i;
+
+function unnegatedMatch(line: string, pattern: RegExp): string | undefined {
+  const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+  for (const match of line.matchAll(new RegExp(pattern.source, flags))) {
+    const before = line.slice(0, match.index);
+    if (!NEGATION.test(before.slice(-40)) && !DOCUMENTATION.test(before)) return match[0].trim().slice(0, 60);
+  }
+  return undefined;
+}
+
+/** The first line with an affirmative match of a keyword rule: negated or documentation-only matches are skipped. */
+function affirmativeMatch(lines: readonly string[], pattern: RegExp): string | undefined {
+  for (const line of lines) {
+    const found = unnegatedMatch(line, pattern);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 function firstMatch(lines: readonly string[], pattern: RegExp): string | undefined {
@@ -97,7 +119,7 @@ function otherRepo(lines: readonly string[], project: ProjectConfig, projects: r
 
 function codeGap(lines: readonly string[], project: ProjectConfig, protectedProject: boolean): CapabilityGap | undefined {
   if (project.kind !== 'docs') return undefined;
-  const evidence = firstMatch(lines, CODE_WORK) ?? firstMatch(lines, CODE_FILE);
+  const evidence = affirmativeMatch(lines, CODE_WORK) ?? firstMatch(lines, CODE_FILE);
   if (evidence === undefined) return undefined;
   return protectedProject
     ? { reason: 'code_in_docs_project', evidence, route: 'handoff', owner: 'foreground_agent', remedy: `${project.name} is a protected docs-only project: hand the code part to Kevin's foreground agent` }
@@ -106,7 +128,7 @@ function codeGap(lines: readonly string[], project: ProjectConfig, protectedProj
 
 function deployGap(lines: readonly string[], project: ProjectConfig): CapabilityGap | undefined {
   if (project.deploy.kind !== 'none') return undefined;
-  const evidence = firstMatch(lines, DEPLOY);
+  const evidence = affirmativeMatch(lines, DEPLOY);
   if (evidence === undefined) return undefined;
   return { reason: 'no_deploy', evidence, route: 'config_change', owner: 'kevin', remedy: `${project.name} has no deploy: add one to its Bullpen config, or drop the deploy from the ticket` };
 }
@@ -131,8 +153,8 @@ export function preflightTicket(
     return { verdict: 'unknown', version: ticket.version, gaps: [{ reason: 'no_ticket_text', evidence: '', route: 'attach_data', owner: 'leon', remedy: 'the ticket has no description or acceptance to check' }] };
   }
   const lines = ticketLines(ticket);
-  const mac = firstMatch(lines, MAC);
-  const model = firstMatch(lines, BIG_MODEL);
+  const mac = affirmativeMatch(lines, MAC);
+  const model = affirmativeMatch(lines, BIG_MODEL);
   const data = firstMatch(lines, BULLPEN_DATA);
   const gaps = [
     codeGap(lines, project, protectedProject),

@@ -416,8 +416,18 @@ export class Pacer {
     // Another window still rejected keeps the pause: the one a reset lifted is not the only limit in force.
     const others = latestReadings(this.deps.db, this.deps.now()).filter((other) => other.window !== reading.window);
     if (others.some((other) => other.status === 'rejected')) return;
+    // BULLPEN-295 review: only a reading taken after the pause was set (or one showing the window dropped) lifts it.
+    if (!this.readingPostdatesPause(reading)) return;
     this.writePause(undefined, undefined);
     this.event('usage_resume', { pausedUntil: pause.pausedUntil, reason: pause.reason, lifted: reading.window });
+  }
+
+  /** BULLPEN-295 review: the reading was observed after the latest pause was set, or it shows utilization fell since the last stored reading. */
+  private readingPostdatesPause(reading: WindowReading): boolean {
+    const row = this.deps.db.prepare("SELECT json_extract(payload, '$.setAt') AS set_at FROM events WHERE actor = ? AND kind = 'usage_pause' ORDER BY id DESC LIMIT 1").get(PACER_ACTOR);
+    const setAt = row?.['set_at'];
+    if (typeof setAt !== 'string') return true;
+    return Date.parse(reading.observedAt) >= Date.parse(setAt);
   }
 
   /** A coordinator stopped on a usage limit. */
@@ -509,7 +519,7 @@ export class Pacer {
     const current = this.pauseState().pausedUntil;
     if (current !== undefined && current >= until) return;
     this.writePause(until, reason);
-    this.event('usage_pause', { pausedUntil: until, reason });
+    this.event('usage_pause', { pausedUntil: until, reason, setAt: this.deps.now().toISOString() });
   }
 
   private resumeIfExpired(): void {

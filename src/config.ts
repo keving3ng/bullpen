@@ -261,7 +261,7 @@ export interface AppConfig {
    * prompt, tools and questions exactly as before (docs/OPERATIONS.md, "Act, then tell").
    */
   actThenTell: boolean;
-  /** BULLPEN_AUTO_ANSWER (on by default): routine ask_kevin questions the agent answers with its recommended option, logged as auto_answer. `off` sends every question to Kevin. */
+  /** BULLPEN_AUTO_ANSWER=on: routine ask_kevin questions the agent answers with its recommended option, logged as auto_answer. Off by default. */
   autoAnswer: boolean;
   /** BULLPEN_CAPTURE (BULLPEN-95, on by default since BULLPEN-163): Kevin's links, pictures and forwarded messages are filed as parked tickets with Undo. `off`: they go to Leon as before. */
   capture: boolean;
@@ -860,7 +860,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, projectsJson: string): AppCon
     screenshotDiffRoutes: defaultOn(values.BULLPEN_SCREENSHOT_DIFF_ROUTES),
     liveCheck: values.BULLPEN_LIVE_CHECK === LIVE_CHECK_ON_VALUE,
     actThenTell: defaultOn(values.BULLPEN_ACT_THEN_TELL),
-    autoAnswer: defaultOn(values.BULLPEN_AUTO_ANSWER),
+    autoAnswer: values.BULLPEN_AUTO_ANSWER === 'on', // BULLPEN-304: off by default; `on` enables it.
     capture: defaultOn(values.BULLPEN_CAPTURE),
     decisionQueue: defaultOn(values.BULLPEN_DECISION_QUEUE),
     credentialProbe: defaultOn(values.BULLPEN_CREDENTIAL_PROBE),
