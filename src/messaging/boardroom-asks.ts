@@ -51,11 +51,11 @@ function alreadyPosted(db: DatabaseSync, ask: OpenBoardroomAsk): boolean {
   return row !== undefined;
 }
 
-function postedVersionBefore(db: DatabaseSync, ask: OpenBoardroomAsk): number | undefined {
-  const row = db
-    .prepare(`SELECT json_extract(payload, '$.version') AS version FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') != ? ORDER BY id DESC LIMIT 1`)
-    .get(POSTED_KIND, ask.id, ask.version);
-  return row === undefined ? undefined : Number(row['version']);
+function earlierPostedVersions(db: DatabaseSync, ask: OpenBoardroomAsk): number[] {
+  const rows = db
+    .prepare(`SELECT DISTINCT json_extract(payload, '$.version') AS version FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') != ?`)
+    .all(POSTED_KIND, ask.id, ask.version);
+  return rows.map((row) => Number(row['version']));
 }
 
 export interface AskPostDeps {
@@ -66,16 +66,10 @@ export interface AskPostDeps {
 }
 
 async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<void> {
-  const before = postedVersionBefore(deps.db, ask);
-  const notice = askNotice(ask);
-  if (before === undefined) {
-    await deps.notifier.notify(notice);
-    return;
+  await deps.notifier.notify(askNotice(ask));
+  for (const version of earlierPostedVersions(deps.db, ask)) {
+    await deps.notifier.editByRef(askRef(ask.id, version), (sentText) => `${sentText}\n\nReplaced by version ${ask.version}.`);
   }
-  const oldRef = askRef(ask.id, before);
-  const result = await deps.notifier.notify({ ...notice, replacesRef: oldRef });
-  if (result !== 'sent') return;
-  await deps.notifier.editByRef(oldRef, (sentText) => `${sentText}\n\nReplaced by version ${ask.version}.`);
 }
 
 /** Posts each open Ask once (per version). A failure leaves the Ask unposted, so the next pass retries it. */
