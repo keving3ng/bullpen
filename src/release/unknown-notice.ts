@@ -21,12 +21,12 @@ export function unknownTicketNotice(input: UnknownNoticeInput): string {
   const unknown = new Set(input.unknown);
   const ids = input.unknown.join(', ');
   const named = input.commits.filter((commit) => releaseTickets([commit.subject]).some((id) => unknown.has(id)));
-  const commitLines = named.map((commit) => `  ${commit.sha.slice(0, 12)} ${commit.subject}`);
+  const commitLines = named.map((commit) => `  ${commit.subject}`);
   return [
-    `Bullpen cannot release main at ${input.head.slice(0, 12)}: these commits name ${ids}, which Workbench does not have:`,
+    `Bullpen cannot release main. These commits name ${ids}, which Workbench does not have:`,
     ...commitLines,
     'Keg will not take a self-deploy for a ticket it cannot find (a typo or a deleted ticket). To release, either:',
-    `1. Create or fix ${ids} in Workbench, then push a new commit to main. The commits above are not retried.`,
+    `1. Create or fix ${ids} in Workbench. The named commits ship with the next push once the ticket exists.`,
     '2. Or ship main yourself as admin: run `keg deploy bullpen` with the Keg CLI in jonas-config\'s scripts.',
   ].join('\n');
 }

@@ -14,7 +14,8 @@ test('BULLPEN-302: the refusal names the missing ticket and only the commits tha
     ],
   });
   assert.match(text, /BULLPEN-297, which Workbench does not have/);
-  assert.match(text, /63a673e0aaaa BULLPEN-297: add the relay/);
+  assert.match(text, /^  BULLPEN-297: add the relay$/m);
+  assert.doesNotMatch(text, /63a673e0/);
   assert.doesNotMatch(text, /BULLPEN-290/);
   assert.match(text, /Create or fix BULLPEN-297 in Workbench/);
 });
