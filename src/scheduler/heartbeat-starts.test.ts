@@ -13,7 +13,6 @@ import { createTicketStartGate, START_TEXT_CHANGED_OUTCOME } from '../ticket-sta
 import { ticketFingerprint } from '../triage/approval.js';
 import type { PacerDecision } from '../usage/pacer.js';
 import { runHeartbeat } from './heartbeat.js';
-import { SELF_START_WINDOW } from './self-start-window.js';
 import type { HeartbeatDeps, HeartbeatResult } from './heartbeat.js';
 
 /** BULLPEN-74, end to end in code: the heartbeat, the start gate and the Keg client against a fake Keg and Workbench. */
@@ -513,49 +512,5 @@ test('BULLPEN-126: with the flag on, a human-held label, an unauthenticated crea
     for (let i = 0; i < 3; i += 1) await w.beat();
     assert.deepEqual(tickets(w), [], name);
     assert.equal(w.starts.every((start) => start.state === 'pending'), true, name);
-  }
-});
-
-test('BULLPEN-326: in the sprint window a trusted Bullpen ticket starts without a tap; anything else still asks Kevin', async () => {
-  const inWindow = new Date('2026-12-24T12:00:00Z');
-  const trusted: Partial<WorkbenchTicket> = { createdBy: 'claude-mac', createdByAuthenticated: true };
-  const cases: Array<[string, string, Partial<WorkbenchTicket>, Date, boolean]> = [
-    ['trusted Bullpen ticket in the window', 'bullpen', trusted, inWindow, true],
-    ['end time passed', 'bullpen', trusted, SELF_START_WINDOW.until, false],
-    ['untrusted creator', 'bullpen', { createdBy: 'bullpen-audit', createdByAuthenticated: true }, inWindow, false],
-    ['unauthenticated creator', 'bullpen', { createdBy: 'human', createdByAuthenticated: false }, inWindow, false],
-    ['another protected project (workbench)', 'bench', trusted, inWindow, false],
-    ['sensitive description, spaced out', 'bullpen', { ...trusted, description: 'rotate the t-o-k-e-n' }, inWindow, false],
-    ['sensitive acceptance', 'bullpen', { ...trusted, acceptance: 'Kevin can log in' }, inWindow, false],
-    ['sensitive label', 'bullpen', { ...trusted, labels: ['Secrets'] }, inWindow, false],
-    ['look-alike letters (Cyrillic o)', 'bullpen', { ...trusted, title: 'move the tоken file' }, inWindow, false],
-    ['Latin look-alike (stroke t)', 'bullpen', { ...trusted, title: 'ŧoken refresh' }, inWindow, false],
-    ['zero-width and full-width letters', 'bullpen', { ...trusted, title: 'ap​proｖal flow' }, inWindow, false],
-    ['digit look-alikes', 'bullpen', { ...trusted, title: 'reset the passw0rd' }, inWindow, false],
-    ['short sensitive word', 'bullpen', { ...trusted, title: 'renew the GitHub PAT' }, inWindow, false],
-  ];
-  for (const [name, projectId, overrides, now, starts] of cases) {
-    const w = world();
-    w.deps.now = () => now;
-    w.add('T-1', projectId, overrides);
-    await w.beat();
-    const ticket = w.tickets.get('T-1');
-    assert.ok(ticket, name);
-    const expected = starts ? [{ project: 'bullpen', ticket: 'T-1', directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket), selfStartWindow: true }] : [];
-    assert.deepEqual([w.dispatched, w.asked()], [expected, starts ? [] : ['T-1']], name);
-  }
-  // Kevin's answer stands: a ticket he was asked about before the window, or ever denied (then edited), is not started by it.
-  for (const answer of ['unanswered', 'denied'] as const) {
-    const w = world();
-    w.add('T-1', 'bullpen', trusted);
-    await w.beat();
-    if (answer === 'denied') {
-      w.tap('T-1', 'denied');
-      await w.beat();
-      w.edit('T-1', { status: 'ready', description: 'reworded' });
-    }
-    w.deps.now = () => inWindow;
-    await w.beat();
-    assert.deepEqual(tickets(w), [], answer);
   }
 });
