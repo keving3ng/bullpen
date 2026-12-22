@@ -155,6 +155,15 @@ test('BULLPEN-359: a forwarded reply to a ticket question in a topic never answe
   assert.equal(t.comments.some(([, text]) => /answer "Design 1"/.test(text)), false);
 });
 
+test('BULLPEN-361: in a topic, only a clear yes in reply to a ticket question moves the ticket to Ready', async () => {
+  for (const [text, expected] of [['why?', undefined], ['Can it be darker?', undefined], ['yes?', undefined], ['ok?', undefined], ['yes?!', undefined], ['ok? OVERPOUR-3', undefined], ['yes', 'ready'], ['Design 2', 'ready']] as const) {
+    const t = await setup();
+    await t.ask();
+    await t.routeGroup({ text, messageId: 79, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+    assert.equal(t.updates[0]?.[1]['status'], expected, text);
+  }
+});
+
 test('BULLPEN-122/179: in the overpour topic the router answers, files an overpour ticket or asks first; a group not adopted is ignored', async () => {
   const t = await setup();
   await t.ask();
