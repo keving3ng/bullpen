@@ -500,6 +500,24 @@ test('BULLPEN-66: after the brief, each open ticket decision goes out once with 
   assert.deepEqual(buttons[1], [{ label: 'Yes', data: `ask:${latest}:0` }, { label: 'No', data: `ask:${latest}:1` }]);
 });
 
+test('LEON-NOTICE-5: the brief does not re-send decisions Kevin already has; one line counts them with links, and only a never-sent one goes out below', async () => {
+  const h = runnerHarness();
+  h.db.prepare('INSERT INTO telegram_group (id, chat_id, set_at) VALUES (1, ?, ?)').run(-1001234567890, BRIEF_NOW.toISOString());
+  const insert = h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', ?, ?)");
+  const ts = new Date(BRIEF_NOW.getTime() - 60_000).toISOString();
+  const ask = (ticket: string, deferred: boolean): number => {
+    const payload = JSON.stringify({ question: `${ticket}: ship it?`, options: ['Yes', 'No'], ticket, resolving: [0], ...(deferred ? { deferred: true } : {}) });
+    return Number(insert.run(ts, ticket, payload).lastInsertRowid);
+  };
+  const sentNotice = h.db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text, message_id, topic) VALUES (?, 'question', ?, 1, 0, 'asked', ?, ?)");
+  sentNotice.run(ts, `ask:${ask('BULLPEN-62', false)}`, 77, 'bullpen');
+  sentNotice.run(ts, `ask:${ask('BULLPEN-63', false)}`, 88, null);
+  ask('BULLPEN-64', true);
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.match(h.sent[0] ?? '', /^- Answer 3 ticket decisions: 2 already sent \(BULLPEN-62 https:\/\/t\.me\/c\/1234567890\/77, BULLPEN-63\); 1 is sent below with buttons\.$/m);
+  assert.deepEqual(h.sent.slice(1).map((text) => text.split('\n')[0]), ['BULLPEN-64']);
+});
+
 // ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
 
 interface BusyEvent {

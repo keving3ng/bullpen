@@ -29,6 +29,8 @@ import { namedList, plainBlocker, STUCK_BLOCKER, tickets, workName } from './pla
 import type { PlainBlocker } from './plain-words.js';
 import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-lines.js';
 import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
+import { sentDecision } from './decision-links.js';
+import type { SentDecision } from './decision-links.js';
 import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
 import { STALE_WAIT_DAYS } from '../stale-waits.js';
@@ -99,6 +101,7 @@ export interface BriefInput {
   decisions?: number;
   /** Open ticket decisions beyond the ones sent (over the cap); counted in the same line. */
   moreDecisions?: number;
+  sentDecisions?: readonly SentDecision[];
   /** Tickets blocked on Kevin that the runner read as no longer blocked in Workbench. */
   resolved?: ReadonlySet<string>;
   /** Ticket titles by id, for tickets whose events carry none (looked up in Workbench by the runner). */
@@ -488,8 +491,25 @@ function parkedTickets(parked: readonly ParkedSelfDeploy[]): Set<string> {
   return new Set(parked.map((row) => flatten(row.ticket, MAX_REASON_LENGTH)));
 }
 
+function sentDecisionList(already: readonly SentDecision[]): string {
+  return already.map((decision) => (decision.link === undefined ? decision.ticket : `${decision.ticket} ${decision.link}`)).join(', ');
+}
+
+function belowPart(sent: number, more: number): string {
+  if (more > 0) return `the first ${sent} of the other ${sent + more} are sent below with buttons`;
+  return `${sent} ${plural(sent, 'is', 'are')} sent below with buttons`;
+}
+
+function withSentDecisions(sent: number, more: number, already: readonly SentDecision[]): Need {
+  const total = sent + more + already.length;
+  const head = `Answer ${total} ticket ${plural(total, 'decision', 'decisions')}: ${already.length} already sent (${sentDecisionList(already)})`;
+  const line = sent + more === 0 ? `${head}.` : `${head}; ${belowPart(sent, more)}.`;
+  return { line: bullet(line), items: total };
+}
+
 /** "Answer 9 ticket decisions; the first 8 are sent below with buttons." */
-function decisionNeed(sent: number, more: number): Need | undefined {
+function decisionNeed(sent: number, more: number, already: readonly SentDecision[]): Need | undefined {
+  if (already.length > 0) return withSentDecisions(sent, more, already);
   const total = sent + more;
   if (total <= 0) return undefined;
   if (more > 0) return { line: bullet(`Answer ${total} ticket decisions; the first ${sent} ${plural(sent, 'is', 'are')} sent below with buttons.`), items: total };
@@ -535,7 +555,7 @@ function briefBase(input: BriefInput): ReportBase {
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
   const wanted = needs([
     ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
-    decisionNeed(input.decisions ?? 0, input.moreDecisions ?? 0),
+    decisionNeed(input.decisions ?? 0, input.moreDecisions ?? 0, input.sentDecisions ?? []),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
     need(missingTokenLine(input.missingKegTokens)),
@@ -904,21 +924,32 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
   }
 }
 
-/**
- * BULLPEN-66: the open ticket decisions (unanswered, the latest per ticket, still blocked on what they asked).
- * Every one is checked, so the brief's count holds only real ones; the first MAX_BRIEF_DECISIONS are sent.
- */
-async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<{ picked: TicketAsk[]; more: number }> {
-  const waiting: TicketAsk[] = [];
-  for (const ask of openTicketAsks(deps.db, now)) {
-    if (await stillWaiting(deps, ask)) waiting.push(ask);
-  }
-  return { picked: waiting.slice(0, MAX_BRIEF_DECISIONS), more: Math.max(0, waiting.length - MAX_BRIEF_DECISIONS) };
+interface OpenDecisions {
+  picked: TicketAsk[];
+  more: number;
+  already: SentDecision[];
 }
 
 /**
- * After the brief, one message per open ticket decision with its original ask buttons, so a tap unblocks the
- * ticket in code. Questions Leon deferred to the brief go out here for the first time.
+ * BULLPEN-66: the open ticket decisions (unanswered, the latest per ticket, still blocked on what they asked).
+ * Every one is checked, so the brief's count holds only real ones. LEON-NOTICE: one already sent is only counted and
+ * linked; of the never-sent ones (deferred to the brief) the first MAX_BRIEF_DECISIONS are sent.
+ */
+async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<OpenDecisions> {
+  const unsent: TicketAsk[] = [];
+  const already: SentDecision[] = [];
+  for (const ask of openTicketAsks(deps.db, now)) {
+    if (!(await stillWaiting(deps, ask))) continue;
+    const sent = sentDecision(deps.db, ask.eventId, ask.ticket);
+    if (sent === undefined) unsent.push(ask);
+    else already.push(sent);
+  }
+  return { picked: unsent.slice(0, MAX_BRIEF_DECISIONS), more: Math.max(0, unsent.length - MAX_BRIEF_DECISIONS), already };
+}
+
+/**
+ * After the brief, one message per never-sent ticket decision with its original ask buttons, so a tap unblocks the
+ * ticket in code. Questions Leon deferred to the brief go out here for the first time, and only once.
  */
 async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketAsk[]): Promise<void> {
   for (const ask of asks) {
@@ -1011,6 +1042,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       missingKegTokens,
       decisions: decisions.picked.length,
       moreDecisions: decisions.more,
+      sentDecisions: decisions.already,
       resolved,
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
