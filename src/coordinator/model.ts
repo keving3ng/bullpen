@@ -12,7 +12,7 @@ export const OPUS_MODEL = OPUS_MEDIUM.model;
 /** A coding run on Haiku (only when a ticket asks for it) thinks hard: the task is the same size as an Opus run's. */
 const HAIKU_CODING_EFFORT: Effort = 'high';
 
-export type ModelReason = 'protected_project' | 'ticket_model' | 'sonnet_refused' | 'default';
+export type ModelReason = 'protected_project' | 'visual_work' | 'ticket_model' | 'sonnet_refused' | 'default';
 
 export interface ModelChoice {
   model: string;
@@ -25,8 +25,18 @@ export interface ModelChoice {
  */
 const MODEL_NAME = /^(?:opus|sonnet|haiku|claude-[a-z0-9.-]{1,60}(?:\[1m\])?)$/;
 
-export function chooseModel(ticket: Pick<WorkbenchTicket, 'implementationModel'>, protectedProject: boolean): ModelChoice {
+/** BULLPEN-307: a visual label, or UI, style or image wording or file types in the ticket, marks it as visual work. */
+const VISUAL_LABEL = 'visual';
+const VISUAL_WORDS = /\b(ui|ux|css|scss|styling|stylesheet|layout|responsive|visual|icon|icons|screenshot|svg|theme|font|image|images|render|rendered)\b|\.(tsx|css|scss|html|svg|png|jpe?g|gif|webp)\b/i;
+
+export function isVisualTicket(ticket: Pick<WorkbenchTicket, 'labels' | 'title' | 'description' | 'acceptance'>): boolean {
+  if (ticket.labels.some((label) => label.trim().toLowerCase() === VISUAL_LABEL)) return true;
+  return VISUAL_WORDS.test(`${ticket.title}\n${ticket.description}\n${ticket.acceptance}`);
+}
+
+export function chooseModel(ticket: Pick<WorkbenchTicket, 'implementationModel' | 'labels' | 'title' | 'description' | 'acceptance'>, protectedProject: boolean): ModelChoice {
   if (protectedProject) return { model: OPUS_MODEL, reason: 'protected_project' };
+  if (isVisualTicket(ticket)) return { model: OPUS_MODEL, reason: 'visual_work' };
   const asked = ticket.implementationModel;
   if (asked === undefined || !MODEL_NAME.test(asked)) return { model: OPUS_MODEL, reason: 'default' };
   if (isSonnetModel(asked)) return { model: OPUS_MODEL, reason: 'sonnet_refused' };

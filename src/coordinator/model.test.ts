@@ -19,7 +19,32 @@ test('BULLPEN-71, BULLPEN-173: Opus unless the ticket names Opus or Haiku; Sonne
     ['protected project, ticket asks for haiku', { implementationModel: 'haiku' }, true, `${OPUS}:protected_project`],
   ];
   for (const [name, ticket, protectedProject, expected] of cases) {
-    const choice = chooseModel(ticket, protectedProject);
+    const choice = chooseModel({ labels: [], title: '', description: '', acceptance: '', ...ticket }, protectedProject);
     assert.equal(`${choice.model}:${choice.reason}`, expected, name);
   }
 });
+
+test('BULLPEN-307: visual work runs on Opus whatever the ticket asks; pure code keeps the asked model', () => {
+  const base = { labels: [] as string[], title: 'Fix parser', description: 'Change the lexer.', acceptance: 'Tests pass.' };
+  const cases: [string, Partial<typeof base> & { implementationModel?: string }, string][] = [
+    ['visual label forces Opus over haiku', { labels: ['visual'], implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['visual label is case-insensitive', { labels: ['Visual'] }, `${OPUS}:visual_work`],
+    ['visual wording in title', { title: 'Tighten the layout of the settings page', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['styling wording in acceptance', { acceptance: 'Button styling matches the mock.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['component file type in description', { description: 'Edit src/Card.tsx to add a border.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['stylesheet file type in description', { description: 'Update app.css.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['code ticket asks haiku and keeps it', { implementationModel: 'haiku' }, 'haiku:ticket_model'],
+    ['pure code ticket defaults to Opus', {}, `${OPUS}:default`],
+  ];
+  for (const [name, overrides, expected] of cases) {
+    const ticket = { ...base, ...overrides };
+    const choice = chooseModel(ticket, false);
+    assert.equal(`${choice.model}:${choice.reason}`, expected, name);
+  }
+});
+
+test('BULLPEN-307: a protected project stays on Opus with its visual reason', () => {
+  const choice = chooseModel({ labels: ['visual'], title: 'x', description: '', acceptance: '', implementationModel: 'haiku' }, true);
+  assert.equal(`${choice.model}:${choice.reason}`, `${OPUS}:protected_project`);
+});
+
