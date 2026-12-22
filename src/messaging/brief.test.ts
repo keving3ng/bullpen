@@ -71,6 +71,14 @@ test('golden brief from fixture: needs first, then work done, then what is stuck
   );
 });
 
+test('BULLPEN-258: the morning brief names blocked tickets over the staleness threshold in its trouble line; none when there are none', () => {
+  const groups = [{ cause: 'user_input', owner: 'user', missingOwner: false, tickets: ['BULLPEN-1', 'BULLPEN-2'], oldestDays: 5, inconclusive: false, lastEvidence: '' }];
+  const withWaits = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: groups });
+  assert.match(withWaits, /2 tickets have been blocked over 3 days: 2 on user_input, owner user/);
+  const without = buildBrief({ ...BASE, db: openDatabase(':memory:'), readings: [], staleWaits: [] });
+  assert.doesNotMatch(without, /blocked over 3 days/);
+});
+
 test('golden empty brief: one line says nothing needs Kevin', () => {
   const text = briefDetail({ ...BASE, db: openDatabase(':memory:'), readings: [] });
   assert.equal(text, 'Morning brief: nothing needs you.\nNothing ran since Mon 08:00. 9 tickets are Ready.');

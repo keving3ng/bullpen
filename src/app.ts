@@ -7,6 +7,8 @@ import { isShadowOn, SHADOW_PRIORITY } from './shadow/settings.js';
 import { createVoiceHandler } from './voice.js';
 import { createCaptureHandler, isCaptureTap } from './capture.js';
 import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.js';
+import { currentWaitRows, groupStaleWaits } from './stale-waits.js';
+import type { StaleWaitGroup } from './stale-waits.js';
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
@@ -244,6 +246,15 @@ async function countReadyTickets(workbench: WorkbenchClient, projects: ProjectCo
  * per boot, nothing logged). A missing or unreadable one is
  * not reported here: coordinators fail on it when they start.
  */
+async function staleWaitsOrReport(db: DatabaseSync, redactor: Redactor, read: () => Promise<StaleWaitGroup[]>): Promise<StaleWaitGroup[]> {
+  try {
+    return await read();
+  } catch (error) {
+    appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message: error instanceof Error ? error.message : String(error) } });
+    return [];
+  }
+}
+
 async function warnIfGithubTokenMalformed(getSecret: (name: SecretName) => Promise<string>, db: DatabaseSync, redactor: Redactor, projects: readonly ProjectConfig[]): Promise<void> {
   for (const name of githubSecretNames(projects)) {
     try {
@@ -830,6 +841,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     missingKegTokens: () => missingKegServices(kegServicesOf(config.projects), hasDispatchKegToken),
     auditLine: () => latestAuditLine(db, now()),
     learnedLine: () => learnedChangedLine(db, now()),
+    staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ db, projects: config.projects, listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
     failoverLine: () => failoverStatusLine(db, config.failoverCaps, now(), config.tz),
     runtimeLine: () => (config.runtimeSettings ? runtimeDigestLine() : undefined),
     // Without the minter token the brief omits the self-deploy lines.

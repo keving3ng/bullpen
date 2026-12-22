@@ -30,6 +30,8 @@ import { SELF_DEPLOY_WINDOW_MS, selfDeployTroubleLine } from './self-deploy-line
 import { APPROVAL_WINDOW_MS, approvalRate, approvalRateLine, recordSelfDeploys } from '../release/approval-rate.js';
 import { triageButtons } from './triage-buttons.js';
 import { tessAsksLine } from './triage-lines.js';
+import { STALE_WAIT_DAYS } from '../stale-waits.js';
+import type { StaleWaitGroup } from '../stale-waits.js';
 
 /**
  * BULLPEN-169: what Kevin gets each morning and Sunday is the big picture only: a few plain sentences on what
@@ -87,6 +89,7 @@ export interface BriefInput {
   selfDeploys?: KegSelfDeployRow[];
   /** BULLPEN-130: the daily "Learned / changed" line (last audit and ticket retros); omitted when there is none. */
   learnedLine?: string;
+  staleWaits?: StaleWaitGroup[];
   /** BULLPEN-159: the backup-billing line (API credit and OpenRouter switches and this month's spend). */
   failoverLine?: string;
   /** Ticket decisions sent right after the brief (BULLPEN-66). */
@@ -675,6 +678,19 @@ function bigPicture(picture: Picture): string {
   ]).join('\n');
 }
 
+function staleWaitLine(groups: readonly StaleWaitGroup[] | undefined): string | undefined {
+  const aged = (groups ?? []).filter((group) => !group.inconclusive);
+  const unknown = (groups ?? []).filter((group) => group.inconclusive).reduce((sum, group) => sum + group.tickets.length, 0);
+  const count = aged.reduce((sum, group) => sum + group.tickets.length, 0);
+  const agedPart = count === 0 ? undefined : `${count} ${plural(count, 'ticket has', 'tickets have')} been blocked over ${STALE_WAIT_DAYS} days: ${aged.map(describeGroup).join('; ')}`;
+  const unknownPart = unknown === 0 ? undefined : `${unknown} ${plural(unknown, 'ticket has', 'tickets have')} no recorded block time`;
+  return [agedPart, unknownPart].filter((part) => part !== undefined).join('; ') || undefined;
+}
+
+function describeGroup(group: StaleWaitGroup): string {
+  return `${group.tickets.length} on ${group.cause}, ${group.missingOwner ? 'no owner named' : `owner ${group.owner}`}`;
+}
+
 function countPart(count: number, one: string, many: string): string | undefined {
   return count === 0 ? undefined : count === 1 ? one : many;
 }
@@ -692,6 +708,7 @@ export function buildBrief(input: BriefInput): string {
     base,
     trouble: [
       stuckPart(base.stats, base.parked),
+      staleWaitLine(input.staleWaits),
       countPart(alerts, '1 alert overnight', `${alerts} alerts overnight`),
       selfDeployTroubleLine(input.selfDeploys ?? []) === undefined ? undefined : "one of Bullpen's own deploys went wrong",
       countPart(triage, 'triage stuck on 1 ticket', `triage stuck on ${triage} tickets`),
@@ -743,6 +760,7 @@ export interface BriefRunnerDeps {
   runtimeLine?: () => string | undefined;
   /** BULLPEN-130: the daily "Learned / changed" line for the morning brief. */
   learnedLine?: () => string | undefined;
+  staleWaits?: () => Promise<StaleWaitGroup[]>;
   /** BULLPEN-159: the morning brief's backup-billing line. */
   failoverLine?: () => string;
   /** Keg's bullpen self-deploys since an ISO time. A failure only omits the Self-deploys lines; none: never listed. */
@@ -945,6 +963,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       titles,
       ...(selfDeploys === undefined ? {} : { selfDeploys }),
       ...(deps.learnedLine === undefined ? {} : { learnedLine: deps.learnedLine() }),
+      ...(deps.staleWaits === undefined ? {} : { staleWaits: await deps.staleWaits() }),
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
     };
     if (!(await sendReport(deps, 'brief', buildBrief(input), briefDetail(input), now))) return 'error';
