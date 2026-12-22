@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { TurnOrigin } from './leon/turn-context.js';
 import { createOwnerMessageRouter } from './owner-router.js';
 import type { OwnerMessageRouterDeps } from './owner-router.js';
+import { openDatabase } from './store/db.js';
 import { createTelegram } from './telegram.js';
 import type { OwnerMessage, OwnerVoice } from './telegram.js';
 import { mayOverrideUsage } from './usage/override.js';
@@ -55,7 +56,7 @@ test('BULLPEN-88: a voice message is never a command, a ticket answer or a usage
     const origins: TurnOrigin[] = [];
     let answered = 0;
     const route = createOwnerMessageRouter({
-      db: undefined as never,
+      db: openDatabase(':memory:'),
       redactor: undefined as never,
       leon: { handle: async (_text: string, origin: TurnOrigin) => (origins.push(origin), 'ok') },
       notifier: { notify: async () => 'sent' },

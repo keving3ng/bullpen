@@ -193,3 +193,28 @@ test('BULLPEN-359: a forwarded "approve <ticket>" never reaches the ticket answe
   await route({ text: 'approve BULLPEN-62', messageId: 7, forwarded: true });
   assert.deepEqual(answered, []);
 });
+
+test('LEON-REPLY-1: a typed message whose turn ends with no words still gets one readable reply, and none when Leon already spoke in the turn', async () => {
+  const cases: [string, boolean, number][] = [
+    ['', false, 1], ['   ', false, 1], ['\n\n', false, 1], ['NO_REPLY', false, 1],
+    ['', true, 1], ['NO_REPLY', true, 1],
+  ];
+  for (const [reply, spokeInTurn, expected] of cases) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    seedDirectiveZero(db);
+    const sent: string[] = [];
+    const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => new Date('2026-12-03T15:00:00Z'), send: async (text) => { sent.push(text); } });
+    const leon = {
+      handle: async (): Promise<string> => {
+        if (spokeInTurn) await notifier.notify({ kind: 'question', text: 'Which project?' });
+        return reply;
+      },
+    };
+    const route = createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+    await route({ text: 'status?', messageId: 3 });
+    const label = `${JSON.stringify(reply)} spoke=${spokeInTurn}`;
+    assert.equal(sent.length, expected, label);
+    for (const text of sent) assert.ok(text.trim() !== '' && text !== 'NO_REPLY', label);
+  }
+});
