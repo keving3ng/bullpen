@@ -40,12 +40,15 @@ const REQUEST_PATTERNS: readonly RegExp[] = [
 
 const NEGATION = String.raw`\b(?:don'?t|do\s+not|never|not|no\s+need\s+to)`;
 const NEGATED = new RegExp(String.raw`${NEGATION}\s+(?:\w+\s+){0,2}${VERB}\b`, 'i');
-/** "Please don't, under any circumstances, cancel this": a negation that ends its clause applies to the clauses after it. */
-const DANGLING_NEGATION = new RegExp(String.raw`${NEGATION}\s*$`, 'i');
+/**
+ * A negation that ends its clause, alone or with a bare verb, applies to the clauses after it:
+ * "Please don't, under any circumstances, cancel this", "Don't cancel, close, or drop this ticket".
+ */
+const DANGLING_NEGATION = new RegExp(String.raw`${NEGATION}(?:\s+(?:\w+\s+){0,2}${VERB})?\s*$`, 'i');
 
 /**
  * BULLPEN-315: a negation only hides a request in its own clause, so "Don't stop the build; please cancel this ticket."
- * still counts. A dangling negation ("Please don't, ...") negates the rest of the sentence.
+ * still counts. A dangling negation ("Please don't, ...", "Don't cancel, ...") negates the rest of the sentence.
  */
 function sentenceAsksToCancel(sentence: string): boolean {
   if (CONDITION.test(sentence)) return false;
