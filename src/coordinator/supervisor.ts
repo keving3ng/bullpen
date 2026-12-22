@@ -1622,7 +1622,7 @@ export class Supervisor {
         await this.refuseChangedText(run);
         return;
       }
-      if (run.selfStartWindow && (run.ticket === undefined || !windowAllowsClaim(this.deps.db, { id: run.ticket.id, digest: ticketFingerprint(run.ticket) }, this.deps.now()))) {
+      if (run.selfStartWindow && !this.windowClaimAllowed(run)) {
         await this.refuseChangedText(run);
         return;
       }
@@ -1822,6 +1822,16 @@ export class Supervisor {
   }
 
   /** BULLPEN-74: the claim races an edit of the approved text: release at once, so Kevin is asked about the new text. */
+  private windowClaimAllowed(run: ActiveRun): boolean {
+    if (run.ticket === undefined) return false;
+    try {
+      return windowAllowsClaim(this.deps.db, { id: run.ticket.id, digest: ticketFingerprint(run.ticket) }, this.deps.now());
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, message: `window recheck failed: ${errorMessage(error)}` });
+      return false;
+    }
+  }
+
   private async refuseChangedText(run: ActiveRun): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason: START_TEXT_CHANGED_OUTCOME });
     try {
