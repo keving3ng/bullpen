@@ -17,12 +17,15 @@ export function blockedSince(db: DatabaseSync, ticket: string): Date | undefined
 export interface WaitSource {
   db: DatabaseSync;
   projects: readonly Pick<ProjectConfig, 'workbenchProject'>[];
+  inactiveProjects?: () => Promise<ReadonlySet<string>>;
   listTasks: (projectId: string, status: TaskListStatus) => Promise<WorkbenchTaskDetail[]>;
   onError: (message: string) => void;
 }
 
 export async function currentWaitRows(source: WaitSource): Promise<WaitRow[]> {
-  const perProject = await Promise.all(source.projects.map(async (project) => {
+  const inactive = source.inactiveProjects === undefined ? new Set<string>() : await source.inactiveProjects();
+  const active = source.projects.filter((project) => !inactive.has(project.workbenchProject));
+  const perProject = await Promise.all(active.map(async (project) => {
     try {
       return await source.listTasks(project.workbenchProject, 'active');
     } catch (error) {

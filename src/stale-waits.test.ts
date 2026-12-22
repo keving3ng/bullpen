@@ -71,6 +71,19 @@ test('BULLPEN-258: a project that cannot be listed is left out and reported; blo
   assert.equal(rows[0]?.blockedSince instanceof Date, true);
   assert.equal(reported.length, 1);
   assert.match(reported[0] ?? '', /beta could not be listed/);
+  const paused: string[] = [];
+  const pausedRows = await currentWaitRows({
+    db,
+    projects: [{ workbenchProject: 'alpha' }, { workbenchProject: 'paused' }],
+    inactiveProjects: async () => new Set(['paused']),
+    listTasks: async (projectId) => {
+      paused.push(projectId);
+      return [task('B-1', 'blocked', blocker('user_input', 'user'))];
+    },
+    onError: () => undefined,
+  });
+  assert.deepEqual(paused, ['alpha']);
+  assert.equal(pausedRows.length, 1);
   const noEvent = await currentWaitRows({
     db,
     projects: [{ workbenchProject: 'alpha' }],

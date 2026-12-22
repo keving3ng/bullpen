@@ -80,7 +80,7 @@ function withDispatchPriority(project: ProjectConfig, ticket: WorkbenchTicket): 
  * Workbench project ids whose status is not active. If the project list cannot be read, nothing is skipped here:
  * Workbench still refuses the claim of a paused project's ticket, and the supervisor treats that as a skip.
  */
-async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient, 'listProjects'>): Promise<Set<string>> {
+export async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient, 'listProjects'>): Promise<Set<string>> {
   try {
     return new Set((await workbench.listProjects()).filter((project) => project.status !== 'active').map((project) => project.id));
   } catch {
