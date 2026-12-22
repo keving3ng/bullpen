@@ -27,7 +27,7 @@ const MODEL_NAME = /^(?:opus|sonnet|haiku|claude-[a-z0-9.-]{1,60}(?:\[1m\])?)$/;
 
 /** BULLPEN-307: a visual label, or UI, style or image wording or file types in the ticket, marks it as visual work. */
 const VISUAL_LABEL = 'visual';
-const VISUAL_WORDS = /\b(ui|ux|css|scss|styling|stylesheet|layout|responsive|visual|icon|icons|screenshot|svg|theme|font|image|images|render|rendered)\b|\.(tsx|css|scss|html|svg|png|jpe?g|gif|webp)\b/i;
+const VISUAL_WORDS = /\b(ui|uis|ux|css|scss|style|styles|styling|stylesheet|layout|responsive|visual|icon|icons|screenshot|screenshots|svg|theme|font|colou?rs?|button|buttons|tailwind)\b|\.(tsx|jsx|vue|svelte|css|scss|html|svg|png|jpe?g|gif|webp)\b/i;
 
 export function isVisualTicket(ticket: Pick<WorkbenchTicket, 'labels' | 'title' | 'description' | 'acceptance'>): boolean {
   if (ticket.labels.some((label) => label.trim().toLowerCase() === VISUAL_LABEL)) return true;

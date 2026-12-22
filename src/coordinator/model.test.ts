@@ -31,6 +31,11 @@ test('BULLPEN-307: visual work runs on Opus whatever the ticket asks; pure code 
     ['visual label is case-insensitive', { labels: ['Visual'] }, `${OPUS}:visual_work`],
     ['visual wording in title', { title: 'Tighten the layout of the settings page', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
     ['styling wording in acceptance', { acceptance: 'Button styling matches the mock.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['style word in title', { title: 'Change the style of the header', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['colour word in description', { description: 'Fix colour of the chart.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['vue component file', { description: 'Edit App.vue.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
+    ['docker image is not visual', { title: 'Bump the Docker base image to node 22', implementationModel: 'haiku' }, 'haiku:ticket_model'],
+    ['render in a template engine is not visual', { title: 'Render the prompt template with the new fields', implementationModel: 'haiku' }, 'haiku:ticket_model'],
     ['component file type in description', { description: 'Edit src/Card.tsx to add a border.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
     ['stylesheet file type in description', { description: 'Update app.css.', implementationModel: 'haiku' }, `${OPUS}:visual_work`],
     ['code ticket asks haiku and keeps it', { implementationModel: 'haiku' }, 'haiku:ticket_model'],
@@ -43,7 +48,7 @@ test('BULLPEN-307: visual work runs on Opus whatever the ticket asks; pure code 
   }
 });
 
-test('BULLPEN-307: a protected project stays on Opus with its visual reason', () => {
+test('BULLPEN-307: a protected project stays on Opus for visual work too', () => {
   const choice = chooseModel({ labels: ['visual'], title: 'x', description: '', acceptance: '', implementationModel: 'haiku' }, true);
   assert.equal(`${choice.model}:${choice.reason}`, `${OPUS}:protected_project`);
 });

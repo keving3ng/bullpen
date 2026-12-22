@@ -81,6 +81,7 @@ import { deliveryReceiptOf } from './delivery-receipt.js';
 import { touchesInstructionPath } from './instruction-paths.js';
 import { isPushMuted, MUTED_PUSH_STAGE } from '../store/push-mutes.js';
 import { chooseModel, OPUS_MODEL } from './model.js';
+import { changedFiles, isVisualPath } from './visual-files.js';
 import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -2596,11 +2597,31 @@ export class Supervisor {
     await this.recordCheckBaseline(run);
     const first = await this.runModelPass(run, env);
     const from = run.model;
-    if (!first.modelFixable || first.decision.kind !== 'blocked' || from === undefined || isOpusModel(from)) return first.decision;
+    if (from === undefined || isOpusModel(from)) return first.decision;
+    if (first.decision.kind === 'blocked') {
+      if (!first.modelFixable) return first.decision;
+      return this.rerunOnFrontier(run, env, from, first.decision.reason, first.decision.reason);
+    }
+    if (await this.touchedVisualWork(run)) return this.rerunOnFrontier(run, env, from, 'visual_files_touched', 'the run changed visual files, which need the frontier model');
+    return first.decision;
+  }
+
+  /** BULLPEN-307: whether a non-Opus run changed visual files. If git cannot say, the ticket was already routed upfront: record it and do not rerun. */
+  private async touchedVisualWork(run: ActiveRun): Promise<boolean> {
+    try {
+      return (await changedFiles(run.paths.worktreeDir, 'origin/main')).some(isVisualPath);
+    } catch (error) {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'visual_check', message: `could not read the run's changed files: ${errorMessage(error)}` });
+      return false;
+    }
+  }
+
+  /** BULLPEN-307: a non-Opus run that changed visual files, or ended blocked for a reason the model could fix, reruns on Opus in the same worktree. */
+  private async rerunOnFrontier(run: ActiveRun, env: Record<string, string>, from: string, reason: string, note: string): Promise<Decision> {
     run.model = OPUS_MODEL;
-    run.modelRetryNote = first.decision.reason;
+    run.modelRetryNote = note;
     this.deps.db.prepare('UPDATE runs SET retry_model = ? WHERE id = ?').run(OPUS_MODEL, run.runId);
-    this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason: first.decision.reason });
+    this.runEvent(run, 'model_retry', { runId: run.runId, from, to: OPUS_MODEL, reason });
     return (await this.runModelPass(run, env)).decision;
   }
 
