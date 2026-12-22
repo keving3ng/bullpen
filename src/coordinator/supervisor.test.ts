@@ -191,6 +191,8 @@ interface FakeOptions {
   kegCliToken?: boolean;
   ignoreSigterm?: boolean;
   claimProjectId?: string;
+  /** BULLPEN-326: the first project's name (Bullpen's own for the sprint window). */
+  overpourName?: string;
   /** Labels on the ticket getTicket returns (the pre-dispatch human-only read). */
   ticketLabels?: string[];
   /** Labels on the ticket the claim returns (a label added after the pre-dispatch read). */
@@ -624,7 +626,7 @@ function makeHarness(options: FakeOptions): Harness {
     selfTrustedCreators: [],
     projects: [
       {
-        name: 'overpour',
+        name: options.overpourName ?? 'overpour',
         kind: options.overpourKind ?? 'code', workbenchProject: options.overpourWorkbenchProject ?? 'pour',
         repo: PROJECT_REPO,
         testCommand: ['npm', 'run', 'build'],
@@ -3333,6 +3335,19 @@ test('a claimed ticket that still reads as approved runs', async () => {
   const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket) });
   await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
   assert.equal(h.spawns.length > 0, true);
+});
+
+test('BULLPEN-326: a sprint-window start is logged and runs; a sensitive label seen on the claim releases it to be asked about', async () => {
+  for (const [claimLabels, runs] of [[[], true], [['secrets'], false]] as const) {
+    const window = { ...PROTECTED_RUN, overpourName: 'bullpen', overpourWorkbenchProject: 'bullpen', claimProjectId: 'bullpen', claimLabels: [...claimLabels], now: new Date('2026-12-23T12:00:00Z'), ticketFields: { createdBy: 'claude-mac', createdByAuthenticated: true } };
+    const ticket = { ...(await makeHarness(window).sup['deps'].workbench('probe').getTicket(TICKET_ID)), projectId: 'bullpen' };
+    const h = makeHarness(window);
+    const guard = await h.sup.dispatch({ project: 'bullpen', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket), selfStartWindow: true });
+    await h.sup.whenIdle(guard.ok ? (guard.runId ?? '') : '');
+    const logged = h.db.prepare("SELECT ticket FROM events WHERE kind = 'self_start_window'").all().map((row) => row['ticket']);
+    assert.deepEqual([h.spawns.length > 0, logged], [runs, [TICKET_ID]], `labels ${claimLabels.join(',')}`);
+    if (!runs) assert.equal(h.db.prepare('SELECT outcome FROM runs').get()?.['outcome'], START_TEXT_CHANGED_OUTCOME);
+  }
 });
 
 /** `git log --raw -z` output for regular files modified at these paths. */

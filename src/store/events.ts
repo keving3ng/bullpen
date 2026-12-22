@@ -23,7 +23,8 @@ export type EventKind =
   // BULLPEN-211: Kevin's approval, in his own conversation, of a Ready ticket from outside as it reads now.
   | 'outside_approval'
   // BULLPEN-193: a run that failed only because GitHub or the vault was down, and its retry once that answers again.
-  | 'outage_retry';
+  | 'outage_retry'
+  | 'self_start_window';
 
 export interface NewEvent {
   actor: string;

@@ -84,6 +84,7 @@ import { chooseModel, OPUS_MODEL } from './model.js';
 import { isOpusModel } from '../models.js';
 import { START_TEXT_CHANGED_OUTCOME } from '../ticket-starts.js';
 import { ticketFingerprint } from '../triage/approval.js';
+import { SELF_START_WINDOW, SELF_START_WINDOW_EVENT, selfStartWindowAllows } from '../scheduler/self-start-window.js';
 import { readDocsCheckBase, writeDocsCheckBase } from '../store/docs-check.js';
 import type { RawChange } from './docs-guard.js';
 import {
@@ -149,6 +150,11 @@ export interface DispatchRequest {
    * protected project; the claimed ticket must still match it.
    */
   approvedFingerprint?: string;
+  /**
+   * BULLPEN-326: the approval came from Kevin's sprint window (src/scheduler/self-start-window.ts), not keg-stamper. The
+   * start is logged, and the claimed ticket must still qualify (labels included) or it goes back to be asked about.
+   */
+  selfStartWindow?: true;
   /** BULLPEN-77: Kevin asked for this ticket despite the usage limits. Ignored on an autonomous dispatch. */
   usageOverride?: boolean;
 }
@@ -542,6 +548,8 @@ interface ActiveRun {
   depsReady: boolean;
   /** BULLPEN-74: see DispatchRequest. */
   approvedFingerprint: string | undefined;
+  /** BULLPEN-326: see DispatchRequest. */
+  selfStartWindow: boolean;
   /** BULLPEN-71: the model the next attempt runs on; chosen at the first attempt (model.ts), Opus after a retry. */
   model: string | undefined;
   /** BULLPEN-71: the blocker reason of the smaller model's run, for the Opus retry's first prompt only. */
@@ -607,6 +615,7 @@ interface RunRequest {
   priority: number;
   autonomous: boolean;
   approvedFingerprint?: string;
+  selfStartWindow?: true;
   usageOverride?: boolean;
 }
 
@@ -887,6 +896,10 @@ export class Supervisor {
       return this.refusePacer(input, refusal, request);
     }
     const run = this.startRun(runId, target, input, overflow, credential, ticketVersion);
+    // BULLPEN-326: every start Kevin's sprint window approved (instead of keg-stamper) is logged.
+    if (run.selfStartWindow) {
+      this.event(SELF_START_WINDOW_EVENT, { project: input.project, ticket: input.ticket, payload: { runId: run.runId, fingerprint: input.approvedFingerprint, autonomous: input.autonomous, until: SELF_START_WINDOW.until.toISOString() } });
+    }
     return { ...guard, runId: run.runId };
   }
 
@@ -1545,6 +1558,7 @@ export class Supervisor {
       restarted: false,
       depsReady: false,
       approvedFingerprint: request.approvedFingerprint,
+      selfStartWindow: request.selfStartWindow === true && request.approvedFingerprint !== undefined,
       model: undefined,
       modelRetryNote: undefined,
       reportedCostUsd: undefined,
@@ -1587,6 +1601,11 @@ export class Supervisor {
         return;
       }
       if (run.approvedFingerprint !== undefined && (run.ticket === undefined || ticketFingerprint(run.ticket) !== run.approvedFingerprint)) {
+        await this.refuseChangedText(run);
+        return;
+      }
+      // BULLPEN-326: a window start must still qualify as claimed (a sensitive label added since, or the window closed).
+      if (run.selfStartWindow && (run.ticket === undefined || !selfStartWindowAllows(run.project, run.ticket, this.deps.now()))) {
         await this.refuseChangedText(run);
         return;
       }

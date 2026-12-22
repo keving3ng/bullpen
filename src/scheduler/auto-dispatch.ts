@@ -20,6 +20,7 @@ import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { isSubscriptionUsageRefusal } from '../usage/failover.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
+import { everDeniedStart, selfStartWindowAllows } from './self-start-window.js';
 
 const INACTIVE_DIRECTIVE_REASON = 'inactive_directive';
 
@@ -39,7 +40,14 @@ export interface ReadyCandidate {
    * Protected projects only (BULLPEN-74), on a ticket that passed every check but the pacer: Kevin's keg-stamper
    * decision on the text with this fingerprint.
    */
-  start?: { fingerprint: string; status: StartStatus; /** BULLPEN-126: set for Workbench or with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */ trusted?: true };
+  start?: {
+    fingerprint: string;
+    status: StartStatus;
+    /** BULLPEN-126: set for Workbench or with BULLPEN_TRUSTED_STARTS on, for a ticket Keg approves without a tap. */
+    trusted?: true;
+    /** BULLPEN-326: approved by Kevin's sprint window (self-start-window.ts), not by keg-stamper; each start is logged. */
+    window?: true;
+  };
 }
 
 export interface ReadyCandidateDeps {
@@ -148,7 +156,12 @@ async function candidateFor(
   const prototypeRefusal = refuseEditedPrototypeTicket(deps.db, ticket) ?? refusePrototypeStart(deps.db, project, ticket.id, [...busy], deps.projects);
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
-  const start = isProtectedProject(project) ? { fingerprint: ticketFingerprint(ticket), status: await deps.ticketStarts.status(ticket), ...(trusted ? { trusted: true as const } : {}) } : undefined;
+  const asked = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
+  // BULLPEN-326: in Kevin's sprint window a trusted, non-sensitive Bullpen ticket needs no keg-stamper approval, unless
+  // Kevin was already asked about it (his answer stands) or ever denied it.
+  const window = asked === 'unasked' && selfStartWindowAllows(project, ticket, deps.now()) && !everDeniedStart(deps.db, ticket.id);
+  const status: StartStatus | undefined = window ? 'approved' : asked;
+  const start = status === undefined ? undefined : { fingerprint: ticketFingerprint(ticket), status, ...(trusted ? { trusted: true as const } : {}), ...(window ? { window: true as const } : {}) };
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
   const decision = await admitOnce(ticket.priority);
