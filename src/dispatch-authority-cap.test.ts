@@ -37,12 +37,12 @@ test('runs that ended claim_failed or setup_failed never count toward the cap', 
   assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), true);
 });
 
-test('BULLPEN-316: runs that refused before doing any work never count toward the cap', () => {
-  const db = openDatabase(':memory:');
+test('BULLPEN-316: runs that refuse after the claim still count toward the cap, since they claim and release each beat', () => {
   for (const outcome of ['start_text_changed', 'human_only', 'project_paused', 'wrong_project']) {
+    const db = openDatabase(':memory:');
     for (let i = 0; i < AUTO_DISPATCH_CAP; i += 1) autoRun(db, `${outcome}-${i}`, { outcome });
+    assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), true, outcome);
   }
-  assert.equal(isAutoDispatchCapped(db, TICKET, NOW, undefined), false);
 });
 
 test('Bullpen\'s own writes during failed runs never reset the count', () => {

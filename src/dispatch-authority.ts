@@ -127,15 +127,7 @@ export function resolveDispatchDirective(db: DatabaseSync, ticket: WorkbenchTick
 export const CLAIM_UNREACHABLE_OUTCOME = 'claim_unreachable';
 
 /** Run outcomes that never started work on the ticket, so they never count toward the autonomous cap (BULLPEN-54). */
-export const UNSTARTED_RUN_OUTCOMES = [
-  'claim_failed',
-  CLAIM_UNREACHABLE_OUTCOME,
-  'setup_failed',
-  'start_text_changed',
-  'human_only',
-  'project_paused',
-  'wrong_project',
-] as const;
+export const UNSTARTED_RUN_OUTCOMES = ['claim_failed', CLAIM_UNREACHABLE_OUTCOME, 'setup_failed'] as const;
 
 /**
  * True once the ticket has had AUTO_DISPATCH_CAP autonomous dispatches (`dispatch` events with `payload.auto`) in
