@@ -528,6 +528,20 @@ test('LEON-NOTICE-6: a decision still waiting for Telegram to recover counts as 
   assert.equal(h.sent.filter((text) => text.includes('ship it?')).length, 1, h.sent.join('\n---\n'));
 });
 
+test('LEON-NOTICE-7: a decision still waiting in Kevin\'s queue only goes back to the queue, so the brief says it is waiting there, not sent below', async () => {
+  const h = runnerHarness();
+  h.deps.notifier = createNotifier({ db: h.db, redactor: h.deps.redactor, tz: TZ, now: () => BRIEF_NOW, decisionQueue: true, send: async (text) => { h.sent.push(text); return [h.sent.length]; } });
+  const ts = new Date(BRIEF_NOW.getTime() - 60_000).toISOString();
+  const payload = JSON.stringify({ question: 'BULLPEN-62: ship it?', options: ['Yes', 'No'], ticket: 'BULLPEN-62', resolving: [0] });
+  const id = Number(h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'BULLPEN-62', ?)").run(ts, payload).lastInsertRowid);
+  h.db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, state) VALUES (?, 'question', ?, 'BULLPEN-62: ship it?', '{\"layout\":true}', 'BULLPEN-62', 'waiting')").run(ts, `ask:${id}`);
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  const brief = h.sent.find((text) => text.startsWith('Morning brief')) ?? '';
+  assert.match(brief, /^- Answer 1 ticket decision; it is waiting in the queue\.$/m, brief);
+  assert.doesNotMatch(brief, /sent below/, brief);
+  assert.equal(h.sent.filter((text) => text.includes('Decision waiting')).length, 0, h.sent.join('\n---\n'));
+});
+
 // ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
 
 interface BusyEvent {

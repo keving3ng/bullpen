@@ -9,6 +9,7 @@ import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '
 import type { TicketAsk } from '../leon/ticket-decisions.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
+import { waitingAskRefs } from './decision-queue.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import type { Job } from '../store/jobs.js';
@@ -101,6 +102,7 @@ export interface BriefInput {
   decisions?: number;
   /** Open ticket decisions beyond the ones sent (over the cap); counted in the same line. */
   moreDecisions?: number;
+  requeuedDecisions?: number;
   sentDecisions?: readonly SentDecision[];
   /** Tickets blocked on Kevin that the runner read as no longer blocked in Workbench. */
   resolved?: ReadonlySet<string>;
@@ -495,24 +497,54 @@ function sentDecisionList(already: readonly SentDecision[]): string {
   return already.map((decision) => (decision.link === undefined ? decision.ticket : `${decision.ticket} ${decision.link}`)).join(', ');
 }
 
-function belowPart(sent: number, more: number): string {
-  if (more > 0) return `the first ${sent} of the other ${sent + more} are sent below with buttons`;
-  return `${sent} ${plural(sent, 'is', 'are')} sent below with buttons`;
+interface DecisionCounts {
+  sent: number;
+  requeued: number;
+  more: number;
+  already: readonly SentDecision[];
 }
 
-function withSentDecisions(sent: number, more: number, already: readonly SentDecision[]): Need {
+function isAre(count: number): string {
+  return plural(count, 'is', 'are');
+}
+
+function splitPart(sent: number, requeued: number): string {
+  const now = sent - requeued;
+  const queued = `${requeued} ${isAre(requeued)} waiting in the queue`;
+  return now > 0 ? `${now} ${isAre(now)} sent below with buttons and ${queued}` : queued;
+}
+
+function belowPart(counts: DecisionCounts): string {
+  const { sent, requeued, more } = counts;
+  if (requeued > 0) return more > 0 ? `of the first ${sent} of the other ${sent + more}, ${splitPart(sent, requeued)}` : splitPart(sent, requeued);
+  if (more > 0) return `the first ${sent} of the other ${sent + more} are sent below with buttons`;
+  return `${sent} ${isAre(sent)} sent below with buttons`;
+}
+
+function withSentDecisions(counts: DecisionCounts): Need {
+  const { sent, more, already } = counts;
   const total = sent + more + already.length;
   const head = `Answer ${total} ticket ${plural(total, 'decision', 'decisions')}: ${already.length} already sent (${sentDecisionList(already)})`;
-  const line = sent + more === 0 ? `${head}.` : `${head}; ${belowPart(sent, more)}.`;
+  const line = sent + more === 0 ? `${head}.` : `${head}; ${belowPart(counts)}.`;
   return { line: bullet(line), items: total };
 }
 
+function requeuedLine(counts: DecisionCounts): string {
+  const { sent, requeued, more } = counts;
+  const total = sent + more;
+  if (total === 1) return 'Answer 1 ticket decision; it is waiting in the queue.';
+  const first = more > 0 ? `of the first ${sent}, ` : '';
+  return `Answer ${total} ticket decisions; ${first}${splitPart(sent, requeued)}.`;
+}
+
 /** "Answer 9 ticket decisions; the first 8 are sent below with buttons." */
-function decisionNeed(sent: number, more: number, already: readonly SentDecision[]): Need | undefined {
-  if (already.length > 0) return withSentDecisions(sent, more, already);
+function decisionNeed(counts: DecisionCounts): Need | undefined {
+  const { sent, more } = counts;
+  if (counts.already.length > 0) return withSentDecisions(counts);
   const total = sent + more;
   if (total <= 0) return undefined;
-  if (more > 0) return { line: bullet(`Answer ${total} ticket decisions; the first ${sent} ${plural(sent, 'is', 'are')} sent below with buttons.`), items: total };
+  if (counts.requeued > 0) return { line: bullet(requeuedLine(counts)), items: total };
+  if (more > 0) return { line: bullet(`Answer ${total} ticket decisions; the first ${sent} ${isAre(sent)} sent below with buttons.`), items: total };
   return { line: bullet(total === 1 ? 'Answer 1 ticket decision; it is sent below with buttons.' : `Answer ${total} ticket decisions; they are sent below with buttons.`), items: total };
 }
 
@@ -555,7 +587,7 @@ function briefBase(input: BriefInput): ReportBase {
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
   const wanted = needs([
     ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
-    decisionNeed(input.decisions ?? 0, input.moreDecisions ?? 0, input.sentDecisions ?? []),
+    decisionNeed({ sent: input.decisions ?? 0, requeued: input.requeuedDecisions ?? 0, more: input.moreDecisions ?? 0, already: input.sentDecisions ?? [] }),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
     need(missingTokenLine(input.missingKegTokens)),
@@ -926,6 +958,7 @@ async function stillWaiting(deps: BriefRunnerDeps, ask: TicketAsk): Promise<bool
 
 interface OpenDecisions {
   picked: TicketAsk[];
+  requeued: number;
   more: number;
   already: SentDecision[];
 }
@@ -944,7 +977,10 @@ async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<OpenDeci
     if (sent === undefined) unsent.push(ask);
     else already.push(sent);
   }
-  return { picked: unsent.slice(0, MAX_BRIEF_DECISIONS), more: Math.max(0, unsent.length - MAX_BRIEF_DECISIONS), already };
+  const picked = unsent.slice(0, MAX_BRIEF_DECISIONS);
+  const waiting = new Set(waitingAskRefs(deps.db));
+  const requeued = picked.filter((ask) => waiting.has(askNoticeRef(ask.eventId))).length;
+  return { picked, requeued, more: Math.max(0, unsent.length - MAX_BRIEF_DECISIONS), already };
 }
 
 /**
@@ -1042,6 +1078,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       missingKegTokens,
       decisions: decisions.picked.length,
       moreDecisions: decisions.more,
+      requeuedDecisions: decisions.requeued,
       sentDecisions: decisions.already,
       resolved,
       titles,
