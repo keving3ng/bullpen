@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { openDatabase } from '../store/db.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
+import { ticketFingerprint } from '../triage/approval.js';
 import { SELF_START_GRANTS, SELF_START_WINDOW_ENDS, selfStartWindowAllows, windowAllowsClaim, type SelfStartGrant, type WindowTicket } from './self-start-window.js';
 
 function grantFor(ticket: string): SelfStartGrant {
@@ -69,4 +70,17 @@ test('BULLPEN-326: a claimed window start is refused once the window closes, a d
     ['denial recorded', false, claim({}, OPEN, 'denied')],
   ];
   for (const [name, expected, actual] of cases) assert.equal(actual, expected, name);
+});
+
+const LIVE_TEXT: Array<[string, string, string, string]> = [
+  ['BULLPEN-239', "Outage retry: reason match may miss the outage suffix if the blocker reason is capped or redacted", "src/outage-retry.ts retryOne retries only when the Workbench blocker reason contains outageReason(service) verbatim. That text is appended after the full setup error, so if the reason is length-capped or redacted on write, the suffix is lost and the ticket is settled as 'the ticket moved on' and never retried. UNVERIFIED: depends on blockedPatch and Workbench caps.", "Check blockedPatch and Workbench reason limits. Put the outage marker where it survives truncation (or match a stable prefix), and add a test with a long setup error."],
+  ['BULLPEN-252', "Release reviewer note on BULLPEN-214: src/prototypes/project.ts: the switch to scripts/manta comes from a no-ticket commit, but\u2026", "Linked to BULLPEN-214: the release reviewer found this in its change when main shipped at f8c0a31982b233a69a3b38dc5c000340bfabad40.\nA minor finding is for agents: fix it, or close this with the reason it does not apply. It is never shown to Kevin.\n\nFinding: src/prototypes/project.ts: the switch to scripts/manta comes from a no-ticket commit, but its comment attributes Kevin's confirmation to BULLPEN-214, which is about Workbench claim timeouts, so the trail is misleading.", "- The finding is fixed in the code, or this ticket is closed with the reason it does not apply.\n- Related: BULLPEN-214."],
+  ['BULLPEN-267', "Show Leon where work waits between implementation and healthy release", "Approved process review #8 (Dec 19). Reuse the BULLPEN-96 scoreboard history in briefings. Separate queued, active, implemented and verified, waiting for release, live and external waits.", "Show stage counts and median implementation and release waits with time windows. Verify five ticket timelines including a retry and a failed release. Count each ticket once per stage, mark missing times unknown and never label a merge live."],
+  ['BULLPEN-271', "Map supervisor responsibilities and capture the pre-refactor baseline", "I-M4 \u00b7 Kevin approved incremental modularization. Read the current supervisor, its callers, tests, DOC-D697106CFBDC and active overlapping work. Inventory existing module boundaries and side effects before editing runtime code.", "Save a Workbench document with the baseline commit, a reproducible 100-commit sample, supervisor touch share and cross-module edits. Include conflicts, incident links, elapsed time and token use where measured. Mark gaps unknown. Map each phase to existing behavior tests, trust boundaries, expected interface and rollback. Identify concurrent edits and coordinate before proceeding. No runtime change."],
+];
+
+test('BULLPEN-326: each listed ticket\'s live text matches its grant digest, so the window starts only the text Kevin approved', () => {
+  for (const [id, title, description, acceptance] of LIVE_TEXT) {
+    assert.equal(ticketFingerprint({ title, description, acceptance }), grantFor(id).digest, id);
+  }
 });
