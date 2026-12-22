@@ -581,3 +581,20 @@ test('BULLPEN-129: the advisor trial runs Leon on Haiku with the Opus advisor an
   assert.deepEqual([event?.payload['fn'], event?.payload['tokens'], event?.payload['cost_usd'], event?.payload['turn_cost_usd']], ['leon_chat', 1000, 0.015, 0.02]);
   assert.deepEqual((event?.payload['calls'] as Array<{ reason: string }>).map((call) => call.reason), ['Unsure which ticket to start.']);
 });
+
+test('LEON-REPLY-6: a resumed turn that fails after its tools already messaged Kevin is not run again, so he gets each message once', async () => {
+  const sentToKevin: string[] = [];
+  const toolUse = { type: 'assistant', session_id: 's-1', message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__bullpen__notify_kevin', input: { text: 'Deployed vball' } }] } } as unknown as SDKMessage;
+  const attempts: Array<string | undefined> = [];
+  const modelThatNotifies: QueryFn = (params) => (async function* (): AsyncGenerator<SDKMessage> {
+    attempts.push(params.options?.resume);
+    yield toolUse;
+    sentToKevin.push('Deployed vball');
+    yield params.options?.resume === undefined ? successResult('Done.', 's-x') : errorResult(['api error']);
+  })();
+  const { db, leon } = setup([], undefined, modelThatNotifies);
+  saveConversationSession(db, MAIN_CONVERSATION, 's-1');
+  await leon.handle('deploy vball', kevin('deploy vball'));
+  assert.deepEqual(sentToKevin, ['Deployed vball']);
+  assert.deepEqual(attempts, ['s-1']);
+});
