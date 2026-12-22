@@ -796,6 +796,18 @@ async function headingFor(deps: BriefRunnerDeps, id: string): Promise<TicketHead
   }
 }
 
+/** One failed read of stale waits costs the brief only that section (logged); the rest of the brief still goes out. */
+async function staleWaitsOrUndefined(deps: BriefRunnerDeps): Promise<StaleWaitGroup[] | undefined> {
+  if (deps.staleWaits === undefined) return undefined;
+  try {
+    return await deps.staleWaits();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'brief_stale_waits', message } });
+    return undefined;
+  }
+}
+
 async function missingKegTokensOrEmpty(deps: BriefRunnerDeps): Promise<string[]> {
   try {
     return await deps.missingKegTokens();
@@ -946,7 +958,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const { titles, resolved } = await readTickets(deps, since, now);
     const readyCount = await readyCountOrUndefined(deps);
     const missingKegTokens = await missingKegTokensOrEmpty(deps);
-    const staleWaits = deps.staleWaits === undefined ? undefined : await deps.staleWaits();
+    const staleWaits = await staleWaitsOrUndefined(deps);
     const held = deps.notifier.takeHeld();
     const input: BriefInput = {
       db: deps.db,

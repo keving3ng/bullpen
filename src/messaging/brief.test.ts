@@ -279,6 +279,20 @@ test('after the brief, each Tess question goes out as its own message with a tap
   });
 });
 
+test('BULLPEN-358: a failed stale-waits read costs the brief that section only, and is logged', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const sent: Array<{ text: string }> = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push({ text }); } });
+  const deps: BriefRunnerDeps = {
+    db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [],
+    staleWaits: async () => { throw new Error('workbench read failed'); },
+  };
+  assert.equal(await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(sent.length, 1, 'the brief still goes out');
+  assert.equal(listEvents(db, 0, 50).find((entry) => entry.payload['stage'] === 'brief_stale_waits')?.payload['message'], 'workbench read failed');
+});
+
 test('the brief counts active holds without codes or reasons', () => {
   const db = openDatabase(':memory:');
   placeHold(db, new Redactor(), { ticket: 'VIVI-73', reason: 'hold on the kickoff', actor: 'leon', until: new Date('2026-12-02T04:00:00Z'), now: BRIEF_SINCE });
