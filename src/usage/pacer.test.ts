@@ -218,6 +218,20 @@ test('BULLPEN-259: stale or missing usage lowers concurrency, runs important wor
   }
 });
 
+test('BULLPEN-PACE-1: with a stale reading whose window has since reset, runs from before the reset are not charged to the new window', () => {
+  const at = (hoursAgo: number) => new Date(DAYTIME.getTime() - hoursAgo * HOUR_S * 1000);
+  const ranBefore = (count: number, hoursAgo: number) => Array.from({ length: count }, () => ({ startedAt: at(hoursAgo).toISOString(), endedAt: at(hoursAgo - 0.1).toISOString() }));
+  const fiveHour = reading('five_hour', 0.3, at(4), { resetsAt: nowSeconds(at(1)) });
+  const week = reading('seven_day', 0.5, at(72), { resetsAt: nowSeconds(at(24)) });
+  const cases: [string, WindowReading[], PacerInput['recentRuns']][] = [
+    ['five-hour: five runs between the reading and its reset', [fiveHour], ranBefore(5, 3)],
+    ['weekly: a hundred runs between the reading and its reset', [week], ranBefore(100, 48)],
+  ];
+  for (const [label, readings, recentRuns] of cases) {
+    assert.deepEqual(decide(input(DAYTIME, { readings, recentRuns })), { allow: true, band: 'daytime' }, label);
+  }
+});
+
 test('concurrency: one coordinator in daytime and morning, none enforced overnight', () => {
   assert.deepEqual(decide(input(DAYTIME, { activeRuns: 1 })), {
     allow: false,
