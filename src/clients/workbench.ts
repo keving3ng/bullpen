@@ -188,8 +188,11 @@ export interface WorkbenchClient {
   comment(id: string, body: string): Promise<void>;
   /** POST /api/documents. */
   createDocument(input: CreateDocumentInput): Promise<WorkbenchDocumentRef>;
-  /** Submits a document version for Kevin's review (POST /api/documents/{id}/reviews, action submit). */
-  submitDocument(id: string, version: number, revision: number): Promise<void>;
+  /**
+   * Submits a document version (POST /api/documents/{id}/reviews, action submit). Kevin reviews it unless
+   * `routine` is true, which publishes it without review; only a document that asks Kevin nothing may set it.
+   */
+  submitDocument(id: string, version: number, revision: number, options?: { routine?: boolean }): Promise<void>;
 }
 
 export class WorkbenchError extends Error {
@@ -738,9 +741,11 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       const body = { project_id: input.projectId, kind: input.kind, title: input.title, content: input.content };
       return documentRefFromJson(await request('POST', '/api/documents', body));
     },
-    async submitDocument(id, version, revision) {
-      // BULLPEN-163 (BENCH-145): every document Bullpen submits is a document for Kevin's review.
-      await request('POST', `${documentPath(id)}/reviews`, { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON });
+    async submitDocument(id, version, revision, options) {
+      // BULLPEN-163 (BENCH-145): a document Bullpen submits names its review reason; BENCH-255 lets a
+      // routine document (no decision for Kevin) publish without review instead.
+      const body = { action: 'submit', version, revision, review_reason: DOCUMENT_REVIEW_REASON };
+      await request('POST', `${documentPath(id)}/reviews`, options?.routine === true ? { ...body, routine: true } : body);
     },
   };
 }

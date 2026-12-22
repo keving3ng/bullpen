@@ -193,6 +193,19 @@ test('createDocument posts a proposal and returns id, version and revision; subm
   assert.equal(fake.calls[0]?.headers['X-Agent'], 'bullpen-audit');
 });
 
+test('submitDocument sends routine true only when the caller marks the document routine (BULLPEN-299)', async () => {
+  const fake = makeFake(200, {});
+  const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'bullpen-audit', fetch: fake.fetch });
+  await client.submitDocument('DOC-9', 1, 2);
+  await client.submitDocument('DOC-9', 1, 2, { routine: false });
+  await client.submitDocument('DOC-9', 1, 2, { routine: true });
+  assert.deepEqual(fake.calls.map((call) => call.body), [
+    { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' },
+    { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review' },
+    { action: 'submit', version: 1, revision: 2, review_reason: 'proposal_review', routine: true },
+  ]);
+});
+
 test('createDocument rejects a response without id, version or revision', async () => {
   const fake = makeFake(201, { id: 'DOC-9', version: 1 });
   const client = createWorkbenchClient({ baseUrl: 'http://wb.test', agent: 'a', fetch: fake.fetch });
