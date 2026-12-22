@@ -55,9 +55,7 @@ const NEGATION_WITHOUT_VERB = new RegExp(String.raw`${NEGATION}\b(?!.*\b${VERB}\
 function sentenceAsksToCancel(sentence: string): boolean {
   if (CONDITION.test(sentence)) return false;
   for (const clause of sentence.split(/[,;]\s*/)) {
-    if (DANGLING_NEGATION.test(clause) || NEGATION_WITHOUT_VERB.test(clause)) return false;
-    // A colon quotes or reports someone else's words ('the docs say: cancel this'); unclear wording never counts.
-    if (clause.includes(':')) return false;
+    if (DANGLING_NEGATION.test(clause)) return false;
     if (!NEGATED.test(clause) && REQUEST_PATTERNS.some((pattern) => pattern.test(clause))) return true;
   }
   return false;
