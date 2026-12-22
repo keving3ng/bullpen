@@ -720,7 +720,7 @@ export function createWorkbenchClient(opts: WorkbenchClientOptions): WorkbenchCl
       return ticketFromJson(await retried('GET', taskPath(id)));
     },
     async createTicket(input) {
-      return ticketFromJson(await request('POST', '/api/tasks', createTicketBody(input)));
+      return ticketFromJson(await retried('POST', '/api/tasks', createTicketBody(input)));
     },
     async updateTicket(id, version, patch, claimToken) {
       return ticketFromJson(await request('PATCH', taskPath(id), { ...patch, version }, claimToken));
