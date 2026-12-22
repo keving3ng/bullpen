@@ -3,7 +3,7 @@ import type { OpenBoardroomAsk, WorkbenchAskClient } from '../clients/workbench.
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
-import type { Notice, NoticeButton } from './notifier.js';
+import type { Notice, NoticeButton, Notifier } from './notifier.js';
 
 /**
  * BULLPEN-220: open Boardroom Asks go to Kevin's chat with an Approve button. The button's data names the Ask and its
@@ -29,6 +29,10 @@ export function parseApproveTap(data: string): { askId: string; version: number 
   return match === null ? undefined : { askId: String(match[1]), version: Number(match[2]) };
 }
 
+function askRef(askId: string, version: number): string {
+  return `${POSTED_KIND}:${askId}:${version}`;
+}
+
 export function askNotice(ask: OpenBoardroomAsk): Notice {
   const button: NoticeButton = { label: 'Approve', data: approveButtonData(ask) };
   const text = [
@@ -37,7 +41,7 @@ export function askNotice(ask: OpenBoardroomAsk): Notice {
     `Why: ${ask.why}`,
     `If no answer: ${ask.defaultAction}`,
   ].join('\n');
-  return { kind: 'command_reply', text, buttons: [button] };
+  return { kind: 'command_reply', text, buttons: [button], ref: askRef(ask.id, ask.version) };
 }
 
 function alreadyPosted(db: DatabaseSync, ask: OpenBoardroomAsk): boolean {
@@ -47,18 +51,38 @@ function alreadyPosted(db: DatabaseSync, ask: OpenBoardroomAsk): boolean {
   return row !== undefined;
 }
 
+function postedVersionBefore(db: DatabaseSync, ask: OpenBoardroomAsk): number | undefined {
+  const row = db
+    .prepare(`SELECT json_extract(payload, '$.version') AS version FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') != ? ORDER BY id DESC LIMIT 1`)
+    .get(POSTED_KIND, ask.id, ask.version);
+  return row === undefined ? undefined : Number(row['version']);
+}
+
 export interface AskPostDeps {
   db: DatabaseSync;
   redactor: Redactor;
   asks: WorkbenchAskClient;
-  notify: (notice: Notice) => Promise<unknown>;
+  notifier: Pick<Notifier, 'notify' | 'editByRef'>;
+}
+
+async function postAsk(deps: AskPostDeps, ask: OpenBoardroomAsk): Promise<void> {
+  const before = postedVersionBefore(deps.db, ask);
+  const notice = askNotice(ask);
+  if (before === undefined) {
+    await deps.notifier.notify(notice);
+    return;
+  }
+  const oldRef = askRef(ask.id, before);
+  const result = await deps.notifier.notify({ ...notice, replacesRef: oldRef });
+  if (result !== 'sent') return;
+  await deps.notifier.editByRef(oldRef, (sentText) => `${sentText}\n\nReplaced by version ${ask.version}.`);
 }
 
 /** Posts each open Ask once (per version). A failure leaves the Ask unposted, so the next pass retries it. */
 export async function postOpenAsks(deps: AskPostDeps): Promise<void> {
   for (const ask of await deps.asks.listOpenAsks()) {
     if (alreadyPosted(deps.db, ask)) continue;
-    await deps.notify(askNotice(ask));
+    await postAsk(deps, ask);
     appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: POSTED_KIND, payload: { askId: ask.id, version: ask.version } });
   }
 }

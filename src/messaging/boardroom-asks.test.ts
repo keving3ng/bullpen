@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import type { OpenBoardroomAsk, WorkbenchAskClient } from '../clients/workbench.js';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
-import type { Notice } from './notifier.js';
+import { createNotifier } from './notifier.js';
+import type { Notice, Notifier } from './notifier.js';
 import { approveTapReply, askNotice, loadApproveToken, parseApproveTap, postOpenAsks, REFUSED_TEXT } from './boardroom-asks.js';
 
 const ASK: OpenBoardroomAsk = { id: 'BR-A91F515D', version: 2, what: 'Raise the trial price', why: 'Flat conversion', defaultAction: 'keep it', deadline: 0 };
@@ -31,11 +32,14 @@ test('BULLPEN-220: an Approve button names the Ask and its version, and only tha
 test('BULLPEN-220: each open Ask is posted once per version, and a new version is posted again', async () => {
   const db = openDatabase(':memory:');
   const posted: Notice[] = [];
-  const notify = async (notice: Notice): Promise<void> => { posted.push(notice); };
+  const notifier: Pick<Notifier, 'notify' | 'editByRef'> = {
+    notify: async (notice) => { posted.push(notice); return 'sent'; },
+    editByRef: async () => [],
+  };
   const redactor = new Redactor();
-  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notify });
-  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notify });
-  await postOpenAsks({ db, redactor, asks: fakeAsks([{ ...ASK, version: 3 }]).client, notify });
+  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier });
+  await postOpenAsks({ db, redactor, asks: fakeAsks([ASK]).client, notifier });
+  await postOpenAsks({ db, redactor, asks: fakeAsks([{ ...ASK, version: 3 }]).client, notifier });
   assert.deepEqual(posted.map((notice) => notice.buttons?.[0]?.data), ['bra:BR-A91F515D:2', 'bra:BR-A91F515D:3']);
 });
 
@@ -62,4 +66,54 @@ test('BULLPEN-220: a missing or empty approve token turns the Ask buttons off, w
   assert.equal(await loadApproveToken(async () => '', warn), undefined);
   assert.equal(await loadApproveToken(async () => { throw new Error('vault unavailable'); }, warn), undefined);
   assert.deepEqual(warnings, ['vault unavailable']);
+});
+
+function telegramChat(refuseFirstEdit: boolean) {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const shown = new Map<number, { text: string; buttons: string[] }>();
+  let nextId = 100;
+  let refuseEdit = refuseFirstEdit;
+  const notifier = createNotifier({
+    db,
+    redactor,
+    tz: 'America/Toronto',
+    now: () => new Date('2026-12-22T15:00:00Z'),
+    send: async (text, opts) => {
+      nextId += 1;
+      shown.set(nextId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
+      return [nextId];
+    },
+    edit: async (messageId, text, opts) => {
+      if (refuseEdit) {
+        refuseEdit = false;
+        throw new Error("editMessageText failed: HTTP 400 message can't be edited");
+      }
+      shown.set(messageId, { text, buttons: (opts.buttons ?? []).map((button) => button.data) });
+    },
+  });
+  const post = (ask: OpenBoardroomAsk): Promise<void> => postOpenAsks({ db, redactor, asks: fakeAsks([ask]).client, notifier });
+  return { shown, post };
+}
+
+test('LEON-NOTICE-1: a new version of an Ask edits the old message in place, with only the new version\'s button', async () => {
+  const chat = telegramChat(false);
+  await chat.post(ASK);
+  await chat.post({ ...ASK, version: 3, what: 'Raise the trial price to 12' });
+  assert.equal(chat.shown.size, 1);
+  const message = chat.shown.get(101);
+  assert.match(message?.text ?? '', /version 3/);
+  assert.match(message?.text ?? '', /Raise the trial price to 12/);
+  assert.deepEqual(message?.buttons, ['bra:BR-A91F515D:3']);
+});
+
+test('LEON-NOTICE-2: when Telegram refuses the edit, the new version is sent and the old message loses its button and says it was replaced', async () => {
+  const chat = telegramChat(true);
+  await chat.post(ASK);
+  await chat.post({ ...ASK, version: 3 });
+  assert.deepEqual(chat.shown.get(102)?.buttons, ['bra:BR-A91F515D:3']);
+  const old = chat.shown.get(101);
+  assert.deepEqual(old?.buttons, []);
+  assert.match(old?.text ?? '', /version 2/);
+  assert.match(old?.text ?? '', /Replaced by version 3/);
 });
