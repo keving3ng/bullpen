@@ -6,7 +6,7 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
 import type { WindowReading } from './readings.js';
-import { HARD_CEILING, isSprint, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
+import { HARD_CEILING, isSprint, PACE_TARGET, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
 export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
 
@@ -143,9 +143,33 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
   return deny(band, 'stale_usage', undefined);
 }
 
-function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now' | 'limits'>, band: Band): PacerDecision | undefined {
+const MS_PER_HOUR = 3_600_000;
+
+/** BULLPEN-305: assumed wall-clock length of one run, used to count the runs that fit before the weekly reset. */
+export const ASSUMED_RUN_HOURS = 1;
+
+/**
+ * BULLPEN-305: the concurrency ceiling outside a sprint. It is the daytime limit unless the weekly reset is near and
+ * usage is left below the pace target. Then it is the runs needed to spend that headroom (each run costs
+ * predictedCost × WEEK_PER_FIVE_HOUR of the week) divided by the runs that fit before the reset, rounded up, clamped
+ * to [daytime, cap]. Plenty of time, or little headroom, keeps the daytime limit.
+ */
+export function deadlineRunLimit(input: { daytime: number; cap: number; predictedCost: number; now: Date; readings: WindowReading[] }): number {
+  const week = input.readings.find((reading) => reading.window === 'seven_day');
+  if (week === undefined || week.resetsAt === undefined) return input.daytime;
+  const headroom = PACE_TARGET - week.utilization;
+  const hoursLeft = (week.resetsAt * 1000 - input.now.getTime()) / MS_PER_HOUR;
+  if (headroom <= 0 || hoursLeft <= 0) return input.daytime;
+  const runsNeeded = headroom / (input.predictedCost * WEEK_PER_FIVE_HOUR);
+  const runsThatFit = hoursLeft / ASSUMED_RUN_HOURS;
+  return Math.min(input.cap, Math.max(input.daytime, Math.ceil(runsNeeded / runsThatFit)));
+}
+
+function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now' | 'limits' | 'predictedCost'> & { readings: WindowReading[] }, band: Band): PacerDecision | undefined {
   const limits = input.limits ?? DEFAULT_RUN_LIMITS;
-  const limit = isSprint(input.now) ? limits.sprint : limits.daytime;
+  const limit = isSprint(input.now)
+    ? limits.sprint
+    : deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: input.predictedCost, now: input.now, readings: input.readings });
   if (band === 'overnight' || input.activeRuns < limit) return undefined;
   return deny(band, 'concurrency', undefined);
 }
@@ -188,7 +212,7 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
 export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number }): PacerDecision {
   const band = bandAt(input.now, input.tz);
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now }, band) ?? { allow: true, band };
+  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now, predictedCost: 0, readings: [] }, band) ?? { allow: true, band };
 }
 
 /**
@@ -205,7 +229,7 @@ export function decide(input: PacerInput): PacerDecision {
   const blocked = staleDecision(input, band, readings, fiveHour) ?? hardCeilingDecision(input, band, readings);
   if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision(input, band);
+  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision({ ...input, readings }, band);
   if (concurrency !== undefined) return concurrency;
   if (input.override === true) return { allow: true, band };
   const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, readings);

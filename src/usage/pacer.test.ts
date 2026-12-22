@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { decide, Pacer, predictedRunCost } from './pacer.js';
+import { decide, deadlineRunLimit, Pacer, predictedRunCost } from './pacer.js';
 import type { PacerInput } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
@@ -539,4 +539,28 @@ test('BULLPEN-295: a reset of the window that paused dispatch keeps the pause wh
   const later = new Date(OVERNIGHT.getTime() + MINUTE_MS);
   pacerAt(db, later).observe([reading('five_hour', 0, later)]);
   assert.equal(pacerPause(db), fiveHourEnd + 120);
+});
+
+test('BULLPEN-305: outside a sprint the ceiling rises as the weekly reset nears and unspent usage grows', () => {
+  const now = new Date('2026-12-21T17:00:00Z');
+  const resetIn = (hours: number) => nowSeconds(now) + hours * 3600;
+  const week = (utilization: number, hours: number) => [reading('seven_day', utilization, now, { resetsAt: resetIn(hours) })];
+  const cases: [string, WindowReading[], number][] = [
+    ['3h before the reset with 40% unused rises to the cap', week(0.58, 3), 5],
+    ['5 days before the reset with 40% unused stays at one run', week(0.58, 120), 1],
+    ['3h before the reset with almost nothing unused stays at one run', week(0.97, 3), 1],
+    ['no weekly reading keeps the daytime limit', [], 1],
+  ];
+  for (const [name, readings, expected] of cases) {
+    assert.equal(deadlineRunLimit({ daytime: 1, cap: 5, predictedCost: 0.1, now, readings }), expected, name);
+  }
+});
+
+test('BULLPEN-305: mid-sprint at 90% used keeps the full sprint ceiling', () => {
+  const limits = { daytime: 1, sprint: 5 };
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const resetsAt = nowSeconds(sprintDay) + 2 * 24 * 3600;
+  const readings = [reading('five_hour', 0.1, sprintDay), reading('seven_day', 0.9, sprintDay, { resetsAt })];
+  assert.equal(decide(input(sprintDay, { readings, activeRuns: 4, limits })).allow, true);
+  assert.equal(decide(input(sprintDay, { readings, activeRuns: 5, limits })).allow, false);
 });
