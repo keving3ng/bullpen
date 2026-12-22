@@ -1,6 +1,6 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createKegPrototypesClient } from '../clients/keg-prototypes.js';
@@ -191,4 +191,6 @@ test('BULLPEN-197: a done or cancelled prototype ticket is not read again, even 
   restarted.list([record('gut-check')]);
   await restarted.sync();
   assert.deepEqual([new Set(app.reads), new Set(restarted.reads)], [new Set(['P-3']), new Set(['P-3'])]);
+  restarted.db.close();
+  rmSync(dirname(path), { recursive: true, force: true });
 });
