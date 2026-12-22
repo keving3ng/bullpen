@@ -746,3 +746,18 @@ test('BULLPEN-236: a submitted release whose self-deploy Keg no longer has ends 
   await h.beats(1);
   assert.ok(h.minted.length > 0, 'the next beat tries the commit again');
 });
+
+test('BULLPEN-306: in a sprint a waiting release holds new starts for one drain window, then lets them through', async () => {
+  const sprint = new Date('2026-12-23T17:00:00Z');
+  const h = setup({ activeRuns: [run('T-1', 'overpour')] });
+  h.clock.now = sprint;
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /waits/, 'the drain window holds starts');
+  h.clock.now = new Date(sprint.getTime() + 31 * 60 * 1000);
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'after the 30-minute drain, starts flow while the release waits');
+  h.clock.now = new Date(sprint.getTime() + 60 * 60 * 1000);
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'the next drain waits for the gap, not the next beat');
+});
+
