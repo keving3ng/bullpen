@@ -97,12 +97,19 @@ export function waitsOnRelease(state: TicketState): boolean {
  * BULLPEN-201: a ticket the release reviewer held (left out of a candidate release) goes back for rework: blocked with the
  * findings for Leon, when it is trusted and still waits on a release. Anything else is left as it is.
  */
-export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string): Promise<boolean> {
+export type HeldResult = 'sent' | 'not_waiting' | 'untrusted';
+
+/**
+ * BULLPEN-304 review: 'not_waiting' (done, or moved on for another reason) needs no word to Kevin; 'untrusted' is the
+ * one case the caller must tell someone about.
+ */
+export async function sendBackHeld(deps: CloseDeps, ticketId: string, reason: string): Promise<HeldResult> {
   const state = await deps.workbench.getTicketState(ticketId);
-  if (!(await deps.isTrusted(state.ticket)) || !waitsOnRelease(state)) return false;
+  if (!(await deps.isTrusted(state.ticket))) return 'untrusted';
+  if (!waitsOnRelease(state)) return 'not_waiting';
   const blocker = { cause: HELD_CAUSE, reason: deps.redact(reason), resolution: HELD_RESOLUTION };
   await deps.workbench.updateTicket(ticketId, state.ticket.version, { status: BLOCKED, blocker });
-  return true;
+  return 'sent';
 }
 
 /** Closes one ticket when it is trusted and waits on a release; returns why it was left otherwise. */

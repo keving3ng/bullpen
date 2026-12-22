@@ -48,9 +48,15 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { closeShippedTickets, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
+import type { HeldResult } from './close.js';
+
+/** A ticket not waiting on a release needs no word to Kevin: only an untrusted one is left unhandled. */
+function handBackHandled(result: HeldResult): boolean {
+  return result !== 'untrusted';
+}
 
 /** sendBackHeld, with a Workbench error as undefined (the caller decides whether to try again). */
-async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: string, text: string): Promise<boolean | undefined> {
+async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: string, text: string): Promise<HeldResult | undefined> {
   try {
     return await sendBackHeld(deps, id, text);
   } catch {
@@ -1222,9 +1228,9 @@ export class ReleaseJob {
     const deps = { workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value: string) => this.deps.redactor.redact(value) };
     for (let attempt = 1; attempt < HAND_BACK_ATTEMPTS; attempt += 1) {
       const sent = await sendBackHeldOrNull(deps, id, text);
-      if (sent !== undefined) return sent;
+      if (sent !== undefined) return handBackHandled(sent);
     }
-    return sendBackHeldOrNull(deps, id, text).then((sent) => sent ?? this.failedHandBack(row, id));
+    return sendBackHeldOrNull(deps, id, text).then((sent) => (sent === undefined ? this.failedHandBack(row, id) : handBackHandled(sent)));
   }
 
   private failedHandBack(row: ReleaseRow, id: string): boolean {
