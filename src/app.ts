@@ -77,7 +77,7 @@ import { failoverStatusLine, tierSpend } from './usage/failover.js';
 import { ActivityFlag, whileActive } from './office/activity.js';
 import { buildOfficeSnapshot } from './office/snapshot-build.js';
 import { createSnapshotPusher, pushAfterJob } from './office/snapshot-push.js';
-import { createWorldFeedPusher } from './office/world-feed-push.js';
+import { createWorldFeedPusher, worldFeedOutages } from './office/world-feed-push.js';
 import type { SnapshotPusher } from './office/snapshot-push.js';
 import type { BlogPublisher } from './owner-commands.js';
 import { createOwnerMessageRouter } from './owner-router.js';
@@ -777,6 +777,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done (full sweeps rate-bounded).
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
+    // BULLPEN-260: a kgeng.dev/world publication outage wakes Leon once, as a failing check.
+    outages: () => worldFeedOutages(db),
   });
   late.heartbeat = heartbeat;
   // The public office map (BULLPEN-29): pushed after each heartbeat and each run end, only when kgeng.dev's origin is set.
@@ -810,11 +812,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   // BULLPEN-121: the shipped-change feed for kgeng.dev/world goes out on the same triggers, right after the snapshot.
   const worldPush = config.blogPublishUrl === undefined ? undefined : createWorldFeedPusher({
     db, redactor, baseUrl: config.blogPublishUrl, fetch: deps.fetch, getSecret, now, projects: config.projects, publicProjects: config.publicProjects,
-    history: () => history.current(),
+    history: () => history.current(), signal: pushWatchAbort.signal,
   });
+  // BULLPEN-260: the two publishers run side by side, so a snapshot back-off never holds the world feed (or the reverse).
   const officePush: SnapshotPusher | undefined = snapshotPush === undefined ? undefined : async () => {
-    await snapshotPush();
-    await worldPush?.();
+    await Promise.all([snapshotPush(), worldPush?.()]);
   };
   late.officePush = officePush;
   const withOfficePush = (runner: JobRunner): JobRunner => (officePush === undefined ? runner : pushAfterJob(runner, officePush));
@@ -1281,6 +1283,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       resourceGuard.start();
       // BULLPEN-73: the self-check, every minute (off with BULLPEN_HEALING=off).
       healer?.start();
+      // BULLPEN-260: a world feed update left pending (or backing off) before a restart is sent now, not at the next run end.
+      void worldPush?.();
     },
     shutdown() {
       shuttingDown ??= shutdownOnce();

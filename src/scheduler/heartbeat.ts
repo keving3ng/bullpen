@@ -96,6 +96,11 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    * self-deploy it may start runs in the background, so a beat never waits on tests or Keg. Absent: no release job.
    */
   release?: { tick(): Promise<void> };
+  /**
+   * BULLPEN-260: Bullpen's own background publishers in an outage (failing 3 times in a row), as failing-check names.
+   * They join the failing checks, so Leon is woken once when an outage starts, not on every beat. Absent: none.
+   */
+  outages?: () => string[];
 }
 
 /** A run the heartbeat started under directive #0 (BULLPEN-52). */
@@ -321,6 +326,15 @@ function resourceBreaches(db: DatabaseSync, since: string): string[] {
   });
 }
 
+function outagesOf(deps: HeartbeatDeps): string[] {
+  try {
+    return deps.outages?.() ?? [];
+  } catch (error) {
+    logError(deps, 'outages', error);
+    return [];
+  }
+}
+
 function failingChecks(failures: Record<string, number>): string[] {
   return Object.entries(failures)
     .filter(([, count]) => count >= FAILING_CHECK_THRESHOLD)
@@ -350,7 +364,7 @@ async function collectState(deps: HeartbeatDeps, now: Date, previous: StoredHear
   // The cursor moves only on a full beat whose ended-runs and breach queries succeeded, so nothing is skipped.
   const endedOk = failures[ENDED_CHECK] === undefined && failures[RESOURCE_CHECK] === undefined;
   return {
-    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: failingChecks(failures), secretsDue, docsGaps, resourceBreaches: breaches },
+    snapshot: { ready, stuck, endedBad, unhealthy, failingChecks: [...failingChecks(failures), ...outagesOf(deps)].sort(), secretsDue, docsGaps, resourceBreaches: breaches },
     failures,
     endedBadSince: only === undefined && endedOk ? now.toISOString() : since,
     at: now.toISOString(),

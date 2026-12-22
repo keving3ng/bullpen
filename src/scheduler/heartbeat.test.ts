@@ -353,6 +353,19 @@ test('Keg error ×3 → check_failing', async () => {
   assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'keg:pour-svc' }]);
 });
 
+test('BULLPEN-260: a publisher outage is a failing check that wakes Leon once per outage', async () => {
+  const h = harness();
+  let outages: string[] = ['publish:world_feed'];
+  h.deps.outages = () => outages;
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'publish:world_feed' }]);
+  assert.match(h.prompts[0] ?? '', /publish:world_feed/);
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [], 'still down: no second wake');
+  outages = [];
+  await runHeartbeat(h.deps);
+  outages = ['publish:world_feed'];
+  assert.deepEqual((await runHeartbeat(h.deps)).changes, [{ kind: 'check_failing', ref: 'publish:world_feed' }], 'a new outage');
+});
+
 test('every configured service is health-checked, minted-only ones included (BULLPEN-25)', async () => {
   const h = harness();
   h.world.missingTokens.add('pour-svc');

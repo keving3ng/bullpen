@@ -5,7 +5,9 @@ import { Redactor } from '../store/redact.js';
 import { listEvents } from '../store/events.js';
 import type { HistoryFeed } from '../history/feed.js';
 import { buildWorldFeed } from './world-feed.js';
-import { createWorldFeedPusher } from './world-feed-push.js';
+import { createWorldFeedPusher, worldFeedOutages } from './world-feed-push.js';
+import { pushAfterJob } from './snapshot-push.js';
+import type { DatabaseSync } from 'node:sqlite';
 
 const NOW = new Date('2026-12-10T15:00:00Z');
 const TZ = 'America/Toronto';
@@ -48,49 +50,103 @@ test('BULLPEN-121: a project the site does not approve goes out as null even whe
   assert.deepEqual(feed.changes.map((entry) => entry.project), [null, null, null, null]);
 });
 
-function pusherWith(status: number | Error, history: () => HistoryFeed | undefined = () => HISTORY) {
-  const db = openDatabase(':memory:');
+type Reply = number | Error | 'hang';
+
+/** A pusher on `db` (a second one on the same db is a restart) with a clock and retry timers the test drives. */
+function pusherWith(replies: Reply[] | Reply, options: { db?: DatabaseSync; history?: () => HistoryFeed | undefined; clock?: { ms: number } } = {}) {
+  const db = options.db ?? openDatabase(':memory:');
+  const clock = options.clock ?? { ms: NOW.getTime() };
   const redactor = new Redactor();
-  const posts: { url: string; method: string; auth: string; body: unknown }[] = [];
+  const posts: { url: string; method: string; auth: string; body: { changes: unknown[] } }[] = [];
+  const timers: { at: number; retry: () => Promise<void> }[] = [];
   const fakeFetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     posts.push({ url: String(input), method: init?.method ?? '', auth: String((init?.headers as Record<string, string>)['authorization']), body: JSON.parse(String(init?.body)) });
-    if (status instanceof Error) throw status;
-    return new Response('{}', { status });
+    const reply = Array.isArray(replies) ? replies.shift() ?? 200 : replies;
+    if (reply === 'hang') return new Promise<Response>(() => undefined);
+    if (reply instanceof Error) throw reply;
+    return new Response('{}', { status: reply });
   }) as typeof fetch;
+  const history = options.history ?? (() => HISTORY);
   const push = createWorldFeedPusher({
-    db, redactor, baseUrl: 'https://kgeng.test', fetch: fakeFetch, getSecret: async () => 'cms-secret-value', now: () => NOW,
-    projects: PROJECTS, publicProjects: ['overpour'], history: async () => history(),
+    db, redactor, baseUrl: 'https://kgeng.test', fetch: fakeFetch, getSecret: async () => 'cms-secret-value', now: () => new Date(clock.ms),
+    projects: PROJECTS, publicProjects: ['overpour'], history: async () => history(), schedule: (retry, ms) => { timers.push({ at: clock.ms + ms, retry }); },
   });
-  return { db, push, posts };
+  const events = () => listEvents(db, 0, 100).filter((event) => event.payload['stage'] === 'world_feed');
+  /** Moves the clock to the earliest retry timer and fires it; resolves after its push. */
+  const fireNextRetry = async (): Promise<void> => {
+    timers.sort((a, b) => a.at - b.at);
+    const timer = timers.shift();
+    assert.ok(timer, 'a retry is scheduled');
+    clock.ms = timer.at;
+    await timer.retry();
+  };
+  return { db, clock, push, posts, timers, events, fireNextRetry };
 }
 
-test('BULLPEN-121: a push POSTs the feed to /api/cms/output-world with the bearer secret, and an unchanged feed is not sent again', async () => {
-  const { push, posts } = pusherWith(200);
-  await push();
-  await push();
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0]?.url, 'https://kgeng.test/api/cms/output-world');
-  assert.equal(posts[0]?.method, 'POST');
-  assert.equal(posts[0]?.auth, 'Bearer cms-secret-value');
-  assert.deepEqual(Object.keys(posts[0]?.body as object), ['version', 'generated_at', 'changes']);
+test('BULLPEN-121, BULLPEN-260: a push POSTs the feed with the bearer secret; an unchanged feed is not sent again, even after a restart', async () => {
+  const first = pusherWith(200);
+  await first.push();
+  await first.push();
+  assert.equal(first.posts.length, 1);
+  assert.equal(first.posts[0]?.url, 'https://kgeng.test/api/cms/output-world');
+  assert.equal(first.posts[0]?.method, 'POST');
+  assert.equal(first.posts[0]?.auth, 'Bearer cms-secret-value');
+  assert.deepEqual(Object.keys(first.posts[0]?.body as object), ['version', 'generated_at', 'changes']);
+  const restarted = pusherWith(200, { db: first.db });
+  await restarted.push();
+  assert.equal(restarted.posts.length, 0, 'BULLPEN-260: the accepted feed is remembered across a restart');
 });
 
-test('BULLPEN-121: a refused or failed POST is one error event without the secret, and the next push tries again', async () => {
-  const refused = pusherWith(401);
-  await refused.push();
-  await refused.push();
-  assert.equal(refused.posts.length, 2, 'not recorded as sent');
-  const errors = listEvents(refused.db, 0, 100).filter((event) => event.kind === 'error' && event.payload['stage'] === 'world_feed');
-  assert.equal(errors.length, 1, 'the same failure is logged once');
-  assert.deepEqual(errors[0]?.payload, { stage: 'world_feed', step: 'post', status: 401 });
-  const down = pusherWith(new Error('connect ECONNREFUSED kgeng.test'));
+test('BULLPEN-121, BULLPEN-260: repeated failures back off, log only the step and status (no secret, once per failure), alert once, survive a restart and catch up with the latest history on recovery', async () => {
+  let history = HISTORY;
+  const down = pusherWith([new Error('connect ECONNREFUSED kgeng.test'), 500, 500], { history: () => history });
   await down.push();
-  const failure = listEvents(down.db, 0, 100).find((event) => event.payload['stage'] === 'world_feed');
-  assert.deepEqual(failure?.payload, { stage: 'world_feed', step: 'post' });
+  await down.push();
+  await down.push();
+  assert.equal(down.posts.length, 1, 'triggers during the back-off send nothing');
+  assert.equal(down.timers.length, 1, 'one retry timer, not one per trigger');
+  assert.equal(down.timers[0]?.at, NOW.getTime() + 60_000, 'first back-off is 1 min');
+  await down.fireNextRetry();
+  assert.equal(down.timers[0]?.at, down.clock.ms + 120_000, 'the back-off doubles');
+  assert.deepEqual(worldFeedOutages(down.db), [], 'two failures are not an outage yet');
+  await down.fireNextRetry();
+  assert.equal(down.posts.length, 3);
+  assert.deepEqual(worldFeedOutages(down.db), ['publish:world_feed'], 'the third failure in a row is an outage for the heartbeat');
+  const errors = [['error', { stage: 'world_feed', step: 'post' }], ['error', { stage: 'world_feed', step: 'post', status: 500 }]];
+  assert.deepEqual(down.events().map((event) => [event.kind, event.payload]), errors, 'a network failure names no host; the repeated 500 is logged once');
+  assert.ok(!JSON.stringify(listEvents(down.db, 0, 100)).includes('cms-secret-value'));
+
+  // Restart mid back-off: the pending update and its retry time are read back; nothing is sent early.
+  history = { ...HISTORY, days: [...HISTORY.days, { day: '2026-12-10', changes: [change('pour', '2026-12-10T12:00:00Z')] }] };
+  const restarted = pusherWith(200, { db: down.db, clock: down.clock, history: () => history });
+  await restarted.push();
+  assert.equal(restarted.posts.length, 0);
+  assert.equal(restarted.timers[0]?.at, down.clock.ms + 240_000, 'the stored back-off is kept');
+  await restarted.fireNextRetry();
+  assert.equal(restarted.posts.length, 1);
+  assert.equal(restarted.posts[0]?.body.changes.length, 5, 'the latest history, including what shipped during the outage');
+  assert.deepEqual(worldFeedOutages(down.db), []);
+  assert.deepEqual(restarted.events().map((event) => [event.kind, event.payload['recovered'], event.payload['failures']]), [['error', undefined, undefined], ['error', undefined, undefined], ['health', true, 3]]);
+  await restarted.push();
+  assert.equal(restarted.posts.length, 1, 'caught up: nothing more to send');
+});
+
+test('BULLPEN-260: a hanging or failing site never holds up a coordinator job', async () => {
+  const hanging = pusherWith('hang');
+  const job = { name: 'heartbeat' } as Parameters<ReturnType<typeof pushAfterJob>>[0];
+  assert.equal(await pushAfterJob(async () => 'ok', hanging.push)(job, NOW), 'ok');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(hanging.posts.length, 1, 'the push started');
+  const failing = pusherWith(500);
+  await failing.push();
+  // In back-off the trigger returns at once without a request.
+  assert.equal(await pushAfterJob(async () => 'ok', failing.push)(job, NOW), 'ok');
+  await failing.push();
+  assert.equal(failing.posts.length, 1);
 });
 
 test('BULLPEN-96: with no shipped history to read, nothing is sent (an empty feed would wipe the city)', async () => {
-  const { push, posts } = pusherWith(200, () => undefined);
+  const { push, posts } = pusherWith(200, { history: () => undefined });
   await push();
   assert.equal(posts.length, 0);
 });

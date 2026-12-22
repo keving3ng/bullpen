@@ -364,6 +364,14 @@ CREATE TABLE IF NOT EXISTS self_releases (
   reviewed_files TEXT,
   findings TEXT
 );
+-- BULLPEN-260: the kgeng.dev/world feed's publication state, so a pending update, its back-off and an outage survive a restart.
+CREATE TABLE IF NOT EXISTS world_feed_state (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  sent_hash TEXT,
+  failures INTEGER NOT NULL DEFAULT 0,
+  failing_since TEXT,
+  retry_at TEXT
+);
 -- BULLPEN-201: Keg's bullpen self-deploys as Bullpen saw them, for the approval rate (Kevin's taps per release, 30 days).
 -- asked_kevin is sticky: a self-deploy Keg held for his tap counts as asked even once it ends superseded.
 CREATE TABLE IF NOT EXISTS self_deploy_outcomes (
