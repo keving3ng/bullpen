@@ -193,9 +193,10 @@ export const UNMET_DEPENDENCIES_REASON = 'waiting_on_dependencies';
 /**
  * A ticket whose Workbench dependencies are not all done cannot be claimed (Workbench refuses the claim),
  * so it is never offered or dispatched: the run would only end claim_failed. Returns the refusal reason.
+ * BULLPEN-318: a dependency Bullpen only inferred (`inferred`, upper-case ids) is marked `(inferred)` in it.
  */
-export function refuseUnmetDependencies(ticket: WorkbenchTicket): string | undefined {
-  const waitingOn = ticket.blockedBy ?? [];
+export function refuseUnmetDependencies(ticket: WorkbenchTicket, inferred: ReadonlySet<string> = new Set()): string | undefined {
+  const waitingOn = (ticket.blockedBy ?? []).map((id) => (inferred.has(id) ? `${id} (inferred)` : id));
   if (waitingOn.length > 0) return `${UNMET_DEPENDENCIES_REASON}: ${waitingOn.join(', ')}`;
   // BULLPEN-164: only `blocked_by` says a claim is refused. Workbench's `dependencies_resolved` is false on every
   // ordinary Ready ticket (true only for a Blocked ticket whose dependencies finished), so it is never read here.
@@ -221,8 +222,8 @@ export const UNCLAIMABLE_REASONS: readonly string[] = [UNMET_DEPENDENCIES_REASON
  * subticket not finished (`openSubtickets`, upper-case ids, from the project's open tasks), or a live claim lease.
  * Each refused claim cost a dispatch slot and a run record that ended claim_failed. Returns the refusal reason.
  */
-export function refuseUnclaimableTicket(ticket: WorkbenchTicket, openSubtickets: readonly string[]): string | undefined {
-  const dependencyRefusal = refuseUnmetDependencies(ticket);
+export function refuseUnclaimableTicket(ticket: WorkbenchTicket, openSubtickets: readonly string[], inferred?: ReadonlySet<string>): string | undefined {
+  const dependencyRefusal = refuseUnmetDependencies(ticket, inferred);
   if (dependencyRefusal !== undefined) return dependencyRefusal;
   if (openSubtickets.length > 0) return `${OPEN_SUBTICKETS_REASON}: ${openSubtickets.join(', ')}`;
   return ticket.claimActive === true ? CLAIMED_ELSEWHERE_REASON : undefined;

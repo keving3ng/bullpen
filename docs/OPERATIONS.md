@@ -1374,6 +1374,16 @@ it may start runs in the background.
     counts the refused tickets by these reason codes. Share of runs ending `claim_failed` in a day:
     `SELECT ROUND(100.0 * SUM(outcome = 'claim_failed') / COUNT(*), 1) FROM runs WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');`
   - `/revoke 0`: nothing is started while #0 is inactive.
+  - inferred ordering (BULLPEN-318, part 1 of BULLPEN-261): before the Ready queue is read, each beat lists every
+    project's active tasks and orders P1-P3 tickets that name the same code file (full paths in title, description or
+    acceptance; a test file and its source are one module). A Ready ticket gets a Workbench `depends_on` on each
+    running ticket, or more urgent or older Ready ticket, that names the same file, unless either already reaches the
+    other (no cycles). Each edge is recorded in table `inferred_edges` with a one-line reason, logged as an
+    `inferred_order` event (`result: added`) and noted on the ticket; the refusal then reads
+    `waiting_on_dependencies: <id> (inferred)`. Only these edges are ever removed, when the earlier ticket is `done` or
+    `cancelled` (`result: cleared`); real prerequisites are never touched, and an inferred edge removed by hand is not
+    added again. A ticket naming only bare file names or directories, or more than 8 files, gets no edge and is logged
+    once per version (`result: ambiguous`). P0 tickets and protected projects other than Bullpen are left alone.
   Protected projects require a current Manta start approval. Workbench also requires the
   authenticated, unheld creator check above. Only a ticket whose directive resolves to #0 is started; when the top admissible ticket is linked
   to another directive, that repo is left to Leon. A repo whose Workbench check failed this beat is

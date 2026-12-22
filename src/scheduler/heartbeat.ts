@@ -92,6 +92,11 @@ export interface HeartbeatDeps extends ReadyCandidateDeps {
    */
   unblockDependencies?: (only?: readonly string[]) => Promise<string[]>;
   /**
+   * BULLPEN-318: orders Ready P1-P3 tickets that name the same code with inferred Workbench dependencies, and clears
+   * those whose earlier ticket finished (createOrderingSweeper). Runs before the Ready queue is read. Never rejects.
+   */
+  inferOrdering?: (only?: readonly string[]) => Promise<void>;
+  /**
    * BULLPEN-163: the release job's look at main after each heartbeat (src/release/job.ts). It never throws, and the
    * self-deploy it may start runs in the background, so a beat never waits on tests or Keg. Absent: no release job.
    */
@@ -814,6 +819,7 @@ async function runUnblockDependencies(deps: HeartbeatDeps, only: readonly string
 async function beat(deps: HeartbeatDeps, options: HeartbeatOptions): Promise<BeatOutcome> {
   // A project-scoped beat (after a run end) sweeps only its projects.
   const unblocked = await runUnblockDependencies(deps, options.only);
+  await deps.inferOrdering?.(options.only);
   // Before the Ready queue is read, so a ticket Kevin denied is Blocked by then.
   await deps.ticketStarts.applyAnswers();
   const now = deps.now();

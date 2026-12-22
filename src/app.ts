@@ -63,6 +63,7 @@ import { createMemoryReader } from './leon/tools-memory.js';
 import { TurnContext } from './leon/turn-context.js';
 import { startApprovedTicket } from './triage/start-now.js';
 import { inactiveWorkbenchProjects, readyCandidates } from './scheduler/auto-dispatch.js';
+import { createOrderingSweeper } from './scheduler/inferred-order.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
@@ -787,6 +788,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     docsGaps: () => supervisor.checkDocsGaps(),
     // BULLPEN-66: a ticket blocked on a dependency goes Ready once that dependency is done (full sweeps rate-bounded).
     unblockDependencies: createDependencySweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench }, now),
+    // BULLPEN-318: Ready P1-P3 tickets naming the same code wait for each other (inferred, cleared when the earlier ends).
+    inferOrdering: createOrderingSweeper({ db, redactor, projects: config.projects, workbench: leonWorkbench, now }),
     ...(releaseJob === undefined ? {} : { release: releaseJob }),
     // BULLPEN-260: a kgeng.dev/world publication outage wakes Leon once, as a failing check.
     outages: () => worldFeedOutages(db),

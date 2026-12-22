@@ -843,6 +843,18 @@ test('BULLPEN-66: tickets the dependency sweep moved to Ready wake Leon; a faili
   assert.equal(errorEventCount(h.db), 1);
 });
 
+test('BULLPEN-318: the ordering pass runs for the beat\'s projects before the Ready queue is read', async () => {
+  const h = harness();
+  const calls: string[] = [];
+  h.deps.inferOrdering = async (only) => {
+    calls.push(`order ${only?.join(',') ?? 'all'}`);
+  };
+  const listReady = h.deps.workbench.listReady.bind(h.deps.workbench);
+  h.deps.workbench = { ...h.deps.workbench, listReady: async (projectId) => (calls.push(`ready ${projectId}`), listReady(projectId)) };
+  await runHeartbeat(h.deps, { only: ['overpour'] });
+  assert.deepEqual(calls, ['order overpour', 'ready pour']);
+});
+
 test('BULLPEN-69: a Ready ticket from outside without Kevin\'s approval wakes Leon and is listed to ask about, not to dispatch', () => {
   const candidate = { project: 'overpour', ticket: 'POUR-9', title: 't', priority: 2, directiveId: undefined, verdict: 'refused' as const, reason: EXTERNAL_UNAPPROVED_REASON };
   const empty = { ready: [], stuck: [], endedBad: [], unhealthy: [], failingChecks: [], secretsDue: [] };

@@ -6,7 +6,8 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
 import { refuseHeldTicket } from '../holds.js';
@@ -65,6 +66,20 @@ export interface ReadyCandidateDeps {
   ticketStarts: TicketStartGate;
   /** BULLPEN_TRUSTED_STARTS=on (BULLPEN-126). Absent or false: starts are asked one at a time per project, as before. */
   trustedStarts?: boolean;
+}
+
+/** BULLPEN-318: a human-step or human-only ticket is never started, so it takes no part in inferred ordering. */
+export function isOrderable(ticket: Pick<WorkbenchTicket, 'labels'>): boolean {
+  return !isHumanOnlyTicket(ticket);
+}
+
+/**
+ * BULLPEN-318: whether the ordering pass may add an inferred dependency to this ticket: never to a ticket of a
+ * protected project Bullpen cannot edit (Workbench, kegclaude); Bullpen's own tickets are the exception, as for the
+ * dependency sweep (protectedUnblockRefusal).
+ */
+export function mayInferOrdering(ticket: WorkbenchTicket, projects: readonly ProjectConfig[]): boolean {
+  return isOrderable(ticket) && protectedUnblockRefusal(ticket, projects) === undefined;
 }
 
 /** Lowest number first; Array.sort is stable, so Workbench's own order (oldest first) holds within a priority. */
@@ -129,7 +144,7 @@ async function refusalBeforeDirective(
   if (selfRefusal !== undefined) return selfRefusal;
   const externalRefusal = refuseUnapprovedExternalTicket(deps.db, ticket, await cutoverOnce(), deps.selfTrustedCreators);
   if (externalRefusal !== undefined) return externalRefusal;
-  return refuseUnclaimableTicket(ticket, openSubtickets) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now())
+  return refuseUnclaimableTicket(ticket, openSubtickets, inferredWaitsOf(deps.db, ticket.id)) ?? refuseRepeatClaimFailure(deps.db, ticket, deps.now()) ?? refuseHeldTicket(deps.db, ticket.id, deps.now())
     ?? refuseUntriagedTicket(deps.db, ticket, deps.now(), TRIAGE_EVERY_TICKET_SINCE)
     // BULLPEN-203: a ticket a run cannot do (by its text against the project's config) is not started; the reason names the route.
     ?? capabilityRefusal(preflightTicket(ticket, project, deps.projects, isProtectedProject(project)));

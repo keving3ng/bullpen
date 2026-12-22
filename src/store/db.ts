@@ -430,6 +430,16 @@ CREATE TABLE IF NOT EXISTS run_diagnostics (
   created_at TEXT NOT NULL,
   escalated_at TEXT
 );
+-- BULLPEN-318: ordering edges Bullpen added to Workbench depends_on because two tickets name the same code. Only these
+-- are ever removed again (when waits_on is done or cancelled); every other depends_on entry is a real prerequisite.
+CREATE TABLE IF NOT EXISTS inferred_edges (
+  ticket TEXT NOT NULL,
+  waits_on TEXT NOT NULL,
+  project TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ticket, waits_on)
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */

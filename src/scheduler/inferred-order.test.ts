@@ -1,0 +1,151 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { WorkbenchTaskDetail } from '../clients/workbench.js';
+import type { ProjectConfig } from '../config.js';
+import { openDatabase } from '../store/db.js';
+import { listEvents } from '../store/events.js';
+import { Redactor } from '../store/redact.js';
+import { inferredWaitsOf } from '../store/inferred-edges.js';
+import { createOrderingSweeper, ticketScope } from './inferred-order.js';
+import type { OrderingWorkbench } from './inferred-order.js';
+
+const project = (name: string, workbenchProject = name): ProjectConfig => ({
+  name, kind: 'code', workbenchProject, repo: `https://example.invalid/${name}.git`, testCommand: ['npm', 'test'], deploy: { kind: 'none' }, healthUrl: 'https://example.invalid/',
+});
+const PROJECTS = [project('pour'), project('workbench', 'bench')];
+
+interface Spec {
+  description?: string;
+  status?: string;
+  priority?: number;
+  dependsOn?: string[];
+  projectId?: string;
+  claimActive?: boolean;
+}
+
+function harness(specs: Record<string, Spec>) {
+  const tasks = new Map<string, WorkbenchTaskDetail>(Object.entries(specs).map(([id, spec]) => [id, {
+    id, projectId: spec.projectId ?? 'pour', title: id, description: spec.description ?? '', acceptance: '', status: spec.status ?? 'ready', version: 1, labels: [],
+    priority: spec.priority ?? 2, createdBy: 'human', createdAt: 1, claimActive: spec.claimActive ?? false, workType: '', dependsOn: spec.dependsOn ?? [], externalSource: false,
+  }]));
+  const patches: Array<[string, unknown]> = [];
+  const comments: string[] = [];
+  const get = (id: string): WorkbenchTaskDetail => {
+    const task = tasks.get(id);
+    if (task === undefined) throw new Error(`no task ${id}`);
+    return task;
+  };
+  const workbench: OrderingWorkbench = {
+    async listTasks(projectId) {
+      return [...tasks.values()].filter((task) => task.projectId === projectId && !['done', 'cancelled'].includes(task.status));
+    },
+    async getTicket(id) {
+      return get(id);
+    },
+    async updateTicket(id, version, patch) {
+      const task = get(id);
+      assert.equal(version, task.version, `${id}: PATCH names the current version`);
+      patches.push([id, patch['depends_on']]);
+      const next = { ...task, version: task.version + 1, dependsOn: patch['depends_on'] as string[] };
+      tasks.set(id, next);
+      return next;
+    },
+    async comment(id, body) {
+      comments.push(`${id}: ${body}`);
+    },
+  };
+  const db = openDatabase(':memory:');
+  const sweep = createOrderingSweeper({ db, redactor: new Redactor(), projects: PROJECTS, workbench, now: () => new Date('2026-12-22T21:00:00Z') });
+  const events = () => listEvents(db, 0, 1000).filter((event) => event.kind === 'inferred_order').map((event) => [event.ticket, event.payload['result']]);
+  return { db, tasks, patches, comments, sweep, events, set: (id: string, change: Partial<WorkbenchTaskDetail>) => tasks.set(id, { ...get(id), ...change }) };
+}
+
+test('BULLPEN-318: a ticket\'s scope is the files it names; a test file and its source are one module; vague or sweeping text is ambiguous', () => {
+  const many = Array.from({ length: 9 }, (_, index) => `src/m${index}.ts`).join(' ');
+  const cases: [string, string | string[]][] = [
+    ['Edit src/scheduler/heartbeat.ts and src/scheduler/heartbeat.test.ts.', ['src/scheduler/heartbeat']],
+    ['See ./web/app.ts, then https://example.invalid/docs/page.html', ['web/app']],
+    ['Likely in heartbeat.ts somewhere', 'ambiguous'],
+    ['Everything under src/scheduler/ or src/**/*.ts', 'ambiguous'],
+    [many, 'ambiguous'],
+    ['Make Node.js faster, no files named', 'none'],
+  ];
+  for (const [text, expected] of cases) {
+    const scope = ticketScope({ title: '', description: text, acceptance: '' });
+    assert.deepEqual(scope.kind === 'files' ? [...scope.modules.keys()] : scope.kind, expected, text);
+  }
+});
+
+test('BULLPEN-318: overlapping Ready tickets get one inferred edge with a reason; unrelated, P0 and ambiguous ones get none, and ambiguous ones are logged once', async () => {
+  const h = harness({
+    'P-1': { priority: 1, description: 'Change src/scheduler/heartbeat.ts' },
+    'P-2': { priority: 2, description: 'Also touches src/scheduler/heartbeat.test.ts and src/app.ts', dependsOn: ['P-50'] },
+    'P-3': { priority: 2, description: 'Only web/style.css' },
+    'P-4': { priority: 0, description: 'Urgent fix in src/app.ts' },
+    'P-5': { priority: 3, description: 'Something in heartbeat.ts' },
+    'P-50': { status: 'blocked', description: 'prerequisite' },
+  });
+  await h.sweep();
+  await h.sweep();
+  // P-2 keeps its real prerequisite; the second beat adds nothing again.
+  assert.deepEqual(h.patches, [['P-2', ['P-50', 'P-1']]]);
+  assert.deepEqual([...inferredWaitsOf(h.db, 'P-2')], ['P-1']);
+  assert.deepEqual(h.comments, ['P-2: Bullpen: inferred ordering, not a real prerequisite: P-2 waits for P-1: both name src/scheduler/heartbeat.test.ts. It is removed when P-1 is done or cancelled.']);
+  assert.deepEqual(h.events(), [['P-5', 'ambiguous'], ['P-2', 'added']]);
+});
+
+test('BULLPEN-318: a running ticket goes first; a Ready ticket naming the same code waits for it, the next Ready one waits for the ticket it overlaps', async () => {
+  const h = harness({
+    'P-1': { priority: 1, description: 'src/a.ts and src/b.ts' },
+    'P-2': { priority: 3, status: 'in_progress', claimActive: true, description: 'src/a.ts' },
+    'P-3': { priority: 2, description: 'src/b.ts' },
+  });
+  await h.sweep();
+  assert.deepEqual(h.patches, [['P-1', ['P-2']], ['P-3', ['P-1']]]);
+});
+
+test('BULLPEN-318: an edge is never added when it would close a cycle, directly or through tickets outside the queue', async () => {
+  const cases: [string, Record<string, Spec>][] = [
+    ['direct', { 'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-2'] }, 'P-2': { priority: 2, description: 'src/a.ts' } }],
+    ['through a blocked ticket', {
+      'P-1': { priority: 1, description: 'src/a.ts', dependsOn: ['P-9'] }, 'P-9': { status: 'blocked', dependsOn: ['P-2'] }, 'P-2': { priority: 2, description: 'src/a.ts' },
+    }],
+  ];
+  for (const [name, specs] of cases) {
+    const h = harness(specs);
+    await h.sweep();
+    assert.deepEqual(h.patches, [], name);
+  }
+});
+
+test('BULLPEN-318: an inferred edge clears when the earlier ticket is done or cancelled; real prerequisites stay, and an edge removed by hand is not re-added', async () => {
+  for (const status of ['done', 'cancelled']) {
+    const h = harness({ 'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts', dependsOn: ['P-50'] }, 'P-50': { status: 'blocked' } });
+    await h.sweep();
+    h.set('P-1', { status: 'in_progress', claimActive: true });
+    await h.sweep();
+    assert.equal(h.patches.length, 1, `${status}: still running, the edge stays`);
+    h.set('P-1', { status });
+    await h.sweep();
+    assert.deepEqual(h.patches.at(-1), ['P-2', ['P-50']], status);
+    assert.equal(inferredWaitsOf(h.db, 'P-2').size, 0, status);
+    assert.match(h.comments.at(-1) ?? '', new RegExp(`P-1 is ${status}, so the inferred ordering`), status);
+  }
+  const h = harness({ 'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 2, description: 'src/a.ts' } });
+  await h.sweep();
+  h.set('P-2', { dependsOn: [] });
+  await h.sweep();
+  assert.equal(h.patches.length, 1, 'removed by hand: not added again');
+  const two = harness({ 'P-1': { priority: 1, description: 'src/a.ts' }, 'P-2': { priority: 1, description: 'src/b.ts' }, 'P-3': { priority: 2, description: 'src/a.ts src/b.ts' } });
+  await two.sweep();
+  two.set('P-1', { status: 'done' });
+  two.set('P-2', { status: 'done' });
+  await two.sweep();
+  assert.deepEqual(two.patches.slice(-2), [['P-3', ['P-2']], ['P-3', []]], 'two edges cleared in one beat: each PATCH reads the list as it is now');
+});
+
+test('BULLPEN-318: tickets of a protected project other than Bullpen are never edited', async () => {
+  const h = harness({ 'B-1': { projectId: 'bench', priority: 1, description: 'src/a.ts' }, 'B-2': { projectId: 'bench', priority: 2, description: 'src/a.ts' } });
+  await h.sweep();
+  assert.deepEqual(h.patches, []);
+});

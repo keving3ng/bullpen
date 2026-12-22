@@ -268,8 +268,9 @@ test('BULLPEN-232: a new Ready ticket waits for triage before it is started, at 
 test('BULLPEN-156: a Ready ticket Workbench would refuse to claim is refused before the pacer with the reason; a finished subticket does not hold its parent', async () => {
   const parent = ticket('P-9', 'pour', 1);
   const child = (id: string, status: string): WorkbenchTicket => ({ ...ticket(id, 'pour', 2), status, parentId: 'P-9' });
-  const cases: [string, { ready: WorkbenchTicket[]; open?: WorkbenchTicket[] }, string | undefined][] = [
+  const cases: [string, { ready: WorkbenchTicket[]; open?: WorkbenchTicket[]; inferred?: string }, string | undefined][] = [
     ['blocked_by', { ready: [{ ...parent, blockedBy: ['P-35'] }] }, 'waiting_on_dependencies: P-35'],
+    ['BULLPEN-318: an inferred dependency is marked', { ready: [{ ...parent, blockedBy: ['P-35', 'P-36'] }], inferred: 'P-36' }, 'waiting_on_dependencies: P-35, P-36 (inferred)'],
     ['BULLPEN-164: dependencies_resolved false on an ordinary Ready ticket is not a blocker', { ready: [{ ...parent, dependsOn: ['P-3'] }] }, undefined],
     ['open subticket and grandchild outside Ready', { ready: [parent], open: [parent, child('P-10', 'in_progress'), child('P-11', 'done'), { ...ticket('P-13', 'pour', 2), parentId: 'P-10' }] }, 'waiting_on_subtickets: P-10, P-13'],
     ['open subticket in Ready, listing failed', { ready: [parent, child('P-10', 'ready')] }, 'waiting_on_subtickets: P-10'],
@@ -278,6 +279,7 @@ test('BULLPEN-156: a Ready ticket Workbench would refuse to claim is refused bef
   ];
   for (const [name, world, reason] of cases) {
     const s = setup();
+    if (world.inferred !== undefined) s.db.prepare("INSERT INTO inferred_edges VALUES ('P-9', ?, 'pour', 'reason', 'now')").run(world.inferred);
     const candidate = (await s.run({ ready: { pour: world.ready }, ...(world.open === undefined ? {} : { open: { pour: world.open } }) })).find((each) => each.ticket === 'P-9');
     assert.deepEqual([candidate?.verdict, candidate?.reason, s.admitted.includes(1)], reason === undefined ? ['admissible', undefined, true] : ['refused', reason, false], name);
   }
