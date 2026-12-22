@@ -96,24 +96,28 @@ function telegramChat(refuseFirstEdit: boolean) {
   return { shown, post };
 }
 
-test('LEON-NOTICE-1: a new version of an Ask edits the old message in place, with only the new version\'s button', async () => {
+test('LEON-NOTICE-1: a new version of an Ask is sent as a new message; the old one loses its Approve button and says it was replaced', async () => {
   const chat = telegramChat(false);
   await chat.post(ASK);
   await chat.post({ ...ASK, version: 3, what: 'Raise the trial price to 12' });
-  assert.equal(chat.shown.size, 1);
-  const message = chat.shown.get(101);
-  assert.match(message?.text ?? '', /version 3/);
-  assert.match(message?.text ?? '', /Raise the trial price to 12/);
-  assert.deepEqual(message?.buttons, ['bra:BR-A91F515D:3']);
-});
-
-test('LEON-NOTICE-2: when Telegram refuses the edit, the new version is sent and the old message loses its button and says it was replaced', async () => {
-  const chat = telegramChat(true);
-  await chat.post(ASK);
-  await chat.post({ ...ASK, version: 3 });
-  assert.deepEqual(chat.shown.get(102)?.buttons, ['bra:BR-A91F515D:3']);
+  const fresh = chat.shown.get(102);
+  assert.match(fresh?.text ?? '', /version 3/);
+  assert.match(fresh?.text ?? '', /Raise the trial price to 12/);
+  assert.deepEqual(fresh?.buttons, ['bra:BR-A91F515D:3']);
   const old = chat.shown.get(101);
   assert.deepEqual(old?.buttons, []);
   assert.match(old?.text ?? '', /version 2/);
   assert.match(old?.text ?? '', /Replaced by version 3/);
+});
+
+test('LEON-NOTICE-2: when the old message cannot be edited, the new version is still sent and a tap on the old button is refused by Workbench', async () => {
+  const chat = telegramChat(true);
+  await chat.post(ASK);
+  await chat.post({ ...ASK, version: 3 });
+  assert.deepEqual(chat.shown.get(102)?.buttons, ['bra:BR-A91F515D:3']);
+  const staleButton = chat.shown.get(101)?.buttons[0] ?? '';
+  assert.equal(staleButton, 'bra:BR-A91F515D:2');
+  const { client, approvals } = fakeAsks([], true);
+  assert.equal(await approveTapReply({ asks: client, ownerTelegramId: 42 }, staleButton), REFUSED_TEXT);
+  assert.deepEqual(approvals, [['BR-A91F515D', '2', '42']]);
 });
