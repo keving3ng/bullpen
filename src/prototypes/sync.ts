@@ -123,6 +123,8 @@ async function readPrototypeTicket(deps: PrototypeSyncDeps, id: string): Promise
   const now = deps.now();
   const remembered = findFinishedPrototypeTicket(deps.db, id);
   if (remembered !== undefined && now < remembered.nextCheckAt) return { finished: true, status: remembered.status };
+  // Set before the read, so a read that fails is tried at the next check, not on every pass.
+  if (remembered !== undefined) recordFinishedPrototypeTicket(deps.db, id, { status: remembered.status, nextCheckAt: nextFinishedCheck(id, now) }, now);
   const ticket = await deps.workbench.getTicket(id);
   if (!FINISHED_STATUSES.includes(ticket.status)) {
     if (remembered !== undefined) forgetFinishedPrototypeTicket(deps.db, id);

@@ -235,3 +235,16 @@ test('BULLPEN-197: a prototype ticket that stays finished is read only at its ho
   counts.push(readsOfP1());
   assert.deepEqual(counts, [0, 0, 0, 1]);
 });
+
+test('BULLPEN-197: a finished prototype ticket that cannot be read at its check is tried again at the next check, not every pass', async () => {
+  const app = setup();
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.finish('P-1', 'It will log meals');
+  await app.sync();
+  app.tickets.delete('P-1');
+  app.reads.length = 0;
+  app.advance(120);
+  for (let pass = 0; pass < 3; pass += 1) await app.sync();
+  assert.equal(app.reads.filter((id) => id === 'P-1').length, 1);
+});
