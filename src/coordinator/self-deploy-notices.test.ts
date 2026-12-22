@@ -39,6 +39,7 @@ interface Options {
   title?: string | Error;
   notifyFails?: boolean;
   noNotify?: boolean;
+  editFails?: boolean;
 }
 
 function setup(options: Options) {
@@ -52,6 +53,7 @@ function setup(options: Options) {
       return [500 + sent.length];
     },
     edit: async (messageId, text) => {
+      if (options.editFails === true) throw new Error("editMessageText failed: HTTP 400 message can't be edited");
       edits.push({ messageId, text });
     },
   });
@@ -148,27 +150,34 @@ for (const [name, resolved, expected, label] of [
   ['rolled back', view('rolled_back', { code: 'health_failed' }), `Rolled back: ${PHRASE}. It failed its health check after going live, so Keg put the previous version back. Nothing for you to do.`, 'rolled back'],
   ['failed', view('failed', { error: 'the image build failed' }), `Didn't go live: ${PHRASE}. What went wrong: build failing. Details are in Workbench; ask Leon to retry if you still want it.`, 'did not go live'],
 ] as const) {
-  test(`a parked self-deploy that ${name} gets one plain resolution line, ref selfdeploy:<id>:resolved, and its approval notice is edited in place`, async () => {
+  test(`LEON-NOTICE-3: a parked self-deploy that ${name} edits its approval notice to say how it ended, and sends no separate resolution line`, async () => {
     const s = setup({ views: [view('pending_approval'), resolved] });
     await s.awaiting.recheck();
     await s.awaiting.recheck();
     assert.equal(s.finished.length, 1);
-    assert.equal(s.sent.length, 2);
-    assert.equal(s.sent[1]?.text.split('\n')[0], TICKET, 'BULLPEN-101: the resolution line is headed by the ticket code');
-    assert.equal(bodyOf(s.sent[1]?.text ?? ''), expected);
-    assertNoIds(s.sent[1]?.text ?? '');
-    assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)]);
-    // BULLPEN-100: the approval notice no longer asks for an OK: a status label replaces the lead and the keg-stamper step.
+    assert.equal(s.sent.length, 1);
+    assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID)]);
     const parkLines = (s.sent[0]?.text ?? '').split('\n');
-    assert.deepEqual(s.edits, [{ messageId: 501, text: [...parkLines.slice(0, 2), `Bullpen update: ${label}.`, ...parkLines.slice(3, -1)].join('\n') }]);
+    assert.deepEqual(s.edits, [{ messageId: 501, text: [...parkLines.slice(0, 2), `Bullpen update: ${label}.`, ...parkLines.slice(3, -1), expected].join('\n') }]);
+    assertNoIds(s.edits[0]?.text ?? '');
     await s.awaiting.recheck();
-    assert.equal(s.sent.length, 2, 'nothing more once the row ended');
+    assert.equal(s.sent.length, 1, 'nothing more once the row ended');
     assert.equal(s.edits.length, 1, 'edited once');
   });
 }
 
+test('LEON-NOTICE-4: when the approval notice cannot be edited, one plain resolution line goes out instead, ref selfdeploy:<id>:resolved', async () => {
+  const s = setup({ views: [view('pending_approval'), view('rejected', { error: 'Kevin said no' })], editFails: true });
+  await s.awaiting.recheck();
+  await s.awaiting.recheck();
+  assert.equal(s.sent.length, 2);
+  assert.equal(s.sent[1]?.text.split('\n')[0], TICKET, 'BULLPEN-101: the resolution line is headed by the ticket code');
+  assert.equal(bodyOf(s.sent[1]?.text ?? ''), `Not shipped: ${PHRASE}. It was rejected in keg-stamper, so nothing changed.`);
+  assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)]);
+});
+
 test('the resolution line is deduped by self-deploy id too', async () => {
-  const s = setup({ views: [view('pending_approval'), view('rejected')] });
+  const s = setup({ views: [view('pending_approval'), view('rejected')], editFails: true });
   await s.awaiting.recheck();
   s.db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'job_report', ?, 1, 0, 'earlier')").run(NOW.toISOString(), resolutionNoticeRef(SD_ID));
   await s.awaiting.recheck();
@@ -196,7 +205,7 @@ test('with no summary from this run the title names the work; an unreadable titl
   assert.match(s.sent[0]?.text ?? '', /\nTicket title: could not be read\.\nSize: not recorded\.\n/);
   assert.ok(s.errors.some((e) => e.includes('could not read the ticket title: workbench down')));
   await s.awaiting.recheck();
-  assert.equal(bodyOf(s.sent[1]?.text ?? ''), 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
+  assert.equal(s.edits[0]?.text.split('\n').at(-1), 'Not shipped: a Bullpen change (its description could not be read). It was rejected in keg-stamper, so nothing changed.');
   const f = setup({ views: [view('pending_approval'), view('rejected')], notifyFails: true });
   await f.awaiting.recheck();
   await f.awaiting.recheck();
