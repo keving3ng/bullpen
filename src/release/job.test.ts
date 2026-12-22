@@ -539,7 +539,8 @@ test('BULLPEN-331 (review): a credential that straddles the 200-character findin
   const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
   await h.beats(1);
   const block = listEvents(h.db, 0, 500).map((event) => event.payload).find((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
-  assert.equal(String(block?.['blockReason']).includes('login?t='), false, 'no part of the credential shape is shown');
+  assert.ok(block, 'the refused release wrote its reviewer-blocked event');
+  assert.equal(String(block['blockReason']).includes('login?t='), false, 'no part of the credential shape is shown');
 });
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
