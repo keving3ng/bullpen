@@ -39,6 +39,9 @@ const ACTOR = 'bullpen';
 const DONE_STATUS = 'done';
 const BLOCKED_STATUS = 'blocked';
 const READY_STATUS = 'ready';
+/** BULLPEN-PICK-2b: triage (Tess) picks up every unclaimed needs_spec ticket (src/triage/select.ts). */
+const NEEDS_SPEC_STATUS = 'needs_spec';
+const TRIAGE_RESULT = 'triage';
 /** Only a blocker of this cause is cleared by the sweep: a user_input or other blocker that merely names a task waits for Kevin. */
 const DEPENDENCY_CAUSE = 'dependency';
 const CANCELLED_STATUS = 'cancelled';
@@ -85,6 +88,8 @@ async function unblockOne(deps: DependencyUnblockDeps, candidate: WorkbenchTicke
   if (!(state.ticket.dependsOn ?? []).includes(dependency)) return undefined;
   // BULLPEN-216: a cancelled change request will never let the deploy pass: Kevin decides, and the sweep stops looking.
   if (configChange && (await statusOf(dependency)) === CANCELLED_STATUS) return handBackCancelled(deps, state.ticket, dependency);
+  // BULLPEN-PICK-2b: the ticket's own blocker task was cancelled: triage decides what happens to the ticket, once.
+  if ((await statusOf(dependency)) === CANCELLED_STATUS) return handBackToTriage(deps, state.ticket, dependency);
   // The blocker's task must be done.
   if ((await statusOf(dependency)) !== DONE_STATUS) return undefined;
   // Every other declared depends_on and anything still in blocked_by must be finished. BULLPEN-PICK-2: cancelled counts as
@@ -115,6 +120,34 @@ async function handBackCancelled(deps: DependencyUnblockDeps, ticket: WorkbenchT
   appendEvent(deps.db, deps.redactor, {
     actor: ACTOR, kind: 'ticket_decision', ticket: ticket.id,
     payload: { ticket: ticket.id, source: 'config_change', dependency: request, result: 'cancelled' },
+  });
+  return undefined;
+}
+
+/** True when this ticket was already handed back to triage for this cancelled blocker task. */
+function wasHandedBack(db: DatabaseSync, ticketId: string, dependency: string): boolean {
+  return db.prepare(`SELECT 1 AS hit FROM events WHERE kind = 'ticket_decision' AND ticket = ?
+    AND json_extract(payload, '$.source') = 'dependency' AND json_extract(payload, '$.dependency') = ?
+    AND json_extract(payload, '$.result') = ? LIMIT 1`).get(ticketId, dependency, TRIAGE_RESULT) !== undefined;
+}
+
+/**
+ * BULLPEN-PICK-2b: the blocker task was cancelled, so the ticket goes back to needs_spec, where triage decides whether it
+ * can go ahead, needs changing or is no longer wanted, and asks Kevin only if it cannot tell. Once per cancelled task:
+ * if the ticket comes back blocked on the same task, the sweep leaves it alone.
+ */
+async function handBackToTriage(deps: DependencyUnblockDeps, ticket: WorkbenchTicket, dependency: string): Promise<undefined> {
+  if (wasHandedBack(deps.db, ticket.id, dependency)) return undefined;
+  await deps.workbench.updateTicket(ticket.id, ticket.version, { status: NEEDS_SPEC_STATUS, blocker: null });
+  // The ticket is in needs_spec now: a failed comment must not leave the hand-back unrecorded.
+  try {
+    await deps.workbench.comment(ticket.id, `Bullpen: the blocker task ${dependency} was cancelled, so this ticket went back to triage. Triage: decide whether it can go ahead without ${dependency}, needs changing, or is no longer wanted; ask Kevin only if you cannot tell.`);
+  } catch (error) {
+    logError(deps, ticket.id, error);
+  }
+  appendEvent(deps.db, deps.redactor, {
+    actor: ACTOR, kind: 'ticket_decision', ticket: ticket.id,
+    payload: { ticket: ticket.id, source: 'dependency', dependency, result: TRIAGE_RESULT },
   });
   return undefined;
 }

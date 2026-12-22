@@ -66,7 +66,9 @@ function harness(tickets: Record<string, Spec>, failComment = false, projects: P
     },
   };
   const db = openDatabase(':memory:');
-  return { db, updates, comments, run: () => unblockDoneDependencies({ db, redactor: new Redactor(), projects, workbench }) };
+  const deps = { db, redactor: new Redactor(), projects, workbench };
+  const poll = createDependencySweeper(deps, () => new Date(0));
+  return { db, updates, comments, poll, run: () => unblockDoneDependencies(deps) };
 }
 
 const waitsOn = (task: string, owner = 'agent'): TicketBlocker => ({ cause: 'dependency', reason: `waits on ${task}`, resolutionOwner: owner, resolutionTaskId: task });
@@ -174,6 +176,23 @@ test('BULLPEN-PICK-2: a cancelled declared dependency does not hold the ticket o
   });
   assert.deepEqual(await h.run(), ['BULLPEN-63 (BULLPEN-62 done)']);
   assert.deepEqual(h.updates, [['BULLPEN-63', { status: 'ready', blocker: null }]]);
+});
+
+test('BULLPEN-PICK-2b: a ticket whose own blocker task was cancelled goes back to triage once, naming it, and never to Ready', async () => {
+  const h = harness({
+    'BULLPEN-61': { status: 'cancelled' },
+    'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-61') },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, [['BULLPEN-63', { status: 'needs_spec', blocker: null }]]);
+  assert.equal(h.comments.length, 1);
+  assert.match(h.comments[0] ?? '', /^BULLPEN-63: .*BULLPEN-61 was cancelled/);
+  // The fixture still reads blocked on BULLPEN-61: a second sweep and a later scoped poll add nothing.
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(await h.poll(['bullpen']), []);
+  assert.equal(h.updates.length, 1);
+  assert.equal(h.comments.length, 1);
+  assert.equal(listEvents(h.db, 0, 1000).filter((event) => event.kind === 'ticket_decision' && event.payload['result'] === 'triage').length, 1);
 });
 
 test('a user-owned dependency blocker clears when its dependency is done', async () => {
