@@ -88,6 +88,14 @@ export async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient,
   }
 }
 
+function windowAllowsTicket(db: DatabaseSync, ticket: WorkbenchTicket, status: StartStatus, now: Date): boolean {
+  try {
+    return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, id: ticket.id, digest: ticketFingerprint(ticket), status, denied: hasRecordedDenial(db, ticket.id) }, now);
+  } catch {
+    return false;
+  }
+}
+
 function pacerReason(decision: PacerDecision): string {
   return decision.allow ? '' : decision.reason;
 }
@@ -150,7 +158,7 @@ async function candidateFor(
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const realStatus = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
-  const selfWindow = project.name === SELF_PROJECT && realStatus !== undefined && selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, id: ticket.id, digest: ticketFingerprint(ticket), status: realStatus, denied: hasRecordedDenial(deps.db, ticket.id) }, deps.now());
+  const selfWindow = project.name === SELF_PROJECT && realStatus === 'unasked' && windowAllowsTicket(deps.db, ticket, realStatus, deps.now());
   const start = isProtectedProject(project) && realStatus !== undefined ? { fingerprint: ticketFingerprint(ticket), status: selfWindow ? 'approved' as const : realStatus, ...(trusted ? { trusted: true as const } : {}), ...(selfWindow ? { selfWindow: true as const } : {}) } : undefined;
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };
