@@ -25,3 +25,29 @@ On macOS some suites (the dependency snapshot, the screenshot reader) need GNU f
 - **Watch the suite size in review.** There is no file or line budget (BULLPEN-269). `scripts/check-tests.mjs` still
   fails on duplicate test names in a file. Merge or cut overlapping tests when you add more, as
   `docs/test-budget-pilot.md` describes.
+
+## Code Review Rules
+
+Review the diff against the Testing rules above and the conventions in `eslint.config.mjs`; `npm run lint` and
+`npm run knip` must pass. A nested `AGENTS.md` adds rules for its own folder. Mark a finding a **blocker** when the
+diff does any of these:
+
+- **Security or contract test removed or weakened**: a test from the "Never cut security tests" list above is deleted,
+  skipped, or loses an assertion, or a Workbench or Keg contract test stops checking a field it checked.
+- **Test cannot fail**: a new or changed test passes with its change reverted (no assertion on the new behaviour, an
+  assertion on a mock it set itself, or a bug fix with no regression test naming its ticket).
+- **Secret reachable**: a token, OAuth credential or auth file value can reach a log, a notice, an error message, a
+  Workbench or Keg payload, or a coordinator's or reviewer's env or shell, without going through the redactor or the
+  token separation in `docs/OPERATIONS.md` ("Secrets", "Coordinator isolation").
+- **Git guard bypassed**: token-bearing git runs in a directory a coordinator can write, drops the hardened env, or
+  pushes or merges to main outside `src/coordinator/guarded-push.ts` and the release job.
+- **Release path changed without a ticket**: an edit to `src/release/`, `src/selfdeploy/`, the `self-deploy` script,
+  the Dockerfile test stage, or the high-risk list whose commits name no ticket that asks for it.
+- **Gate loosened**: an owner, trust, approval, hold, pause or protected-project check is removed or made to pass by
+  default, or untrusted content (tickets, messages, web pages) reaches a prompt without its fence.
+- **Swallowed error**: a catch that drops the error or its cause, or a floating promise.
+
+Not blockers (mark minor): naming, comment wording, test overlap that `scripts/check-tests.mjs` accepts, and docs
+that lag the code, unless the stale text is in `docs/OPERATIONS.md` and tells an operator to do the wrong thing.
+Every finding gives the file and line and a command that reproduces it; a finding without one is unverified and
+does not block.
