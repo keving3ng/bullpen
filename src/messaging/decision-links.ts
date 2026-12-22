@@ -16,7 +16,7 @@ function groupMessageLink(chatId: number, messageId: number): string | undefined
 }
 
 export function sentDecision(db: DatabaseSync, eventId: number, ticket: string): SentDecision | undefined {
-  const row = db.prepare('SELECT message_id, topic FROM notices WHERE ref = ? AND sent = 1 ORDER BY id DESC LIMIT 1').get(askNoticeRef(eventId));
+  const row = db.prepare('SELECT message_id, topic FROM notices WHERE ref = ? AND (sent = 1 OR pending_send IS NOT NULL) ORDER BY id DESC LIMIT 1').get(askNoticeRef(eventId));
   if (row === undefined) return undefined;
   const chatId = groupChatId(db);
   const inGroup = row['topic'] !== null && row['message_id'] !== null && chatId !== undefined;
