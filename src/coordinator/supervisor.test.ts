@@ -2368,12 +2368,12 @@ test('in-flight API-credit runs count their reservation toward the cap; the dayt
   // BULLPEN-259: two P0 starts at once: the dispatch queue and the cap recheck before the reservation let only one run (80 + 10 + 10 > 90).
   const both = await Promise.all(['overpour', 'second'].map(async (project, i) => h.sup.dispatch({ project, ticket: `POUR-${i + 1}`, directiveId: 0, priority: 0, autonomous: false })));
   assert.deepEqual(both.map((guard) => guard.ok), [true, false]);
-  const first = both[0];
+  const [first] = both;
   // A P2 start waits for the running coordinator, as on the subscription (concurrency is not a usage reason).
   assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 2, autonomous: true }), { ok: false, reason: 'concurrency' });
   // P0 skips concurrency, but 80 spent + 10 reserved for the run in flight = 90: the cap.
   assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false }), { ok: false, reason: 'usage_paused' });
-  await h.sup.whenIdle(first.runId ?? '');
+  await h.sup.whenIdle(first?.runId ?? '');
   // The finished run cost 2.5: 82.5 spent, nothing in flight, so the next run gets the $7.50 left.
   const third = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false });
   assert.equal(third.ok, true);
