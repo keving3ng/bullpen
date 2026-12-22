@@ -49,15 +49,10 @@ test('BULLPEN-141: an unreadable ticket stays unknown and the error is reported 
 });
 
 test('BULLPEN-259: the overview pacer line shows the normal, degraded and exhausted usage states', () => {
-  const db = openDatabase(':memory:');
-  const exhausted = 'Usage limit reached (five_hour at 100%): new subscription runs wait for the reset.';
-  const cases: [UsageTelemetry['state'], string, string][] = [
-    ['normal', '', 'Working normally.'],
-    ['degraded', 'No fresh usage reading.', 'Usage readings missing: running carefully, fewer at once, important work first.'],
-    ['exhausted', exhausted, exhausted],
-  ];
+  const full = 'Usage limit reached (five_hour at 100%): new subscription runs wait for the reset.';
+  const cases: [UsageTelemetry['state'], string, string][] = [['normal', '', 'Working normally.'], ['degraded', 'x', 'Usage readings missing: running carefully, fewer at once, important work first.'], ['exhausted', full, full]];
   for (const [state, detail, expected] of cases) {
     const usage = { ...USAGE, telemetry: { state, detail } };
-    assert.equal(overviewView({ db, now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => usage, ticketStatus: () => undefined }, { chat: false }).pacer, expected, state);
+    assert.equal(overviewView({ db: openDatabase(':memory:'), now: () => NOW, tz: 'America/Toronto', activeRuns: () => [], usage: () => usage, ticketStatus: () => undefined }, { chat: false }).pacer, expected, state);
   }
 });

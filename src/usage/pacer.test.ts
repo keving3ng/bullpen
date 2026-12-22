@@ -422,10 +422,8 @@ test('BULLPEN-259: outage, recovery and reset: status says normal, degraded or e
   const db = openDatabase(':memory:');
   let clock = DAYTIME;
   let fresh: number | undefined;
-  const probe = Object.assign(async () => (fresh === undefined ? undefined : [reading('five_hour', fresh, clock, { source: 'probe', resetsAt: nowSeconds(clock) + HOUR_S })]), {
-    lastMiss: () => (fresh === undefined ? 'usage response has no rate_limits' : undefined),
-  });
-  const pacer = probingPacer(db, () => clock, probe);
+  const read = async () => (fresh === undefined ? undefined : [reading('five_hour', fresh, clock, { source: 'probe', resetsAt: nowSeconds(clock) + HOUR_S })]);
+  const pacer = probingPacer(db, () => clock, Object.assign(read, { lastMiss: () => (fresh === undefined ? 'usage response has no rate_limits' : undefined) }));
   const run = db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, 'p', 't', 0, 'done', ?)");
   const minutesAgo = (minutes: number) => new Date(clock.getTime() - minutes * MINUTE_MS).toISOString();
   // Outage: no reading at all. Four runs in the last 5 h (one older is not counted) + this one = 50%, the daytime ceiling.
