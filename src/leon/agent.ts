@@ -113,7 +113,7 @@ export interface Leon {
 
 type TurnOutcome =
   | { ok: true; reply: string; sessionId: string; tokens: number; costUsd?: number }
-  | { ok: false; error: string; timedOut: boolean };
+  | { ok: false; error: string; timedOut: boolean; calledTools?: boolean };
 
 function isAuthFailure(outcome: TurnOutcome): boolean {
   return !outcome.ok && !outcome.timedOut && AUTH_ERROR_PATTERN.test(outcome.error);
@@ -185,13 +185,25 @@ function reportRateLimit(deps: LeonDeps, message: SDKMessage): void {
   deps.onRateLimit?.(message.rate_limit_info);
 }
 
+function callsTool(message: SDKMessage): boolean {
+  return message.type === 'assistant' && message.message.content.some((block) => block.type === 'tool_use');
+}
+
 /** Runs one SDK query to completion; never throws. An aborted query reports timedOut. */
 async function runQuery(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number, liveCalls: ToolCall[]): Promise<TurnOutcome> {
+  const seen = { calledTools: false };
+  const outcome = await runQueryWatching(deps, env, prompt, resume, abort, generation, liveCalls, seen);
+  if (outcome.ok || !seen.calledTools) return outcome;
+  return { ...outcome, calledTools: true };
+}
+
+async function runQueryWatching(deps: LeonDeps, env: Record<string, string>, prompt: string, resume: string | undefined, abort: AbortController, generation: number, liveCalls: ToolCall[], seen: { calledTools: boolean }): Promise<TurnOutcome> {
   let outcome: TurnOutcome | undefined;
   const tally = deps.advisorModel === undefined ? undefined : advisorTally(deps.advisorModel);
   try {
     for await (const message of deps.query({ prompt, options: buildOptions(deps, env, resume, abort, generation, liveCalls) })) {
       reportRateLimit(deps, message);
+      seen.calledTools ||= callsTool(message);
       tally?.see(message);
       outcome = outcomeFromResult(message) ?? outcome;
     }
@@ -281,6 +293,7 @@ export function createLeon(deps: LeonDeps): Leon {
     const first = await runLive(text, resume, abort, generation);
     // An auth failure says nothing about the session, so keep it for the retry with a fresh token.
     if (first.ok || first.timedOut || resume === undefined || isAuthFailure(first)) return first;
+    if (first.calledTools === true) return first;
     log(LEON_ACTOR, 'error', { stage: 'resume', session: resume, message: first.error });
     const fresh = await runLive(text, undefined, abort, generation);
     if (!fresh.ok) clearConversationSession(deps.db, MAIN_CONVERSATION);
