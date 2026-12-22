@@ -117,6 +117,7 @@ async function post(path: string, body: unknown, deps: BotkitRouteDeps): Promise
     const parsed = replySchema.safeParse(body);
     if (!parsed.success) return BAD_REQUEST;
     const outcome = await handlePrototypeReply(deps.replies, parsed.data);
+    if (outcome.kind === 'busy') return { status: HTTP_UNAVAILABLE, body: { error: 'busy' } };
     return outcome.kind === 'done' ? OK : { status: HTTP_UNPROCESSABLE, body: { error: outcome.reason } };
   }
   return { status: HTTP_NOT_FOUND, body: { error: 'not_found' } };

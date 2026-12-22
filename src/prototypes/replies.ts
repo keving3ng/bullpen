@@ -49,7 +49,7 @@ export interface PrototypeReplyDeps {
 }
 
 /** `refused`: botkit must not retry, and tells Kevin it could not pass the message on. */
-export type ReplyOutcome = { kind: 'done' } | { kind: 'refused'; reason: string };
+export type ReplyOutcome = { kind: 'done' } | { kind: 'busy' } | { kind: 'refused'; reason: string };
 
 type Command = 'keep' | 'drop' | 'acknowledge' | 'change';
 
@@ -146,11 +146,11 @@ async function routeChange(deps: PrototypeReplyDeps, prototype: Prototype, reply
   return answer;
 }
 
-/** Replies being handled now: a concurrent retry of one does nothing. */
+/** Replies being handled now: a concurrent retry of one is answered busy, so botkit keeps it (LEON-RETRY-2). */
 const inFlight = new Set<string>();
 
 export async function handlePrototypeReply(deps: PrototypeReplyDeps, reply: PrototypeReply): Promise<ReplyOutcome> {
-  if (inFlight.has(reply.id)) return { kind: 'done' };
+  if (inFlight.has(reply.id)) return { kind: 'busy' };
   inFlight.add(reply.id);
   try {
     return await handleOnce(deps, reply);
