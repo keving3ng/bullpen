@@ -66,7 +66,7 @@ import { inactiveWorkbenchProjects, readyCandidates } from './scheduler/auto-dis
 import { createOrderingSweeper } from './scheduler/inferred-order.js';
 import { createBriefRunner, createDigestRunner } from './messaging/brief.js';
 import { createNotifier, runPendingResend } from './messaging/notifier.js';
-import { createInboundLedger } from './messaging/inbound-ledger.js';
+import { answerEachOnce, createInboundLedger } from './messaging/inbound-ledger.js';
 import { reportSafely } from './async.js';
 import { isBotPhotoCommand, setPhotoFromCommand } from './messaging/bot-photo.js';
 import type { BotPhotoDeps } from './messaging/bot-photo.js';
@@ -1052,20 +1052,23 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
 
   // R14: one message at a time, in order; onMessage returns at once so polling never stalls.
   let turns: Promise<void> = Promise.resolve();
-  const enqueueMessage = (message: OwnerMessage, onSettled?: () => void): void => {
+  const enqueueTurn = (stage: string, run: () => Promise<void>, onSettled?: () => void): void => {
     turns = turns.then(async () => {
       try {
-        await routeInbound(message);
+        await run();
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'telegram_turn', message: reason } });
+        appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage, message: reason } });
       }
       try {
         onSettled?.();
       } catch (error) {
-        reportSafely(loopCrash('telegram_turn_settle'), error);
+        reportSafely(loopCrash(`${stage}_settle`), error);
       }
     });
+  };
+  const enqueueMessage = (message: OwnerMessage, onSettled?: () => void): void => {
+    enqueueTurn('telegram_turn', () => routeInbound(message), onSettled);
   };
   const inbound = createInboundLedger({ db, redactor, now });
   // Kevin's tap on a Tess question: Kevin-authority Workbench writes made in code, never a Leon turn.
@@ -1108,23 +1111,15 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     token: telegramToken,
     ownerId: config.telegramOwnerId,
     fetch: deps.fetch,
-    onMessage: async (message) => {
-      if (!inbound.admit(message)) return;
-      // BULLPEN-174: Kevin writing in his own chat answers an open queued question that has no buttons.
-      if (message.group === undefined) notifier.kevinWrote();
-      enqueueMessage(message, () => inbound.settle(message));
-    },
-    // Queued with the messages, so a voice message keeps its place in the conversation.
-    onVoice: async (voice) => {
-      turns = turns.then(async () => {
-        try {
-          await handleVoice(voice);
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'voice_turn', message: reason } });
-        }
-      });
-    },
+    ...answerEachOnce(inbound, {
+      message: (message, settle) => {
+        // BULLPEN-174: Kevin writing in his own chat answers an open queued question that has no buttons.
+        if (message.group === undefined) notifier.kevinWrote();
+        enqueueMessage(message, settle);
+      },
+      // Queued with the messages, so a voice message keeps its place in the conversation.
+      voice: (voice, settle) => enqueueTurn('voice_turn', () => handleVoice(voice), settle),
+    }),
     onPhoto: async (photo) => {
       // BULLPEN-124: a photo captioned /botphoto or /groupphoto sets Leon's or the group's picture; any other is a capture.
       if (isBotPhotoCommand(photo)) enqueueCapture('bot_photo', () => setPhotoFromCommand(botPhotoDeps, photo));
