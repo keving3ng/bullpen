@@ -532,6 +532,16 @@ test('BULLPEN-331: a refused release emits exactly one reviewer-blocked event', 
   assert.equal(h.stages().filter((stage) => stage === REVIEWER_BLOCKED_STAGE).length, 1, 'one event per refused release');
 });
 
+test('BULLPEN-331 (review): a credential that straddles the 200-character finding cut is redacted, not partly shown', async () => {
+  const token = `/login?t=${'a'.repeat(64)}`;
+  const line = `reviewer important [BULLPEN-95]: misses acceptance ${'y'.repeat(130)} ${token}`;
+  const output = [line, 'reviewer blocked tickets: BULLPEN-95', 'self-deploy failed: the reviewer blocked the change'].join('\n');
+  const h = setup({ outcomes: [{ step: 'self-deploy', code: 5, output }], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  const block = listEvents(h.db, 0, 500).map((event) => event.payload).find((payload) => payload['stage'] === REVIEWER_BLOCKED_STAGE);
+  assert.equal(String(block?.['blockReason']).includes('login?t='), false, 'no part of the credential shape is shown');
+});
+
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
   const h = setup(options);
