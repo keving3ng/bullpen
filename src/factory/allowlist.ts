@@ -12,8 +12,7 @@ import type { RawChange } from '../coordinator/docs-guard.js';
  *
  * This file, its check and the `/factory` switch are themselves on the never list (`src/factory/**`).
  *
- * A new test also has to fit scripts/test-budget.json, which is on the never list: a change that needs more room
- * fails its build and asks.
+ * The test rules in scripts/** (check-tests.mjs, run-tests.mjs) are on the never list: a change to them asks.
  */
 
 /** At most this many files, and this many changed lines (added plus removed, git's own count). */
