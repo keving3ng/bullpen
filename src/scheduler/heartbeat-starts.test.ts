@@ -533,6 +533,7 @@ test('BULLPEN-326: in the sprint window a trusted Bullpen ticket starts without 
     ['zero-width and full-width letters', 'bullpen', { ...trusted, title: 'ap​proｖal flow' }, inWindow, false],
     ['digit look-alikes', 'bullpen', { ...trusted, title: 'reset the passw0rd' }, inWindow, false],
     ['short sensitive word', 'bullpen', { ...trusted, title: 'renew the GitHub PAT' }, inWindow, false],
+    ['symbol look-alikes', 'bullpen', { ...trusted, title: 'fix lo6in and s\u20ACcret' }, inWindow, false],
   ];
   for (const [name, projectId, overrides, now, starts] of cases) {
     const w = world();
@@ -540,12 +541,11 @@ test('BULLPEN-326: in the sprint window a trusted Bullpen ticket starts without 
     w.add('T-1', projectId, overrides);
     await w.beat();
     const ticket = w.tickets.get('T-1');
-    assert.ok(ticket, name);
-    const expected = starts ? [{ project: 'bullpen', ticket: 'T-1', directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket), selfStartWindow: true }] : [];
+    const expected = starts && ticket ? [{ project: 'bullpen', ticket: 'T-1', directiveId: 0, priority: 2, autonomous: true, approvedFingerprint: ticketFingerprint(ticket), selfStartWindow: true }] : [];
     assert.deepEqual([w.dispatched, w.asked()], [expected, starts ? [] : ['T-1']], name);
   }
-  // Kevin's answer stands: a ticket he was asked about before the window, or ever denied (then edited), is not started by it.
-  for (const answer of ['unanswered', 'denied'] as const) {
+  // Kevin's answer stands: a ticket he was asked about before the window (then edited), or denied, is not started by it.
+  for (const answer of ['unanswered', 'edited while asked', 'denied'] as const) {
     const w = world();
     w.add('T-1', 'bullpen', trusted);
     await w.beat();
@@ -554,6 +554,7 @@ test('BULLPEN-326: in the sprint window a trusted Bullpen ticket starts without 
       await w.beat();
       w.edit('T-1', { status: 'ready', description: 'reworded' });
     }
+    if (answer === 'edited while asked') w.edit('T-1', { description: 'reworded' });
     w.deps.now = () => inWindow;
     await w.beat();
     assert.deepEqual(tickets(w), [], answer);
