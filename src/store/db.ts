@@ -283,6 +283,12 @@ CREATE TABLE IF NOT EXISTS bot_proposals (
   created_at TEXT NOT NULL,
   acked_at TEXT
 );
+-- BULLPEN-197: prototype tickets Workbench reported done or cancelled; the prototype sync never reads them again.
+CREATE TABLE IF NOT EXISTS prototype_finished_tickets (
+  ticket TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  at TEXT NOT NULL
+);
 -- Tickets that carry a change Kevin typed himself: they never count against a prototype's run budget.
 CREATE TABLE IF NOT EXISTS prototype_changes (
   ticket TEXT PRIMARY KEY,

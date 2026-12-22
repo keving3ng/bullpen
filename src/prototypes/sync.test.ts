@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createKegPrototypesClient } from '../clients/keg-prototypes.js';
@@ -32,10 +35,9 @@ const record = (name: string, over: Record<string, unknown> = {}): Record<string
 const OWN: ProjectConfig = { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['npm', 'test'], deploy: { kind: 'none' } };
 
 /** A fake Keg (its prototype list) and a fake Workbench around the real client and sync. */
-function setup() {
-  const db = openDatabase(':memory:');
+function setup(db = openDatabase(':memory:'), tickets = new Map<string, WorkbenchTicket>()) {
   let items: Record<string, unknown>[] = [];
-  const tickets = new Map<string, WorkbenchTicket>();
+  const reads: string[] = [];
   const filed: CreateTicketInput[] = [];
   const told: Notice[] = [];
   const projects: ProjectConfig[] = [OWN];
@@ -62,7 +64,10 @@ function setup() {
         tickets.set(ticket.id, ticket);
         return ticket;
       },
-      getTicket: async (id) => tickets.get(id) as WorkbenchTicket,
+      getTicket: async (id) => {
+        reads.push(id);
+        return tickets.get(id) as WorkbenchTicket;
+      },
     },
     projects,
     prepareProject: () => {},
@@ -71,7 +76,7 @@ function setup() {
     (tickets.get(id) as WorkbenchTicket).status = 'done';
     recordTicketSummary(db, { ticket: id, runId: 'r', what, why: undefined, codePrefixes: [], now: new Date() });
   };
-  return { db, projects, filed, told, tickets, sync, finish, list: (next: Record<string, unknown>[]) => void (items = next) };
+  return { db, projects, filed, told, tickets, reads, sync, finish, list: (next: Record<string, unknown>[]) => void (items = next) };
 }
 
 test('an approved prototype becomes a fixed-shape project with three chained tickets, once', async () => {
@@ -169,4 +174,21 @@ test('Kevin hears once that Bullpen will not go on by itself, and a drop stays l
   app.list([record('gut-check', { state: 'archived' })]);
   await app.sync();
   assert.equal(findPrototype(app.db, 'gut-check')?.state, 'dropped');
+});
+
+test('BULLPEN-197: a done or cancelled prototype ticket is not read again, even after a restart; open ones still are', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'bullpen-197-')), 'bullpen.db');
+  const app = setup(openDatabase(path));
+  app.list([record('gut-check')]);
+  await app.sync();
+  app.finish('P-1', 'It will log meals');
+  (app.tickets.get('P-2') as WorkbenchTicket).status = 'cancelled';
+  await app.sync();
+  app.reads.length = 0;
+  await app.sync();
+  app.db.close();
+  const restarted = setup(openDatabase(path), app.tickets);
+  restarted.list([record('gut-check')]);
+  await restarted.sync();
+  assert.deepEqual([new Set(app.reads), new Set(restarted.reads)], [new Set(['P-3']), new Set(['P-3'])]);
 });

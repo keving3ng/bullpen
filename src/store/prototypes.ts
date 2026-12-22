@@ -168,3 +168,13 @@ export function wasTold(db: DatabaseSync, key: string): boolean {
 export function recordTold(db: DatabaseSync, key: string, now: Date): void {
   db.prepare('INSERT OR IGNORE INTO prototype_told (key, at) VALUES (?, ?)').run(key, now.toISOString());
 }
+
+/** BULLPEN-197: the final status ('done' or 'cancelled') Workbench reported for the ticket; undefined while it is open. */
+export function findFinishedPrototypeTicket(db: DatabaseSync, ticket: string): string | undefined {
+  const row = db.prepare('SELECT status FROM prototype_finished_tickets WHERE ticket = ?').get(ticket);
+  return row === undefined ? undefined : String(row['status']);
+}
+
+export function recordFinishedPrototypeTicket(db: DatabaseSync, ticket: string, status: string, now: Date): void {
+  db.prepare('INSERT OR IGNORE INTO prototype_finished_tickets (ticket, status, at) VALUES (?, ?, ?)').run(ticket, status, now.toISOString());
+}

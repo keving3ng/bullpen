@@ -7,13 +7,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { KegPrototypesClient, PrototypeRecord } from '../clients/keg-prototypes.js';
 import { KegError } from '../clients/keg.js';
-import type { WorkbenchClient } from '../clients/workbench.js';
+import type { WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { WorkbenchProjectSaver } from '../clients/workbench-projects.js';
 import type { ProjectConfig } from '../config.js';
 import { appendEvent } from '../store/events.js';
 import {
-  adoptLegacyPrototypeTickets, findPrototype, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets, recordPrototypeTicket, recordTold, savePrototype,
-  setPrototypeBotStatus, setPrototypeState, wasTold,
+  adoptLegacyPrototypeTickets, findFinishedPrototypeTicket, findPrototype, listOtherBriefTickets, listPrototypeChanges, listPrototypeTickets,
+  recordFinishedPrototypeTicket, recordPrototypeTicket, recordTold, savePrototype, setPrototypeBotStatus, setPrototypeState, wasTold,
 } from '../store/prototypes.js';
 import type { PrototypeStep } from '../store/prototypes.js';
 import type { Redactor } from '../store/redact.js';
@@ -30,6 +30,7 @@ import { prototypeTickets } from './tickets.js';
 const ACTOR = 'prototypes';
 const HTTP_NOT_FOUND = 404;
 const DONE_STATUS = 'done';
+const FINISHED_STATUSES: readonly string[] = [DONE_STATUS, 'cancelled'];
 
 export interface PrototypeSyncDeps extends DeliverDeps {
   db: DatabaseSync;
@@ -97,6 +98,22 @@ async function fileFirstTickets(deps: PrototypeSyncDeps, record: PrototypeRecord
   }
 }
 
+/** A finished ticket's status, as remembered, or an open ticket as Workbench has it now. */
+type TicketRead = { finished: true; status: string } | { finished: false; status: string; ticket: WorkbenchTicket };
+
+/**
+ * BULLPEN-197: reads a prototype ticket from Workbench until it is done or cancelled. The final status is kept in the
+ * database, so a finished ticket is never read again, even after a restart.
+ */
+async function readPrototypeTicket(deps: PrototypeSyncDeps, id: string): Promise<TicketRead> {
+  const remembered = findFinishedPrototypeTicket(deps.db, id);
+  if (remembered !== undefined) return { finished: true, status: remembered };
+  const ticket = await deps.workbench.getTicket(id);
+  if (!FINISHED_STATUSES.includes(ticket.status)) return { finished: false, status: ticket.status, ticket };
+  recordFinishedPrototypeTicket(deps.db, id, ticket.status, deps.now());
+  return { finished: true, status: ticket.status };
+}
+
 function stageText(record: PrototypeRecord, step: PrototypeStep, what: string): string {
   if (step === 'plan') return `${record.name}: the plan is ready. ${what}. Building the first version now.`;
   if (step === 'build') return `${record.name}: a first version is up at ${record.url}\n${what}. I am still checking it.`;
@@ -109,7 +126,7 @@ async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord
   const changes = listPrototypeChanges(deps.db, record.name).map((ticket) => ({ ticket, step: undefined, key: `change:${ticket}` }));
   for (const { ticket, step, key } of [...stages, ...changes]) {
     if (wasTold(deps.db, key)) continue;
-    if ((await deps.workbench.getTicket(ticket)).status !== DONE_STATUS) continue;
+    if ((await readPrototypeTicket(deps, ticket)).status !== DONE_STATUS) continue;
     if ((step === 'build' || step === 'smoke') && record.health?.ok !== true) continue;
     const what = ticketSummary(deps.db, ticket)?.what ?? 'Done';
     const text = step === undefined ? `${record.name}: ${what}. Try it: ${record.url}` : stageText(record, step, what);
@@ -124,7 +141,7 @@ async function announceProgress(deps: PrototypeSyncDeps, record: PrototypeRecord
 async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, project: ProjectConfig): Promise<void> {
   const superseded: string[] = [];
   for (const ticket of listOtherBriefTickets(deps.db, record.name, record.brief_hash)) {
-    if ((await deps.workbench.getTicket(ticket)).status === 'ready') superseded.push(ticket);
+    if ((await readPrototypeTicket(deps, ticket)).status === 'ready') superseded.push(ticket);
   }
   if (superseded.length > 0) {
     await tellOnce(deps, record.name, `superseded:${record.name}:${record.brief_hash}`, `${record.name}: the brief changed, so I will not start ${superseded.length} open steps from the earlier brief by myself (${superseded.join(', ')}). Cancel them, or tell me to start them.`);
@@ -132,8 +149,9 @@ async function announceStall(deps: PrototypeSyncDeps, record: PrototypeRecord, p
   const changes = listPrototypeChanges(deps.db, record.name);
   const { used, allowed } = automaticRuns(deps.db, project.name, record.name);
   for (const { ticket } of listPrototypeTickets(deps.db, record.name, record.brief_hash)) {
-    const current = await deps.workbench.getTicket(ticket);
-    if (current.status !== 'ready') continue;
+    const read = await readPrototypeTicket(deps, ticket);
+    if (read.finished || read.status !== 'ready') continue;
+    const current = read.ticket;
     if (refuseEditedPrototypeTicket(deps.db, current) !== undefined) {
       await tellOnce(deps, record.name, `edited:${ticket}`, `${record.name}: one of its first steps was edited, so I will not start it by myself. Tell me to start it if the edit is fine.`);
     } else if (used >= allowed) {
