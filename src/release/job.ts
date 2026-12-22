@@ -47,6 +47,15 @@ import { appendEvent } from '../store/events.js';
 import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { closeShippedTickets, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
+
+/** sendBackHeld, with a Workbench error as undefined (the caller decides whether to try again). */
+async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: string, text: string): Promise<boolean | undefined> {
+  try {
+    return await sendBackHeld(deps, id, text);
+  } catch {
+    return undefined;
+  }
+}
 import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
@@ -93,6 +102,8 @@ export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
 /** How often a running release re-checks that it may still ship (`stopReason`; it is aborted once it may not). */
 const STOP_POLL_MS = 30_000;
+/** Tries to hand a refused change's ticket back to the agent before the release is reported to Kevin. */
+const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
 const HTTP_NOT_FOUND = 404;
 
@@ -1181,13 +1192,19 @@ export class ReleaseJob {
   }
 
   /** One ticket goes back to the agent; false when it cannot be (not trusted, unknown, or Workbench refused). */
+  /** A one-off Workbench error is retried before Kevin is told, so a passing glitch does not reach him. */
   private async handBack(row: ReleaseRow, id: string, text: string): Promise<boolean> {
-    try {
-      return await sendBackHeld({ workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value) => this.deps.redactor.redact(value) }, id, text);
-    } catch (error) {
-      this.event('error', { stage: 'release_return_ticket', release: row.id, ticket: id, message: errorMessage(error) });
-      return false;
+    const deps = { workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value: string) => this.deps.redactor.redact(value) };
+    for (let attempt = 1; attempt < HAND_BACK_ATTEMPTS; attempt += 1) {
+      const sent = await sendBackHeldOrNull(deps, id, text);
+      if (sent !== undefined) return sent;
     }
+    return sendBackHeldOrNull(deps, id, text).then((sent) => sent ?? this.failedHandBack(row, id));
+  }
+
+  private failedHandBack(row: ReleaseRow, id: string): boolean {
+    this.event('error', { stage: 'release_return_ticket', release: row.id, ticket: id, message: 'hand-back failed' });
+    return false;
   }
 
   private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {

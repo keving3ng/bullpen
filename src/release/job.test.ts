@@ -763,3 +763,11 @@ test('BULLPEN-304 (review): a refusal that cannot reach an untrusted ticket tell
   assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open: the change was refused/);
   assert.match(h.sent[0] ?? '', /BULLPEN-94/);
 });
+
+test('BULLPEN-304 (review 2): a one-off Workbench error on hand-back is retried, so Kevin is not told', async () => {
+  const h = setup({ accepted: false, outcome: { step: 'self-deploy', code: 5, output: 'self-deploy failed: tests failed' }, updateFailures: { 'BULLPEN-127': 1 } });
+  await h.beats(1);
+  // The failed attempt is recorded too, so BULLPEN-127 appears twice: the retry is the second call.
+  assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-94', 'BULLPEN-95', 'BULLPEN-127', 'BULLPEN-127'], 'the retry lands');
+  assert.equal(h.sent.length, 0, 'a passing glitch does not reach Kevin');
+});
