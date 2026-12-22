@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { decide, Pacer, predictedRunCost } from './pacer.js';
+import { decide, Pacer, predictedRunCost, sprintRunLimit } from './pacer.js';
 import type { PacerInput } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
@@ -539,4 +539,30 @@ test('BULLPEN-295: a reset of the window that paused dispatch keeps the pause wh
   const later = new Date(OVERNIGHT.getTime() + MINUTE_MS);
   pacerAt(db, later).observe([reading('five_hour', 0, later)]);
   assert.equal(pacerPause(db), fiveHourEnd + 120);
+});
+
+test('BULLPEN-305: the sprint run ceiling scales with weekly headroom, floor one, and rises with the cap', () => {
+  const at = new Date('2026-12-23T17:00:00Z');
+  const week = (utilization: number) => [reading('seven_day', utilization, at)];
+  const cases: [string, number, WindowReading[], number][] = [
+    ['no weekly reading keeps the cap', 5, [], 5],
+    ['unused week keeps the cap', 5, week(0), 5],
+    ['half the target used scales to ceil(cap/2)', 5, week(0.49), 3],
+    ['at the target floors at one run', 5, week(0.98), 1],
+    ['past the target floors at one run', 5, week(0.99), 1],
+    ['raising the cap raises the ceiling', 8, week(0.49), 4],
+  ];
+  for (const [name, cap, readings, expected] of cases) {
+    assert.equal(sprintRunLimit(cap, readings), expected, name);
+  }
+});
+
+test('BULLPEN-305: a half-used week lowers the sprint ceiling, so a third run that an unused week allows is refused', () => {
+  const limits = { daytime: 1, sprint: 5 };
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const halfWeek = [reading('five_hour', 0.1, sprintDay), reading('seven_day', 0.49, sprintDay)];
+  const unusedWeek = [reading('five_hour', 0.1, sprintDay), reading('seven_day', 0, sprintDay)];
+  assert.equal(decide(input(sprintDay, { readings: unusedWeek, activeRuns: 3, limits })).allow, true);
+  assert.deepEqual(decide(input(sprintDay, { readings: halfWeek, activeRuns: 3, limits })), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
+  assert.equal(decide(input(sprintDay, { readings: halfWeek, activeRuns: 2, limits })).allow, true);
 });

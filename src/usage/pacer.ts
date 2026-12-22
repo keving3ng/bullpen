@@ -6,7 +6,7 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { effectiveReading, latestReadings, nowSeconds, readingResetAt, recordReadings } from './readings.js';
 import type { WindowReading } from './readings.js';
-import { HARD_CEILING, isSprint, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
+import { HARD_CEILING, isSprint, PACE_TARGET, paceCeiling, pacedWindows, paceRetryAt, WEEK_PER_FIVE_HOUR, weeklyPaceLine } from './weekly-pace.js';
 
 export type PacerDenial = 'usage_paused' | 'usage_warning' | 'daytime_reserve' | 'weekly_reserve' | 'concurrency' | 'stale_usage';
 
@@ -143,9 +143,20 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
   return deny(band, 'stale_usage', undefined);
 }
 
-function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now' | 'limits'>, band: Band): PacerDecision | undefined {
+/**
+ * BULLPEN-305: the sprint ceiling scales with the weekly headroom left below PACE_TARGET: the full cap when the week is
+ * unused, one run once it is at the target. Outside a sprint the daytime limit applies, unchanged.
+ */
+export function sprintRunLimit(cap: number, readings: WindowReading[]): number {
+  const week = readings.find((reading) => reading.window === 'seven_day');
+  if (week === undefined) return cap;
+  const headroom = Math.min(1, Math.max(0, (PACE_TARGET - week.utilization) / PACE_TARGET));
+  return Math.max(1, Math.ceil(cap * headroom));
+}
+
+function concurrencyDecision(input: Pick<PacerInput, 'activeRuns' | 'now' | 'limits'> & { readings: WindowReading[] }, band: Band): PacerDecision | undefined {
   const limits = input.limits ?? DEFAULT_RUN_LIMITS;
-  const limit = isSprint(input.now) ? limits.sprint : limits.daytime;
+  const limit = isSprint(input.now) ? sprintRunLimit(limits.sprint, input.readings) : limits.daytime;
   if (band === 'overnight' || input.activeRuns < limit) return undefined;
   return deny(band, 'concurrency', undefined);
 }
@@ -188,7 +199,7 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
 export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number }): PacerDecision {
   const band = bandAt(input.now, input.tz);
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now }, band) ?? { allow: true, band };
+  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now, readings: [] }, band) ?? { allow: true, band };
 }
 
 /**
@@ -205,7 +216,7 @@ export function decide(input: PacerInput): PacerDecision {
   const blocked = staleDecision(input, band, readings, fiveHour) ?? hardCeilingDecision(input, band, readings);
   if (blocked !== undefined) return blocked;
   if (input.priority === P0_PRIORITY) return { allow: true, band };
-  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision(input, band);
+  const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision({ ...input, readings }, band);
   if (concurrency !== undefined) return concurrency;
   if (input.override === true) return { allow: true, band };
   const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, readings);
