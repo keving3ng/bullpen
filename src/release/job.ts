@@ -49,6 +49,16 @@ import type { EventKind } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { closeShippedTickets, sendBackHeld, UNTRUSTED_SKIP } from './close.js';
 import type { HeldResult } from './close.js';
+import type { CloseOutcome } from './close.js';
+import { recordSelfDeploys } from './approval-rate.js';
+import type { MainCommit } from './history.js';
+import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, heldFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
+import { releasePaths } from './workspace.js';
+import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
+import { JOIN_SUBJECT } from './candidate.js';
+import type { Candidate } from './candidate.js';
 
 /** A ticket not waiting on a release needs no word to Kevin: only an untrusted one is left unhandled. */
 function handBackHandled(result: HeldResult): boolean {
@@ -63,16 +73,6 @@ async function sendBackHeldOrNull(deps: Parameters<typeof sendBackHeld>[0], id: 
     return undefined;
   }
 }
-import type { CloseOutcome } from './close.js';
-import { recordSelfDeploys } from './approval-rate.js';
-import type { MainCommit } from './history.js';
-import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, heldFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
-import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
-import { releasePaths } from './workspace.js';
-import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
-import { JOIN_SUBJECT } from './candidate.js';
-import type { Candidate } from './candidate.js';
 
 const ACTOR = 'release';
 /** The pacer priority a release asks with: shipping merged work is urgent, but not P0. */
@@ -1205,7 +1205,6 @@ export class ReleaseJob {
     if (state === 'failed' && options.tellKevin) await this.noticeFailed(row.tickets, reason, blocking);
   }
 
-  /** One notice per failure reason and tickets (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. BULLPEN-236: it names the reviewer's blocking findings. */
   /**
    * A refused change is the agent's to fix. The tickets the reviewer blamed go back to the agent with the reason and the
    * findings; the release's other tickets keep their state. With no blamed ticket of this release (tests name none), all
@@ -1222,8 +1221,10 @@ export class ReleaseJob {
     return unhandled;
   }
 
-  /** One ticket goes back to the agent; false when it cannot be (not trusted, unknown, or Workbench refused). */
-  /** A one-off Workbench error is retried before Kevin is told, so a passing glitch does not reach him. */
+  /**
+   * One ticket goes back to the agent; false when it cannot be (not trusted, unknown, or Workbench refused). A one-off
+   * Workbench error is retried before Kevin is told, so a passing glitch does not reach him.
+   */
   private async handBack(row: ReleaseRow, id: string, text: string): Promise<boolean> {
     const deps = { workbench: this.deps.workbench, isTrusted: this.deps.isTrustedAnchor, redact: (value: string) => this.deps.redactor.redact(value) };
     for (let attempt = 1; attempt < HAND_BACK_ATTEMPTS; attempt += 1) {
@@ -1238,6 +1239,7 @@ export class ReleaseJob {
     return false;
   }
 
+  /** One notice per failure reason and tickets (BULLPEN-163 review): a failed head is not retried, so Kevin hears of it once. BULLPEN-236: it names the reviewer's blocking findings. */
   private async noticeFailed(tickets: readonly string[], reason: string, blocking: readonly StoredFinding[] = []): Promise<void> {
     // Keyed on the reason and the tickets: the same refusal for the same tickets is one notice, while a refusal that
     // holds other tickets still reaches Kevin.

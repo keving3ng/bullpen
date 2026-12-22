@@ -395,7 +395,7 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   assert.match(alone.sent[0] ?? '', /1\. Fix or recreate BULLPEN-9999 in Workbench[^\n]*\n2\. Or ship main yourself as admin: run `keg deploy bullpen`/);
   alone.clock.head = NEXT_HEAD;
   await alone.beats(1);
-  assert.equal(alone.sent.length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-297 noise)');
+  assert.equal(alone.sent.length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-304 noise)');
 });
 
 test('BULLPEN-163: a Workbench outage or a failed fetch of main backs off an hour instead of crashing or retrying each beat', async () => {
@@ -505,7 +505,7 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
       h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR_MS);
     }
     assert.equal(h.runs.length, 1, name);
-    // BULLPEN-297 (noise): a refused change is the agent's to fix, so Kevin is not told; a Keg-side end still is.
+    // BULLPEN-304 (noise): a refused change is the agent's to fix, so Kevin is not told; a Keg-side end still is.
     const refused = options.outcome !== undefined;
     assert.equal(h.sent.length, refused ? 0 : 1, name);
     if (!refused) assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open/, name);
