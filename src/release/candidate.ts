@@ -8,7 +8,8 @@
  *   dependent: its tickets are held too and the candidate is rebuilt from the live release, so a ticket never ships in
  *   part. A dependency across files (a call to a function the held work adds elsewhere) is caught by the candidate's own
  *   tests and review, which run on exactly the candidate;
- * - a commit that names no ticket and conflicts, or a merge commit, cannot be held apart: the build throws.
+ * - a commit that names no ticket and conflicts cannot be held apart: the build throws. A merge commit is skipped (its
+ *   branch's commits are picked on their own).
  * The candidate is pushed to its own branch (`bullpen-release/<id>`, never main) so Keg can build it, and bundled with
  * its `main` ref at the candidate, so the release workspace retests and reviews exactly that commit with every gate.
  *
@@ -139,7 +140,9 @@ async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo
   }
   // A dependent: it changes a code file held work changed, so it is held too even when it would apply cleanly.
   if (commit.files.some((path) => heldFiles.has(path))) return dependentTickets(commit, tickets, 'changes a file the held work changes');
-  if (commit.parents > 1) throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
+  // A merge commit brings in branches whose own commits are already in this list, so it is not picked; the candidate's
+  // tests and reviewer run on exactly what is built, so a merge that resolved a conflict by hand is checked there.
+  if (commit.parents > 1) return 'skipped';
   if (await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv)) return 'picked';
   await tree.tryRun(['cherry-pick', '--abort']);
   return dependentTickets(commit, tickets, 'does not apply without the held work');
