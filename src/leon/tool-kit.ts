@@ -54,6 +54,8 @@ export interface LeonToolDeps {
   ticketStarts: Pick<TicketStartGate, 'status'>;
   /** BULLPEN_ACT_THEN_TELL=on (BULLPEN-127): Leon has act_and_tell and a reviewer deadlock is not asked. Absent or false: neither. */
   actThenTell?: boolean;
+  /** BULLPEN_AUTO_ANSWER (on by default): routine asks with no ticket are answered by the agent's recommendation (auto-answer.ts). */
+  autoAnswer?: boolean;
   /** BULLPEN_TICKET_PRIORITY=on (BULLPEN-150): create_ticket and update_ticket accept a priority. Absent or false: a given priority is refused. */
   ticketPriority?: boolean;
   /** BULLPEN_USAGE_TARGET=on (BULLPEN-146): Leon has set_usage_target. Absent or false: no such tool. */
