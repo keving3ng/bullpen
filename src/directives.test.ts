@@ -6,6 +6,7 @@ import {
   seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, previewDispatch, getTicketDirective,
   getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveUrgent,
 } from './directives.js';
+import { repoFull, repoRunLimit } from './repo-limit.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
 const REDACTOR = new Redactor();
@@ -148,4 +149,12 @@ test('setDirectiveUrgent sets and clears the urgent flag; new directives are not
   assert.equal(listDirectives(db, true).find((directive) => directive.id === d.id)?.urgent, true);
   setDirectiveUrgent(db, d.id, false);
   assert.equal(getDirective(db, d.id)?.urgent, false);
+});
+
+test('BULLPEN-297: bullpen keeps one run whatever the per-repo limit, other repos follow it', () => {
+  assert.equal(repoRunLimit('bullpen', 4), 1);
+  assert.equal(repoRunLimit('overpour', 4), 4);
+  assert.equal(repoFull('bullpen', ['bullpen'], 4), true);
+  assert.equal(repoFull('overpour', ['overpour', 'overpour'], 3), false);
+  assert.equal(repoFull('overpour', ['overpour', 'overpour', 'overpour'], 3), true);
 });
