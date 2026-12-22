@@ -104,6 +104,8 @@ import { reviewerAuthFileContent } from '../selfdeploy/reviewer-env.js';
 import { SELF_DEPLOY_SERVICE } from '../selfdeploy/submit.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { readResult } from './result.js';
+import { costFact, elapsedSecondsBetween, escalateIfRecurring, failureKindOf, recordRunDiagnostic, recoverableWorkOf, safeCommandSummary } from './run-diagnostic.js';
+import type { ResultFailure, RunDiagnostic } from './run-diagnostic.js';
 import { fileRepoProposal, PROPOSAL_AGENT } from './repo-proposal.js';
 import { artifactPicture, pictureType } from '../clients/workbench-artifacts.js';
 import type { ArtifactUploader } from '../clients/workbench-artifacts.js';
@@ -114,11 +116,11 @@ import { isEnrolled } from './live-check-proofs.js';
 import { needsChecker, needsLiveCheck, pagesToCapture } from './live-check.js';
 import type { LiveCheckGate, LiveCheckOutcome } from './live-check.js';
 import { OutcomeTracker, parseStreamLine } from './stream.js';
-import type { ResultTokens, RunOutcome } from './stream.js';
+import type { ParsedEvent, ResultTokens, RunOutcome } from './stream.js';
 import { KeyedLock } from './keyed-lock.js';
 import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
-import type { GitRunner } from './worktree.js';
+import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 import { errorMessage } from '../errors.js';
 import { effectivePerRepoRuns } from '../repo-limit.js';
 import { SerialQueue, sleep } from '../async.js';
@@ -410,6 +412,8 @@ function lostClaimError(state: 'ours' | 'other' | 'none', error: unknown, ticket
 const CLAIM_RECOVERY_REASON =
   "Bullpen's claim reached Workbench but its answer was lost (a timeout), so Bullpen had no token for its own claim; taking it back now that the first lease has ended";
 const MAX_ATTEMPTS = 2;
+/** BULLPEN-263: stream events that mark how far a run got, named in its diagnostic's stage. */
+const MILESTONE_KINDS: ReadonlySet<string> = new Set(['commit', 'push', 'test', 'deploy']);
 const SUPERVISOR_ACTOR = 'bullpen';
 /** BULLPEN-115: the Workbench agent name the check tickets are filed under. */
 const CHECK_LOOP_AGENT = 'bullpen-check-loop';
@@ -572,6 +576,12 @@ interface ActiveRun {
   deployCommandsSeen: number;
   /** BULLPEN-187: a started attempt's output ended without a result line, so a deploy it ran may not have been seen. */
   outputCutShort: boolean;
+  /** BULLPEN-263: where the run is (setup, or which coordinator attempt), the last milestone and the last tool call seen (already redacted). */
+  stage: string;
+  lastMilestone: string | undefined;
+  lastCommand: string | undefined;
+  /** BULLPEN-263: the latest model pass ended without a usable result: crashed, or wrote a malformed result or none. */
+  resultFailure: ResultFailure | undefined;
 }
 
 /** BULLPEN-122: a design question with screenshots, posted to the project's topic once the ticket is blocked. */
@@ -1570,6 +1580,10 @@ export class Supervisor {
       attemptsStarted: 0,
       deployCommandsSeen: 0,
       outputCutShort: false,
+      stage: 'setup',
+      lastMilestone: undefined,
+      lastCommand: undefined,
+      resultFailure: undefined,
     };
     this.active.set(runId, run);
     // `auto` marks a dispatch not started by Kevin (counted by the B7 autonomous cap); `overflow` a run off the subscription,
@@ -2654,6 +2668,7 @@ export class Supervisor {
   private async runModelPass(run: ActiveRun, env: Record<string, string>): Promise<ModelPass> {
     const fixed = (decision: Decision): ModelPass => ({ decision, modelFixable: false });
     let lastError = '';
+    run.resultFailure = undefined;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       if (run.termination !== undefined) return fixed(run.termination);
       if (this.isOverflowBudgetSpent(run)) {
@@ -2675,12 +2690,15 @@ export class Supervisor {
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
     }
+    run.resultFailure = { kind: 'crash' };
     return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
   }
 
   /** The pass a finished attempt leads to: its result file read, its proposal, plain summary and writeup recorded. */
   private passFromResult(run: ActiveRun): ModelPass {
     const result = readResult(run.paths.resultFile);
+    // BULLPEN-263: a result file that is there but unusable is malformed; none at all is a missing result.
+    run.resultFailure = result !== undefined ? undefined : { kind: existsSync(run.paths.resultFile) ? 'malformed_result' : 'no_result' };
     run.proposal = result?.proposal;
     run.choice = result?.status === 'blocked' && result.choice !== undefined ? this.readChoice(run, result.choice) : undefined;
     run.pictures = result?.status === 'done' && result.pictures !== undefined ? this.readResultPictures(run, result.pictures) : undefined;
@@ -3235,6 +3253,7 @@ export class Supervisor {
     // A child with a pid was started: it may have spent, whatever happens after.
     const started = child.pid !== undefined;
     if (started) run.attemptsStarted += 1;
+    run.stage = `coordinator attempt ${run.attemptsStarted} on ${model ?? 'the default model'}`;
     this.deps.db.prepare('UPDATE runs SET pid = ? WHERE id = ?').run(child.pid ?? null, run.runId);
     // BULLPEN-96: incomplete until the attempt reports, so a crash or restart in between leaves it so.
     if (started) this.deps.db.prepare('UPDATE runs SET cost_complete = 0 WHERE id = ?').run(run.runId);
@@ -3441,6 +3460,7 @@ export class Supervisor {
       run.attemptTokens = parsed.result.tokens;
     }
     for (const event of [...parsed.events, ...inferred]) {
+      this.noteProgress(run, event);
       if (event.kind === 'usage') this.observeUsage(run, event.payload);
       if (event.kind === 'deploy') run.deployCommandsSeen += 1;
       this.event(event.kind, {
@@ -3451,6 +3471,15 @@ export class Supervisor {
         payload: event.payload,
       });
     }
+  }
+
+  /** BULLPEN-263: the last tool call and milestone, for the diagnostic of a run that ends without a result. */
+  private noteProgress(run: ActiveRun, event: ParsedEvent): void {
+    if (MILESTONE_KINDS.has(event.kind)) run.lastMilestone = event.kind;
+    if (event.kind !== 'tool_use') return;
+    const name = String(event.payload['name'] ?? 'unknown');
+    const command = event.payload['command'];
+    run.lastCommand = typeof command === 'string' ? `${name}: ${safeCommandSummary(command, (text) => this.deps.redactor.redact(text))}` : name;
   }
 
   /** Best effort: a transcript failure is logged once and stops the tee for this run; the run itself goes on. */
@@ -3606,13 +3635,47 @@ export class Supervisor {
     // Blocked runs too: their runs.reason was never written, so the reason lived only in the blocked event.
     const endReason = 'reason' in decision ? this.deps.redactor.redact(decision.reason) : undefined;
     this.runEvent(run, 'run_end', endReason === undefined ? { runId: run.runId, status, outcome } : { runId: run.runId, status, outcome, reason: endReason });
-    await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done');
+    let saved: SaveUnpushedOutcome | undefined;
+    await this.removeWorktreeLogged(run.project.name, run.ticketId, run.paths.workDir, run.runId, decision.kind !== 'done', (outcome) => { saved = outcome; });
     // ...and again after the worktree removal, which itself runs coord processes (git, rm).
     await this.killCoordProcessesIfOnlyRun(run.runId);
     await this.pruneMemory(run);
     this.recordUsageDelta(run);
+    await this.recordDiagnostic(run, decision, saved);
     await this.reportRun(run, decision);
     this.endRow(run.runId, status, outcome, endReason);
+  }
+
+  /**
+   * BULLPEN-263: a run that ended without a usable coordinator result gets Bullpen's own diagnostic (the model wrote no
+   * retro), keyed by its run id, and a cause that keeps recurring is escalated once. Best effort: never stops cleanup.
+   */
+  private async recordDiagnostic(run: ActiveRun, decision: Decision, saved: SaveUnpushedOutcome | undefined): Promise<void> {
+    const kind = failureKindOf(decision, run.resultFailure);
+    if (kind === undefined) return;
+    try {
+      const diagnostic: RunDiagnostic = {
+        runId: run.runId,
+        project: run.project.name,
+        ticket: run.ticketId,
+        kind,
+        stage: run.lastMilestone === undefined ? run.stage : `${run.stage}, after ${run.lastMilestone}`,
+        lastCommand: run.lastCommand === undefined ? { known: false, why: 'no tool call was seen in the run\'s output' } : { known: true, value: run.lastCommand },
+        reason: decision.kind === 'setup_failed' ? decision.message : 'reason' in decision ? decision.reason : kind,
+        elapsedSeconds: elapsedSecondsBetween(run.startedAtMs, this.deps.now().getTime()),
+        costUsd: costFact(run.reportedCostUsd, run.costMissing, run.attemptsStarted),
+        recoverableWork: recoverableWorkOf(saved, run.paths.workDir),
+      };
+      if (!recordRunDiagnostic(this.deps.db, this.deps.redactor, diagnostic, this.deps.now())) return;
+      await escalateIfRecurring({
+        db: this.deps.db,
+        redactor: this.deps.redactor,
+        now: this.deps.now,
+        createTicket: (input) => this.deps.workbench(CHECK_LOOP_AGENT).createTicket(input),
+      }, run.runId, run.project.workbenchProject);
+    } catch (error) {
+      this.runEvent(run, 'error', { runId: run.runId, stage: 'run_diagnostic', message: errorMessage(error) });
+    }
   }
 
   /** BULLPEN-222: posts the finished run's counts to Workbench. Best effort: a failure is an error event, never a stop. */
@@ -3916,7 +3979,7 @@ export class Supervisor {
    * first kept on a branch `bullpen-saved/<ticket>-<run>` in the clone; if that fails the work dir is kept. Returns
    * true when the work dir was kept.
    */
-  private async removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean): Promise<boolean> {
+  private async removeWorktreeLogged(project: string, ticketId: string, workDir: string, runId: string, saveUnpushed: boolean, onSaved?: (outcome: SaveUnpushedOutcome) => void): Promise<boolean> {
     const context = { project, ticket: ticketId };
     if (!this.isRunWorkDir(project, workDir)) {
       this.event('warn', { ...context, payload: { runId, message: `refusing to clean up work dir outside repos: ${JSON.stringify(workDir)}` } });
@@ -3945,6 +4008,7 @@ export class Supervisor {
     };
     if (saveUnpushed) {
       const saved = await this.withRepoLock(repoDir, () => saveUnpushedBranch(git, repoDir, ticketId, runId, projectWorktreeDirIn(workDir, project)));
+      onSaved?.(saved);
       if (saved.kind === 'failed') {
         this.event('warn', { ...context, payload: { runId, stage: 'unpushed_save', message: `kept work dir ${JSON.stringify(workDir)}: could not save its unpushed commits (${saved.message})` } });
         return true;

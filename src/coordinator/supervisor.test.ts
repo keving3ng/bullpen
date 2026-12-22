@@ -1597,7 +1597,9 @@ test('setup failure after claim (secret unavailable) → ticket blocked, not rel
   assert.match(String(blocker['reason']), /github-token: vault_unavailable/);
   const k = kinds(h.events());
   assert.ok(k.includes('blocked'));
-  assert.equal(k.at(-1), 'run_end');
+  // BULLPEN-263: the setup failure's diagnostic follows run_end, as the worktree save it names does.
+  assert.deepEqual(k.slice(-2), ['run_end', 'run_diagnostic']);
+  assert.deepEqual(h.events().at(-1)?.payload['stage'], 'setup');
   const row = h.runRow(runId);
   assert.equal(row?.['status'], 'blocked');
   assert.equal(row?.['outcome'], 'setup_failed');
@@ -4453,6 +4455,36 @@ test('BULLPEN-71: no Opus retry for a run that started on Opus, a protected proj
 
 const PROPOSAL = { path: 'docs/specs/idea.md', title: 'Idea to prototype' };
 const BLOCKED_RESULT = { status: 'blocked', summary: 'Design written', blocker_reason: 'Kevin must review the design', evidence: {} };
+
+// BULLPEN-263: a run that ends without a usable result gets Bullpen's own diagnostic, keyed by its run id.
+test('BULLPEN-263: crash, timeout, malformed and missing results record a diagnostic; a normal blocked result does not', async () => {
+  const cases: [string, FakeOptions, string | undefined, boolean][] = [
+    ['crash', { fixture: 'stream-error.jsonl', exit: 1 }, 'crash', false],
+    ['timeout', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 10_000, maxRunMs: 300 }, 'timeout', true],
+    ['malformed result', { fixture: 'stream-ok.jsonl', result: { status: 'finished', summary: 3 } }, 'malformed_result', true],
+    ['no result', { fixture: 'stream-ok.jsonl' }, 'no_result', true],
+    ['normal blocked', { fixture: 'stream-ok.jsonl', result: BLOCKED_RESULT }, undefined, true],
+  ];
+  for (const [name, options, kind, sawCommands] of cases) {
+    const h = makeHarness(options);
+    const runId = await dispatchAndWait(h);
+    const diagnostics = h.events().filter((e) => e.kind === 'run_diagnostic');
+    assert.equal(diagnostics.length, kind === undefined ? 0 : 1, name);
+    // Cleanup and claim handling are unchanged: the ticket is blocked, the row ends blocked, nothing errors.
+    assert.equal(patches(h).at(-1)?.['status'], 'blocked', name);
+    assert.equal(h.runRow(runId)?.['status'], 'blocked', name);
+    assert.equal(h.events().some((e) => e.kind === 'error' && e.payload['stage'] === 'run_diagnostic'), false, name);
+    const payload = diagnostics[0]?.payload;
+    if (kind === undefined || payload === undefined) continue;
+    assert.deepEqual([payload['kind'], payload['runId'], payload['ticket']], [kind, runId, TICKET_ID], name);
+    assert.match(String(payload['stage']), /^coordinator attempt \d+ on /, name);
+    assert.equal(payload['reason'], (blockerIn(patches(h).at(-1) ?? {}) as Record<string, unknown> | undefined)?.['reason'], name);
+    assert.deepEqual(payload['lastCommand'], sawCommands ? { known: true, value: 'Bash: npm run homelab:deploy' } : { known: false, why: "no tool call was seen in the run's output" }, name);
+    assert.deepEqual(payload['costUsd'], { known: false, why: 'no attempt reported a cost' }, name);
+    assert.ok(typeof payload['elapsedSeconds'] === 'number' && payload['elapsedSeconds'] >= 0, name);
+    assert.equal((payload['recoverableWork'] as Record<string, unknown>)['known'], true, name);
+  }
+});
 
 test('BULLPEN-85: a result naming a doc on main has Bullpen file it under its proposal identity, never the coordinator\'s', async () => {
   const cases: [string, () => Harness, string, RegExp][] = [

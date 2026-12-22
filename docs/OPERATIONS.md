@@ -2326,6 +2326,8 @@ Bullpen rewrites those two job rows from this setting on every start, so changin
 
 Coordinators may add a `retro` object to their result (`slowed_by`, `wrong_or_missing`, `repeated_correction`). Bullpen stores it as a `retro` event (no model call) for the audit, and files one `needs_spec` check ticket in the ticket's own project when the same gap is reported twice within 7 days.
 
+A run that ends without a usable result has no retro, so Bullpen writes its own diagnostic (BULLPEN-263): a crash, a timeout, a malformed or missing result file, a setup failure or a self-check stop. It is one `run_diagnostic` event and `run_diagnostics` row per run id (the BULLPEN-222 agent-run key), written during cleanup however often finalization repeats, holding the stage (setup or coordinator attempt, and the last commit, push, test or deploy seen), the last tool call (first line only, values of `NAME=` and token flags dropped, redacted), the reason, elapsed seconds, the reported cost and the unpushed work kept. A fact Bullpen could not read is stored as `{"known": false, "why": ...}`, never as zero or none. A coordinator's own blocked result records none. When the same cause (kind plus the reason with ids and numbers taken out) recurs in 3 runs within 7 days, Bullpen files one `needs_spec` check ticket naming every run, and not again for that cause in the window.
+
 ## Shadow mode (BULLPEN-129)
 
 An experiment: a candidate model (Haiku with the SDK's advisor tool set to Opus) answers a copy of each live Leon chat turn, and the two outputs are compared afterwards. Opus stays Leon's live model and Kevin only ever sees the live reply.

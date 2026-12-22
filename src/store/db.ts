@@ -418,6 +418,18 @@ CREATE TABLE IF NOT EXISTS self_deploy_outcomes (
   deployed INTEGER NOT NULL DEFAULT 0,
   asked_kevin INTEGER NOT NULL DEFAULT 0
 );
+-- BULLPEN-263: Bullpen's own summary of a run that ended without a usable coordinator result (one per run id), and
+-- when its recurring cause was escalated. summary is the redacted JSON (src/coordinator/run-diagnostic.ts).
+CREATE TABLE IF NOT EXISTS run_diagnostics (
+  run_id TEXT PRIMARY KEY,
+  project TEXT NOT NULL,
+  ticket TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  escalated_at TEXT
+);
 `;
 
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
