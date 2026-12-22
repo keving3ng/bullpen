@@ -492,7 +492,10 @@ export class ReleaseJob {
   private async plan(bundle: SeedBundle, base: string | undefined, kegRows: readonly KegSelfDeployRow[]): Promise<Plan | undefined> {
     const live = base === undefined ? undefined : liveCandidateOf(this.deps.db, base);
     const alreadyLive = live?.picked ?? [];
-    const commits = (await this.deps.commitsSince(bundle, base)).filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
+    // Every unreleased commit, the held head included: `live.of` is usually one of the picked commits, so it must still be
+    // findable here for unreworked (BULLPEN-201 reviewer), while the release's own list leaves the picked ones out.
+    const every = await this.deps.commitsSince(bundle, base);
+    const commits = every.filter((commit) => !alreadyLive.includes(commit.sha) && !(alreadyLive.length > 0 && commit.subject === JOIN_SUBJECT));
     const subjects = commits.map((commit) => commit.subject);
     const tickets = releaseTickets(subjects);
     const { trustedTitles, unknown } = await this.trustedTitlesOf(tickets);
@@ -511,7 +514,7 @@ export class ReleaseJob {
       mainHead: bundle.commit,
       base,
       alreadyLive,
-      stillHeld: live?.of === undefined ? [] : unreworked(commits, live.of, heldFor(this.deps.db, live.of, '')),
+      stillHeld: live?.of === undefined ? [] : unreworked(every, live.of, heldFor(this.deps.db, live.of, '')),
       held: [],
       bundle,
       commits,

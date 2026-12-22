@@ -18,6 +18,9 @@ export const EXTERNAL_SYSTEM_CAUSE = 'external_system';
 /** The resolution action the dependency sweep looks for: only these external_system blockers are cleared by it. */
 export const CONFIG_CHANGE_ACTION = "Bullpen reruns the failed deploy once Keg's change request is done";
 const REQUEST_ID = /^[A-Z][A-Z0-9]{0,19}-\d{1,9}$/;
+/** A Keg job id (hex or a short token) and a commit id, the only shapes that may reach a later coordinator's prompt. */
+const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const COMMIT_ID = /^[0-9a-f]{7,40}$/;
 const DONE = 'done';
 const CANCELLED = 'cancelled';
 const MAX_NAMED_WAITERS = 10;
@@ -47,8 +50,8 @@ export function configChangeWaitOf(failure: DeployFailure | undefined, ticketId:
   if (!REQUEST_ID.test(request) || request === ticketId.toUpperCase()) return undefined;
   return {
     request,
-    ...(failure.job_id === undefined ? {} : { jobId: failure.job_id }),
-    ...(failure.commit === undefined ? {} : { commit: failure.commit }),
+    ...(failure.job_id === undefined || !JOB_ID.test(failure.job_id) ? {} : { jobId: failure.job_id }),
+    ...(failure.commit === undefined || !COMMIT_ID.test(failure.commit) ? {} : { commit: failure.commit }),
     waiters: waitersOn(request).filter((id) => id !== ticketId),
   };
 }
@@ -127,8 +130,9 @@ export function configChangeResumeNote(db: DatabaseSync, ticketId: string): stri
     AND json_extract(payload, '$.configChangeRequest') IS NOT NULL ORDER BY id DESC LIMIT 1`).get(ticketId, resume.id) as { payload: string } | undefined;
   if (blocked === undefined) return '';
   const payload = JSON.parse(blocked.payload) as Record<string, unknown>;
-  const commit = typeof payload['commit'] === 'string' ? payload['commit'] : undefined;
-  const job = typeof payload['jobId'] === 'string' ? ` (job ${payload['jobId']})` : '';
+  const commit = typeof payload['commit'] === 'string' && COMMIT_ID.test(payload['commit']) ? payload['commit'] : undefined;
+  const jobId = typeof payload['jobId'] === 'string' && JOB_ID.test(payload['jobId']) ? payload['jobId'] : undefined;
+  const job = jobId === undefined ? '' : ` (job ${jobId})`;
   const request = String(payload['configChangeRequest']);
   const artifact = commit === undefined
     ? 'If the code the last attempt pushed is still on origin/main'

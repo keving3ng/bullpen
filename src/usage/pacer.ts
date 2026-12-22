@@ -294,6 +294,9 @@ export class Pacer {
   private clearPauseIfLifted(reading: WindowReading): void {
     const pause = this.pauseState();
     if (pause.pausedUntil === undefined || pause.reason !== `${reading.window} rejected`) return;
+    // Another window still rejected keeps the pause: the one a reset lifted is not the only limit in force.
+    const others = latestReadings(this.deps.db, this.deps.now()).filter((other) => other.window !== reading.window);
+    if (others.some((other) => other.status === 'rejected')) return;
     this.writePause(undefined, undefined);
     this.event('usage_resume', { pausedUntil: pause.pausedUntil, reason: pause.reason, lifted: reading.window });
   }

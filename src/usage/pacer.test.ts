@@ -529,3 +529,14 @@ test('BULLPEN-168: skipConcurrency lifts only the one-run daytime limit; a pause
   assert.equal(decide({ ...busy, skipConcurrency: true }).allow, true);
   assert.equal(decide({ ...busy, skipConcurrency: true, pausedUntil: nowSeconds(DAYTIME) + HOUR_S }).allow, false);
 });
+
+test('BULLPEN-295: a reset of the window that paused dispatch keeps the pause while another window is still rejected', () => {
+  const db = openDatabase(':memory:');
+  const fiveHourEnd = nowSeconds(OVERNIGHT) + 6 * HOUR_S;
+  const weeklyEnd = nowSeconds(OVERNIGHT) + HOUR_S;
+  pacerAt(db, OVERNIGHT).observe([reading('five_hour', 1, OVERNIGHT, { status: 'rejected', resetsAt: fiveHourEnd })]);
+  pacerAt(db, OVERNIGHT).observe([reading('seven_day', 1, OVERNIGHT, { status: 'rejected', resetsAt: weeklyEnd })]);
+  const later = new Date(OVERNIGHT.getTime() + MINUTE_MS);
+  pacerAt(db, later).observe([reading('five_hour', 0, later)]);
+  assert.equal(pacerPause(db), fiveHourEnd + 120);
+});
