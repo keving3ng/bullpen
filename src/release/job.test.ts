@@ -393,7 +393,7 @@ test('BULLPEN-163: a ticket Workbench lacks never names the release; alone, noth
   assert.equal(alone.runs.length, 0);
   assert.deepEqual(alone.minted, []);
   assert.equal(alone.sent.length, 1);
-  assert.match(alone.sent[0] ?? '', /1\. Fix or recreate BULLPEN-9999 in Workbench[^\n]*\n2\. Or ship main yourself as admin: run `keg deploy bullpen`/);
+  assert.match(alone.sent[0] ?? '', /1\. Create or fix BULLPEN-9999 in Workbench[^\n]*\n2\. Or ship main yourself as admin: run `keg deploy bullpen`/);
   alone.clock.head = NEXT_HEAD;
   await alone.beats(1);
   assert.equal(alone.sent.length, 1, 'a new commit with the same unknown ticket is still blocked, and Kevin is not told again (BULLPEN-304 noise)');

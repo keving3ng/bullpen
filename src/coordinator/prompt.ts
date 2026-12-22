@@ -179,7 +179,7 @@ function codeLifecycle(project: ProjectConfig): string {
 1. Work only in this worktree (your current directory). Do not touch other directories or repositories.
 2. Implement the ticket and commit your changes.
 3. Run the test command and make it pass: \`${testCommand}\`
-4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\`
+4. Rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), re-run the tests, then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 ${deployAndVerifySteps(project)}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }
@@ -203,7 +203,7 @@ This is a documentation project: its repository holds notes, research and docume
 ${DOCS_ONLY_STEP}
 3. Be accurate. Write only what the ticket, this repository or its existing notes support. Never invent facts, commands, versions, numbers, URLs or results; when something is unknown, say so or record it as an open question. Check that every relative link and anchor you add or touch points at a file that exists in this repository, and add no external link you have not seen in the repository or the ticket. Keep existing evidence and dates intact.
 ${docsGateStep(project)}
-5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then push directly to main: \`git push origin HEAD:main\`
+5. Commit, rebase onto origin/main (\`git fetch origin && git rebase origin/main\`), then push directly to main: \`git push origin HEAD:main\` Rebase, never merge: do not merge origin/main into your branch, and never push a merge commit to main (a release refuses one).
 6. This project never deploys; do not run any deploy command. ${NO_KEG_EVIDENCE}
 7. Write the result JSON to the file named by $BULLPEN_RESULT_FILE, then stop.`;
 }

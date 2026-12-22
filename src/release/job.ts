@@ -53,6 +53,7 @@ import type { CloseOutcome } from './close.js';
 import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
+import { unknownTicketNotice } from './unknown-notice.js';
 import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, heldFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
@@ -590,11 +591,7 @@ export class ReleaseJob {
     await this.noticeOnce({
       kind: 'job_report',
       ref: `release:unknown:blocked:${[...unknown].sort().join(',')}`,
-      text: [
-        `Bullpen cannot release main at ${plan.head}: its commits name ${unknown.join(', ')}, which Workbench does not have (a typo or a deleted ticket), and Keg will not take a self-deploy for a ticket it cannot find. Either:`,
-        `1. Fix or recreate ${unknown.join(', ')} in Workbench, then push the next commit to main (this commit is not retried).`,
-        "2. Or ship main yourself as admin: run `keg deploy bullpen` with the Keg CLI in jonas-config's scripts.",
-      ].join('\n'),
+      text: unknownTicketNotice({ head: plan.head, unknown, commits: plan.commits }),
     });
   }
 
