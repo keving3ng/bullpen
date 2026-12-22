@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import { usageByTicket } from '../usage/usage-rows.js';
+import { auditFindingsView } from '../audit/findings-lifecycle.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
@@ -232,6 +233,8 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/chat', chatRoute],
   ['/api/overview', (_query, deps, viewer) => ok(overviewView(deps, viewer))],
   ['/api/history', historyRoute],
+  // BULLPEN-262: self-audit findings, counts and evidence links (titles only with a session). Read only.
+  ['/api/audit-findings', (_query, deps, viewer) => ok(auditFindingsView(deps.db, viewer.chat))],
 ]);
 
 function runRoute(route: ApiRoute, path: string, query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {

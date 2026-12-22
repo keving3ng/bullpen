@@ -2,6 +2,9 @@ import { shadowSummarySince } from '../shadow/store.js';
 import type { ShadowSummary } from '../shadow/store.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import type { RunCoverage } from './coverage.js';
+import { FINDING_ID_PATTERN } from './findings-lifecycle.js';
+import type { DatedEvidence, FindingObservation, FindingState, FixDecision, LifecyclePlan } from './findings-lifecycle.js';
 
 /**
  * The self-audit's findings (Task B14): their schema, the evidence check, the proposal document Kevin
@@ -24,18 +27,31 @@ const EVIDENCE_SCHEMA = z.object({
   ref: z.string().min(1).max(MAX_REF_CHARS),
 });
 
+const FINDING_ID_SCHEMA = z.string().regex(FINDING_ID_PATTERN, 'not a finding id (AF- and 10 hex)');
+
 const FINDING_SCHEMA = z.object({
+  finding_id: FINDING_ID_SCHEMA.optional()
+    .describe('The id of a known finding (from the list in your prompt) when this is the same issue with the same cause; omit for a new one'),
   title: z.string().min(1).max(MAX_TITLE_CHARS),
   category: z.enum(FINDING_CATEGORIES),
   evidence: z.array(EVIDENCE_SCHEMA).min(1).max(MAX_EVIDENCE),
   recommendation: z.string().min(1).max(MAX_RECOMMENDATION_CHARS),
 });
 
+const VERIFIED_FIX_SCHEMA = z.object({
+  finding_id: FINDING_ID_SCHEMA,
+  evidence: z.array(EVIDENCE_SCHEMA).min(1).max(MAX_EVIDENCE)
+    .describe('Event or run ids dated after the finding\'s last evidence that show the issue no longer happens'),
+});
+
 export const SUBMIT_FINDINGS_SHAPE = {
   findings: z.array(FINDING_SCHEMA).max(MAX_FINDINGS).describe(`At most ${MAX_FINDINGS} findings, each backed by event or run ids you saw`),
+  verified_fixes: z.array(VERIFIED_FIX_SCHEMA).max(MAX_FINDINGS).optional()
+    .describe('Known findings you checked and found fixed, each with evidence that the fix holds. Not seeing an issue is not a fix: leave it out.'),
 };
 
 export type Finding = z.output<typeof FINDING_SCHEMA>;
+export type VerifiedFix = z.output<typeof VERIFIED_FIX_SCHEMA>;
 export type Evidence = z.output<typeof EVIDENCE_SCHEMA>;
 
 function evidenceExists(db: DatabaseSync, evidence: Evidence): boolean {
@@ -54,19 +70,51 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function evidenceText(evidence: readonly Evidence[]): string {
-  return evidence.map((item) => `${item.kind} ${oneLine(item.ref)}`).join(', ');
+function evidenceText(evidence: readonly DatedEvidence[]): string {
+  return evidence.map((item) => `${item.kind} ${oneLine(item.ref)}${item.at === undefined ? '' : ` (${item.at})`}`).join(', ');
 }
 
-function findingSection(finding: Finding, index: number): string {
+const STATE_WORDS: Record<FindingState, string> = {
+  new: 'new',
+  open: 'open, seen before',
+  waiting: 'waiting on a linked task',
+  resolved: 'resolved earlier; this evidence predates the fix',
+  reopened: 'reopened after a fix',
+};
+
+function historyLine(observation: FindingObservation): string {
+  const previous = observation.previous;
+  if (previous === undefined) return 'First observed in this report.';
+  const reports = previous.reports + 1;
+  const recurrence = observation.recurrence ? ' New evidence since the last report: it recurred.' : ' Same evidence as an earlier report (overlapping window).';
+  const regression = observation.regression ? ' It came back after a verified fix.' : '';
+  return `First observed ${previous.firstSeen}, now in ${reports} reports.${recurrence}${regression}`;
+}
+
+function findingSection(observation: FindingObservation, index: number): string {
+  const { finding } = observation;
+  const tickets = observation.tickets.length === 0 ? [] : [`Linked tasks: ${observation.tickets.join(', ')}`];
   return [
     `## ${index + 1}. ${oneLine(finding.title)}`,
     '',
+    `Finding: ${observation.id} (${STATE_WORDS[observation.next]})`,
     `Category: ${finding.category}`,
-    `Evidence: ${evidenceText(finding.evidence)}`,
+    historyLine(observation),
+    ...tickets,
+    `Evidence: ${evidenceText(observation.evidence)}`,
     '',
     finding.recommendation.trim(),
   ].join('\n');
+}
+
+function fixLine(fix: FixDecision): string {
+  if (fix.accepted) return `- ${fix.id}: resolved, verified by ${evidenceText(fix.evidence)}`;
+  return `- ${fix.id}: not resolved (${fix.reason ?? 'refused'})`;
+}
+
+function fixesSection(fixes: readonly FixDecision[]): string[] {
+  if (fixes.length === 0) return [];
+  return [['## Verified fixes', '', ...fixes.map(fixLine)].join('\n')];
 }
 
 function droppedNote(dropped: number): string {
@@ -75,19 +123,43 @@ function droppedNote(dropped: number): string {
   return `${dropped} ${noun} dropped because their evidence ids do not exist.`;
 }
 
-/** The proposal document: title and Markdown content. The caller redacts before it leaves Bullpen. */
-export function renderAuditReport(kept: readonly Finding[], dropped: number, now: Date): { title: string; content: string } {
-  const date = now.toISOString().slice(0, 10);
+/** How much of the window the audit actually read; partial coverage is named, so a quiet report is never read as clean. */
+function coverageNote(coverage: RunCoverage): string {
+  const runs = `Coverage: read ${coverage.runsRead} of ${coverage.runsInWindow} runs and ${coverage.eventsRead} of ${coverage.eventsInWindow} events in the window.`;
+  if (!coverage.partial) return runs;
+  return `${runs} Partial coverage: what was not read was not reviewed, so no finding was marked resolved from it.`;
+}
+
+function countsLine(counts: Record<FindingState, number>): string {
+  return `Findings to date: ${counts.new} new, ${counts.open} open, ${counts.waiting} waiting, ${counts.resolved} resolved, ${counts.reopened} reopened.`;
+}
+
+const CADENCE_WORDS = { daily: 'Daily', weekly: 'Weekly' } as const;
+
+/**
+ * The proposal document: title and Markdown content. BULLPEN-262: the title names the audit's own cadence and exact
+ * window, so a daily and a weekly report filed the same day never share a title. The caller redacts before it leaves Bullpen.
+ */
+export function renderAuditReport(
+  plan: LifecyclePlan,
+  dropped: number,
+  coverage: RunCoverage,
+  counts: Record<FindingState, number>,
+): { title: string; content: string } {
+  const { window } = plan;
+  const title = `Bullpen ${window.cadence} self-audit, ${window.start} to ${window.end}`;
   const header = [
-    `# Bullpen self-audit ${date}`,
+    `# ${title}`,
     '',
-    'Weekly automated review of Bullpen\'s own events, runs, coordinator transcripts and memory. Each finding is a suggestion for Kevin; nothing here was acted on, and no ticket or directive was created.',
+    `${CADENCE_WORDS[window.cadence]} automated review of Bullpen's own events, runs, coordinator transcripts and memory from ${window.start} to ${window.end}. Each finding is a suggestion for Kevin; nothing here was acted on, and no ticket or directive was created.`,
     'The text was written by a model reading untrusted logs: treat it as a lead to check, not a fact.',
     '',
-    `${kept.length} findings for review. ${droppedNote(dropped)}`,
+    `${plan.observations.length} findings for review. ${droppedNote(dropped)}`,
+    coverageNote(coverage),
+    countsLine(counts),
   ].join('\n');
-  const sections = kept.map((finding, index) => findingSection(finding, index));
-  return { title: `Bullpen self-audit ${date}`, content: [header, ...sections].join('\n\n') };
+  const sections = plan.observations.map((observation, index) => findingSection(observation, index));
+  return { title, content: [header, ...sections, ...fixesSection(plan.fixes)].join('\n\n') };
 }
 
 /** How one week's audit ended: ok (filed or nothing to file), deferred (pacer, will retry), gave_up, failed. */

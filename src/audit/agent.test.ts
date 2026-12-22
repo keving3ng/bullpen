@@ -20,6 +20,7 @@ import type { AuditResult } from './agent.js';
 import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
 import { latestAuditLine, learnedChangedLine } from './report.js';
+import { auditFindingsView } from './findings-lifecycle.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from './transcripts.js';
 
 const TZ = 'America/Toronto';
@@ -34,12 +35,16 @@ interface WbCall {
   args: unknown[];
 }
 
-/** Records every method called, whatever it is: the audit must only ever call the two document methods. */
-function recordingWorkbench(calls: WbCall[]): WorkbenchClient {
+/**
+ * Records every method called, whatever it is: the audit must only ever call the two document methods and the
+ * ticket status read. Each created document gets the next id (DOC-1, DOC-2, ...); `statuses` sets a ticket's status.
+ */
+function recordingWorkbench(calls: WbCall[], statuses: Record<string, string> = {}): WorkbenchClient {
   const handler: ProxyHandler<object> = {
     get: (_target, property) => async (...args: unknown[]) => {
       calls.push({ method: String(property), args });
-      if (property === 'createDocument') return { id: 'DOC-1', version: 1, revision: 1 };
+      if (property === 'createDocument') return { id: `DOC-${calls.filter((call) => call.method === 'createDocument').length}`, version: 1, revision: 1 };
+      if (property === 'getTicketState') return { ticket: { id: args[0], status: statuses[String(args[0])] ?? 'in_progress' }, blocker: undefined };
       return undefined;
     },
   };
@@ -177,14 +182,15 @@ test('audit has read-only tools and writes no tickets or directives', async () =
   }
   assert.ok((capture.outputs.get('audit_transcript') ?? '').includes('[redacted]'));
   assert.ok((capture.outputs.get('audit_memory_read') ?? '').includes('[untrusted-tag removed]'));
-  // Authority is unchanged and Workbench saw only the proposal document.
+  // Authority is unchanged: Workbench saw one read of the linked task's status (BULLPEN-262) and the proposal document.
   assert.deepEqual(snapshot(s.db), before);
-  assert.deepEqual(wbCalls.map((call) => call.method), ['createDocument', 'submitDocument']);
-  const created = wbCalls[0]?.args[0] as Record<string, unknown>;
+  assert.deepEqual(wbCalls.map((call) => call.method), ['getTicketState', 'createDocument', 'submitDocument']);
+  assert.deepEqual(wbCalls[0]?.args, ['POUR-1']);
+  const created = wbCalls[1]?.args[0] as Record<string, unknown>;
   assert.equal(created['projectId'], 'bullpen');
   assert.equal(created['kind'], 'proposal');
   assert.ok(String(created['content']).includes('Flaky tests block runs'));
-  assert.deepEqual(wbCalls[1]?.args, ['DOC-1', 1, 1]);
+  assert.deepEqual(wbCalls[2]?.args, ['DOC-1', 1, 1]);
 });
 
 test('finding without valid evidence dropped', async () => {
@@ -386,4 +392,137 @@ test('BULLPEN-130: the Learned / changed line counts the last audit, its tokens 
   h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'retro', 'retro', 'overpour', 'POUR-1', NULL, '{}')").run(SAT_0300.toISOString());
   assert.equal(learnedChangedLine(h.db, SAT_0300), 'Learned / changed: 4 audit findings (DOC-9), audit used 12k tokens, 1 ticket retro.');
   assert.equal(learnedChangedLine(h.db, new Date(SAT_0300.getTime() + 2 * 24 * 60 * 60 * 1000)), undefined);
+});
+
+// BULLPEN-262: findings tracked across reports, from first observation to verified resolution.
+
+const HOUR = 60 * 60 * 1000;
+
+function eventAt(db: DatabaseSync, at: number, ticket: string | null = null): string {
+  return String(db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'bullpen', 'blocked', 'overpour', ?, NULL, '{}')")
+    .run(new Date(at).toISOString(), ticket).lastInsertRowid);
+}
+
+interface Lifecycle {
+  s: Setup;
+  t0: number;
+  calls: WbCall[];
+  outputs: Map<string, string>;
+  /** One audit at t0 + hours; returns the filed document's title and content, or undefined when nothing was filed. */
+  audit(hours: number, scope: AuditScope, steps: Array<[string, unknown]>, statuses?: Record<string, string>): Promise<{ title: string; content: string } | undefined>;
+  finding(id: string): Record<string, unknown>;
+}
+
+function lifecycle(): Lifecycle {
+  const s = setup();
+  const t0 = Date.now();
+  const calls: WbCall[] = [];
+  const outputs = new Map<string, string>();
+  return {
+    s, t0, calls, outputs,
+    async audit(hours, scope, steps, statuses = {}) {
+      const capture: Capture = { options: [], tools: [], outputs };
+      const result = await runAudit({
+        query: scriptedQuery(capture, steps), db: s.db, redactor: s.redactor, workbench: recordingWorkbench(calls, statuses),
+        transcriptsDir: s.transcriptsDir, now: () => new Date(t0 + hours * HOUR), buildServer: capturingServer(capture),
+      }, scope);
+      if (result === undefined) return undefined;
+      const created = calls.filter((call) => call.method === 'createDocument').at(-1)?.args[0] as { title: string; content: string };
+      return created;
+    },
+    finding(id) {
+      const found = (auditFindingsView(s.db, true)['findings'] as Array<Record<string, unknown>>).find((item) => item['id'] === id);
+      assert.ok(found, `no finding ${id}`);
+      return found;
+    },
+  };
+}
+
+function idIn(content: string, title: string): string {
+  const match = new RegExp(`${title}\\n\\nFinding: (AF-[0-9a-f]{10})`).exec(content);
+  assert.ok(match?.[1], `no id for ${title}`);
+  return match[1];
+}
+
+const submit = (findings: unknown[], fixes?: unknown[]): [string, unknown] => ['submit_findings', { findings, verified_fixes: fixes }];
+
+test('BULLPEN-262: a daily and a weekly audit over overlapping windows name their own cadence and window; shared evidence is one finding, not a recurrence', async () => {
+  const h = lifecycle();
+  const e1 = eventAt(h.s.db, h.t0 - 2 * HOUR);
+  const daily = await h.audit(0, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests block runs')])]);
+  const weekly = await h.audit(1, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests block runs')])]);
+  const iso = (hours: number): string => new Date(h.t0 + hours * HOUR).toISOString();
+  assert.equal(daily?.title, `Bullpen daily self-audit, ${iso(-24)} to ${iso(0)}`);
+  assert.equal(weekly?.title, `Bullpen weekly self-audit, ${iso(1 - 7 * 24)} to ${iso(1)}`);
+  assert.match(daily?.content ?? '', /Daily automated review/);
+  assert.match(weekly?.content ?? '', /Weekly automated review/);
+  assert.match(weekly?.content ?? '', /Same evidence as an earlier report/);
+  const id = idIn(daily?.content ?? '', 'Flaky tests block runs');
+  const tracked = h.finding(id);
+  assert.deepEqual([tracked['state'], tracked['reports'], tracked['recurrences']], ['open', 2, 0]);
+  // Dated evidence is kept per report, with each report's own cadence and exact window.
+  assert.deepEqual((tracked['history'] as Array<Record<string, unknown>>).map((entry) => [entry['docId'], entry['cadence'], entry['windowStart'], entry['windowEnd']]),
+    [['DOC-1', 'daily', iso(-24), iso(0)], ['DOC-2', 'weekly', iso(1 - 7 * 24), iso(1)]]);
+  assert.deepEqual((tracked['evidence'] as Array<Record<string, unknown>>).map((item) => [item['docId'], item['ref'], item['at']]),
+    [['DOC-1', e1, iso(-2)], ['DOC-2', e1, iso(-2)]]);
+});
+
+test('BULLPEN-262: distinct causes get distinct ids; a named id keeps one identity, and new evidence is a recurrence; a blocked linked task is waiting', async () => {
+  const h = lifecycle();
+  const [e1, e2, e3] = [eventAt(h.s.db, h.t0 - HOUR), eventAt(h.s.db, h.t0 - HOUR), eventAt(h.s.db, h.t0 + HOUR / 2, 'POUR-7')];
+  const first = await h.audit(0, DAILY_AUDIT_SCOPE, [submit([
+    finding([{ kind: 'event', ref: e1 }], 'Tests time out on the build box'),
+    finding([{ kind: 'event', ref: e2 }], 'Tests fail on a stale lockfile'),
+  ])]);
+  const timeout = idIn(first?.content ?? '', 'Tests time out on the build box');
+  assert.notEqual(timeout, idIn(first?.content ?? '', 'Tests fail on a stale lockfile'));
+  const second = await h.audit(1, DAILY_AUDIT_SCOPE, [submit([{ ...finding([{ kind: 'event', ref: e3 }], 'Build box tests time out'), finding_id: timeout }])], { 'POUR-7': 'blocked' });
+  assert.equal(idIn(second?.content ?? '', 'Build box tests time out'), timeout);
+  assert.match(second?.content ?? '', /now in 2 reports\. New evidence since the last report: it recurred\.\nLinked tasks: POUR-7/);
+  assert.deepEqual([h.finding(timeout)['state'], h.finding(timeout)['recurrences'], h.finding(timeout)['tasks']], ['waiting', 1, ['POUR-7']]);
+  assert.deepEqual(auditFindingsView(h.s.db, false)['counts'], { new: 1, open: 0, waiting: 1, resolved: 0, reopened: 0 });
+  assert.ok(h.calls.some((call) => call.method === 'getTicketState' && call.args[0] === 'POUR-7'));
+});
+
+test('BULLPEN-262: only a verified fix with full run coverage resolves; silence and old evidence never do; later evidence reopens it', async () => {
+  const h = lifecycle();
+  const e1 = eventAt(h.s.db, h.t0 - HOUR);
+  const first = await h.audit(0, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Deploys stall on review')])]);
+  const id = idIn(first?.content ?? '', 'Deploys stall on review');
+  const later = eventAt(h.s.db, h.t0 + 1.5 * HOUR);
+  const refused: Array<[string, Array<[string, unknown]>]> = [
+    ['silence', [submit([])]],
+    ['old evidence', [['audit_runs', {}], submit([], [{ finding_id: id, evidence: [{ kind: 'event', ref: e1 }] }])]],
+    ['partial coverage (runs not read)', [submit([], [{ finding_id: id, evidence: [{ kind: 'event', ref: later }] }])]],
+  ];
+  for (const [why, steps] of refused) {
+    assert.equal(await h.audit(2, DAILY_AUDIT_SCOPE, steps), undefined, why);
+    assert.equal(h.finding(id)['state'], 'new', why);
+  }
+  const fixed = await h.audit(3, DAILY_AUDIT_SCOPE, [['audit_runs', {}], submit([], [{ finding_id: id, evidence: [{ kind: 'event', ref: later }] }])]);
+  assert.match(fixed?.content ?? '', new RegExp(`## Verified fixes\\n\\n- ${id}: resolved, verified by event ${later}`));
+  assert.equal(h.finding(id)['state'], 'resolved');
+  const stale = await h.audit(4, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Deploys stall on review')])]);
+  assert.match(stale?.content ?? '', /resolved earlier; this evidence predates the fix/);
+  assert.equal(h.finding(id)['state'], 'resolved', 'a weekly report over the old window is not a regression');
+  const regression = eventAt(h.s.db, h.t0 + 3.5 * HOUR);
+  const reopened = await h.audit(5, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: regression }], 'Deploys stall on review')])]);
+  assert.match(reopened?.content ?? '', /reopened after a fix[\s\S]*It came back after a verified fix\./);
+  assert.deepEqual([h.finding(id)['state'], h.finding(id)['reopens'], h.finding(id)['resolvedAt']], ['reopened', 1, null]);
+  assert.match(reopened?.content ?? '', /Findings to date: 0 new, 0 open, 0 waiting, 0 resolved, 1 reopened\./);
+});
+
+test('BULLPEN-262: audit_runs pages past 100 runs, and a report that read fewer runs than its window holds flags partial coverage', async () => {
+  const h = lifecycle();
+  const insert = h.s.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at) VALUES (?, 'overpour', 'POUR-2', 5, 'done', 't', ?)");
+  for (let index = 0; index < 120; index += 1) insert.run(`run-${index}`, new Date(h.t0 - HOUR - index * 1000).toISOString());
+  const e1 = eventAt(h.s.db, h.t0 - HOUR);
+  const report = [submit([finding([{ kind: 'event', ref: e1 }], 'Too many runs')])] as Array<[string, unknown]>;
+  const partial = await h.audit(0, DAILY_AUDIT_SCOPE, [['audit_runs', { limit: 100 }], ...report]);
+  assert.match(h.outputs.get('audit_runs') ?? '', /\(runs 0-100 of 121; call again with offset 100 for more\)$/);
+  assert.match(partial?.content ?? '', /Coverage: read 100 of 121 runs and 0 of \d+ events in the window\. Partial coverage:/);
+  const full = await h.audit(1, DAILY_AUDIT_SCOPE, [['audit_runs', { limit: 100 }], ['audit_runs', { limit: 100, offset: 100 }], ...report]);
+  assert.match(h.outputs.get('audit_runs') ?? '', /\(runs 100-121 of 121; no more runs\)$/);
+  assert.match(full?.content ?? '', /Coverage: read 121 of 121 runs/);
+  assert.doesNotMatch(full?.content ?? '', /Partial coverage/);
 });

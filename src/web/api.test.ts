@@ -11,6 +11,7 @@ import { upsertHold } from '../store/holds.js';
 import { Redactor } from '../store/redact.js';
 import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
+import { applyLifecycle, planLifecycle } from '../audit/findings-lifecycle.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
 import type { ApiDeps } from './api.js';
@@ -18,7 +19,7 @@ import type { ApiDeps } from './api.js';
 const NOW = new Date('2026-12-03T19:00:00Z');
 const NOW_MS = NOW.getTime();
 const SECRET = 'sk-web-api-secret-value';
-const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview'];
+const OPEN_ROUTES = ['/api/events', '/api/runs', '/api/queue', '/api/directives', '/api/jobs', '/api/usage', '/api/services', '/api/holds', '/api/overview', '/api/audit-findings'];
 const USAGE: UsageStatus = { band: 'daytime', windows: [], pausedUntil: undefined, pauseReason: undefined, lastDecision: undefined, telemetry: { state: 'normal' as const, detail: '' } };
 const API_CREDIT = { window: { key: '2026-12', from: '2026-12-18', to: '2027-01-17' }, spentUsd: 12.5, capUsd: 100 };
 
@@ -168,7 +169,7 @@ test('history capped at 500 and paged by id', async () => {
 test('payloads are redacted before sending, even data stored before the secret was known', async () => {
   await withApi(async (h) => {
     h.redactor.register(SECRET);
-    for (const route of ['/api/events', '/api/directives', '/api/jobs', '/api/chat', '/api/holds']) {
+    for (const route of ['/api/events', '/api/directives', '/api/jobs', '/api/chat', '/api/holds', '/api/audit-findings']) {
       const res = await fetch(`${h.base}${route}`, { headers: { cookie: h.cookie } });
       const text = await res.text();
       assert.equal(text.includes(SECRET), false, route);
@@ -179,7 +180,30 @@ test('payloads are redacted before sending, even data stored before the secret w
     db.prepare("INSERT INTO directives (kind, text, created_at, active) VALUES ('direct', ?, ?, 1)").run(`use ${SECRET}`, NOW.toISOString());
     insertJob(db, { name: 'leaky', kind: 'heartbeat', schedule: 'every 10m', prompt: `call ${SECRET}`, delivery: 'none', active: true, directiveId: undefined });
     upsertHold(db, { ticket: 'ALPHA-2', reason: `waiting on ${SECRET}`, setBy: 'kevin', setAt: NOW.toISOString(), untilIso: undefined });
+    seedAuditFinding(db, `leaks ${SECRET}`);
   });
+});
+
+/** One self-audit finding filed in report DOC-7, with event evidence. */
+function seedAuditFinding(db: DatabaseSync, title: string): void {
+  const event = String(db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'blocked', '{}')").run(NOW.toISOString()).lastInsertRowid);
+  const plan = planLifecycle(db, {
+    window: { cadence: 'weekly', start: '2026-12-12T06:00:00.000Z', end: NOW.toISOString() }, observedAt: NOW, fixes: [], waitingTickets: new Set(), coverageComplete: true,
+    findings: [{ title, category: 'failure', evidence: [{ kind: 'event', ref: event }], recommendation: 'fix it' }],
+  });
+  applyLifecycle(db, plan, 'DOC-7');
+}
+
+test('BULLPEN-262: /api/audit-findings gives counts and evidence links to all, and the model-written title only with a session', async () => {
+  await withApi(async (h) => {
+    const open = (await getJson(h, '/api/audit-findings')).body as { counts: Record<string, number>; findings: Array<Record<string, unknown>> };
+    assert.deepEqual(open.counts, { new: 1, open: 0, waiting: 0, resolved: 0, reopened: 0 });
+    const [found] = open.findings;
+    assert.equal(found?.['title'], undefined);
+    assert.deepEqual((found?.['evidence'] as Array<Record<string, unknown>>).map((item) => [item['docId'], item['role'], item['kind']]), [['DOC-7', 'observed', 'event']]);
+    const signedIn = (await getJson(h, '/api/audit-findings', true)).body as typeof open;
+    assert.equal(signedIn.findings[0]?.['title'], 'Kevin should look at this');
+  }, (db) => seedAuditFinding(db, 'Kevin should look at this'));
 });
 
 test('BULLPEN-89: credential-shaped text no redactor knows is cut from the page, and the JSON stays valid', async () => {

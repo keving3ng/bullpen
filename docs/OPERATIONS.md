@@ -1558,7 +1558,22 @@ directives, jobs or messages.
   no claim tokens), `audit_transcript` (64 KiB per call), `audit_memory_list`, `audit_memory_read` and
   `submit_findings`. All read output is fenced (`events`, `transcript`, `memory`) and redacted.
 - `submit_findings`: at most 20 findings `{ title, category, evidence: [{ kind: event|run, ref }], recommendation }`.
-  Code drops a finding if any evidence id does not exist. No valid finding: no document.
+  Code drops a finding if any evidence id does not exist. No valid finding (and no verified fix): no document.
+- Findings lifecycle (BULLPEN-262): each finding has a stable id `AF-<10 hex>` (category plus normalised title,
+  or a known id the auditor names with `finding_id`; the prompt lists open findings, fenced). Every report that
+  mentions it adds a dated observation (cadence, exact window, evidence with timestamps) in `audit_findings`,
+  `audit_finding_observations` and `audit_finding_evidence`. States: `new`, `open` (seen again), `waiting` (a
+  linked Workbench task, from the evidence's ticket, is blocked, waiting or in review: the audit only reads its
+  status), `resolved`, `reopened`. Evidence already cited (a daily and a weekly window overlapping) is not a
+  recurrence. Only `verified_fixes` resolves: evidence dated after the finding's last evidence, from an audit that
+  read every run in its window. Silence, a skipped audit or partial coverage never resolves. Evidence dated after a
+  resolution reopens it.
+- Report title and header name the cadence and exact window (`Bullpen daily self-audit, <start> to <end>`), the
+  coverage (`read <n> of <m> runs and ... events`; `audit_runs` pages with `offset`, 100 per page, and a report
+  that read fewer runs says "Partial coverage"), and the counts by state.
+- Read surface: `GET /api/audit-findings` (Bullpen's read API, redacted) gives counts by state and, per finding,
+  its dates, reports, linked tasks and evidence links (Workbench report ids, event and run ids). Titles only with
+  Kevin's session.
 - Pacing: `self-audit` fires Saturday 01:00 and asks the pacer as a P2 autonomous job. On a denial it
   logs an `audit` event (`status: deferred`) and `self-audit-retry` tries again Sunday and Monday 01:00.
   A denial on Monday gives up for the week: an `audit` event (`status: gave_up`) and `job_skipped`

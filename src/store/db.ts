@@ -335,6 +335,42 @@ CREATE TABLE IF NOT EXISTS decision_queue (
   message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+-- BULLPEN-262: self-audit findings with a stable id, every report that observed them, and their dated evidence.
+CREATE TABLE IF NOT EXISTS audit_findings (
+  id TEXT PRIMARY KEY,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  state TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  last_evidence_at TEXT,
+  reports INTEGER NOT NULL,
+  recurrences INTEGER NOT NULL,
+  reopens INTEGER NOT NULL,
+  resolved_at TEXT,
+  tickets TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS audit_finding_observations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  finding_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  cadence TEXT NOT NULL,
+  window_start TEXT NOT NULL,
+  window_end TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  state TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_finding_observations_finding ON audit_finding_observations (finding_id, id);
+CREATE TABLE IF NOT EXISTS audit_finding_evidence (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  finding_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  at TEXT,
+  UNIQUE (finding_id, doc_id, role, kind, ref)
+);
 -- BULLPEN-174: the one summary message in Kevin's chat ("5 in decision queue"); message_id NULL until a send succeeds.
 CREATE TABLE IF NOT EXISTS decision_summary (
   id INTEGER PRIMARY KEY CHECK(id = 1),
