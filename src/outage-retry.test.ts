@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
-import type { TicketState } from './clients/workbench.js';
+import type { TicketState, WorkbenchClient } from './clients/workbench.js';
+import { applyDecisionToWorkbench } from './coordinator/finalize.js';
 import { outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from './outage-retry.js';
 
 const OUTAGE_NOW = new Date('2026-12-18T15:00:00Z');
@@ -107,4 +108,23 @@ test('BULLPEN-238: a health check that throws counts as down and never stops the
   };
   assert.deepEqual(await retryOutageFailures(deps), ['BULLPEN-6'], 'the GitHub ticket still moves back to Ready');
   assert.deepEqual(updates, ['BULLPEN-6'], 'the vault ticket stays blocked while its health check throws');
+});
+
+test('BULLPEN-239: a long setup error whose blocker reason Workbench caps or redacts still leaves the ticket retried', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  redactor.register('ghp_secretvalue123');
+  const message = `git clone with ghp_secretvalue123: Could not resolve host: github.com\n${'remote: progress line\n'.repeat(400)}`;
+  const written: Record<string, unknown>[] = [];
+  const wb = { getTicket: async () => ({ version: 2 }), updateTicket: async (_id: string, _v: number, patch: Record<string, unknown>) => written.push(patch) } as unknown as WorkbenchClient;
+  await applyDecisionToWorkbench({ wb, ticketId: 'BULLPEN-8', claimToken: 'claim', redact: (text) => redactor.redact(text), retryDelayMs: 0 }, { kind: 'setup_failed', message: redactor.redact(message), outage: outageOf(message) });
+  const blocker = written[0]?.['blocker'] as { cause: string; reason: string };
+  assert.ok(blocker.reason.length > 4000 && !blocker.reason.includes('ghp_secretvalue123'), 'a long, redacted reason');
+  for (const cap of [200, 1000, 4000]) {
+    const state = { ticket: { id: 'BULLPEN-8', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'], blocker: { ...blocker, reason: blocker.reason.slice(0, cap), resolutionOwner: 'user' } };
+    db.exec('DELETE FROM events');
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket: 'BULLPEN-8', runId: `run-${cap}`, service: 'GitHub' });
+    const workbench = { getTicketState: async () => state, updateTicket: async () => state.ticket };
+    assert.deepEqual(await retryOutageFailures({ db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: () => false, workbench }), ['BULLPEN-8'], `reason cut to ${cap}`);
+  }
 });
