@@ -229,12 +229,17 @@ export function liveCandidateOf(db: DatabaseSync, head: string): (CandidateRecor
 }
 
 /** BULLPEN-201: the tickets a main head's release held out (its candidate was built without them). */
-export function recordHeld(db: DatabaseSync, id: string, held: readonly string[]): void {
-  db.prepare('UPDATE self_releases SET held_tickets = ? WHERE id = ?').run(JSON.stringify(held), id);
+export function recordHeld(db: DatabaseSync, id: string, held: readonly string[], blamed: readonly string[]): void {
+  db.prepare('UPDATE self_releases SET held_tickets = ?, held_blamed = ? WHERE id = ?').run(JSON.stringify(held), JSON.stringify(blamed), id);
 }
 
-/** The tickets an earlier release of main's `head` held out, newest first; none when no release of it held any. */
-export function heldFor(db: DatabaseSync, head: string, exceptId: string): string[] {
-  const raw = db.prepare('SELECT held_tickets FROM self_releases WHERE head = ? AND id != ? AND held_tickets IS NOT NULL ORDER BY rowid DESC LIMIT 1').get(head, exceptId);
-  return raw === undefined ? [] : idList(raw['held_tickets']);
+/**
+ * The tickets the reviewer blamed in an earlier release of main's `head` (newest hold), without the dependents held
+ * with them: a candidate re-derives those from the blamed work. Every held ticket for a row that predates the split; none
+ * when no release of it held any.
+ */
+export function blamedFor(db: DatabaseSync, head: string, exceptId: string): string[] {
+  const raw = db.prepare('SELECT held_tickets, held_blamed FROM self_releases WHERE head = ? AND id != ? AND held_tickets IS NOT NULL ORDER BY rowid DESC LIMIT 1').get(head, exceptId);
+  if (raw === undefined) return [];
+  return raw['held_blamed'] === null ? idList(raw['held_tickets']) : idList(raw['held_blamed']);
 }

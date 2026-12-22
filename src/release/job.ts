@@ -54,7 +54,7 @@ import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, heldFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
@@ -213,10 +213,15 @@ interface Plan {
   base: string | undefined;
   /** Main commits the live release already carries when it was a candidate: not shipped again. */
   alreadyLive: string[];
-  /** Tickets the live candidate held that no commit has reworked since: they stay held (never reviewed whole again). */
+  /**
+   * Blamed tickets the live candidate held that no commit has reworked since: they stay held (never reviewed whole
+   * again). Their dependents are not listed: a candidate re-derives them, so reworking the blamed work frees them too.
+   */
   stillHeld: string[];
   /** BULLPEN-201 (decision 6): tickets held out of this release (a candidate's), and the candidate itself. */
   held: string[];
+  /** The tickets the reviewer blamed for `held` (the rest are their dependents). */
+  blamed: string[];
   candidate?: CandidateRecord;
   /** The release row of `mainHead` this plan came from: every hold under it is recorded there, nested ones too. */
   mainRowId?: string;
@@ -328,8 +333,9 @@ function blamedTickets(output: string): string[] {
 }
 
 /**
- * BULLPEN-201: the held tickets no commit after the held head `of` names (`commits` oldest first): not reworked yet, so
- * they stay held. A ticket with a newer commit is released, reviewed whole again with its fix.
+ * BULLPEN-201: the blamed tickets no commit after the held head `of` names (`commits` oldest first): not reworked yet,
+ * so they stay held. A ticket with a newer commit is released, reviewed whole again with its fix, and so are the
+ * dependents held only because of it (BULLPEN-201 reviewer: a dependent no commit names was held for good).
  */
 function unreworked(commits: readonly MainCommit[], of: string, held: readonly string[]): string[] {
   // `of` not among the commits read (a capped read): none counts as newer, so every held ticket stays held.
@@ -559,8 +565,9 @@ export class ReleaseJob {
       mainHead: bundle.commit,
       base,
       alreadyLive,
-      stillHeld: live?.of === undefined ? [] : unreworked(every, live.of, heldFor(this.deps.db, live.of, '')),
+      stillHeld: live?.of === undefined ? [] : unreworked(every, live.of, blamedFor(this.deps.db, live.of, '')),
       held: [],
+      blamed: [],
       bundle,
       commits,
       tickets,
@@ -730,7 +737,7 @@ export class ReleaseJob {
       }
       // BULLPEN-201 (reviewer finding): a head whose block was pinned before is not reviewed whole again (a passing
       // review could ship the held work): its candidate is rebuilt with the same tickets held.
-      const heldBefore = plan.candidate === undefined ? [...new Set([...heldFor(deps.db, plan.head, id), ...plan.stillHeld])] : [];
+      const heldBefore = plan.candidate === undefined ? [...new Set([...blamedFor(deps.db, plan.head, id), ...plan.stillHeld])] : [];
       if (heldBefore.length > 0) {
         await this.rebuildHeld(id, plan, heldBefore);
         return;
@@ -878,14 +885,14 @@ export class ReleaseJob {
       return false;
     }
     try {
-      const next = await this.candidatePlan(plan, candidate);
+      const next = await this.candidatePlan(plan, candidate, blamed);
       const newlyHeld = candidate.held.filter((id) => !plan.held.includes(id));
       const reason = `the reviewer held ${blamed.join(', ')}; candidate ${candidate.bundle.commit.slice(0, 12)} releases the rest without ${newlyHeld.join(', ')}`;
       // Not final yet: if the candidate cannot go out now (a pacer denial, Keg busy), main's head is tried again later.
       // A candidate no ticket may name (only unknown untrusted ones left) is final, as plan()'s blockOnUnknown is.
       endRelease(this.deps.db, row.id, { state: next === undefined ? 'failed' : 'abandoned', reason, at: this.deps.now().toISOString() });
       this.event('deploy', { stage: 'release_held', release: row.id, held: newlyHeld, blamed, candidate: candidate.bundle.commit, branch: candidate.branch, tickets: next?.tickets ?? [], ...(findings === undefined ? {} : { findings }) });
-      recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held);
+      recordHeld(this.deps.db, plan.mainRowId ?? row.id, candidate.held, [...new Set([...plan.blamed, ...blamed])]);
       if (!retry) await this.sendBack(row, newlyHeld, blamed, findings);
       const rest = next?.tickets ?? [];
       const dependents = newlyHeld.filter((id) => !blamed.includes(id));
@@ -915,7 +922,7 @@ export class ReleaseJob {
   }
 
   /** The candidate's release: only the tickets it carries, named and closed; undefined when no trusted ticket may name it. */
-  private async candidatePlan(plan: Plan, candidate: Candidate): Promise<Plan | undefined> {
+  private async candidatePlan(plan: Plan, candidate: Candidate, blamed: readonly string[]): Promise<Plan | undefined> {
     const shipped = (id: string): boolean => !candidate.held.includes(id);
     const tickets = plan.tickets.filter(shipped);
     const untrusted = plan.untrusted.filter(shipped);
@@ -930,6 +937,7 @@ export class ReleaseJob {
       bundle: candidate.bundle,
       commits: plan.commits.filter((commit) => candidate.picked.includes(commit.sha)),
       held: candidate.held,
+      blamed: [...new Set([...plan.blamed, ...blamed])],
       // Chained candidates: what earlier live candidates shipped stays shipped, so the next release leaves it out too.
       candidate: { branch: candidate.branch, picked: [...plan.alreadyLive, ...candidate.picked] },
       tickets,

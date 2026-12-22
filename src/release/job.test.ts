@@ -86,6 +86,8 @@ interface Setup {
   joinFails?: boolean;
   /** BULLPEN-201 (decision 6): building the held-out candidate fails. */
   candidateFails?: boolean;
+  /** BULLPEN-201: tickets the candidate build holds as dependents of the blamed ones. */
+  dependents?: string[];
   /** Each run's outcome in turn (then `outcome`); with it, Keg accepted only a run that succeeded. */
   outcomes?: ReleaseRunOutcome[];
   /** BULLPEN-208: the plain notes `npm run self-deploy` recorded with Keg's 202. */
@@ -152,8 +154,9 @@ function setup(options: Setup = {}) {
       buildCandidate: async (_project, input) => {
         candidates.push(input);
         if (options.candidateFails === true) throw new Error('a commit names no ticket and does not apply without the held work');
-        const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (input.held.some((id) => subject.includes(id)) || input.alreadyLive.includes(shaOf(index)) ? [] : [shaOf(index)]));
-        return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held: [...input.held], picked, branch: 'bullpen-release/x' };
+        const held = [...new Set([...input.held, ...(options.dependents ?? [])])];
+        const picked = (options.subjects ?? SUBJECTS).flatMap((subject, index) => (held.some((id) => subject.includes(id)) || input.alreadyLive.includes(shaOf(index)) ? [] : [shaOf(index)]));
+        return { bundle: { dir: '/cand', bundlePath: CANDIDATE_BUNDLE, commit: CANDIDATE }, held, picked, branch: 'bullpen-release/x' };
       },
       joinCandidate: async (_project, input) => {
         joins.push(input.candidate);
@@ -586,6 +589,16 @@ test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its ch
   unknown.clock.now = new Date(unknown.clock.now.getTime() + 2 * HOUR_MS);
   await unknown.beats(1);
   assert.deepEqual([unknown.runs.length, unknown.candidates.length, unknown.stages().includes('release_candidate_unnamed')], [1, 1, true], 'final, not rebuilt');
+  // Reviewer finding: reworking the blamed ticket frees a dependent held with it (no commit names it), so main ships whole.
+  const reworked: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS], dependents: ['BULLPEN-127'] };
+  const again = setup(reworked);
+  again.clock.head = shaOf(SUBJECTS.length - 1);
+  await again.beats(2);
+  again.clock.base = CANDIDATE;
+  await again.beats(1);
+  reworked.subjects?.push('BULLPEN-95: rework');
+  await again.beats(1);
+  assert.deepEqual([again.candidates.length, again.runs.at(-1)?.selfDeployEnv['BULLPEN_TICKET_TITLE']], [1, releaseTitle(['BULLPEN-95', 'BULLPEN-127'])]);
 });
 
 test('BULLPEN-201: tickets stuck on the old per-ticket release questions close with the first whole-main release', async () => {

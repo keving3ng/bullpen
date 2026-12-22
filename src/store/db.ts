@@ -505,6 +505,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'self_releases', column: 'candidate_picked', definition: 'TEXT' },
   // BULLPEN-201: the tickets held out of a main head's release, so a retry of that head rebuilds the candidate instead.
   { table: 'self_releases', column: 'held_tickets', definition: 'TEXT' },
+  // BULLPEN-201: the held tickets the reviewer blamed (the rest of held_tickets are their dependents); NULL on older rows.
+  { table: 'self_releases', column: 'held_blamed', definition: 'TEXT' },
   // BULLPEN-201: the main head a candidate was built from; a candidate refused for good makes that head final.
   { table: 'self_releases', column: 'candidate_of', definition: 'TEXT' },
   // BULLPEN-83: the full brief hash of Keg's active prototype record, and the one each first-version ticket was filed
