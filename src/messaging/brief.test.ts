@@ -30,6 +30,7 @@ const DIGEST_SINCE = new Date('2026-11-24T13:00:00Z');
 /** 10:40 Toronto on 2026-12-01, in epoch seconds. */
 const RESETS_AT = 1796139600;
 const HOUR_MS = 60 * 60 * 1000;
+const AN_HOUR_LATER = new Date(BRIEF_NOW.getTime() + HOUR_MS);
 
 interface FixtureEvent {
   ts: string;
@@ -282,6 +283,42 @@ test('after the brief, each Tess question goes out as its own message with a tap
   });
 });
 
+const TUE_BRIEF_FIRE = new Date('2026-12-01T13:00:00Z');
+const TUE_LATE_RUN = new Date('2026-12-01T15:00:00Z');
+const WED_BRIEF_FIRE = new Date('2026-12-02T13:00:00Z');
+
+function tessQuestionHarness(): { db: DatabaseSync; sent: string[]; runAt: (now: Date) => BriefRunnerDeps } {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  insertTriageEvent(db, '2026-12-01T14:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  const runAt = (now: Date): BriefRunnerDeps => ({
+    db, redactor, tz: TZ, now: () => now, readyCount: async () => 1, missingKegTokens: async () => [],
+    notifier: createNotifier({ db, redactor, tz: TZ, now: () => now, send: async (text) => { sent.push(text); } }),
+  });
+  return { db, sent, runAt };
+}
+
+function tessAsks(sent: readonly string[]): number {
+  return sent.filter((text) => text.includes('Tess asks')).length;
+}
+
+test('LEON-NOTICE-1: a brief that ran late does not send its Tess questions again in the next brief', async () => {
+  const h = tessQuestionHarness();
+  assert.equal(await createBriefRunner(h.runAt(TUE_LATE_RUN))(briefJob(BRIEF_SINCE.toISOString()), TUE_BRIEF_FIRE), 'ok');
+  assert.equal(await createBriefRunner(h.runAt(WED_BRIEF_FIRE))(briefJob(TUE_BRIEF_FIRE.toISOString()), WED_BRIEF_FIRE), 'ok');
+  assert.equal(tessAsks(h.sent), 1, h.sent.join('\n---\n'));
+});
+
+test('LEON-NOTICE-2: a brief re-run for the same fire time after a restart sends nothing again', async () => {
+  const h = tessQuestionHarness();
+  const restarted = new Date(TUE_LATE_RUN.getTime() + 60_000);
+  assert.equal(await createBriefRunner(h.runAt(TUE_LATE_RUN))(briefJob(BRIEF_SINCE.toISOString()), TUE_BRIEF_FIRE), 'ok');
+  const sentBefore = h.sent.length;
+  assert.equal(await createBriefRunner(h.runAt(restarted))(briefJob(BRIEF_SINCE.toISOString()), TUE_BRIEF_FIRE), 'ok');
+  assert.equal(h.sent.length, sentBefore, h.sent.join('\n---\n'));
+});
+
 test('BULLPEN-358: a failed stale-waits read costs the brief that section only, and is logged', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
@@ -397,7 +434,8 @@ test('the brief runner asks Keg for the last 24 h and omits the lines when Keg f
   h.deps.selfDeploys = async () => {
     throw new Error('keg down');
   };
-  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  h.deps.now = () => AN_HOUR_LATER;
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), AN_HOUR_LATER), 'ok');
   assert.ok(!(h.sent[1] ?? '').includes('own deploys'));
   assert.ok(!storedDetail(h).includes('own deploys'));
   assert.ok(listEvents(h.db, 0, 1000).some((event) => event.kind === 'error' && event.payload['stage'] === 'brief_self_deploys'));
@@ -416,7 +454,8 @@ test('BULLPEN-201: the weekly digest shows how many releases needed Kevin over 3
   assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
   assert.match(h.sent.at(-1) ?? '', /^Releases: 100 in the last 30 days; 1 needed your approval \(1%, within the 1% target\)\.$/m);
   listed = [selfDeployRow({ id: id(101), state: 'rejected', classification: 'protected', releaseId: null })];
-  assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  h.deps.now = () => AN_HOUR_LATER;
+  assert.equal(await createDigestRunner(h.deps)(briefJob(DIGEST_SINCE.toISOString()), AN_HOUR_LATER), 'ok');
   const over = 'Releases: 101 in the last 30 days; 2 needed your approval (2.0%, over the 1% target). Why Keg asked: 1 large, 1 protected.';
   assert.ok((h.sent.at(-1) ?? '').includes(over), h.sent.at(-1));
   assert.ok(storedDetail(h, 'digest').includes(`- ${over}`), storedDetail(h, 'digest'));
