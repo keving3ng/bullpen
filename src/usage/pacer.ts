@@ -145,6 +145,13 @@ function staleDecision(input: PacerInput, band: Band, readings: WindowReading[],
 
 const MS_PER_HOUR = 3_600_000;
 
+/** BULLPEN-305: the run ceiling in force now, from the stored readings: the sprint maximum in a sprint, else the deadline rule. */
+export function currentRunCeiling(db: DatabaseSync, now: Date, limits: RunLimits = DEFAULT_RUN_LIMITS): number {
+  if (isSprint(now)) return limits.sprint;
+  const readings = latestReadings(db, now).map((reading) => effectiveReading(reading, now));
+  return deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: predictedRunCost(db), now, readings });
+}
+
 /** BULLPEN-305: assumed wall-clock length of one run, used to count the runs that fit before the weekly reset. */
 export const ASSUMED_RUN_HOURS = 1;
 

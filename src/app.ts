@@ -757,6 +757,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     projects: config.projects,
     perRepoRuns: config.runLimits.perRepo,
+    runLimits: config.runLimits,
     workbench: leonWorkbench,
     supervisor,
     pacer,

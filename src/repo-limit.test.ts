@@ -10,7 +10,8 @@ test('BULLPEN-298: bullpen keeps one run whatever the per-repo limit, other repo
   assert.equal(repoFull('overpour', ['overpour', 'overpour', 'overpour'], 3), true);
 });
 
-test('BULLPEN-298: the configured per-repo limit applies only during a sprint', () => {
-  assert.equal(effectivePerRepoRuns(5, new Date('2026-12-23T17:00:00Z')), 5);
-  assert.equal(effectivePerRepoRuns(5, new Date('2026-12-21T17:00:00Z')), 1);
+test('BULLPEN-305: the per-repo limit follows the current ceiling, capped by the configured value', () => {
+  assert.equal(effectivePerRepoRuns(5, 5), 5);
+  assert.equal(effectivePerRepoRuns(5, 1), 1);
+  assert.equal(effectivePerRepoRuns(2, 5), 2);
 });

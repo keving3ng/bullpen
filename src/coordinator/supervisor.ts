@@ -54,7 +54,7 @@ import { isSubscriptionUsageRefusal, resetDayOf, tierVerdict } from '../usage/fa
 import { isCreditExhausted, markCreditExhausted } from '../usage/failover-switches.js';
 import { OVERFLOW_CAP_STAGE, overflowCapLoggedThisMonth, remainingRunBudgetUsd } from '../usage/overflow.js';
 import type { OverflowProvider } from '../usage/overflow.js';
-import { decideOffSubscription } from '../usage/pacer.js';
+import { currentRunCeiling, decideOffSubscription } from '../usage/pacer.js';
 import type { Pacer, PacerDecision } from '../usage/pacer.js';
 import { readingsFromRateLimitInfo } from '../usage/readings.js';
 import { fastModeOffArgs } from '../runtime-settings.js';
@@ -803,7 +803,7 @@ export class Supervisor {
     if (failover !== undefined && 'reason' in failover) return this.refusePacer(input, failover, request);
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     // Synchronous pre-check without side effects: a dispatch the guard refuses now never mints.
-    const perRepoRuns = effectivePerRepoRuns(this.deps.config.runLimits.perRepo, new Date());
+    const perRepoRuns = effectivePerRepoRuns(this.deps.config.runLimits.perRepo, currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits));
     const preview = previewDispatch(this.deps.db, { ...input, knownProjects, perRepoRuns });
     if (!preview.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
@@ -837,7 +837,7 @@ export class Supervisor {
       return { ok: false, reason: step.refusal };
     }
     // Binding: state may have changed during the await (e.g. a directive revoked, another run started).
-    const guard = checkDispatch(this.deps.db, { ...input, knownProjects, perRepoRuns: effectivePerRepoRuns(this.deps.config.runLimits.perRepo, new Date()) });
+    const guard = checkDispatch(this.deps.db, { ...input, knownProjects, perRepoRuns: effectivePerRepoRuns(this.deps.config.runLimits.perRepo, currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits)) });
     if (!guard.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
       await this.revokeUnused(input, runId, step.credential);

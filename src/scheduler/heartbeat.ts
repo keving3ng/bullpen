@@ -24,6 +24,8 @@ import type { JobRunner } from './scheduler.js';
 import { errorMessage, isRecord } from '../errors.js';
 import { SerialQueue } from '../async.js';
 import { effectivePerRepoRuns, repoFull } from '../repo-limit.js';
+import { currentRunCeiling } from '../usage/pacer.js';
+import type { RunLimits } from '../usage/pacer.js';
 
 /**
  * The heartbeat checks Bullpen's state in plain code and wakes Leon only when something appeared
@@ -65,6 +67,8 @@ export type HeartbeatChange = {
 export interface HeartbeatDeps extends ReadyCandidateDeps {
   /** BULLPEN-298: runs one repo may hold (config runLimits.perRepo); absent: 1, the rule before the limit was configurable. */
   perRepoRuns?: number;
+  /** BULLPEN-305: the run ceilings; absent: DEFAULT_RUN_LIMITS. Sets the live ceiling the per-repo limit follows. */
+  runLimits?: RunLimits;
   redactor: Redactor;
   tz: string;
   keg: Pick<KegClient, 'serviceStatus'>;
@@ -695,9 +699,13 @@ async function dispatchAutoStart(deps: HeartbeatDeps, dispatcher: Pick<Superviso
   }
 }
 
+function liveCeiling(deps: HeartbeatDeps): number {
+  return currentRunCeiling(deps.db, deps.now(), deps.runLimits);
+}
+
 function nextAutoStart(deps: HeartbeatDeps, state: StoredHeartbeat, remaining: Set<ProjectConfig>): { project: ProjectConfig; top: ReadyCandidate } | undefined {
   const running = deps.supervisor.activeRuns().map((run) => run.project);
-  const perRepoRuns = effectivePerRepoRuns(deps.perRepoRuns ?? 1, deps.now());
+  const perRepoRuns = effectivePerRepoRuns(deps.perRepoRuns ?? 1, liveCeiling(deps));
   const now = deps.now();
   let best: { project: ProjectConfig; top: ReadyCandidate } | undefined;
   for (const project of remaining) {
@@ -766,7 +774,7 @@ async function askForStarts(deps: HeartbeatDeps, state: StoredHeartbeat, project
   for (const project of projects.filter(isProtectedProject)) {
     const running = deps.supervisor.activeRuns().map((run) => run.project);
     // A failed Workbench check leaves the last beat's candidates, which may be stale.
-    if (repoFull(project.name, running, effectivePerRepoRuns(deps.perRepoRuns ?? 1, deps.now())) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
+    if (repoFull(project.name, running, effectivePerRepoRuns(deps.perRepoRuns ?? 1, liveCeiling(deps))) || (state.failures[`workbench:${project.name}`] ?? 0) > 0) continue;
     const next = pickStartQuestion(deps, state, project.name, deps.now());
     if (next?.start !== undefined) await deps.ticketStarts.ask(next.ticket, next.start.fingerprint);
   }

@@ -3,16 +3,14 @@
  * and a run awaiting Keg's outcome holds its repo. Every other repo uses the configured per-repo limit (BULLPEN_PER_REPO_RUNS).
  */
 export const SELF_DEPLOY_PROJECT = 'bullpen';
-import { isSprint } from './usage/weekly-pace.js';
-
 const SELF_DEPLOY_RUN_LIMIT = 1;
 
 /**
- * The per-repo limit in force now: the configured value during a sprint, else 1. Outside a sprint the rule stays as it was
- * (overnight has no process ceiling, so raising it there would let a repo take several overnight runs).
+ * BULLPEN-305: the per-repo limit in force now. It follows the run ceiling (the process limit in force now, see
+ * currentRunCeiling) and never exceeds the configured per-repo value, so raising the ceiling raises it too.
  */
-export function effectivePerRepoRuns(configured: number, now: Date): number {
-  return isSprint(now) ? configured : 1;
+export function effectivePerRepoRuns(configured: number, ceiling: number): number {
+  return Math.min(configured, ceiling);
 }
 
 export function repoRunLimit(project: string, perRepoRuns: number): number {
