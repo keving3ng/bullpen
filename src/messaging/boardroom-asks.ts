@@ -53,7 +53,7 @@ function alreadyPosted(db: DatabaseSync, ask: OpenBoardroomAsk): boolean {
 
 function earlierPostedVersions(db: DatabaseSync, ask: OpenBoardroomAsk): number[] {
   const rows = db
-    .prepare(`SELECT DISTINCT json_extract(payload, '$.version') AS version FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') != ?`)
+    .prepare(`SELECT DISTINCT json_extract(payload, '$.version') AS version FROM events WHERE kind = ? AND json_extract(payload, '$.askId') = ? AND json_extract(payload, '$.version') < ?`)
     .all(POSTED_KIND, ask.id, ask.version);
   return rows.map((row) => Number(row['version']));
 }
