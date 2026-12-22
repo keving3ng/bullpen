@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../store/db.js';
-import { findingCounts, findingFingerprint, recordFilingFindings } from './findings-lifecycle.js';
+import { findingCounts, findingFingerprint, recordFilingFindings, resolveFinding } from './findings-lifecycle.js';
 import type { Finding } from './report.js';
 
 const NOW = new Date('2026-12-19T06:00:00.000Z');
@@ -34,13 +34,24 @@ test('BULLPEN-262: the same finding keeps one identity across wording case and p
 test('BULLPEN-262: a finding is new when first filed, open when a later report repeats it', () => {
   const db = openTestDb();
   recordFilingFindings(db, [finding('Stale lock')], NOW, 'doc-1');
-  assert.deepEqual(findingCounts(db), { new: 1, open: 0 }, 'after first report');
+  assert.deepEqual(findingCounts(db), { new: 1, open: 0, resolved: 0, reopened: 0 }, 'after first report');
   recordFilingFindings(db, [finding('stale lock')], LATER, 'doc-2');
-  assert.deepEqual(findingCounts(db), { new: 0, open: 1 }, 'after repeat');
+  assert.deepEqual(findingCounts(db), { new: 0, open: 1, resolved: 0, reopened: 0 }, 'after repeat');
 });
 
 test('BULLPEN-262: a repeat within one report counts once', () => {
   const db = openTestDb();
   recordFilingFindings(db, [finding('Stale lock'), finding('stale lock')], NOW, 'doc-1');
-  assert.deepEqual(findingCounts(db), { new: 1, open: 0 });
+  assert.deepEqual(findingCounts(db), { new: 1, open: 0, resolved: 0, reopened: 0 });
+});
+
+test('BULLPEN-262: a resolved finding reopens when a later report repeats it, and resolving needs a verification reference', () => {
+  const db = openTestDb();
+  const stale = finding('Stale lock');
+  recordFilingFindings(db, [stale], NOW, 'doc-1');
+  assert.throws(() => resolveFinding(db, findingFingerprint(stale), LATER, ' '), /verification reference/, 'blank reference refused');
+  assert.equal(resolveFinding(db, findingFingerprint(stale), LATER, 'BULLPEN-262'), true);
+  assert.deepEqual(findingCounts(db), { new: 0, open: 0, resolved: 1, reopened: 0 }, 'after resolve');
+  recordFilingFindings(db, [stale], LATER, 'doc-2');
+  assert.deepEqual(findingCounts(db), { new: 0, open: 0, resolved: 0, reopened: 1 }, 'after repeat');
 });

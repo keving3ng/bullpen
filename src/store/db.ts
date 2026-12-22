@@ -344,6 +344,7 @@ CREATE TABLE IF NOT EXISTS audit_findings (
   last_seen TEXT NOT NULL,
   reports_seen INTEGER NOT NULL DEFAULT 1,
   resolved_at TEXT,
+  verified_by TEXT,
   first_doc_id TEXT,
   last_doc_id TEXT
 );
