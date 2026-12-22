@@ -58,6 +58,7 @@ import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertR
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
+import { recordReviewerBlock } from './block-event.js';
 import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
 
@@ -852,6 +853,8 @@ export class ReleaseJob {
       if (blocking.length > 0) {
         recordFindings(this.deps.db, row.id, blocking);
         await this.fileRepeatedFindings(row, plan, blocking);
+        const named = blamedTickets(output);
+        recordReviewerBlock(this.deps.db, this.deps.redactor, this.deps.projectName, { release: row.id, blocked: named.length > 0 ? named : row.tickets, reason: blocking.map((finding) => finding.text).join(' '), planHead: plan.mainHead });
       }
       // BULLPEN-201: a block pinned on some tickets holds only their change; the rest ship on the next beat.
       if (await this.holdBlamed(row, plan, blamedTickets(output), findings)) return;

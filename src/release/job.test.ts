@@ -14,6 +14,7 @@ import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
 import type { ReleaseJobDeps } from './job.js';
+import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
 import { insertRelease, markSubmitted } from './store.js';
 import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
@@ -524,6 +525,12 @@ function blockedOn(tickets: readonly string[]): ReleaseRunOutcome {
   const output = [`reviewer important [${tickets[0] ?? ''}]: misses acceptance`, `reviewer blocked tickets: ${tickets.join(', ')}`, 'self-deploy failed: the reviewer blocked the change'].join('\n');
   return { step: 'self-deploy', code: 5, output };
 }
+
+test('BULLPEN-331: a refused release emits exactly one reviewer-blocked event', async () => {
+  const h = setup({ outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] });
+  await h.beats(1);
+  assert.equal(h.stages().filter((stage) => stage === REVIEWER_BLOCKED_STAGE).length, 1, 'one event per refused release');
+});
 
 test('BULLPEN-201 (decision 6): a reviewer block on one ticket holds only its change: a candidate without it ships at once and closes the rest, main is joined unchanged, and the held work ships next', async () => {
   const options: Setup = { outcomes: [blockedOn(['BULLPEN-95'])], subjects: [...SUBJECTS] };
