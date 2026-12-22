@@ -1,0 +1,186 @@
+# Supervisor: responsibilities and pre-refactor baseline (BULLPEN-271, I-M4)
+
+Kevin approved splitting the supervisor into modules a step at a time. This document is step zero: it records where
+things stand before any runtime code moves. It maps what `src/coordinator/supervisor.ts` does today, who calls it, which
+tests pin each part and which trust boundaries each part crosses. It also proposes phases. **No runtime code changed.**
+
+Measured on 2026-12-22. "Unknown" means the number cannot be read from this repository; each one says where it lives.
+
+## 1. Baseline
+
+| Item | Value |
+| --- | --- |
+| Baseline commit | `c9d867909376c2db5cd6a385178587df54539e9c` (origin/main, 2026-12-22 23:22 UTC, BULLPEN-267) |
+| `src/coordinator/supervisor.ts` | 4,204 lines; one class `Supervisor` with 224 methods, 23 of them public |
+| `src/coordinator/supervisor.test.ts` | 4,652 lines, 232 top-level tests |
+| Rest of `src/coordinator/` | 11,017 lines in 67 files (tests included), already split out (worktree, stream, finalize, guarded-push, live-check, awaiting-deploy, pr-watch, resource-guard, dep-cache, ...) |
+| Imports | 83 modules: 34 in `src/coordinator/`, 5 `node:`, 44 elsewhere (`usage/`, `store/`, `clients/`, `release/`, `selfdeploy/`, `triage/`, `scheduler/`, `prototypes/`, `messaging/`, `audit/`, `memory/`, plus root modules) |
+| `SupervisorDeps` | 47 injected fields (db, redactor, config, workbench, getSecret, git, spawnClaude, now, pacer, kegMinter, kegSelfDeploys, githubPulls, liveCheck, guardedPush, ...) |
+| DOC-D697106CFBDC | **Unknown.** It is a Workbench document. Runs cannot read Workbench, and no copy is in the repo or in run memory. Check the phases in section 5 against it before phase 1 starts. |
+
+## 2. The 100-commit sample
+
+Reproduce it from the repo root. The output is one row per commit: short sha, date, touches supervisor.ts (0/1),
+touches supervisor.test.ts (0/1), files changed, module count, modules, subject. A "module" is `src/<dir>`,
+`src/(root)`, `web`, `docs`, `scripts`, `test`, `config` or `(repo root)`.
+
+```sh
+B=c9d867909376c2db5cd6a385178587df54539e9c
+git log --no-merges -n 100 --format='@%H|%cI|%s' --name-only "$B" | awk -F'|' '
+function mod(f,  p,k) { k=split(f,p,"/");
+  if (p[1]=="src") return (k==2 ? "src/(root)" : "src/" p[2]);
+  if (p[1]=="web" || p[1]=="docs" || p[1]=="scripts" || p[1]=="test" || p[1]=="config") return p[1];
+  return "(repo root)" }
+function emit(  k,c,l) { c=0; l=""; for (k in mods) { c++; l=l k "," } printf "%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\n", substr(h,1,9), d, sup, supt, n, c, l, s }
+/^@/ { if (h!="") emit(); h=substr($1,2); d=$2; s=$3; n=0; split("",mods); sup=0; supt=0; next }
+NF==0 { next }
+{ n++; if ($0=="src/coordinator/supervisor.ts") sup=1; if ($0=="src/coordinator/supervisor.test.ts") supt=1; mods[mod($0)]=1 }
+END { emit() }' > rows.tsv
+```
+
+The sample covers `70a16bfbf` (2026-12-22 04:46 UTC) to `c9d867909` (2026-12-22 23:22 UTC). That is one day of very
+active work, so the numbers below are a snapshot. The longer-history rows give context.
+
+### Supervisor touch share
+
+| Measure | Sample (100 commits) |
+| --- | --- |
+| Commits touching `supervisor.ts` | **9 (9%)** |
+| Commits touching `supervisor.test.ts` | 12 (12%) |
+| Commits touching either file | 15 (15%) |
+| Lines changed in `supervisor.ts` | +162 / -30, out of +5,205 / -1,095 across all files (about 3% of added lines) |
+| Supervisor commits | `7a6f21749` 289, `4642448d2` `d48bdad1b` `f410cc6b7` `b033a0b52` `95a7ea4b8` 326, `b95a14f65` 326 revert, `b0821cf81` 307, `3f3fe9584` 263 |
+
+Longer history: each window is 100 consecutive non-merge commits before the baseline. The count is commits touching
+`supervisor.ts`.
+
+| Window | Dates | supervisor.ts |
+| --- | --- | --- |
+| 0-99 (the sample) | 12-22 | 9 |
+| 100-199 | 12-17 .. 12-21 | 24 |
+| 200-299 | 12-10 .. 12-18 | 40 |
+| 300-399 | 12-07 .. 12-10 | 24 |
+| 400-499 | 12-03 .. 12-07 | 35 |
+| 500-599 | 12-01 .. 12-03 | 26 |
+| All history | 2026-11-29 .. 12-22 | 167 of 645 (26%) |
+
+### Edits across modules
+
+- 45 of 100 commits touch more than one module. 28 touch more than one `src/` module (docs, scripts and repo-root
+  files left out).
+- Every one of the 9 commits that touch `supervisor.ts` also touches at least one other module. The modules they
+  touch with it: `src/coordinator` 9, `src/scheduler` 5, `src/store` 5, `scripts` 5, `src/triage` 4, `docs` 2,
+  `src/web` 1, `src/(root)` 1, `test` 1.
+- Modules touched most in the sample: `scripts` 36 (nearly all of it `scripts/test-budget.json`, which BULLPEN-269
+  has since removed), `src/triage` 22, `src/scheduler` 18, `src/coordinator` 18, `src/(root)` 17, `src/release` 16.
+- Modules per commit: 1 module 55, 2 modules 23, 3 modules 6, 4 modules 6, 5 modules 8, 7 or more 2.
+
+### Conflicts, incidents, elapsed time and token use
+
+| Item | Result |
+| --- | --- |
+| Merge or rebase conflicts | **Unknown.** Main is rebase-only, so git keeps no conflict record. Rebase results are in Bullpen's run transcripts and self-deploy events (`stale_base`), not in the repo. Nearest measure: 36 of the 100 commits edited the shared `scripts/test-budget.json`, which BULLPEN-269 then retired. |
+| Reverts in the sample (incidents) | BULLPEN-326 sprint window: `95a7ea4b8` and `2203e8d4d` were reverted by `b95a14f65` and `045410dfd`, then rebuilt in 13 more commits (`ea55aa9bb` .. `1e05e87d0`). |
+| Earlier supervisor reverts | The 2026-12-16..18 release split: BULLPEN-175 (`dd9bbee65`, `2afd28fff`, `ada5f4690`, `291cec9d6`), BULLPEN-176 (`590d72508`, `a7761e8c8`), BULLPEN-219 (`bb2bf5ed1`). Each one undid lines in `supervisor.ts` only so that other tickets could ship. |
+| Production incidents (Keg health, rollbacks) | **Unknown.** They live in Keg and Workbench, which runs cannot read. |
+| Elapsed time per ticket | Commit span only (first to last commit in the sample, author time): BULLPEN-326 15 commits over 464 min; 289, 307 and 263 one commit each; BULLPEN-259 7 commits over 27 min. **Run wall time is unknown**: it is in Bullpen's `runs` table. |
+| Token use and cost | **Unknown.** It is in Bullpen's `runs.cost_usd` and usage rows (see `docs/OPERATIONS.md`, "Coordinator model"), not in git. |
+
+## 3. Who calls the supervisor
+
+Production importers: `src/app.ts` (builds it and wires every dependency), `src/scheduler/heartbeat.ts`,
+`src/scheduler/auto-dispatch.ts`, `src/triage/start-now.ts`, `src/leon/tool-kit.ts` and `tools-runs.ts`,
+`src/release/job.ts`, `src/healing/conditions.ts` and `build.ts`, `src/office/snapshot-build.ts`,
+`src/messaging/notice-text.ts`, `src/web/api.ts` and `overview.ts`. Several of them type it narrowly with
+`Pick<Supervisor, ...>`.
+
+| Public method | Callers |
+| --- | --- |
+| `dispatch` | heartbeat, triage start-now, Leon `tools-runs` |
+| `activeRuns` | app (12 uses), release job, auto-dispatch, heartbeat, Leon |
+| `stop`, `message` | app (shutdown), Leon |
+| `apiCreditReady` | auto-dispatch |
+| `autonomousClaudeAuth`, `remoteMain`, `mainBundle`, `buildCandidate`, `joinCandidate` | release job |
+| `runActivity`, `restartAttempt`, `endForHealing`, `leftoverWorkDirs`, `cleanupLeftoverWorkDirs` | healing |
+| `reconcileOnStartup`, `startBackgroundChecks`, `stopBackgroundChecks`, `commandRoots`, `checkDocsGaps` | app |
+| `recheckPullRequests`, `recheckSelfDeploys`, `whenIdle` | tests and background checks |
+
+Exported constants and helpers other modules use: `RELEASE_WAITING`, `MAX_RUN_MS`, `KILL_GRACE_MS`,
+`HUMAN_ONLY_UNREADABLE_REASON`, `heldBranchFor`, `kegCredentialTtlSeconds`, and the types `RunSummary`,
+`DispatchRequest`, `SupervisorDeps`, `RunActivity`, `PushDeployDone`, `OverflowCapInfo`, `ChoiceQuestion`.
+
+## 4. What the supervisor does, and its side effects
+
+Line ranges are at the baseline. "Tests" are lines in `supervisor.test.ts`. Every one of those tests goes through the
+public `Supervisor` interface (dispatch, stop, reconcile and so on) with fakes, so a test keeps passing when code moves
+behind that interface. That is what makes them good pins.
+
+| # | Area | Methods (lines) | Side effects | Tests (lines) |
+| --- | --- | --- | --- | --- |
+| A | Dispatch guard: directive, repo lock, holds, human-only labels, approved-text fingerprint, sprint window, protected projects | `dispatch`, `dispatchNow`, `guardedRunConflict`, `deployPause`, `humanOnlyRefusal`, `logHoldRefusal` (771-966, 1384) | `events` rows, Workbench label read | 1002-1012, 3286-3398, 4283-4317 |
+| B | Keg credentials: mint, revoke, TTL, leftovers | `kegCredentialFor` .. `revokeLeftoverCredentials`, `kegCliToken`, `revokeRunCredential` (967-1076, 3133, 1675) | Keg minter HTTP, vault reads, `runs.keg_credential_id` | 2539-2898 |
+| C | Pacing, billing and overflow: pacer, API credit, OpenRouter, cost | `pacedPriority` .. `notifyOverflowCap`, `apiCreditReady`, `autonomousClaudeAuth`, `attemptBudgetUsd` .. `isOverflowBudgetSpent`, `observeUsage`, `recordReportedCost`, `recordCostCompleteness`, `recordUsageDelta` (1077-1299, 3171-3219, 3361-3376, 3558, 3775) | pacer state, usage rows, notices, vault read of overflow keys | 2162-2531 |
+| D | Release helpers for the release job | `remoteMain`, `mainBundle`, `candidateGit`, `buildCandidate`, `joinCandidate` (1192-1228) | trusted git with GitHub token, fresh repos | release job tests |
+| E | Run lifecycle: start, claim, heartbeat, deadline, stop, finish, Workbench write | `startRun`, `execute`, `claim*`, `refuse*`, `coordinateUntilDeadline`, `deliverRun`, `beat`, `sendHeartbeat`, `terminate`, `finish`, `writeWorkbench`, `cleanup`, `reportRun`, `stop`, `message` (1300-1312, 1526-1929, 3569-3751) | Workbench claim, heartbeat and PATCH, `runs` rows, `events`, signals to the process group | 891-1530 |
+| F | Coordinator attempts: model choice, Opus retry, visual rerun, prompt, stream, transcript, check baseline | `runCoordinator`, `runCoordinatorAttempts`, `timedSetup`, `readyDependencies`, `runModelPass`, `passFromResult`, `runAttempt`, `modelFor`, `stopForVisualEdit`, `promptFor`, `limitsNote`, `priorEffectsNoteFor` .. `deploysFact`, `recordLine`, `noteProgress`, `teeTranscript`, `closeTranscript` (2569-2770, 3261-3560) | spawns `claude`, writes the 0600 transcript, redacts, `events` | 1134-1197, 1504, 1564-1588, 4450-4498 |
+| G | Workspace and isolation: run dir, worktree, tool cache, seeds, guarded user, reviewer auth, kill-all, leftovers, memory prune | `prepareRun`, `prepareGuardedRun`, `withSeeds`, `seedOne`, runners, `prepareToolWorktree`, `prepareRunDir`, `writeReviewerAuthFile`, `ensure*ReposDir`, `leftover*`, `cleanLeftover`, `removeWorktreeLogged`, `kill*`, `removeRunDir`, `unlinkIfPresent`, `pruneMemory*`, `reconcileOnStartup`, `reconcileRow` (1314-1330, 1452-1519, 2958-3260, 3751-3774, 3991-4151) | chown/chmod/mkdir/rm, git worktrees, coord-uid processes, token files | 546-562, 1523-1564, 1597-2114, 3255, 3967-4213, 4330-4435 |
+| H | Push and PR delivery: guarded push, held commits, PR mode, PR watches, main-untouched check | `pushGuarded`, `holdCommit`, `deliverPullRequest`, `blockOnOpenPull`, `checkPull`, `checkWatchedPull`, `createPrWatches`, `finishPrWatch`, `endRefusedReviewWatch`, `afterPrMerged`, `afterPushDeploy`, `runPrModeCoordinator`, `mainHead`, `checkMainUntouched` (2292-2568, 2598-2650) | GitHub push and PR API, `pr_watches` rows | 3231, 3732-4057 |
+| I | Docs-only guard and docs gaps | `checkDocsOnly`, `judgeDocsChanges`, `withDocsGap`, `checkDocsGaps`, `describeDocsGap`, `listRemoteRefs`, `changesOnMain`, `walkMainInFreshRepo`, `recordDocsBase` (2771-2957) | `docs_check` rows, git ls-remote, fresh clones, notices | 3429-3659 |
+| J | Self-deploy watch for the bullpen project | `createAwaitingDeploys` .. `finishAwaiting`, `selfDeployRunEnd`, `captureSelfDeployRecord`, `adoptSelfDeploy` (3784-3990) | Keg self-deploy API reads, Workbench, notices | 2964-3212 |
+| K | Result extras: choices, pictures, proposals, live check, micro-retro, check tickets, write-ups | `readChoice` .. `proposalFiled`, `liveCheckApplies` .. `applyLiveCheck`, `recordMicroRetro`, `fileCheckForRecurringBlocker`, `flagMissingCheck`, `recordPlainSummary`, `recordRunWriteup`, `workbenchHandoff` (1930-2291, 2744-2770) | Workbench artifacts and documents, Telegram album, live screenshots, write-ups store | 944-978, 1074, 4527-4631 |
+| L | Healing hooks | `runActivity`, `restartAttempt`, `endAttempt`, `endForHealing` (1396-1451) | signals, claim release | 4235-4268 |
+
+Shared state that every area reads: `active` (the map of live runs), `repoLocks`, `dispatching` (the serial queue),
+`this.deps.db` (62 uses, 22 prepared statements, nearly all on `runs`) and the event helpers (132 calls). Any module
+split out has to take these as injected values. It must not reach back into the class.
+
+## 5. Proposed phases
+
+Rules for every phase. They follow AGENTS.md and the refactor rules in the coordinator prompt.
+
+- Pin first: the tests listed for the area must pass on the commit before the move. Do not move or rewrite them in
+  the same commit.
+- Move code behind the same public `Supervisor` methods. Move every caller and delete the old path in the same change.
+  Add no behaviour.
+- One area per ticket and per release, so a revert takes out exactly one phase.
+- Trust boundary: `src/import-boundaries.test.ts` names `supervisor.ts` as an allowed importer of `src/secrets.ts`,
+  `src/dispatch-authority.ts`, `src/ticket-starts.ts` and `src/triage/approval.ts`. Adding a new importer **needs
+  Kevin**. An extracted module should take functions passed in from the supervisor (`secret`, `event`, `now`)
+  instead of importing those modules.
+
+| Phase | Area | Expected interface | Trust boundaries | Pinning tests | Rollback |
+| --- | --- | --- | --- | --- | --- |
+| 0 (this ticket) | Baseline only | none | none | none | none |
+| 1 | B Keg credentials | `createRunCredentials({ minter, kegTokens, secret, db, event, now, ttl })` with `forDispatch(input, runId)`, `revoke(context)`, `revokeLeftovers()` | token separation, secret reads, never print a minted token | 2539-2898 (about 30 tests) | revert one commit; no schema change |
+| 2 | C Pacing and billing | `createRunBilling({ pacer, config, db, secret, notify, now })` with `admit(input)`, `charge(run, ...)`, `apiCreditReady`, `autonomousClaudeAuth` (the supervisor keeps thin delegates for callers) | API keys, monthly caps | 2162-2531 | revert one commit |
+| 3 | I Docs guard | `createDocsGuard({ git, db, notify, config })` with `check(run, decision)`, `gaps()`, `recordBase(run)` | protected docs project (kegclaude), instruction-path alerts | 3429-3659 | revert one commit |
+| 4 | H PR delivery and watches | grow the existing `pr-watch.ts` and `guarded-push.ts` with `deliverPull(run, decision)` and `checkMainUntouched` | guarded push, denied paths, GitHub tokens | 3231, 3732-4057 | revert one commit |
+| 5 | J Self-deploy watch | grow the existing `awaiting-deploy.ts` with `runEnd(run, decision)` and `adopt(row)` | C1: a bullpen "done" comes only from Keg | 2964-3212 | revert one commit; check in staging that a parked run survives a restart across the revert |
+| 6 | K Result extras | `createResultExtras({ workbench, artifacts, askWithImages, liveCheck })` with `apply(run, decision)` | proposal identity (BULLPEN-85), live check gate (BULLPEN-90), untrusted text | 944-978, 1074, 4527-4631 | revert one commit |
+| 7 | G Workspace and isolation | `createRunWorkspace({ fs, exec, git, guarded, config })` with `prepare(run)`, `cleanup(run, ...)`, `leftovers()` | coord uid separation, guarded user, token files, symlink refusal, kill-all | 546-562, 1523-2114, 3255, 3967-4213, 4330-4435 | revert one commit; last because it carries the most risk |
+| stays | A, D, E, F, L | `Supervisor` keeps dispatch authority, the run lifecycle and the attempts | dispatch authority, owner and trust gates | as above | n/a |
+
+Areas A, E and F stay in the class on purpose. The dispatch guard is where the import-boundary allowlist expects
+dispatch authority to sit. The lifecycle and the attempts hold the shared run state that every other area hangs from.
+
+## 6. Work running at the same time
+
+At the baseline, branches with commits that are not on main (`git rev-list --count origin/main..<branch>`):
+
+| Branch | Ahead | Touches supervisor.ts | Note |
+| --- | --- | --- | --- |
+| `bullpen-307-visual-model` | 3 | yes, `runCoordinator` (area F) and `SupervisorDeps` | Main already has BULLPEN-307 in another form (`b0821cf81`, `stopForVisualEdit`). This branch looks superseded. Confirm before phase 1 and delete it if so. It does not overlap phases 1 to 7. |
+| `bullpen-311-test-suites` | 3 | no | test runner flags on macOS |
+| `bullpen-release-merge-commits` | 1 | no | release candidate |
+| `claude/bullpen-262-audit-findings` | 9 | no | audit |
+| Branches from 2026-12-10 to 12-12 (`bullpen-94-setup-timing`, `152-requeue-reason`, `154-before-diff-routes`, `163-ship-continuously`, `166-release-pacer-exempt`, `168-release-concurrency`) | 1-8 | yes | stale; their tickets shipped in other commits |
+
+The main checkout `/data/repos/bullpen` sits at `e75403ff4` (2026-12-03). No work in it is ahead of main.
+
+Coordination before each phase:
+
+1. Read DOC-D697106CFBDC against section 5 and adjust the phase order.
+2. Run `git fetch && git log origin/main..origin/<branch> -- src/coordinator/supervisor.ts` for every branch, and check
+   the Ready and In Progress queues for tickets in the same area. Start a phase only while nothing else edits that
+   area.
+3. A phase ships alone, in its own release, so that a revert is one commit.
