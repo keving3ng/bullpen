@@ -177,6 +177,8 @@ interface FakeOptions {
   /** BULLPEN-188: the first claim times out but Workbench took it, for this agent (`self`) or another; then onClaimLanded. */
   claimLandsUnanswered?: string;
   onClaimLanded?: () => unknown;
+  /** BULLPEN-242: runs at the start of every getTicketState read (the lost-claim checks before and after the wait). */
+  onTicketStateRead?: (read: number) => unknown;
   /** BULLPEN-140: the audit writes (record_dispatch, record_delivery) are refused. */
   auditFails?: boolean;
   /** The claim gets Workbench's 409 project_paused. */
@@ -374,6 +376,7 @@ function requireCompletionAuthority(patch: Record<string, unknown>, claimToken: 
 
 function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicketStates): (agent: string) => WorkbenchClient {
   let claimHolder: string | undefined;
+  let ticketStateReads = 0;
   return (agent) => {
     const record = (method: string, ...args: unknown[]): void => {
       calls.push({ agent, method, args });
@@ -443,6 +446,8 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async getTicketState(id) {
         record('getTicketState', id);
+        ticketStateReads += 1;
+        options.onTicketStateRead?.(ticketStateReads);
         const state = states.get(id) ?? { status: 'in_progress', blocker: undefined };
         const claim = claimHolder === undefined ? {} : { claimActive: true, claimOwner: claimHolder };
         return { ticket: { ...makeTicket(), id, status: state.status, version: 5 }, blocker: state.blocker, ...claim };
@@ -1431,6 +1436,16 @@ test('BULLPEN-188: a claim that timed out but landed is taken back with a reason
     const seen = [claims.length, /answer was lost/.test(claims[1] ?? ''), touched, h.spawns.length, h.runRow(runId)?.['outcome']];
     assert.deepEqual(seen, recovered ? [2, true, true, 1, 'done'] : [1, false, false, 0, holder === 'self' ? 'claim_unreachable' : 'claim_failed'], name);
   }
+});
+
+test('BULLPEN-242: a run that takes a token for the ticket during the recovery wait stops the recovery claim', async () => {
+  const holdTokenOnSecondRead = (read: number): void => {
+    if (read === 2) h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, claim_token, cost_complete) VALUES ('meanwhile', 'overpour', ?, 0, 'awaiting_deploy', '', 'held', 1)").run(TICKET_ID);
+  };
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLandsUnanswered: 'self', onTicketStateRead: holdTokenOnSecondRead });
+  const runId = await dispatchAndWait(h);
+  const seen = [h.wbCalls.filter((call) => call.method === 'claim').length, h.wbCalls.filter((call) => call.method === 'getTicketState').length, h.spawns.length, h.runRow(runId)?.['outcome']];
+  assert.deepEqual(seen, [1, 2, 0, 'claim_unreachable']);
 });
 
 test('BULLPEN-140: a run records one started dispatch with its run id, directive, model and trigger, and a done run its delivery before closing', async () => {
