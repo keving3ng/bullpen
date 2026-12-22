@@ -31,6 +31,11 @@ export function findOpenTicketStart(db: DatabaseSync, ticket: string, fingerprin
   return row === undefined ? undefined : rowOf(row);
 }
 
+/** Whether any request for this ticket is open, at any text (a request for an earlier text still counts). */
+export function hasOpenTicketStart(db: DatabaseSync, ticket: string): boolean {
+  return db.prepare('SELECT 1 AS hit FROM ticket_starts WHERE ticket = ? AND closed_at IS NULL LIMIT 1').get(ticket) !== undefined;
+}
+
 /** Requests whose answer Bullpen has not acted on yet: open and not known to be approved. */
 export function listUnansweredTicketStarts(db: DatabaseSync): TicketStartRow[] {
   return db.prepare('SELECT id, ticket, fingerprint FROM ticket_starts WHERE closed_at IS NULL AND approved_seen = 0 ORDER BY rowid').all().map(rowOf);

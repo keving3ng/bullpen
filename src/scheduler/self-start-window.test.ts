@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { openDatabase } from '../store/db.js';
+import { recordTicketStart } from '../store/ticket-starts.js';
 import { appendEvent } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { ticketFingerprint } from '../triage/approval.js';
@@ -16,7 +17,7 @@ const OPEN = new Date('2026-12-23T12:00:00Z');
 
 function windowTicket(id: string, overrides: Partial<WindowTicket> = {}): WindowTicket {
   const grant = grantFor(id);
-  return { id, digest: grant.digest, status: 'unasked', denied: false, labels: [], labelsUnreadable: undefined, ...overrides };
+  return { id, digest: grant.digest, status: 'unasked', denied: false, openRequest: false, labels: [], labelsUnreadable: undefined, ...overrides };
 }
 
 test('BULLPEN-326: a listed ticket with its real labels starts in the window', () => {
@@ -32,7 +33,7 @@ test('BULLPEN-326: a listed ticket with its real labels starts in the window', (
 });
 
 test('BULLPEN-326: the window refuses any ticket not on the list, whatever else holds', () => {
-  assert.equal(selfStartWindowAllows(SELF_START_GRANTS, { id: 'BULLPEN-340', digest: grantFor('BULLPEN-239').digest, status: 'unasked', denied: false, labels: [] }, OPEN), false);
+  assert.equal(selfStartWindowAllows(SELF_START_GRANTS, { id: 'BULLPEN-340', digest: grantFor('BULLPEN-239').digest, status: 'unasked', denied: false, openRequest: false, labels: [] }, OPEN), false);
 });
 
 test('BULLPEN-326: the window refuses a shipped ticket (263) even with its own digest', () => {
@@ -44,6 +45,7 @@ test('BULLPEN-326: the window refuses on the window end, a denial, an open reque
     ['window closed', windowTicket('BULLPEN-239'), SELF_START_WINDOW_ENDS, false],
     ['recorded denial', windowTicket('BULLPEN-239', { denied: true }), OPEN, false],
     ['open request, may hide a denial not yet read', windowTicket('BULLPEN-239', { status: 'waiting' }), OPEN, false],
+    ['open request for an earlier text, reverted to the granted text', windowTicket('BULLPEN-239', { openRequest: true }), OPEN, false],
     ['text changed since the grant', windowTicket('BULLPEN-239', { digest: 'changed' }), OPEN, false],
     ['sensitive label added after the grant', windowTicket('BULLPEN-239', { labels: ['secrets'] }), OPEN, false],
     ['human-held label added after the grant', windowTicket('BULLPEN-239', { labels: ['human-only'] }), OPEN, false],
@@ -55,8 +57,9 @@ test('BULLPEN-326: the window refuses on the window end, a denial, an open reque
 });
 
 test('BULLPEN-326: a claimed window start is refused once the window closes, a denial is recorded, the text changed, or a sensitive or human-held label appears', () => {
-  const claim = (fields: { labels?: string[]; labelsUnreadable?: true; digest?: string }, now: Date, record?: 'denied'): boolean => {
+  const claim = (fields: { labels?: string[]; labelsUnreadable?: true; digest?: string; openEarlierText?: true }, now: Date, record?: 'denied'): boolean => {
     const db = openDatabase(':memory:');
+    if (fields.openEarlierText === true) recordTicketStart(db, { id: 'r-old', ticket: 'BULLPEN-239', fingerprint: 'earlier-text' }, now);
     if (record !== undefined) appendEvent(db, new Redactor(), { actor: 'test', kind: 'ticket_start', ticket: 'BULLPEN-239', payload: { request: 'r1', state: record } });
     return windowAllowsClaim(db, { id: 'BULLPEN-239', digest: fields.digest ?? grantFor('BULLPEN-239').digest, labels: fields.labels ?? [], labelsUnreadable: fields.labelsUnreadable }, now);
   };
@@ -68,6 +71,7 @@ test('BULLPEN-326: a claimed window start is refused once the window closes, a d
     ['human-held label added after the grant', false, claim({ labels: ['human-only'] }, OPEN)],
     ['labels unreadable at claim', false, claim({ labelsUnreadable: true }, OPEN)],
     ['denial recorded', false, claim({}, OPEN, 'denied')],
+    ['open request for an earlier text', false, claim({ openEarlierText: true }, OPEN)],
   ];
   for (const [name, expected, actual] of cases) assert.equal(actual, expected, name);
 });

@@ -14,6 +14,7 @@ import type { HasKegToken } from '../keg-token-presence.js';
 import { START_UNAPPROVED_REASON } from '../ticket-starts.js';
 import type { StartStatus, TicketStartGate } from '../ticket-starts.js';
 import { isTrustedCreatorStart } from '../trusted-start.js';
+import { hasOpenTicketStart } from '../store/ticket-starts.js';
 import { SELF_START_GRANTS, hasRecordedDenial, selfStartWindowAllows } from './self-start-window.js';
 import { refuseUnapprovedExternalTicket, ticketFingerprint } from '../triage/approval.js';
 import { refuseUntriagedTicket } from '../triage/events.js';
@@ -90,7 +91,7 @@ export async function inactiveWorkbenchProjects(workbench: Pick<WorkbenchClient,
 
 function windowAllowsTicket(db: DatabaseSync, ticket: WorkbenchTicket, status: StartStatus, now: Date): boolean {
   try {
-    return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, id: ticket.id, digest: ticketFingerprint(ticket), status, denied: hasRecordedDenial(db, ticket.id) }, now);
+    return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, id: ticket.id, digest: ticketFingerprint(ticket), status, denied: hasRecordedDenial(db, ticket.id), openRequest: hasOpenTicketStart(db, ticket.id) }, now);
   } catch {
     return false;
   }

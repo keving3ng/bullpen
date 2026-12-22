@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchTicket } from '../clients/workbench.js';
+import { hasOpenTicketStart } from '../store/ticket-starts.js';
 import { hasHumanHold } from '../trusted-start.js';
 
 /**
@@ -81,11 +82,12 @@ export type WindowTicket = Pick<WorkbenchTicket, 'labels' | 'labelsUnreadable'> 
   readonly digest: string;
   readonly status: WindowStartStatus;
   readonly denied: boolean;
+  readonly openRequest: boolean;
 };
 
 export function selfStartWindowAllows(grants: readonly SelfStartGrant[], ticket: WindowTicket, now: Date): boolean {
   if (now.getTime() >= SELF_START_WINDOW_ENDS.getTime()) return false;
-  if (ticket.status !== 'unasked' || ticket.denied) return false;
+  if (ticket.status !== 'unasked' || ticket.denied || ticket.openRequest) return false;
   if (!grants.some((grant) => grant.ticket === ticket.id && grant.digest === ticket.digest)) return false;
   try {
     return !hasHumanHold(ticket) && !isSensitiveTicket({ title: '', description: '', acceptance: '', labels: ticket.labels });
@@ -98,8 +100,8 @@ export function selfStartWindowAllows(grants: readonly SelfStartGrant[], ticket:
  * Whether a claimed window start may still run: the window is open, no denial is recorded, and the text matches its grant.
  * A read error throws, and the claim is then refused.
  */
-export function windowAllowsClaim(db: DatabaseSync, ticket: Omit<WindowTicket, 'status' | 'denied'> & { readonly id: string; readonly digest: string }, now: Date): boolean {
-  return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, status: 'unasked', denied: hasRecordedDenial(db, ticket.id) }, now);
+export function windowAllowsClaim(db: DatabaseSync, ticket: Omit<WindowTicket, 'status' | 'denied' | 'openRequest'> & { readonly id: string; readonly digest: string }, now: Date): boolean {
+  return selfStartWindowAllows(SELF_START_GRANTS, { ...ticket, status: 'unasked', denied: hasRecordedDenial(db, ticket.id), openRequest: hasOpenTicketStart(db, ticket.id) }, now);
 }
 
 /** The ticket-start outcomes that record a denial by Kevin (ticket-starts.ts applyDenial), whatever the text now is. */
