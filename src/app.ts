@@ -10,7 +10,7 @@ import { createWorkbenchArtifactUploader } from './clients/workbench-artifacts.j
 import { createKegPrototypesClient } from './clients/keg-prototypes.js';
 import { createWorkbenchProjectSaver } from './clients/workbench-projects.js';
 import { runPrototypeSync, syncPrototypes } from './prototypes/sync.js';
-import { readIfPresent } from './keg-token-presence.js';
+import { readBotkitToken } from './web/botkit-token.js';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -1195,7 +1195,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       redactor,
       now: () => new Date(),
       replies: botkitReplies,
-      token: () => readIfPresent(getSecret, 'botkit-api-token'),
+      token: () => readBotkitToken({ db, redactor, getSecret, now: () => Date.now() }),
     },
     isDbOk: () => isDbOk(db),
     githubCredential: () => credentialProbe.state(),

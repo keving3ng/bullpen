@@ -53,7 +53,7 @@ export type SecretName =
   | 'github-keg-cli-token'
   | `keg-token-${string}`;
 
-export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict';
+export type SecretErrorCode = 'vault_unavailable' | 'vault_auth_failed' | 'vault_secret_missing' | 'vault_cas_conflict' | 'vault_bad_response';
 
 export class SecretError extends Error {
   readonly code: SecretErrorCode;
@@ -274,7 +274,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     const response = await requestWithRelogin(name, `${METADATA_PREFIX}${name}`, { method: 'GET' }, 'when_stale');
     requireOk(name, response);
     const metadata = extractMetadata(response.body);
-    if (metadata === null) throw new SecretError('vault_unavailable', name);
+    if (metadata === null) throw new SecretError('vault_bad_response', name);
     return metadata;
   }
 
@@ -287,7 +287,7 @@ export function createSecretReader(options: SecretReaderOptions): SecretReader {
     if (isCasConflict(response)) throw new SecretError('vault_cas_conflict', name);
     requireOk(name, response);
     const version = extractWrittenVersion(response.body);
-    if (version === null) throw new SecretError('vault_unavailable', name);
+    if (version === null) throw new SecretError('vault_bad_response', name);
     return version;
   }
 

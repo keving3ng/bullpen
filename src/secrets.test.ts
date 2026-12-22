@@ -310,3 +310,9 @@ test('putSecret CAS mismatch → vault_cas_conflict without the value in the err
   assert.equal(error.code, 'vault_cas_conflict');
   assert.ok(!error.message.includes(newValue));
 });
+
+test('BULLPEN-206: a metadata body that does not parse is vault_bad_response, not an outage', async () => {
+  const { fetch: fakeFetch } = makeFetch((request) => (request.url.includes('/metadata/') ? json(200, {}) : loginOk()));
+  const error = await rejection(makeReader(fakeFetch).getSecretMetadata('github-token'));
+  assert.equal(error.code, 'vault_bad_response');
+});
