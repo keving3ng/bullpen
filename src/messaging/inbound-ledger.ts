@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Notice } from './notifier.js';
 import type { Redactor } from '../store/redact.js';
-import type { OwnerMessage } from '../telegram.js';
+import type { OwnerMessage, OwnerVoice, TelegramOptions } from '../telegram.js';
 
 export interface InboundLedgerDeps {
   db: DatabaseSync;
@@ -55,6 +55,27 @@ export function createInboundLedger(deps: InboundLedgerDeps): InboundLedger {
       if (rows.length === 0) return;
       deps.db.prepare('UPDATE inbound_messages SET settled = 1 WHERE settled = 0').run();
       await notify({ kind: 'command_reply', text: interruptedText(rows.map((row) => String(row['text']))) });
+    },
+  };
+}
+
+const VOICE_ENTRY_TEXT = '(a voice message)';
+
+export interface InboundQueue {
+  message: (message: OwnerMessage, settle: () => void) => void;
+  voice: (voice: OwnerVoice, settle: () => void) => void;
+}
+
+export function answerEachOnce(ledger: InboundLedger, queue: InboundQueue): Pick<TelegramOptions, 'onMessage' | 'onVoice'> {
+  return {
+    onMessage: async (message) => {
+      if (!ledger.admit(message)) return;
+      queue.message(message, () => ledger.settle(message));
+    },
+    onVoice: async (voice) => {
+      const entry: OwnerMessage = { text: VOICE_ENTRY_TEXT, messageId: voice.messageId };
+      if (!ledger.admit(entry)) return;
+      queue.voice(voice, () => ledger.settle(entry));
     },
   };
 }

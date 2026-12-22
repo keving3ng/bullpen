@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createInboundLedger } from "./inbound-ledger.js";
+import { answerEachOnce, createInboundLedger } from "./inbound-ledger.js";
 import type { Notice } from "./notifier.js";
 import { openDatabase } from "../store/db.js";
 import { Redactor } from "../store/redact.js";
@@ -85,4 +85,34 @@ test("LEON-REPLY-4: a message cut off by a restart before its reply is named to 
 	assert.equal(told.length, 1);
 	assert.match(told[0]?.text ?? "", /deploy the fix to vball/);
 	assert.doesNotMatch(told[0]?.text ?? "", /thanks/);
+});
+
+test("LEON-REPLY-5: a text or voice message Telegram delivers again after a restart is answered once", async () => {
+	const cases: [string, Record<string, unknown>][] = [
+		["text", { text: "ship it" }],
+		["voice", { voice: { file_id: "f7" } }],
+	];
+	for (const [label, content] of cases) {
+		const db = openDatabase(":memory:");
+		const answered: string[] = [];
+		const boot = (): ReturnType<typeof createTelegram> => {
+			const ledger = createInboundLedger({ db, redactor: new Redactor(), now: () => NOW });
+			const gate = answerEachOnce(ledger, {
+				message: (message, settle) => {
+					answered.push(message.text);
+					settle();
+				},
+				voice: (voice, settle) => {
+					answered.push(`voice ${voice.messageId}`);
+					settle();
+				},
+			});
+			const update = { update_id: 7, message: { message_id: 1007, from: { id: OWNER }, chat: { type: "private" }, ...content } };
+			const fetch = (async () => new Response(JSON.stringify({ ok: true, result: [update] }))) as typeof globalThis.fetch;
+			return createTelegram({ token: "t", ownerId: OWNER, fetch, ...gate, log: () => undefined });
+		};
+		await boot().pollOnce();
+		await boot().pollOnce();
+		assert.equal(answered.length, 1, label);
+	}
 });
