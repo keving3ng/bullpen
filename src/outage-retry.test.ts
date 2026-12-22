@@ -4,9 +4,10 @@ import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 import type { TicketState, WorkbenchClient } from './clients/workbench.js';
 import { applyDecisionToWorkbench } from './coordinator/finalize.js';
-import { outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from './outage-retry.js';
+import { OUTAGE_RETRY_BACKOFF_MS, outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from './outage-retry.js';
 
 const OUTAGE_NOW = new Date('2026-12-18T15:00:00Z');
+const FAILED_AT = new Date(OUTAGE_NOW.getTime() - OUTAGE_RETRY_BACKOFF_MS);
 
 test('BULLPEN-193: only a GitHub network or 5xx failure, or the vault being down, counts as an outage', () => {
   for (const [message, expected] of [
@@ -27,7 +28,7 @@ test('BULLPEN-193: a blocked ticket in a protected project is never moved back t
     ticket: { id: ticket, projectId: 'bench', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'],
     blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
   });
-  recordOutageFailure(db, redactor, { project: 'bench', ticket, runId: 'run-1', service: 'GitHub' });
+  recordOutageFailure(db, redactor, { project: 'bench', ticket, runId: 'run-1', service: 'GitHub', failedAt: FAILED_AT });
   const deps = {
     db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: (ticket: TicketState['ticket']) => ticket.projectId === 'bench',
     workbench: {
@@ -42,21 +43,22 @@ test('BULLPEN-193: a blocked ticket in a protected project is never moved back t
   assert.deepEqual(updates, [], 'no update is written');
 });
 
-test('BULLPEN-193: a run that failed only because GitHub was down is retried once the health check passes, with no question, at most twice; a security ticket never', async () => {
+test('BULLPEN-193: a run that failed only because GitHub was down is retried once the health check passes, with no question, at most twice; a security ticket never; BULLPEN-258: each retry waits out a doubling backoff', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const states = new Map<string, TicketState>();
   const updates: [string, Record<string, unknown>][] = [];
+  let clock = OUTAGE_NOW;
   const fail = (ticket: string, runId: string, labels: string[] = []): void => {
     states.set(ticket, {
       ticket: { id: ticket, status: 'blocked', labels, version: 3 } as unknown as TicketState['ticket'],
       blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator: Could not resolve host: github.com. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
     });
-    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId, service: 'GitHub' });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId, service: 'GitHub', failedAt: clock });
   };
   let up = false;
   const deps = {
-    db, redactor, now: () => OUTAGE_NOW, healthy: async () => up, isProtectedTicket: () => false,
+    db, redactor, now: () => clock, healthy: async () => up, isProtectedTicket: () => false,
     workbench: {
       getTicketState: async (id: string) => states.get(id) ?? assert.fail(id),
       updateTicket: async (id: string, _version: number, patch: Record<string, unknown>) => {
@@ -71,11 +73,12 @@ test('BULLPEN-193: a run that failed only because GitHub was down is retried onc
   assert.deepEqual(await retryOutageFailures(deps), [], 'GitHub still down: nothing moves');
   up = true;
   const rounds: string[][] = [];
-  for (const runId of ['run-2', 'run-3', 'run-4']) {
+  for (const waitMs of [0, OUTAGE_RETRY_BACKOFF_MS, OUTAGE_RETRY_BACKOFF_MS, OUTAGE_RETRY_BACKOFF_MS, 4 * OUTAGE_RETRY_BACKOFF_MS]) {
+    clock = new Date(clock.getTime() + waitMs);
     rounds.push(await retryOutageFailures(deps));
-    fail('BULLPEN-1', runId);
+    if (rounds.at(-1)?.length === 1) fail('BULLPEN-1', `run-${rounds.length + 1}`);
   }
-  assert.deepEqual(rounds, [['BULLPEN-1'], ['BULLPEN-1'], []], 'retried twice, then left blocked');
+  assert.deepEqual(rounds, [[], ['BULLPEN-1'], [], ['BULLPEN-1'], []], 'each retry waits out its backoff (doubled for the second); after two, left blocked');
   assert.deepEqual(updates, [['BULLPEN-1', { status: 'ready', blocker: null }], ['BULLPEN-1', { status: 'ready', blocker: null }]], 'the security ticket is never moved');
   assert.equal(outageRetryRefusal(db, 'BULLPEN-1', OUTAGE_NOW), undefined, 'after two retries Kevin may be asked');
 });
@@ -90,7 +93,7 @@ test('BULLPEN-238: a health check that throws counts as down and never stops the
       ticket: { id: ticket, projectId: 'bullpen', status: 'blocked', labels: [], version: 1 } as unknown as TicketState['ticket'],
       blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason(service === 'vault' ? 'vault' : 'GitHub')}`, resolutionOwner: 'user' },
     });
-    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId: `run-${ticket}`, service: service === 'vault' ? 'vault' : 'GitHub' });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket, runId: `run-${ticket}`, service: service === 'vault' ? 'vault' : 'GitHub', failedAt: FAILED_AT });
   }
   const deps = {
     db, redactor, now: () => OUTAGE_NOW, isProtectedTicket: () => false,
@@ -123,8 +126,8 @@ test('BULLPEN-239: a long setup error whose blocker reason Workbench caps or red
   for (const cap of [200, 1000, 4000]) {
     const state = { ticket: { id: 'BULLPEN-8', status: 'blocked', labels: [], version: 3 } as unknown as TicketState['ticket'], blocker: { ...blocker, reason: blocker.reason.slice(0, cap), resolutionOwner: 'user' } };
     db.exec('DELETE FROM events');
-    recordOutageFailure(db, redactor, { project: 'bullpen', ticket: 'BULLPEN-8', runId: `run-${cap}`, service: 'GitHub' });
+    recordOutageFailure(db, redactor, { project: 'bullpen', ticket: 'BULLPEN-8', runId: `run-${cap}`, service: 'GitHub', failedAt: OUTAGE_NOW });
     const workbench = { getTicketState: async () => state, updateTicket: async () => state.ticket };
-    assert.deepEqual(await retryOutageFailures({ db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: () => false, workbench }), ['BULLPEN-8'], `reason cut to ${cap}`);
+    assert.deepEqual(await retryOutageFailures({ db, redactor, now: () => new Date(OUTAGE_NOW.getTime() + OUTAGE_RETRY_BACKOFF_MS), healthy: async () => true, isProtectedTicket: () => false, workbench }), ['BULLPEN-8'], `reason cut to ${cap}`);
   }
 });

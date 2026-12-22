@@ -1794,7 +1794,7 @@ export class Supervisor {
       // BULLPEN-193: GitHub or the vault was down: still blocked, but Bullpen retries it once that answers, never Kevin.
       const outage = outageOf(message);
       if (outage === undefined) return { kind: 'setup_failed', message: this.deps.redactor.redact(message) };
-      recordOutageFailure(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId, runId: run.runId, service: outage });
+      recordOutageFailure(this.deps.db, this.deps.redactor, { project: run.project.name, ticket: run.ticketId, runId: run.runId, service: outage, failedAt: this.deps.now() });
       return { kind: 'setup_failed', message: this.deps.redactor.redact(message), outage };
     }
     const fallback = run.project.prototype === undefined ? githubTokenSecretOf(run.project) : prototypeRepoCredential(run.project.prototype);

@@ -554,6 +554,8 @@ test('BULLPEN-163 (review 1): a failed release is never retried for the same mai
     const refused = options.outcome !== undefined;
     assert.equal(h.sent.length, refused ? 0 : 1, name);
     if (!refused) assert.match(h.sent[0] ?? '', /did not go live, so those tickets stay open/, name);
+    // BULLPEN-258: Kevin is told why, so he can act on it.
+    if (name === 'Keg rolled it back') assert.match(h.sent[0] ?? '', /readyz failed/, name);
     h.clock.head = NEXT_HEAD;
     await h.beats(1);
     assert.equal(h.runs.length, 2, `${name}: main moved`);
@@ -838,11 +840,14 @@ test('BULLPEN-317: a self-deploy that Keg answers with 410 ends abandoned, not s
   assert.ok(h.minted.length > 0, 'a later beat can start a release again');
 });
 
-test('BULLPEN-304 (review): a refused change returns only the blamed tickets to the agent; the others keep their state', async () => {
+test('BULLPEN-304 (review): a refused change returns only the blamed tickets to the agent; the others keep their state; BULLPEN-258: with the reviewer\'s finding attached', async () => {
   const h = setup({ accepted: false, outcome: blockedOn(['BULLPEN-95']), candidateFails: true });
   await h.beats(1);
   assert.deepEqual(h.updates.map((update) => update.id), ['BULLPEN-95'], 'only the blamed ticket is sent back');
   assert.equal(h.updates[0]?.patch['status'], 'blocked');
+  const blocker = h.updates[0]?.patch['blocker'] as { reason: string; resolution: { owner: string } } | undefined;
+  assert.equal(blocker?.resolution.owner, 'agent', 'BULLPEN-258: routed to the agent that can fix it');
+  assert.match(blocker?.reason ?? '', /reviewer blocked the change[\s\S]*reviewer important \[BULLPEN-95\]: misses acceptance/, 'BULLPEN-258: the finding travels with the ticket');
   assert.equal(h.sent.length, 0, 'a refused change is the agent\'s to fix: Kevin is not told');
 });
 
