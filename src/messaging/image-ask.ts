@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { answeredAsk, earlierAnswerLine } from '../leon/repeat-ask.js';
-import { askNoticeRef, planTicketAsk } from '../leon/ticket-decisions.js';
+import { askNoticeRef, planTicketAsk, withdrawUnsentAsk } from '../leon/ticket-decisions.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { askButtons } from './ask-buttons.js';
@@ -66,12 +66,12 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
     // BULLPEN-174: its pictures are already out, so the question goes with them, past Kevin's decision queue.
     result = await deps.notify({ kind: 'question', text: question, buttons: askButtons(askId, options), ref: askNoticeRef(askId), topic: project, bypassQueue: 'with_pictures' });
   } catch (error) {
-    withdraw(deps, askId, ticket, 'not_sent');
+    withdrawUnsentAsk(deps.db, deps.redactor, askId, ticket, 'not_sent');
     throw error;
   }
   // A queued question is still delivered (in order, once Telegram recovers); anything else never reaches Kevin.
   if (result !== 'sent' && result !== 'queued') {
-    withdraw(deps, askId, ticket, result);
+    withdrawUnsentAsk(deps.db, deps.redactor, askId, ticket, result);
     return `not sent: the question was ${result}`;
   }
   return `${result === 'sent' ? 'asked' : 'queued'} (ask ${askId}) for ${project}'s topic with ${input.images.length} pictures`;
@@ -86,11 +86,6 @@ function albumDigest(images: readonly Uint8Array[]): string {
 
 function sameOption(label: string): string {
   return label.trim().toLowerCase();
-}
-
-/** Closes an ask Kevin never saw, so it cannot take his later typed answers (isAnswered reads this event). */
-function withdraw(deps: ImageAskDeps, askEventId: number, ticket: string, result: string): void {
-  appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ticket_decision', ticket, payload: { askEventId, ticket, source: 'bullpen', result, reason: 'the question did not reach Kevin' } });
 }
 
 /** True when the tap is on an image question's "None of these": Kevin then replies with his own words instead. */
