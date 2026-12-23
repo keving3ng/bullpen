@@ -8,7 +8,8 @@
  *   dependent: its tickets are held too and the candidate is rebuilt from the live release, so a ticket never ships in
  *   part. A dependency across files (a call to a function the held work adds elsewhere) is caught by the candidate's own
  *   tests and review, which run on exactly the candidate;
- * - a commit that names no ticket and conflicts, or a merge commit, cannot be held apart: the build throws.
+ * - a merge commit is skipped (its parents' commits are picked) only when re-merging its two parents gives exactly its
+ *   tree (BULLPEN-325); any other merge, or a commit that names no ticket and conflicts, cannot be held apart: the build throws.
  * The candidate is pushed to its own branch (`bullpen-release/<id>`, never main) so Keg can build it, and bundled with
  * its `main` ref at the candidate, so the release workspace retests and reviews exactly that commit with every gate.
  *
@@ -90,6 +91,12 @@ class Step {
     return result.stdout.trim();
   }
 
+  /** Stdout of a step that may fail, or undefined when it does. */
+  async output(args: string[]): Promise<string | undefined> {
+    const result = await this.input.trustedGit(['-C', this.repo, '--no-replace-objects', ...NO_HOOKS, ...args], this.input.checkParentDir, NO_REPLACE_ENV);
+    return result.code === 0 ? result.stdout.trim() : undefined;
+  }
+
   async tryRun(args: string[], env: Record<string, string> = {}): Promise<boolean> {
     const result = await this.input.trustedGit(['-C', this.repo, '--no-replace-objects', ...NO_HOOKS, ...args], this.input.checkParentDir, { ...NO_REPLACE_ENV, ...env });
     return result.code === 0;
@@ -139,10 +146,25 @@ async function pickOne(tree: Step, input: CandidateInput, commit: MainCommitInfo
   }
   // A dependent: it changes a code file held work changed, so it is held too even when it would apply cleanly.
   if (commit.files.some((path) => heldFiles.has(path))) return dependentTickets(commit, tickets, 'changes a file the held work changes');
-  if (commit.parents > 1) throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
+  if (commit.parents > 1) {
+    // BULLPEN-325: a merge that re-merging its parents reproduces adds nothing of its own; its parents' commits are picked.
+    if (await remergesCleanly(tree, commit)) return 'skipped';
+    throw new Error(`main carries a merge commit (${commit.sha.slice(0, 12)}) a candidate cannot pick`);
+  }
   if (await tree.tryRun(['cherry-pick', '-x', '--allow-empty', '--keep-redundant-commits', commit.sha], input.identityEnv)) return 'picked';
   await tree.tryRun(['cherry-pick', '--abort']);
   return dependentTickets(commit, tickets, 'does not apply without the held work');
+}
+
+/**
+ * True only for a two-parent merge whose tree is exactly what `merge-tree` of its parents gives: a hand-resolved
+ * conflict, a hand edit, an octopus or a merge that no longer re-merges is false, so the build fails closed.
+ */
+async function remergesCleanly(tree: Step, commit: MainCommitInfo): Promise<boolean> {
+  if (commit.parents !== 2) return false;
+  const merged = await tree.output(['merge-tree', '--write-tree', '--no-messages', `${commit.sha}^1`, `${commit.sha}^2`]);
+  const own = await tree.output(['rev-parse', '--verify', `${commit.sha}^{tree}`]);
+  return merged !== undefined && own !== undefined && SHA_PATTERN.test(merged) && merged === own;
 }
 
 /** A dependent's tickets, held with the held work; a dependent that names no ticket cannot be held apart. */
