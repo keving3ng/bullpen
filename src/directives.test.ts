@@ -128,6 +128,15 @@ test('a ticket that already holds a run is refused in every repo, bullpen includ
   }
 });
 
+test('BULLPEN-394: a second start of a held ticket is refused whatever the case of its id', () => {
+  const db = freshDb();
+  insertRun(db, 'overpour', 'running', '', 'POUR-7');
+  const input = { project: 'overpour', directiveId: 0, knownProjects: PROJECTS, runCeiling: 3 };
+  for (const ticket of ['pour-7', 'Pour-7']) {
+    assert.deepEqual(previewDispatch(db, { ...input, ticket }), { ok: false, reason: 'repo_busy' }, ticket);
+  }
+});
+
 test('ok links ticket_directive', () => {
   const db = freshDb();
   insertRun(db, 'overpour', 'done');
