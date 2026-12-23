@@ -807,3 +807,29 @@ test('overall ceiling: three runs across all repos refuse a fourth start at any 
     assert.deepEqual(decideOffSubscription({ now, tz: TZ, activeRuns, priority, limits }), expected, `${name} (off subscription)`);
   }
 });
+
+test('usage pacing: a reading with no reset time still counts against the hard ceiling 31 minutes after it was taken', () => {
+  const taken = new Date(DAYTIME.getTime() - 31 * MINUTE_MS);
+  const cases: [string, WindowReading[], number][] = [
+    ['weekly at 97.5%, P1', [reading('five_hour', 0.1, taken), reading('seven_day', 0.975, taken)], 1],
+    ['five-hour at 97%, P0', [reading('five_hour', 0.97, taken)], 0],
+  ];
+  for (const [label, readings, priority] of cases) {
+    const verdict = decide(input(DAYTIME, { readings, priority }));
+    assert.equal(verdict.allow, false, label);
+  }
+});
+
+test('usage pacing: a usage pause lifted by a fresh allowed reading no longer counts as recent once usage goes stale', async () => {
+  const db = openDatabase(':memory:');
+  let clock = DAYTIME;
+  const pacer = new Pacer({ db, redactor: new Redactor(), tz: TZ, now: () => clock, probe: undefined });
+  const resetsAt = nowSeconds(DAYTIME) + 3 * HOUR_S;
+  pacer.observe([reading('five_hour', 1, DAYTIME, { status: 'rejected', resetsAt })]);
+  clock = new Date(DAYTIME.getTime() + MINUTE_MS);
+  pacer.observe([reading('five_hour', 0.05, clock, { resetsAt: nowSeconds(clock) + 5 * HOUR_S })]);
+  assert.equal(pacer.status().pausedUntil, undefined, 'the fresh allowed reading lifted the pause');
+  clock = new Date(DAYTIME.getTime() + 20 * MINUTE_MS);
+  const verdict = await pacer.admit({ priority: 1, activeRuns: 0 });
+  assert.deepEqual(verdict, { allow: true, band: 'daytime' }, 'an idle Bullpen starts P1 work on the recorded-run estimate');
+});
