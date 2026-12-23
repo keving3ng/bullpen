@@ -904,7 +904,8 @@ export class ReleaseJob {
       return;
     }
     const kegBusy = outcome.step === 'self-deploy' && outcome.code === EXIT_KEG_BUSY;
-    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, said));
+    const frozenText = outcome.step === 'self-deploy' ? said : '';
+    await this.defer(row, `${outcome.step} did not finish (exit ${outcome.code}): ${said}`, deferralKind(kegBusy, frozenText));
   }
 
   /**

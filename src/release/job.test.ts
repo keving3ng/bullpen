@@ -12,7 +12,7 @@ import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
+import { FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
 import type { ReleaseJobDeps } from './job.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
@@ -706,6 +706,14 @@ test('BULLPEN-236: a refused release stores its blocking findings for Leon, name
   assert.deepEqual(h.filed.map((ticket) => [ticket.status, ticket.priority, ticket.labels.join(), ticket.title.split(':')[0]]), [['ready', 1, 'release-finding', 'Release blocked twice on BULLPEN-94']]);
   assert.match(h.filed[0]?.description ?? '', /Finding: src\/coordinator\/dep-cache\.ts: cold builds stall other runs$/);
   assert.ok(h.stages().includes('release_blocker_filed'));
+});
+
+test('BULLPEN-163: a non-self-deploy step that quotes the frozen code is a trouble: it does not wait out a freeze', async () => {
+  const h = setup({ accepted: false, outcome: { step: 'clone', code: 1, output: 'clone failed: self_deploy_frozen' } });
+  await h.beats(2);
+  const row = h.db.prepare('SELECT state, ended_at, retry_after FROM self_releases ORDER BY started_at LIMIT 1').get() as { state: string; ended_at: string; retry_after: string };
+  assert.equal(row.state, 'deferred');
+  assert.ok(Date.parse(row.retry_after) - Date.parse(row.ended_at) < FROZEN_RETRY_MS, 'a trouble deferral retries sooner than a freeze');
 });
 
 test('BULLPEN-163: a commit that keeps failing for a passing reason is given up after 3 tries; a freeze waits 6 h; Keg-busy never counts', async () => {
