@@ -54,7 +54,7 @@ function toBlockView(event: StoredEvent): ReviewerBlockView {
 
 /** BULLPEN-397: the newest reviewer blocks, newest first, for a signed-in viewer only (the route checks the session). */
 export function readReviewerBlocks(db: DatabaseSync, limit: number): ReviewerBlockView[] {
-  return readLatestEventsOfStage(db, 'deploy', REVIEWER_BLOCKED_STAGE, limit).events.map(toBlockView).reverse();
+  return readLatestEventsOfStage(db, 'deploy', REVIEWER_BLOCKED_STAGE, limit).events.map(toBlockView);
 }
 
 /** BULLPEN-331: one `deploy` event naming the blocked tickets, a short redacted reason and the plan head. */

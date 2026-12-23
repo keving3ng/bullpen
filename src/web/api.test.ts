@@ -225,6 +225,18 @@ test('BULLPEN-397: a blocked release reason is read only with a session; the ope
   }, (db) => recordReviewerBlock(db, new Redactor(), 'bullpen', { release: 'rel-1', blocked: ['BULLPEN-326'], reason: 'reviewer found a problem in BULLPEN-326: the window checks the sensitive text', planHead: 'abc1234' }));
 });
 
+test('BULLPEN-397: blocks come newest first, and a malformed deploy payload is skipped, not a 500', async () => {
+  await withApi(async (h) => {
+    const blocks = (await getJson(h, '/api/release-blocks?limit=5', true)).body as { blocks: Array<Record<string, unknown>> };
+    assert.deepEqual(blocks.blocks.map((block) => block['release']), ['rel-2', 'rel-1']);
+    assert.equal((await getJson(h, '/api/release-blocks?limit=5', true)).status, 200);
+  }, (db, redactor) => {
+    recordReviewerBlock(db, redactor, 'bullpen', { release: 'rel-1', blocked: ['BULLPEN-1'], reason: 'first', planHead: 'a' });
+    insertRawEvent(db, 'release', 'deploy', '{"stage":"release_reviewer_blocked","release":"broken"');
+    recordReviewerBlock(db, redactor, 'bullpen', { release: 'rel-2', blocked: ['BULLPEN-2'], reason: 'second', planHead: 'b' });
+  });
+});
+
 /** One self-audit finding filed in report DOC-7, with event evidence. */
 function seedAuditFinding(db: DatabaseSync, title: string): void {
   const event = String(db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'bullpen', 'blocked', '{}')").run(NOW.toISOString()).lastInsertRowid);

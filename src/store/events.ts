@@ -141,7 +141,9 @@ export function readLatestMessages(db: DatabaseSync, actors: readonly string[], 
 
 /** The newest `limit` rows of one kind whose payload `stage` is `stage`, newest first, skipping rows that do not parse. */
 export function readLatestEventsOfStage(db: DatabaseSync, kind: string, stage: string, limit: number): EventPage {
-  return toEventPage(db.prepare("SELECT * FROM events WHERE kind = ? AND json_extract(payload, '$.stage') = ? ORDER BY id DESC LIMIT ?").all(kind, stage, limit));
+  // A plain text match narrows the rows; the parse in toEventPage skips a malformed payload, and the stage is checked in code.
+  const page = toEventPage(db.prepare('SELECT * FROM events WHERE kind = ? AND payload LIKE ? ORDER BY id DESC LIMIT ?').all(kind, `%"stage":"${stage}"%`, limit));
+  return { ...page, events: page.events.filter((event) => event.payload['stage'] === stage) };
 }
 
 /** The id of the newest event; 0 when there is none. */
