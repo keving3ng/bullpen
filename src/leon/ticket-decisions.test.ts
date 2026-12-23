@@ -513,6 +513,29 @@ test('BULLPEN-199: "Let runs there change code" switches an unprotected docs pro
   }
 });
 
+test('BULLPEN-368: a failed ticket update leaves the docs project unswitched, and the retried answer names the lifecycle switch', async () => {
+  const notes = { name: 'sample-notes', kind: 'docs', workbenchProject: 'notes', repo: 'https://example.invalid/notes.git', testCommand: [], deploy: { kind: 'none' } } as ProjectConfig;
+  const projects = [...PROJECTS, notes];
+  const { db, calls, deps } = setup({ projectId: 'notes' });
+  const failing = fakeWorkbench(calls, { projectId: 'notes', failUpdate: true });
+  const askId = storeAsk(db, { options: ['Let runs there change code', 'Not yet'], resolving: [0] }, 'NOTES-4');
+  const lifecycleRows = (): unknown[] => db.prepare('SELECT requeued_at FROM project_lifecycles WHERE project = ?').all(notes.name);
+
+  const firstTry = answerFromTap(db, askId, 0, NOW);
+  assert.ok(firstTry !== undefined);
+  const failedNote = await applyTicketAnswer({ ...deps, projects, workbench: failing }, KEVIN, firstTry);
+  assert.match(failedNote ?? '', /could not apply/);
+  assert.equal(notes.kind, 'docs', 'the project is not switched when the ticket update fails');
+  assert.deepEqual(lifecycleRows(), [], 'no lifecycle row (so no requeued_at) is written when the ticket update fails');
+
+  const retry = answerFromTap(db, askId, 0, NOW);
+  assert.ok(retry !== undefined);
+  await applyTicketAnswer({ ...deps, projects }, KEVIN, retry);
+  assert.equal(notes.kind, 'code');
+  assert.equal(lifecycleRows().length, 1);
+  assert.match(calls.comments.at(-1)?.[1] ?? '', /sample-notes runs now follow the normal code lifecycle and may change code and tests/);
+});
+
 test('BULLPEN-361: a question saved as a comment is asked again only while it is the latest question and not too old', () => {
   const tooOld = new Date(Date.now() + TICKET_ASK_OPEN_MS * 2);
   for (const [name, superseded, now] of [['open', false, new Date()], ['superseded', true, new Date()], ['too old', false, tooOld]] as const) {
