@@ -74,3 +74,43 @@ export function sameKeyAsk(
   }
   return undefined;
 }
+
+/** BULLPEN-200: how long Kevin's answer to a ticket's decision stands against the same question asked again. */
+export const ANSWER_STANDS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** BULLPEN-200: Kevin's earlier answer to an equivalent question, to show instead of asking him again. */
+export interface EarlierAnswer {
+  askId: number;
+  /** ISO time of his answer. */
+  answeredAt: string;
+  /** What he chose or wrote (redacted when stored). */
+  answer: string;
+}
+
+/**
+ * BULLPEN-200: Kevin's latest answer, within ANSWER_STANDS_MS, to an earlier question on `ticket` that `equivalent`
+ * accepts (it reads the earlier ask's payload and his answer), or undefined. Only his own answers count: an ask
+ * Bullpen withdrew because it never reached him was not answered.
+ */
+export function answeredAsk(
+  db: DatabaseSync, now: Date, ticket: string, equivalent: (asked: Record<string, unknown>, answer: string) => boolean,
+): EarlierAnswer | undefined {
+  const since = new Date(now.getTime() - ANSWER_STANDS_MS).toISOString();
+  const rows = db
+    .prepare(`SELECT a.id, a.payload AS asked, d.ts, json_extract(d.payload, '$.answer') AS answer FROM events d
+      JOIN events a ON a.id = json_extract(d.payload, '$.askEventId') AND a.kind = 'ask'
+      WHERE d.kind = 'ticket_decision' AND d.actor = ? AND d.ts >= ? AND upper(a.ticket) = ? ORDER BY d.id DESC`)
+    .all(KEVIN_ACTOR, since, ticket.toUpperCase());
+  for (const row of rows) {
+    const answer = row['answer'];
+    if (typeof answer !== 'string' || answer.trim() === '') continue;
+    const asked = JSON.parse(String(row['asked'])) as Record<string, unknown>;
+    if (equivalent(asked, answer)) return { askId: Number(row['id']), answeredAt: String(row['ts']), answer };
+  }
+  return undefined;
+}
+
+/** BULLPEN-200: the earlier answer in one line, for the asker in place of the question. */
+export function earlierAnswerLine(ticket: string, earlier: EarlierAnswer): string {
+  return `Kevin already answered this decision on ${ticket} on ${earlier.answeredAt.slice(0, 10)} (ask ${earlier.askId}): "${earlier.answer.slice(0, 200)}"`;
+}
