@@ -767,6 +767,23 @@ test('a ticket whose run was stopped or failed in the last 24 h is not auto-star
   assert.deepEqual(doneSpy.calls.map((call) => call.ticket), ['P-1']);
 });
 
+test('BULLPEN-380: a ticket handed back by a usage limit, a requeue or a restart starts again after 10 minutes; a failure waits a day', async () => {
+  const cases: Array<[string, number, boolean]> = [
+    ['limit_hit', 15, true], ['requeued', 15, true], ['interrupted', 15, true],
+    ['limit_hit', 1, false], ['requeued', 1, false], ['interrupted', 1, false],
+    ['failed', 15, false],
+  ];
+  for (const [outcome, minutesAgo, starts] of cases) {
+    const h = harness({ world: emptyWorld(DAYTIME_NOW) });
+    const spy = withDispatcher(h);
+    h.db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome) VALUES ('run-r', 'overpour', 'P-1', 0, 'released', ?, ?, ?)")
+      .run(DAYTIME_NOW.toISOString(), new Date(DAYTIME_NOW.getTime() - minutesAgo * MINUTE_MS).toISOString(), outcome);
+    h.world.ready = { pour: [ticket('P-1', 'pour')] };
+    await runHeartbeat(h.deps);
+    assert.deepEqual(spy.calls.map((call) => call.ticket), starts ? ['P-1'] : [], `${outcome} ${minutesAgo} min ago`);
+  }
+});
+
 test('a throwing dispatcher is logged and the beat goes on', async () => {
   const h = harness({ world: emptyWorld(DAYTIME_NOW) });
   h.deps.dispatcher = { dispatch: async () => { throw new Error('boom'); } };

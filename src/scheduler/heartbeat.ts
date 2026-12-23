@@ -658,16 +658,26 @@ function hasAdmissibleIn(snapshot: HeartbeatSnapshot, options: HeartbeatOptions)
 const RECENT_UNDONE_MS = 24 * 60 * MINUTE_MS;
 
 /**
- * True when a run of this ticket ended in the last 24 h with any outcome but `done` (stopped, blocked,
- * failed, timed out). Auto-starting it again would undo a stop_coordinator, or retry a failure at once;
- * such a ticket is left to Leon. A run handed back because the approved text had changed never worked on the ticket,
- * so it does not count: Kevin is asked about the new text.
+ * BULLPEN-380: outcomes that hand the ticket back to Ready to be done later, not a failure or a stop: the usage limit
+ * (limit_hit), a requeue (a failover key's limit, a paused credential) and a Bullpen restart (interrupted). Such a
+ * ticket waits only RETRY_COOLDOWN_MS, so one limit or one restart does not leave the tickets it touched for a day.
+ */
+const RETRY_OUTCOMES = ['limit_hit', 'requeued', 'interrupted'] as const;
+const RETRY_COOLDOWN_MS = 10 * MINUTE_MS;
+
+/**
+ * True when a run of this ticket ended in the last 24 h with any outcome but `done` (stopped, blocked, failed, timed
+ * out), or in the last RETRY_COOLDOWN_MS with a retry outcome. Auto-starting it again would undo a stop_coordinator,
+ * or retry a failure at once; such a ticket is left to Leon. A run handed back because the approved text had changed
+ * never worked on the ticket, so it does not count: Kevin is asked about the new text.
  */
 function endedUndoneRecently(db: DatabaseSync, ticket: string, now: Date): boolean {
   const since = new Date(now.getTime() - RECENT_UNDONE_MS).toISOString();
+  const retrySince = new Date(now.getTime() - RETRY_COOLDOWN_MS).toISOString();
   const row = db
-    .prepare("SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?) LIMIT 1")
-    .get(ticket, since, START_TEXT_CHANGED_OUTCOME);
+    .prepare(`SELECT 1 AS hit FROM runs WHERE ticket = ? AND ended_at IS NOT NULL AND ended_at >= ? AND COALESCE(outcome, status) NOT IN ('done', ?)
+      AND (COALESCE(outcome, status) NOT IN (?, ?, ?) OR ended_at >= ?) LIMIT 1`)
+    .get(ticket, since, START_TEXT_CHANGED_OUTCOME, ...RETRY_OUTCOMES, retrySince);
   return row !== undefined;
 }
 
