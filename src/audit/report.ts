@@ -151,6 +151,7 @@ export function renderAuditReport(
   dropped: number,
   coverage: RunCoverage,
   counts: Record<FindingState, number>,
+  review?: string,
 ): { title: string; content: string } {
   const { window } = plan;
   const title = `Bullpen ${window.cadence} self-audit, ${window.start} to ${window.end}`;
@@ -165,7 +166,8 @@ export function renderAuditReport(
     countsLine(counts),
   ].join('\n');
   const sections = plan.observations.map((observation, index) => findingSection(observation, index));
-  return { title, content: [header, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
+  const reviewSection = review === undefined ? [] : [review];
+  return { title, content: [header, ...reviewSection, ...sections, ...fixesSection(plan.fixes), ...releasesSection(plan.releases)].join('\n\n') };
 }
 
 /** How one week's audit ended: ok (filed or nothing to file), deferred (pacer, will retry), gave_up, failed. */
