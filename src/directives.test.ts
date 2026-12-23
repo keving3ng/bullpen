@@ -19,10 +19,10 @@ function freshDb(): ReturnType<typeof openDatabase> {
   return db;
 }
 
-function insertRun(db: ReturnType<typeof openDatabase>, project: string, status: string, suffix = ''): void {
+function insertRun(db: ReturnType<typeof openDatabase>, project: string, status: string, suffix = '', ticket = 't'): void {
   db.prepare(
-    "INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, ?, 't', 0, ?, '2026-01-01T00:00:00Z')",
-  ).run(`run-${project}-${status}${suffix}`, project, status);
+    "INSERT INTO runs (id, project, ticket, directive, status, started_at) VALUES (?, ?, ?, 0, ?, '2026-01-01T00:00:00Z')",
+  ).run(`run-${project}-${status}${suffix}`, project, ticket, status);
 }
 
 test('seedDirectiveZero is idempotent', () => {
@@ -83,6 +83,19 @@ test('BULLPEN-298: a repo takes runs up to its per-repo limit, and bullpen stays
   assert.deepEqual(checkDispatch(db, { ...input, ticket: 'T4', perRepoRuns: 2 }), { ok: false, reason: 'repo_busy' });
   insertRun(db, 'bullpen', 'running', '-bp');
   assert.deepEqual(checkDispatch(db, { ...input, project: 'bullpen', ticket: 'T5', perRepoRuns: 4 }), { ok: false, reason: 'repo_busy' });
+});
+
+test('a ticket that already holds a run is refused in every repo, while another ticket in the same repo still starts', () => {
+  for (const project of PROJECTS) {
+    for (const status of ['running', 'awaiting_deploy']) {
+      const db = freshDb();
+      insertRun(db, project, status, '', 'X-1');
+      const input = { project, directiveId: 0, knownProjects: PROJECTS, perRepoRuns: 3 };
+      assert.deepEqual(previewDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
+      assert.deepEqual(checkDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
+      assert.deepEqual(previewDispatch(db, { ...input, ticket: 'Y-2' }), { ok: true, directiveId: 0 }, `${project} ${status}`);
+    }
+  }
 });
 
 test('ok links ticket_directive', () => {
