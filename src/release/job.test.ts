@@ -300,6 +300,7 @@ test('silent gate: an empty credential after a pacer denial is still logged', as
   const options: Setup = { auth: undefined, pacerDenial: 'usage_paused' };
   const h = setup(options);
   await h.beats(1);
+  assert.deepEqual(h.stages().filter((stage) => stage === 'release_pacer_denied' || stage === 'release_no_credential'), ['release_pacer_denied'], 'a denial is not also logged as no credential');
   delete options.pacerDenial;
   await h.beats(1);
   assert.deepEqual(h.stages().filter((stage) => stage === 'release_pacer_denied' || stage === 'release_no_credential'), ['release_pacer_denied', 'release_no_credential']);
