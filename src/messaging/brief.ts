@@ -7,6 +7,7 @@ import { flattenDirectiveText } from '../directive-notice.js';
 import { pendingGeneralAskCount } from '../leon/agent.js';
 import { askNoticeRef, MAX_BRIEF_DECISIONS, openTicketAsks, sameBlocker } from '../leon/ticket-decisions.js';
 import type { TicketAsk } from '../leon/ticket-decisions.js';
+import { recommendedLabels, withRecommendationLine } from '../leon/recommended-option.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
 import { queueView } from './decision-queue.js';
@@ -1023,11 +1024,11 @@ function placeOfResult(result: NotifyResult): DecisionPlace {
 }
 
 async function sendTicketDecision(deps: BriefRunnerDeps, ask: TicketAsk): Promise<DecisionPlace> {
-  const text = `Decision waiting: ${ask.question}`;
+  const text = withRecommendationLine(`Decision waiting: ${ask.question}`, ask.recommended);
   // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
   const ref = askNoticeRef(ask.eventId);
   const tickets = [await headingFor(deps, ask.ticket)];
-  const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref, tickets } : { kind: 'question', text, ref, tickets, buttons: askButtons(ask.eventId, ask.options) };
+  const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref, tickets } : { kind: 'question', text, ref, tickets, buttons: askButtons(ask.eventId, recommendedLabels(ask.options, ask.recommended)) };
   try {
     return placeOfResult(await deps.notifier.notify(notice));
   } catch (error) {

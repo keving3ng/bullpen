@@ -8,6 +8,7 @@ import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protec
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
 
@@ -161,6 +162,7 @@ export interface TicketAsk {
   askedAt: string;
   /** BULLPEN-178: options Leon marked as closing (ask_kevin `closing`), by index, with the outcome they close as. */
   closing: Partial<Record<number, ClosingStatus>>;
+  recommended: Recommendation | undefined;
 }
 
 /** BULLPEN-178: ask_kevin's mark that an option closes the ticket, and as what. */
@@ -229,7 +231,15 @@ function askFromRow(row: Record<string, unknown>): TicketAsk | undefined {
     deferred: record['deferred'] === true,
     askedAt: String(row['ts']),
     closing: storedClosing(record['closing'], options.length),
+    recommended: storedRecommendation(record['recommended'], options),
   };
+}
+
+function storedRecommendation(value: unknown, options: readonly unknown[]): Recommendation | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const { option, reason } = value as Record<string, unknown>;
+  if (typeof option !== 'string' || typeof reason !== 'string' || option !== options[0]) return undefined;
+  return { option, reason };
 }
 
 function storedClosing(value: unknown, optionCount: number): TicketAsk['closing'] {

@@ -234,7 +234,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (repeated !== undefined) return `not sent: Kevin already has this question open (ask ${repeated}) and has not replied since; its buttons still work, so wait for his answer`;
       // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
       const topic = decisionKey;
-      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...(topic === '' ? {} : { decision: topic }) } };
+      const recommendation = input.recommended === undefined ? {} : { recommended: { option: ordered.options[0], reason: input.recommended.reason.trim() } };
+      const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...recommendation, ...(topic === '' ? {} : { decision: topic }) } };
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
       const shown = withRecommendationLine(question, input.recommended);
