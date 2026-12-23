@@ -363,6 +363,8 @@ export class ReleaseJob {
   private waiting: ReleaseWait | undefined;
   /** BULLPEN-309: whether the current wait holds new starts, set on each look; outside a sprint always true. */
   private holdingStarts = true;
+  /** Set by releaseAuth when the pacer denied, so a silent empty credential can be told apart. */
+  private lastAuthDenied = false;
   /** BULLPEN-309: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
   private drainEndsMs = 0;
   private nextDrainMs = 0;
@@ -433,6 +435,8 @@ export class ReleaseJob {
     if (this.waitsForRuns(waiting)) return;
     const auth = await this.releaseAuth(ready.head);
     if (auth === undefined) {
+      // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
+      if (!this.lastAuthDenied) this.event('deploy', { stage: 'release_no_credential', head: ready.head });
       this.waiting = undefined;
       return;
     }
@@ -492,10 +496,14 @@ export class ReleaseJob {
   private async releaseAuth(head: string): Promise<ClaudeAuth | undefined> {
     // BULLPEN-166 (Kevin: "Yes, exempt releases"): shipping merged work is not paced by the weekly reserve; a pause,
     // stale usage, the hard ceilings and the five-hour limits still hold. Every denial is logged with its reason.
+    this.lastAuthDenied = false;
     return this.deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
       skipWeeklyPace: true,
       skipConcurrency: true, // BULLPEN-168 (Kevin: "Yes, exempt it"): the one-run limit is not a release's.
-      onDenied: (decision) => this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason }),
+      onDenied: (decision) => {
+        this.lastAuthDenied = true;
+        this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason });
+      },
     });
   }
 

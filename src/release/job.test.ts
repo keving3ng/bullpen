@@ -267,6 +267,13 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
   }
 });
 
+test('silent gate: a credential that comes back empty is logged and leaves the release unstarted', async () => {
+  const h = setup({ auth: undefined });
+  await h.beats(2);
+  assert.ok(h.stages().includes('release_no_credential'), 'an empty credential is logged, so the wait is visible');
+  assert.equal(h.runs.length, 0, 'no release started');
+});
+
 test('BULLPEN-191: a release waits for any project\'s runs and never interrupts one; at the limit the wait is reported and the hold lifts for a beat', async () => {
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
   const h = setup({ activeRuns: active });
