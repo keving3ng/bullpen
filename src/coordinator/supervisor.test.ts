@@ -127,6 +127,7 @@ interface WbCall {
 }
 
 interface FakeOptions {
+  runLimits?: AppConfig['runLimits'];
   /** The `overpour` project's denied_paths (BULLPEN-62; default: none). */
   overpourDeniedPaths?: string[];
   /** What the fake guarded push answers (default: pushed). */
@@ -612,7 +613,7 @@ function makeHarness(options: FakeOptions): Harness {
     heartbeatMinutes: 30,
     rotationWrites: false,
     canaryMaxAgeDays: 7,
-    runLimits: { daytime: 1, sprint: 5, perRepo: 1 },
+    runLimits: options.runLimits ?? { daytime: 1, sprint: 5, perRepo: 1 },
     coordMemoryCapMiB: undefined,
     commandMaxMinutes: 45,
     blogSchedule: undefined,
@@ -1007,6 +1008,35 @@ test('refuses without directive and logs refused', async () => {
   assert.equal(refused?.payload['reason'], 'no_directive');
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
   assert.equal(h.wbCalls.length, 0);
+});
+
+const CEILING_OF_THREE = { daytime: 3, sprint: 3, perRepo: 3 };
+
+test('with a run ceiling of three, two starts of the same ticket in one beat start it once, in every repo', async () => {
+  for (const project of ['overpour', 'second']) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, runLimits: CEILING_OF_THREE });
+    const results = await Promise.all([0, 1].map(() => h.sup.dispatch({ project, ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH })));
+    assert.deepEqual(results.map((result) => result.ok).sort(), [false, true], project);
+    assert.deepEqual(results.find((result) => !result.ok), { ok: false, reason: 'repo_busy' }, project);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE ticket = ?').get(TICKET_ID)?.['n'], 1, project);
+    for (const result of results) await h.sup.whenIdle(result.runId ?? '');
+    assert.equal(h.spawns.length, 1, project);
+  }
+});
+
+test('with a run ceiling of three, a restart of a ticket in the middle of its run is refused, and another ticket in the same repo still starts', async () => {
+  for (const project of ['overpour', 'second']) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 400, runLimits: CEILING_OF_THREE });
+    const first = await h.sup.dispatch({ project, ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.equal(first.ok, true, project);
+    await waitFor(() => h.spawns.length === 1);
+    const restart = await h.sup.dispatch({ project, ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.deepEqual(restart, { ok: false, reason: 'repo_busy' }, project);
+    const other = await h.sup.dispatch({ project, ticket: 'POUR-8', directiveId: 0, ...QUEUE_DISPATCH });
+    assert.equal(other.ok, true, project);
+    for (const result of [first, other]) await h.sup.whenIdle(result.runId ?? '');
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE ticket = ?').get(TICKET_ID)?.['n'], 1, project);
+  }
 });
 
 test('second dispatch same repo → repo_busy', async () => {
