@@ -984,7 +984,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const ticketAnswers = createTicketAnswerHandler({
     db, redactor, projects: config.projects, workbench: leonWorkbench, now,
   });
-  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, typing, ticketAnswers });
+  const routeMessage = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, publishBlogPost, holds: { tz: config.tz, now, lookupTicket: workbenchTicketLookup(leonWorkbench) }, web: { publicUrl: config.publicUrl, now }, failover: { caps: config.failoverCaps, tz: config.tz, now }, typing, ticketAnswers, ...(releaseJob === undefined ? {} : { releaseNow: () => releaseJob.requestNow() }) });
 
   // BULLPEN-95: links, pictures and forwarded messages are filed in code; only the rest reaches the router and Leon.
   const capture = createCaptureHandler({
@@ -1305,6 +1305,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       // BULLPEN-199: the ticket a lifecycle switch was decided on goes back to Ready once (never blocks start on failure).
       await requeueCodeLifecycleTickets({ db, redactor, projects: config.projects, isProtected: isProtectedProject, isHumanOnly: isHumanOnlyTicket, workbench: leonWorkbench, now: () => new Date() });
       scheduling.start();
+      releaseJob?.resumeRequest();
       // After a deploy with no proven canary write: one delayed rotation run (never blocks start).
       scheduleFirstCanaryRotation({ db, redactor, writes: config.rotationWrites, signal: abort.signal, runJob: () => scheduler.runNow(ROTATION_JOB_NAME) });
       void reportInterruptedMessages();

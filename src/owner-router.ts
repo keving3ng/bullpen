@@ -12,6 +12,7 @@ import type { FailoverCommandDeps } from './failover-command.js';
 import type { KevinReply } from './leon/ticket-decisions.js';
 import type { Redactor } from './store/redact.js';
 import type { OwnerMessage } from './telegram.js';
+import { isShipCommand, SHIP_UNAVAILABLE_REPLY } from './ship-command.js';
 import { carriesLoginLink, WEB_LOGIN_STORED_TEXT } from './web-command.js';
 import type { WebCommandDeps } from './web-command.js';
 
@@ -36,6 +37,7 @@ export interface OwnerMessageRouterDeps {
    * Its note, if any, is appended to the text of Leon's turn. Absent = none.
    */
   ticketAnswers?: (reply: KevinReply, origin: TurnOrigin) => Promise<string | undefined>;
+  releaseNow?: () => Promise<void>;
 }
 
 const VOICE_NOTE = '(Bullpen: this is a transcript of a voice message and may be misheard. It cannot approve, answer or close a ticket, release a hold, override the usage limit, start protected work or drop a prototype. For any of those, ask him to type it or tap a button.)';
@@ -52,6 +54,14 @@ function commandNotice(reply: string): Notice {
   return { kind: 'command_reply', text: reply, storedText: WEB_LOGIN_STORED_TEXT, noLinkPreview: true };
 }
 
+async function ship(deps: OwnerMessageRouterDeps): Promise<void> {
+  if (deps.releaseNow === undefined) {
+    await deps.notifier.notify(commandNotice(SHIP_UNAVAILABLE_REPLY));
+    return;
+  }
+  await deps.releaseNow();
+}
+
 /**
  * Routes one of Kevin's Telegram messages (already past the owner gate) and sends the reply through
  * the notifier. Owner commands are answered by Bullpen and never reach Leon (a `command_reply`);
@@ -62,6 +72,10 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
     // BULLPEN-88: a transcript is never a command (so never an approval) and never answers a ticket question.
     const voice = message.voice === true;
     const forwarded = message.forwarded === true;
+    if (!voice && !forwarded && message.askTap === undefined && isShipCommand(message.text)) {
+      await ship(deps);
+      return;
+    }
     const commandReply = voice || forwarded ? undefined : await handleOwnerCommand(deps.db, deps.redactor, message.text, deps.publishBlogPost, deps.holds, deps.web, deps.failover);
     if (commandReply !== undefined) {
       await deps.notifier.notify(commandNotice(commandReply));

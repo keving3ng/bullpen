@@ -584,6 +584,25 @@ whose only untrusted tickets are unknown to Workbench is not released (as for ma
 main's head's `held_tickets` too, and the next main commit starts over. A candidate's record lists
 the main commits every live candidate before it shipped too, so chained candidates never ship or name them twice.
 
+### Release now: `/ship` (BULLPEN-376)
+
+Kevin's exact `/ship`, typed in his own Telegram chat (the owner gate; never a voice transcript, a forward or a
+button tap), asks the release job for a release without waiting for the next 30-minute beat. The request is kept in
+`release_now` (one row), so it survives the restart its own release causes. While it is open the job looks every
+minute instead of every beat, and:
+- every gate still applies: the retry window, autonomy, Keg's readiness, the pacer, and the wait for
+  running tickets. A running ticket is never stopped; the release starts at the first look after the last one ends;
+- while it waits for running tickets, new automatic starts are held, in a sprint past its drain window too (`holdReason`). Kevin's own starts
+  still go;
+- the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
+  backup. Keg's protected-release tap is asked for as before, in its own message;
+- one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
+  releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or when it has waited
+  `RELEASE_WAIT_LIMIT_MS` before a release started (the hold lifts and the message says so), or a day after Keg
+  accepted the release.
+Stopping running tickets to release sooner is not offered: a coordinator stopped mid-push could leave a half-finished
+change, and the release job never interrupts a run.
+
 ### What a release tells Kevin (BULLPEN-208)
 
 A release tells Keg, and so Kevin, only plain sentences: never ticket codes, paths, file names, commit hashes, code

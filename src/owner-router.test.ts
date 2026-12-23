@@ -13,6 +13,8 @@ import { createLeonNotify } from './leon/turn-notices.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
+import { SHIP_SYNTAX_REPLY, SHIP_UNAVAILABLE_REPLY } from './ship-command.js';
+import type { OwnerMessage } from './telegram.js';
 
 interface Setup {
   db: ReturnType<typeof openDatabase>;
@@ -22,7 +24,7 @@ interface Setup {
   route: ReturnType<typeof createOwnerMessageRouter>;
 }
 
-function setup(): Setup {
+function setup(releaseNow?: () => Promise<void>): Setup {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   seedDirectiveZero(db);
@@ -40,7 +42,7 @@ function setup(): Setup {
       return 'sent';
     },
   };
-  return { db, redactor, calls, notices, route: createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' } }) };
+  return { db, redactor, calls, notices, route: createOwnerMessageRouter({ db, redactor, leon, notifier, holds: { tz: 'America/Toronto', now: () => new Date(), lookupTicket: async () => 'exists' }, ...(releaseNow === undefined ? {} : { releaseNow }) }) };
 }
 
 test('/approve is answered by Bullpen and never reaches Leon', async () => {
@@ -340,4 +342,31 @@ test('LEON-REPLY-12: a timed-out turn\'s tool that sends a notice during a later
   await route({ text: 'second', messageId: 61 });
   assert.ok(sent.some((text) => /Late result/.test(text)), sent.join('\n---\n'));
   assert.equal(fallbacks(), 2, sent.join('\n---\n'));
+});
+
+test('BULLPEN-376: only /ship as Kevin typed it asks the release job to release now', async () => {
+  const cases: Array<[string, Partial<OwnerMessage>, number]> = [
+    ['typed /ship', {}, 1],
+    ['a voice transcript', { voice: true }, 0],
+    ['a forwarded message', { forwarded: true }, 0],
+    ['a tapped button', { askTap: { eventId: 1, optionIndex: 0 } }, 0],
+  ];
+  for (const [name, extra, expected] of cases) {
+    let asked = 0;
+    const { calls, route } = setup(async () => {
+      asked += 1;
+    });
+    await route({ text: '/ship', messageId: 7, ...extra });
+    assert.equal(asked, expected, name);
+    if (expected === 1) assert.deepEqual(calls, [], `${name}: never reaches Leon`);
+  }
+});
+
+test('BULLPEN-376: /ship without a release job says so; a near miss gets the syntax', async () => {
+  for (const [text, reply] of [['/ship', SHIP_UNAVAILABLE_REPLY], ['/ship now', SHIP_SYNTAX_REPLY]] as const) {
+    const { calls, notices, route } = setup();
+    await route({ text, messageId: 8 });
+    assert.deepEqual(notices, [{ kind: 'command_reply', text: reply }], text);
+    assert.deepEqual(calls, [], text);
+  }
 });
