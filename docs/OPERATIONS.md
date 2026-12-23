@@ -1001,7 +1001,8 @@ otherwise the reason is `daytime_reserve`.
   refused as `concurrency` by the pacer, or `repo_busy` by the dispatch guard, at any hour and for P0 too. The 3 is
   `BULLPEN_DAYTIME_MAX_RUNS` (default 3). In a sprint, and near a weekly reset with usage left (BULLPEN-305), the
   ceiling is `BULLPEN_SPRINT_MAX_RUNS` (default 3, so a sprint does not raise it). With stale usage it drops lower
-  (see below).
+  (see below). The ceiling is about ticket runs: the release job may start beside three running tickets, so an
+  update never waits on them.
 
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
@@ -1083,8 +1084,8 @@ otherwise the reason is `daytime_reserve`.
   probes returned rate limits and `five_hour` moved by less than 0.01. Exit code 0 = enable,
   2 = keep-disabled, 1 = error. It never prints a secret, opens the database read-only (it records
   no readings) and does not start the app or touch the pacer.
-- **Priority:** Workbench P0 tickets skip the pace, ceilings, warnings and concurrency limit. They
-  never pass a pause, the stale-usage rule or the hard ceiling. P1–P3 obey every limit whoever asked,
+- **Priority:** Workbench P0 tickets skip the pace, ceilings and warnings. They never pass a pause, the
+  stale-usage rule, the hard ceiling or the overall run ceiling of 3 runs at once across all repos. P1–P3 obey every limit whoever asked,
   except Kevin's override above. A
   ticket with no valid priority counts as P2. Whether Kevin or a system turn started the
   dispatch is logged (`dispatch` event `payload.auto`) and changes the verdict only through the override.
