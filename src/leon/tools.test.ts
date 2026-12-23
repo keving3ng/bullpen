@@ -11,6 +11,7 @@ import type { KegClient } from '../clients/keg.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { CreateTicketInput, TicketBlocker, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import { createBriefRunner } from '../messaging/brief.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
 import type { UsageStatus } from '../usage/pacer.js';
@@ -30,6 +31,7 @@ import { handleUndoTap, UNDO_WINDOW_MS } from '../act-undo.js';
 import { isPushMuted } from '../store/push-mutes.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { StoredEvent } from '../store/events.js';
+import type { Job } from '../store/jobs.js';
 import { realFsOps } from '../fs-ops.js';
 import { Redactor } from '../store/redact.js';
 import { leonAllowedTools } from './agent.js';
@@ -706,7 +708,7 @@ test('LEON-OPTIONS-1: ask_kevin with a recommendation puts it first marked "(rec
   const h = harness();
   await call(h, 'ask_kevin', { question: 'Which fix?', options: ['Make /data 0755', 'Use O_PATH'], recommended: { option: 'Use O_PATH', reason: 'It keeps /data private.' } });
   const ask = events(h.db).find((event) => event.kind === 'ask');
-  assert.deepEqual(ask?.payload, { question: 'Which fix?', options: ['Use O_PATH', 'Make /data 0755'] });
+  assert.deepEqual(ask?.payload, { question: 'Which fix?', options: ['Use O_PATH', 'Make /data 0755'], recommended: { option: 'Use O_PATH', reason: 'It keeps /data private.' } });
   assert.equal(h.notices.at(-1)?.text, 'Which fix?\nRecommended: It keeps /data private.');
   assert.deepEqual(h.notices.at(-1)?.buttons, [
     { label: 'Use O_PATH (recommended)', data: `ask:${ask?.id}:0` },
@@ -716,6 +718,29 @@ test('LEON-OPTIONS-1: ask_kevin with a recommendation puts it first marked "(rec
   await call(h, 'ask_kevin', { question: 'Which colour for the header?', options: ['Green', 'Blue'] });
   assert.equal(h.notices.at(-1)?.text, 'Which colour for the header?');
   assert.deepEqual(h.notices.at(-1)?.buttons?.map((button) => button.label), ['Green', 'Blue']);
+});
+
+test('LEON-OPTIONS-2: a P2 question held for the morning brief keeps its recommended option first, marked, with its reason', async () => {
+  const h = harness();
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'user_input', reason: 'Which fix?', resolutionOwner: 'user' });
+  const input = { question: 'Which fix?', options: ['Widen access', 'Keep it private'], ticket: 'POUR-1', recommended: { option: 'Keep it private', reason: 'Nobody else needs it.' } };
+  assert.match((await call(h, 'ask_kevin', input)).text, /^queued: POUR-1 is P2\/P3/);
+  const ask = events(h.db).find((event) => event.kind === 'ask');
+  const briefTexts: string[] = [];
+  const briefButtons: unknown[] = [];
+  const notifier = createNotifier({
+    db: h.db, redactor: h.deps.redactor, tz: 'UTC', now: () => new Date(),
+    send: async (text, opts) => { briefTexts.push(text); briefButtons.push(opts.buttons); },
+  });
+  const job: Job = { id: 1, name: 'morning-brief', kind: 'brief', schedule: '', prompt: '', delivery: 'telegram', active: true, directiveId: undefined, lastFireAt: undefined };
+  const brief = createBriefRunner({ db: h.db, redactor: h.deps.redactor, notifier, tz: 'UTC', now: () => new Date(), readyCount: async () => 0, missingKegTokens: async () => [] });
+  assert.equal(await brief(job, new Date()), 'ok');
+  assert.match(briefTexts.at(-1) ?? '', /Decision waiting: POUR-1: Which fix\?\nRecommended: Nobody else needs it\.$/);
+  assert.deepEqual(briefButtons.at(-1), [
+    { label: 'Keep it private (recommended)', data: `ask:${ask?.id}:0` },
+    { label: 'Widen access', data: `ask:${ask?.id}:1` },
+  ]);
 });
 
 test('BULLPEN-183: ask_kevin_series sends one message with the first question and its buttons; a repeat is refused', async () => {
