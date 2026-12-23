@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
+import { asksKevin } from '../messaging/message-catalog.js';
 import { createNotifier } from '../messaging/notifier.js';
 import type { Notice } from '../messaging/notifier.js';
 import { KEG_STAMP_BOT, parkNoticeRef, resolutionNotice, resolutionNoticeRef } from '../messaging/self-deploy-notices.js';
@@ -176,13 +177,15 @@ test('LEON-NOTICE-4: when the approval notice cannot be edited, one plain resolu
   assert.deepEqual(refsOf(s.db), [parkNoticeRef(SD_ID), resolutionNoticeRef(SD_ID)]);
 });
 
-test('the resolution line is deduped by self-deploy id too', async () => {
-  const s = setup({ views: [view('pending_approval'), view('rejected')], editFails: true });
-  await s.awaiting.recheck();
-  s.db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, 'job_report', ?, 1, 0, 'earlier')").run(NOW.toISOString(), resolutionNoticeRef(SD_ID));
-  await s.awaiting.recheck();
-  assert.equal(s.finished.length, 1);
-  assert.equal(s.sent.length, 1, 'only the park notice: the resolution ref was already recorded');
+test('the resolution line is deduped by self-deploy id too, also when it was asked as a question (LEON-LOG-9)', async () => {
+  for (const kind of ['job_report', 'question']) {
+    const s = setup({ views: [view('pending_approval'), view('failed', { error: 'the image build failed' })], editFails: true });
+    await s.awaiting.recheck();
+    s.db.prepare("INSERT INTO notices (ts, kind, ref, sent, held, text) VALUES (?, ?, ?, 1, 0, 'earlier')").run(NOW.toISOString(), kind, resolutionNoticeRef(SD_ID));
+    await s.awaiting.recheck();
+    assert.equal(s.finished.length, 1, kind);
+    assert.equal(s.sent.length, 1, `${kind}: only the park notice, the resolution ref was already recorded`);
+  }
 });
 
 test('a self-deploy that never parked resolves without any notice', async () => {
@@ -229,8 +232,10 @@ test('BULLPEN-80: superseded, timed-out, non-health rollback and lost-claim reso
     [{ kind: 'blocked', reason: `self-deploy rolled_back: operator_revert (${SD_ID})` }, `Rolled back: ${PHRASE}. Something went wrong after it went out (details in Workbench), so Keg put the previous version back. Nothing for you to do.`],
     [{ kind: 'lost_claim' }, `Lost track of a deploy: ${PHRASE}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`],
   ] as const) {
-    const text = resolutionNotice(about, SD_ID, resolution).text;
+    const notice = resolutionNotice(about, SD_ID, resolution);
+    const text = notice.text;
     assert.equal(text, expected);
+    assert.equal(asksKevin(notice.message), /Ask Leon/.test(expected), `LEON-LOG-9: a resolution that asks Kevin is a question: ${expected}`);
     assertNoIds(text);
   }
 });

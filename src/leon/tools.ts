@@ -342,7 +342,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const projects = [...new Set((input.tickets ?? []).map((id) => deps.projects.find((candidate) => id.trim().toUpperCase().startsWith(`${ticketPrefixOf(candidate)}-`))?.name))];
       const topic = input.cause === undefined && projects.length === 1 ? projects[0] : undefined;
       const bypass = queueBypass(deps, input.urgent === true);
-      const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }), ...(bypass === undefined ? {} : { bypassQueue: bypass }) });
+      const result = await deps.notify({ kind: input.category, message: input.category === 'rule_fired' ? 'leon.rule_fired' : 'leon.notice', about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }), ...(bypass === undefined ? {} : { bypassQueue: bypass }) });
       if (result === 'logged') return 'logged: it is in Kevin\'s log, which he opens on purpose; it did not message him. If he must act, ask_kevin with options';
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';

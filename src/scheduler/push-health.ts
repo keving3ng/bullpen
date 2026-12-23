@@ -133,6 +133,7 @@ export async function checkPushDeploy(project: ProjectConfig, commit: string | u
   try {
     await deps.notify({
       kind: 'exception',
+      message: 'push_health.unhealthy',
       ref: `push-health:${project.name}:${shortSha(commit)}`,
       text: `${project.name} is unhealthy after its latest push deploy: ${url} (${detail}). ${filed} Nothing was reverted.`,
       ...(ticketId === undefined ? {} : { tickets: [{ id: ticketId }] }),

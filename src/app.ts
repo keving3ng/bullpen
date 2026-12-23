@@ -1265,7 +1265,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     db,
     record: (event) => appendEvent(db, redactor, event),
     notify: async (text, ref) => {
-      await notifier.notify({ kind: 'exception', text, ref });
+      await notifier.notify({ kind: 'exception', message: 'healer.gave_up', text, ref });
     },
     supervisor,
     guard: resourceGuard,

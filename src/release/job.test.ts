@@ -7,7 +7,10 @@ import { WorkbenchError } from '../clients/workbench.js';
 import { AWAITING_RELEASE_ACTION } from '../coordinator/finalize.js';
 import type { ClaudeAuth } from '../coordinator/env.js';
 import type { RunSummary } from '../coordinator/supervisor.js';
+import { MESSAGES } from '../messaging/message-catalog.js';
+import type { MessageId } from '../messaging/message-catalog.js';
 import { createNotifier } from '../messaging/notifier.js';
+import type { Notice } from '../messaging/notifier.js';
 import type { SelfDeployStatus } from '../selfdeploy/submit.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -129,6 +132,7 @@ function setup(options: Setup = {}) {
   let lastCommit = HEAD;
   let lastOk = true;
   const sent: string[] = [];
+  const notices: Notice[] = [];
   const edits: string[] = [];
   const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
@@ -240,7 +244,10 @@ function setup(options: Setup = {}) {
     readRecord: () => (accepted && lastOk ? { selfDeployId: SD_ID, commitSha: lastCommit, ...(options.notes === undefined ? {} : { notes: options.notes }) } : undefined),
     removeWorkspace: async () => undefined,
     removeBundle: () => undefined,
-    notify: (notice) => notifier.notify(notice),
+    notify: (notice) => {
+      notices.push(notice);
+      return notifier.notify(notice);
+    },
   };
   const job = new ReleaseJob(deps);
   /** Heartbeats: each one looks, then waits for whatever it started. */
@@ -251,7 +258,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, notices, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -1225,4 +1232,23 @@ test('BULLPEN-376 (review): /ship says the hold has lifted only once the release
   await h.job.stop();
   assert.equal(readReleaseNow(h.db), undefined);
   assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
+});
+
+test('LEON-LOG-9: every release message that asks Kevin to act is a question with options, never a job report', async () => {
+  const untrusted = { ...WAITING, createdBy: UNTRUSTED_CREATOR };
+  const cases: Array<[MessageId, Setup, number]> = [
+    ['release.untrusted_left_open', { tickets: { ...ALL_WAITING, 'BULLPEN-127': untrusted }, status: { workbench_task_id: 'BULLPEN-127' } }, 2],
+    ['release.close_failed', { updateFailures: { 'BULLPEN-95': Number.POSITIVE_INFINITY } }, MAX_CLOSE_ATTEMPTS + 4],
+    ['release.no_trusted_ticket', { tickets: { 'BULLPEN-94': untrusted, 'BULLPEN-95': untrusted, 'BULLPEN-127': untrusted } }, 3],
+    ['release.unknown_blocked', { subjects: [...SUBJECTS, 'BULLPEN-9999: typo'], unknown: ['BULLPEN-9999'] }, 2],
+  ];
+  for (const [message, options, beats] of cases) {
+    const h = setup(options);
+    await h.beats(beats);
+    const asked = h.notices.filter((notice) => notice.message === message);
+    assert.equal(asked.length, 1, `${message} is sent once`);
+    assert.equal(asked[0]?.kind, 'question', message);
+    assert.ok((asked[0]?.buttons ?? []).length >= 2, `${message} offers options`);
+    assert.equal(MESSAGES[message].asksKevin, true, message);
+  }
 });

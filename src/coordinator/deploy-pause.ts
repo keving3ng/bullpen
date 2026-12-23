@@ -68,7 +68,7 @@ export async function deployPauseOf(deps: DeployPauseDeps, project: string): Pro
   if (!pauseEvent(deps.db, project, request, 'noticed')) {
     // Recorded before the send, so a second caller during the send never sends it again.
     appendEvent(deps.db, deps.redactor, { actor: PAUSE_ACTOR, kind: PAUSE_EVENT, project, payload: { request, state: 'noticed' } });
-    await deps.notify?.({ kind: 'exception', topic: project, about: { cause: DEPLOY_PAUSED, subject: `${project}:${request}` }, text: pauseText(project, request) });
+    await deps.notify?.({ kind: 'exception', message: 'deploy.paused', topic: project, about: { cause: DEPLOY_PAUSED, subject: `${project}:${request}` }, text: pauseText(project, request) });
   }
   return request;
 }

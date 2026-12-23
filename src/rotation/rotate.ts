@@ -107,7 +107,7 @@ function logRotationError(deps: SecretAgeDeps, stage: string, secret: SecretName
 
 async function sendException(deps: RotationDeps, secret: SecretName, text: string): Promise<void> {
   try {
-    await deps.notifier.notify({ kind: 'exception', ref: `rotation:${secret}`, text });
+    await deps.notifier.notify({ kind: 'exception', message: 'rotation.failed', ref: `rotation:${secret}`, text });
   } catch (error) {
     logStage(deps, secret, 'notice_failed', { error: errorCode(error) });
   }

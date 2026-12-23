@@ -2552,6 +2552,7 @@ export class Supervisor {
     try {
       await this.deps.notify?.({
         kind: 'job_report',
+        message: 'pr.review_refused',
         ref: `pr-review-refused:${row.run_id}`,
         tickets: [{ id: row.ticket }],
         text: `${row.ticket} is in Workbench review and its pull request ${row.pr_url} is decided, but Workbench will not let Bullpen move it out of review (${this.deps.redactor.redact(message)}). Decide it in Workbench yourself.`,

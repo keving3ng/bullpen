@@ -11,6 +11,8 @@ import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
 import type { LogOwnerDeps } from './log-owner.js';
+import { asksKevin } from './message-catalog.js';
+import type { MessageId } from './message-catalog.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
@@ -75,6 +77,7 @@ export interface Notice {
    * just sent).
    */
   bypassQueue?: 'urgent' | 'conversation' | 'with_pictures';
+  message?: MessageId;
 }
 
 /** BULLPEN-122: the group's General topic, for replies to what Kevin wrote there. */
@@ -320,7 +323,8 @@ export function withTicketHeading(text: string, tickets: readonly TicketHeading[
   return text.startsWith(`${line}\n`) ? text : `${line}\n\n${text}`;
 }
 
-async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyResult> {
+async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult> {
+  const original: Notice = asksKevin(sent.message) && isLogKind(sent.kind) ? { ...sent, kind: 'question' } : sent;
   // BULLPEN-79: no file names, paths or commit hashes reach Kevin, whoever wrote the text.
   const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
   const text = plainMessage(redacted);
@@ -360,7 +364,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
     return result;
   }
   if (queueItem !== undefined && isDecisionKind(queueItem.kind) && mustQueue(queueHost(deps))) {
-    if (queueItem.kind === 'approval_request') record(deps, notice, text, { sent: false, held: false });
+    record(deps, notice, text, { sent: false, held: false });
     const result = await enqueue(queueHost(deps), queueItem);
     logNotice(deps, notice, result, silent);
     return result;

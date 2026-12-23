@@ -33,7 +33,7 @@ export function createPromptRunner(deps: PromptRunnerDeps): JobRunner {
     const reply = await deps.leon.handle(`${jobHeader(job)}\n${job.prompt}`, origin);
     if (job.delivery !== 'telegram') return 'ok';
     if (reply.trim() === '') return 'ok';
-    await deps.notifier.notify({ kind: 'job_report', text: reply });
+    await deps.notifier.notify({ kind: 'job_report', message: 'prompt_job.reply', text: reply });
     return 'ok';
   };
 }

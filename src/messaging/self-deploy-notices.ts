@@ -151,6 +151,12 @@ function resolutionText(about: TicketAbout, resolution: SelfDeployResolution): s
   return `Lost track of a deploy: ${phrase}. Bullpen lost its hold on the ticket, so it cannot tell whether it went live. Ask Leon to check.`;
 }
 
+function offersRetry(resolution: SelfDeployResolution): boolean {
+  if (resolution.kind === 'done') return false;
+  if (resolution.kind === 'lost_claim') return true;
+  return !/^self-deploy (rolled_back|rejected|superseded)\b/.test(resolution.reason);
+}
+
 export function resolutionNotice(about: TicketAbout, selfDeployId: string, resolution: SelfDeployResolution): Notice {
-  return { kind: 'job_report', text: resolutionText(about, resolution), ref: resolutionNoticeRef(selfDeployId), tickets: [{ id: about.ticket, title: titleOf(about) }] };
+  return { kind: 'job_report', message: offersRetry(resolution) ? 'self_deploy.retry_offer' : 'self_deploy.resolved', text: resolutionText(about, resolution), ref: resolutionNoticeRef(selfDeployId), tickets: [{ id: about.ticket, title: titleOf(about) }] };
 }

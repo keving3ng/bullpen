@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { LOG_KINDS } from './decision-queue.js';
 import { DATA_DISK_FULL, EMERGENCY_REFS, KEG_UNREACHABLE } from './emergencies.js';
+import { MESSAGE_IDS, MESSAGES } from './message-catalog.js';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
 import type { Notice, NotifierDeps, SendOptions } from './notifier.js';
 import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
@@ -537,4 +539,20 @@ test('LEON-LOG-8: an exception with no ticket opens one in its project, or bullp
   assert.match(log, /agent owns VBALL-1: Partiful sync failed\./);
   assert.match(log, /agent owns BULLPEN-2: Disk is filling up\./);
   assert.doesNotMatch(log, /no owner/);
+});
+
+test('LEON-LOG-9: every message that asks Kevin to act is a question, never a log entry', async () => {
+  for (const kind of LOG_KINDS) {
+    for (const [index, message] of MESSAGE_IDS.entries()) {
+      const t = queueSetup(DAYTIME);
+      await t.ask('Waiting?');
+      const text = `Message number ${index} as ${kind}.`;
+      const ref = `message-${index}`;
+      const result = await t.notifier.notify({ kind, message, ref, tickets: [{ id: 'POUR-1' }], text });
+      const row = t.db.prepare('SELECT kind FROM decision_queue WHERE text LIKE ?').get(`%${text}`);
+      const recorded = t.db.prepare("SELECT 1 FROM notices WHERE kind = 'question' AND ref = ?").get(ref) !== undefined;
+      const expected = MESSAGES[message].asksKevin ? ['waiting', 'question', true] : ['logged', kind, false];
+      assert.deepEqual([result, row?.['kind'], recorded], expected, `${message} as ${kind}: a question is recorded, so a sender that asks once does not ask again`);
+    }
+  }
 });
