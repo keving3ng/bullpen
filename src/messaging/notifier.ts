@@ -333,7 +333,8 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   // BULLPEN-53: a notice that says what it is about gets its ref from that, never from the caller.
   const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
-  const emergency = deps.decisionQueue === true && isEmergency(notice.ref);
+  // An emergency rings whether or not the decision queue is on; only the queue's own routing depends on it.
+  const emergency = isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
   // Only an emergency rings overnight (the data disk full, or Keg unreachable: refs built in code from the real check).
   // A question marked urgent by Leon, or a P0, is sent ahead of the queue but stays silent overnight.
@@ -375,8 +376,8 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   if (topic !== undefined) pending.topic = topic;
   // A notice whose stored text differs from the sent text (a secret link) can never be resent, so it is never queued.
   const queueable = original.storedText === undefined;
-  // Order is kept: while older notices wait for Telegram, a new one waits behind them.
-  if (queueable && pendingCount(deps) > 0) {
+  // Order is kept: while older notices wait for Telegram, a new one waits behind them. An emergency is not held behind them.
+  if (queueable && !emergency && pendingCount(deps) > 0) {
     await resendPendingNow(deps);
     const waiting = pendingCount(deps);
     if (waiting >= MAX_PENDING_NOTICES) throw new Error(`notice not sent: ${waiting} notices already wait for Telegram`);
@@ -567,12 +568,15 @@ async function resendPendingNow(deps: NotifierDeps): Promise<number> {
       continue;
     }
     // The daily cap applies when the notice is finally sent: past it, the notice is held for the brief like any other.
-    if (isCapped(notice.kind) && alertsSentToday(deps) >= MAX_ALERTS_PER_LOCAL_DAY) {
+    // An emergency is never held by the cap.
+    const emergency = isEmergency(notice.ref);
+    if (isCapped(notice.kind) && !emergency && alertsSentToday(deps) >= MAX_ALERTS_PER_LOCAL_DAY) {
       deps.db.prepare('UPDATE notices SET pending_send = NULL, held = 1 WHERE id = ?').run(id);
       logNotice(deps, notice, 'held', bandAt(deps.now(), deps.tz) === 'overnight');
       continue;
     }
-    const silent = bandAt(deps.now(), deps.tz) === 'overnight';
+    // Overnight only an emergency rings: a resend decides by the same rule as a first send.
+    const silent = bandAt(deps.now(), deps.tz) === 'overnight' && !emergency;
     // BULLPEN-122: the group may have changed while it waited: where it goes is decided again now.
     const topic = await resolvedTopic(deps, pending.topic);
     if (topic === undefined) delete pending.topic;

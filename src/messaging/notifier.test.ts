@@ -7,6 +7,7 @@ import { LOG_KINDS } from './decision-queue.js';
 import { DATA_DISK_FULL, EMERGENCY_REFS, KEG_UNREACHABLE } from './emergencies.js';
 import { MESSAGE_IDS, MESSAGES } from './message-catalog.js';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
+import { SendFailure } from './send-failure.js';
 import type { Notice, NotifierDeps, SendOptions } from './notifier.js';
 import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
@@ -298,9 +299,14 @@ function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps>
   let nextId = firstMessageId;
   let now = start;
   let editFails = false;
+  let failSends = 0;
   const notifier = createNotifier({
     db, redactor: new Redactor(), tz: TZ, now: () => now, decisionQueue: true, ...extra,
     send: async (text, opts) => {
+      if (failSends > 0) {
+        failSends -= 1;
+        throw new SendFailure('Telegram HTTP 502', true, 0);
+      }
       const id = nextId++;
       chat.set(id, { text, buttons: (opts.buttons ?? []).map((button) => button.data), silent: opts.silent });
       log.push(`send ${id}`);
@@ -318,7 +324,7 @@ function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps>
   });
   const summaryId = (): number => Number(db.prepare('SELECT message_id FROM decision_summary').get()?.['message_id']);
   const ask = (text: string, extra: Partial<Notice> = {}): Promise<string> => notifier.notify({ kind: 'question', text, buttons: [{ label: 'Yes', data: `ask:${nextId}:0` }], ...extra });
-  return { db, chat, log, notifier, summaryId, ask, setNow: (at: Date) => { now = at; }, setEditFails: (fails: boolean) => { editFails = fails; } };
+  return { db, chat, log, notifier, summaryId, ask, setNow: (at: Date) => { now = at; }, setEditFails: (fails: boolean) => { editFails = fails; }, setFailSends: (count: number) => { failSends = count; } };
 }
 
 const OVERPOUR_NIGHT = [
@@ -523,6 +529,17 @@ test('LEON-LOG-15: the first start on the live queue keeps all 28 notices in the
     t.db.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an emergency rings overnight with the queue on or off, and a retry resend keeps it ringing', async () => {
+  for (const decisionQueue of [true, false]) {
+    const t = queueSetup(LATE_EVENING, ':memory:', { decisionQueue });
+    t.setFailSends(1);
+    assert.equal(await t.notifier.notify({ kind: 'exception', ref: DATA_DISK_FULL, text: 'The data disk is full.' }), 'queued', `queue ${decisionQueue}`);
+    await t.notifier.resendPending();
+    const shown = [...t.chat.values()].find((message) => message.text === 'The data disk is full.');
+    assert.equal(shown?.silent, false, `the disk-full emergency rings on the resend (queue ${decisionQueue})`);
   }
 });
 
