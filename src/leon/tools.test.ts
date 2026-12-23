@@ -1868,3 +1868,13 @@ test('BULLPEN-359: a forwarded message is never Kevin\'s own typed words, so no 
   assert.equal(getDirective(h.db, 1)?.active, false);
   assert.equal(mayOverrideUsage(origin, 'POUR-1'), false);
 });
+
+test('LEON-LOG-13: a decision name Leon gives that starts with release or rotation is namespaced, so it cannot match a code-sent ask', async () => {
+  for (const decision of ['release:a:stranded', 'Rotation:canary', 'retire old box']) {
+    const h = harness();
+    await call(h, 'ask_kevin', { question: `About ${decision}?`, options: ['Yes', 'No'], decision });
+    const key = h.notices[0]?.decision?.key ?? '';
+    assert.equal(/^(release|rotation)/i.test(key), false, decision);
+    assert.ok(key.endsWith(decision), decision);
+  }
+});

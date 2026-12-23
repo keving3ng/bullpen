@@ -589,3 +589,12 @@ test('LEON-LOG-12: a release or security ask that is replaced or deduped goes to
   const logged = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'logged' ORDER BY id").all().map((row) => String(row['text']));
   assert.deepEqual(logged, ['Close POUR-1 now? (first)', 'Close POUR-1 now? (third)']);
 });
+
+test('LEON-LOG-13: a question that reuses a release ask\'s decision name does not collapse into it', async () => {
+  const t = queueSetup(DAYTIME);
+  await t.ask('Waiting?');
+  assert.equal(await t.notifier.notify({ kind: 'question', message: 'release.close_failed', ref: 'release:a:stranded', text: 'Close POUR-1 now?', decision: { tickets: ['POUR-1'], key: 'release:a:stranded' } }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'question', ref: 'ask:9', text: 'Something else entirely?', decision: { key: 'release:a:stranded' } }), 'waiting');
+  const waiting = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'waiting' AND kind = 'question' ORDER BY id").all().map((row) => String(row['text']));
+  assert.deepEqual(waiting, ['Close POUR-1 now?', 'Something else entirely?']);
+});

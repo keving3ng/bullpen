@@ -125,12 +125,12 @@ const SAME_WORDS_MIN_SHARED = 4;
  * Two questions are one decision when they name the same ticket, carry the same decision name, or (when at least one
  * names no ticket) share nearly all their content words.
  */
-type DecisionLike = Pick<QueueItemInput, 'text' | 'tickets' | 'decisionKey'> & { standalone?: boolean };
+type DecisionLike = Pick<QueueItemInput, 'text' | 'tickets' | 'decisionKey'> & { standalone?: boolean; ref?: string | null | undefined };
 
 export function sameDecision(a: DecisionLike, b: DecisionLike): boolean {
   const keyA = decisionKeyOf(a.decisionKey);
   const keyB = decisionKeyOf(b.decisionKey);
-  if (a.standalone === true || b.standalone === true) return keyA !== '' && keyA === keyB;
+  if (a.standalone === true || b.standalone === true) return a.standalone === true && b.standalone === true && (a.ref ?? '') !== '' && a.ref === b.ref;
   if (keyA !== '' && keyB !== '') return keyA === keyB;
   if (a.tickets.some((id) => b.tickets.includes(id))) return true;
   if (a.tickets.length > 0 && b.tickets.length > 0) return false;

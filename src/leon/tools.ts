@@ -107,6 +107,12 @@ export const ASK_KEVIN_SERIES_SHAPE = {
 
 export const USAGE_STATUS_SHAPE = {};
 
+const CODE_DECISION_PREFIX = /^\s*(release|rotation)/i;
+
+function leonDecisionKey(name: string): string {
+  return CODE_DECISION_PREFIX.test(name) ? `leon ${name}` : name;
+}
+
 /** BULLPEN-53: conditions not about particular tickets. With tickets, they key a notice's dedupe ref (noticeRef). */
 export const NOTICE_CAUSES = ['service_down', 'dispatch_cap', 'usage_limit', 'telegram_down', 'workbench_down', 'keg_down', 'other'] as const;
 
@@ -255,7 +261,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       // BULLPEN-122: a question about one project's ticket goes to that project's topic in Leon's group.
       if (project !== undefined) notice.topic = project;
       // BULLPEN-174: outside Kevin's conversation a question waits in his decision queue; same ticket or decision is one item.
-      notice.decision = { tickets: ticketsOf(question, ticket), ...(input.decision === undefined ? {} : { key: input.decision }) };
+      notice.decision = { tickets: ticketsOf(question, ticket), ...(input.decision === undefined ? {} : { key: leonDecisionKey(input.decision) }) };
       const bypass = queueBypass(deps, urgent);
       if (bypass !== undefined) notice.bypassQueue = bypass;
       const result = await deps.notify(notice);
@@ -294,7 +300,7 @@ function buildAskKevinSeriesTool(deps: LeonToolDeps): SdkMcpToolDefinition {
         text: seriesStepText({ title: input.title, questions }, []),
         buttons: seriesButtons(askId, 0, first?.options ?? []),
         // BULLPEN-174: the whole series is one item in Kevin's decision queue.
-        decision: { tickets: ticketsOf(question), ...(input.decision === undefined ? {} : { key: input.decision }) },
+        decision: { tickets: ticketsOf(question), ...(input.decision === undefined ? {} : { key: leonDecisionKey(input.decision) }) },
       };
       const bypass = queueBypass(deps, input.urgent === true);
       if (bypass !== undefined) notice.bypassQueue = bypass;
