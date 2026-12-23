@@ -147,6 +147,19 @@ test('BULLPEN-259 (stale-pause deadlock): a usage pause that has already ended d
   }
 });
 
+test('BULLPEN-259 (stale-pause deadlock): a pause that names no end stays recent for the five-hour lookback', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pacer-no-end-'));
+  const db = openDatabase(join(dir, 'bullpen.db'));
+  try {
+    appendEvent(db, new Redactor(), { actor: 'pacer', kind: 'usage_pause', payload: { reason: 'unknown' } });
+    pacerAt(db, DAYTIME).observe([reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))]);
+    assert.equal((await pacerAt(db, DAYTIME).admit({ priority: 1, activeRuns: 0 })).allow, false, 'a pause with no end still counts');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a weekly-only plan uses any fresh reading', () => {
   const stale = [reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))];
   const staleUsage = { allow: false, band: 'daytime', reason: 'stale_usage', retryAt: undefined };
