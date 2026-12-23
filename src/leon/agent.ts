@@ -338,7 +338,7 @@ export function createLeon(deps: LeonDeps): Leon {
     const generation = deps.turn.begin(origin);
     try {
       const outcome = await attemptTurnWithAuthRetry(text, abort, generation, isKevinTurn);
-      if (isKevinTurn && failedAfterCallingTools(outcome)) clearConversationSession(deps.db, MAIN_CONVERSATION);
+      if (isKevinTurn && !outcome.ok && !outcome.timedOut && failedAfterCallingTools(outcome)) clearConversationSession(deps.db, MAIN_CONVERSATION);
       return outcome;
     } finally {
       deps.turn.end();
