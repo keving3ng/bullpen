@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { ProjectsFileError, projectsFilePath, readProjectsFile } from './projects-file.js';
 import { isWorkbenchProject, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
+import { decide } from './usage/pacer.js';
+import type { WindowReading } from './usage/readings.js';
 
 // Made-up list in the real file's shape, with the protected projects the gate names (BULLPEN-118: the real list is outside the repo).
 const PROJECTS_JSON = readFileSync(new URL('../test/fixtures/projects.json', import.meta.url), 'utf8');
@@ -31,16 +33,26 @@ test('loads a full env', () => {
   assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
 });
 
-test('the daytime run ceiling defaults to three and an env value still overrides it', () => {
+test('overall ceiling: the daytime and sprint run ceilings both default to three and an env value still overrides them', () => {
   assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).runLimits.daytime, 3);
   assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_DAYTIME_MAX_RUNS: '1' }, PROJECTS_JSON).runLimits.daytime, 1);
-  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).runLimits.sprint, 5);
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).runLimits.sprint, 3);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_SPRINT_MAX_RUNS: '5' }, PROJECTS_JSON).runLimits.sprint, 5);
+});
+
+test('overall ceiling: in a sprint, with the default config, three runs refuse a fourth start', () => {
+  const sprintDay = new Date('2026-12-23T17:00:00Z');
+  const limits = loadConfig(FULL_ENV, PROJECTS_JSON).runLimits;
+  const readings: WindowReading[] = [{ window: 'five_hour', utilization: 0.1, resetsAt: undefined, status: 'allowed', observedAt: sprintDay.toISOString(), source: 'coordinator' }];
+  const base = { now: sprintDay, tz: 'America/Toronto', readings, pausedUntil: undefined, predictedCost: 0.1, priority: 2, recentPause: false, limits };
+  assert.equal(decide({ ...base, activeRuns: 2 }).allow, true);
+  assert.deepEqual(decide({ ...base, activeRuns: 3 }), { allow: false, band: 'daytime', reason: 'concurrency', retryAt: undefined });
 });
 
 test('FIX1-NOCAP: BULLPEN_PER_REPO_RUNS is no longer read, so a deployment that still sets it boots with only the overall ceilings', () => {
   for (const perRepo of [undefined, '2', '0']) {
     const env = perRepo === undefined ? FULL_ENV : { ...FULL_ENV, BULLPEN_PER_REPO_RUNS: perRepo };
-    assert.deepEqual(loadConfig(env, PROJECTS_JSON).runLimits, { daytime: 3, sprint: 5 }, `BULLPEN_PER_REPO_RUNS=${String(perRepo)}`);
+    assert.deepEqual(loadConfig(env, PROJECTS_JSON).runLimits, { daytime: 3, sprint: 3 }, `BULLPEN_PER_REPO_RUNS=${String(perRepo)}`);
   }
 });
 
