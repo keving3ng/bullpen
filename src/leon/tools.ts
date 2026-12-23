@@ -14,7 +14,7 @@ import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.j
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
-import { answeredAsk, decisionKeyOf, earlierAnswerLine, repeatedAsk, sameKeyAsk } from './repeat-ask.js';
+import { answeredAsk, decisionKeyOf, earlierAnswerLine, repeatedAsk, sameKeyAsk, sameOptions } from './repeat-ask.js';
 import { outageRetryRefusal } from '../outage-retry.js';
 import { deadlockAskRefusal } from '../coordinator/reviewer-deadlock.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -192,7 +192,7 @@ function earlierTicketAnswer(deps: LeonToolDeps, now: Date, plan: TicketAskPlan,
   if (decisionKey === '') return undefined;
   const question = deps.redactor.redact(plan.question);
   const current = { ticket: plan.ticket, fingerprint: plan.fingerprint, blockerReason: deps.redactor.redact(plan.blockerReason) };
-  const earlier = answeredAsk(deps.db, now, current, (asked) => asked['decision'] === decisionKey && asked['question'] === question);
+  const earlier = answeredAsk(deps.db, now, current, (asked) => asked['decision'] === decisionKey, (asked) => asked['question'] === question && sameOptions(asked['options'], plan.options));
   if (earlier === undefined) return undefined;
   return `not sent: ${earlierAnswerLine(plan.ticket, earlier)}. Act on that answer instead of asking again; it approves no start, release, access, secret or deletion. Only a decision that really changed is a new question, under its own decision name`;
 }

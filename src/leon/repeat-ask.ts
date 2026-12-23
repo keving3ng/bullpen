@@ -95,29 +95,45 @@ export interface EarlierAnswer {
   answer: string;
 }
 
+function parseAsked(payload: unknown): Record<string, unknown> {
+  return JSON.parse(String(payload)) as Record<string, unknown>;
+}
+
+/** BULLPEN-200: the stored options are exactly the ones offered now, in the same order. */
+export function sameOptions(stored: unknown, offered: readonly string[]): boolean {
+  return Array.isArray(stored) && sameList(stored.map(String), offered);
+}
+
 /**
- * BULLPEN-200: Kevin's latest answer, within ANSWER_STANDS_MS, to an earlier question on `ticket` that `equivalent`
- * accepts (it reads the earlier ask's payload and his answer), or undefined. Only his own answers count: an ask
+ * BULLPEN-200: Kevin's earlier answer to an equivalent question on `current.ticket`, or undefined. The latest answer
+ * Kevin gave on the same topic (`sameTopic` reads the earlier ask's payload) decides: an older ready answer never
+ * beats a newer one. It is reused only when that latest answer left the ticket Ready, the ticket's text and blocker
+ * are what they were, and `sameQuestion` accepts the question and its options. Only his own answers count: an ask
  * Bullpen withdrew because it never reached him was not answered.
  */
 export function answeredAsk(
-  db: DatabaseSync, now: Date, current: AskedTicket, equivalent: (asked: Record<string, unknown>, answer: string) => boolean,
+  db: DatabaseSync,
+  now: Date,
+  current: AskedTicket,
+  sameTopic: (asked: Record<string, unknown>) => boolean,
+  sameQuestion: (asked: Record<string, unknown>, answer: string) => boolean,
 ): EarlierAnswer | undefined {
   const since = new Date(now.getTime() - ANSWER_STANDS_MS).toISOString();
   const rows = db
-    .prepare(`SELECT a.id, a.payload AS asked, d.ts, json_extract(d.payload, '$.answer') AS answer FROM events d
+    .prepare(`SELECT a.id, a.payload AS asked, d.ts, json_extract(d.payload, '$.result') AS result, json_extract(d.payload, '$.answer') AS answer
+      FROM events d
       JOIN events a ON a.id = json_extract(d.payload, '$.askEventId') AND a.kind = 'ask'
       WHERE d.kind = 'ticket_decision' AND d.actor = ? AND d.ts >= ? AND upper(a.ticket) = ?
-        AND json_extract(d.payload, '$.result') = ? AND json_extract(a.payload, '$.fingerprint') = ? AND json_extract(a.payload, '$.blockerReason') = ?
       ORDER BY d.id DESC`)
-    .all(KEVIN_ACTOR, since, current.ticket.toUpperCase(), REUSED_RESULT, current.fingerprint, current.blockerReason);
-  for (const row of rows) {
-    const answer = row['answer'];
-    if (typeof answer !== 'string' || answer.trim() === '') continue;
-    const asked = JSON.parse(String(row['asked'])) as Record<string, unknown>;
-    if (equivalent(asked, answer)) return { askId: Number(row['id']), answeredAt: String(row['ts']), answer };
-  }
-  return undefined;
+    .all(KEVIN_ACTOR, since, current.ticket.toUpperCase());
+  const latest = rows.find((row) => sameTopic(parseAsked(row['asked'])));
+  if (latest === undefined) return undefined;
+  const asked = parseAsked(latest['asked']);
+  const answer = latest['answer'];
+  const stillSame = asked['fingerprint'] === current.fingerprint && asked['blockerReason'] === current.blockerReason;
+  if (latest['result'] !== REUSED_RESULT || !stillSame) return undefined;
+  if (typeof answer !== 'string' || answer.trim() === '' || !sameQuestion(asked, answer)) return undefined;
+  return { askId: Number(latest['id']), answeredAt: String(latest['ts']), answer };
 }
 
 /** BULLPEN-200: the earlier answer in one line, for the asker in place of the question. */
