@@ -991,11 +991,16 @@ decision.
 only when five-hour utilization plus the predicted run cost is at or below the ceiling;
 otherwise the reason is `daytime_reserve`.
 
-| Band | Hours | Five-hour ceiling | Concurrency (P1–P3) |
+| Band | Hours | Five-hour ceiling | Concurrency (P0 included) |
 |---|---|---|---|
-| overnight | 23:00–07:00 | 0.90 | overall run ceiling only (no per-repo limit); a ticket never runs twice |
-| morning | 07:00–09:00 | 0.70 | 1 coordinator in total |
-| daytime | 09:00–23:00 | 0.50 | 1 coordinator in total |
+| overnight | 23:00–07:00 | 0.90 | at most 3 runs at once across all repos; no per-repo limit; a ticket never runs twice |
+| morning | 07:00–09:00 | 0.70 | at most 3 runs at once across all repos; no per-repo limit; a ticket never runs twice |
+| daytime | 09:00–23:00 | 0.50 | at most 3 runs at once across all repos; no per-repo limit; a ticket never runs twice |
+
+- **Overall run ceiling:** every `running` and `awaiting_deploy` run in every repo counts. A start at the ceiling is
+  refused as `concurrency` by the pacer, or `repo_busy` by the dispatch guard, at any hour and for P0 too. The 3 is
+  `BULLPEN_DAYTIME_MAX_RUNS` (default 3). In a sprint, and near a weekly reset with usage left (BULLPEN-305), it
+  rises to at most `BULLPEN_SPRINT_MAX_RUNS` (default 5). With stale usage it drops lower (see below).
 
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.
@@ -1152,7 +1157,7 @@ When the subscription has no room for a start, Bullpen falls over in this order:
   (the five-hour ceiling, or the hard ceiling on the five-hour window) and `weekly_reserve` (weekly pace, or the
   hard ceiling on the weekly window). `concurrency` and `stale_usage` still refuse: with usage unknown the
   subscription may well have room. A run off the subscription is not bound by the five-hour or weekly limits, but the
-  daytime one-coordinator limit still holds (P0 exempt, as on the subscription), and so does every other dispatch rule.
+  overall run ceiling still holds (P0 included, as on the subscription), and so does every other dispatch rule.
 - **Tier 2, the API credit**, is used when all of these hold: a usage refusal; `BULLPEN_API_CREDIT_MONTHLY_USD`
   above 0 (default 100, the plan's monthly credit); Kevin has not sent `/apicredit off`; this month's API-credit
   spend is under that cap; the key is in the vault; and the API has not reported the credit used up this month.
@@ -1908,7 +1913,7 @@ the project's open tickets, its last five runs, and the start of the README for 
 take screenshots: prototype sites are never opened in a browser, and it says so. Its only tool is `decide`; the
 project comes from the bot or topic, never from the text; the facts, the last eight turns of the conversation (six
 hours, table `router_turns`) and the message are fenced as untrusted data. Each call asks the usage pacer first at
-priority 1 (not the daytime one-coordinator limit, since no run starts); a refusal, a failure or a timeout (60 s)
+priority 1 (not the overall run ceiling, since no run starts); a refusal, a failure or a timeout (60 s)
 gives a confirm question instead, so nothing is filed without the model or Kevin's yes. Every choice is a `route`
 event. For a prototype bot, keep, drop and thanks are still handled in code; a confirm is queued with `buttons`
 (`[{label, reply}]`) in botkit's outbox (botkit sends a tap back as a reply whose text is `reply`) and a typed yes or
