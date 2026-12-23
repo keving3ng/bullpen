@@ -999,8 +999,9 @@ otherwise the reason is `daytime_reserve`.
 
 - **Overall run ceiling:** every `running` and `awaiting_deploy` run in every repo counts. A start at the ceiling is
   refused as `concurrency` by the pacer, or `repo_busy` by the dispatch guard, at any hour and for P0 too. The 3 is
-  `BULLPEN_DAYTIME_MAX_RUNS` (default 3). In a sprint, and near a weekly reset with usage left (BULLPEN-305), it
-  rises to at most `BULLPEN_SPRINT_MAX_RUNS` (default 5). With stale usage it drops lower (see below).
+  `BULLPEN_DAYTIME_MAX_RUNS` (default 3). In a sprint, and near a weekly reset with usage left (BULLPEN-305), the
+  ceiling is `BULLPEN_SPRINT_MAX_RUNS` (default 3, so a sprint does not raise it). With stale usage it drops lower
+  (see below).
 
 - **Predicted run cost:** the median `runs.usage_delta` of the last 10 runs that recorded one,
   or 0.10 when none has. `usage_delta` is the run's last five-hour reading minus its first.

@@ -49,7 +49,7 @@ export const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
 /** BULLPEN-298: run-limit defaults (see AppConfig.runLimits); the upper bound is the largest a setting may take. */
 const DEFAULT_DAYTIME_MAX_RUNS = 3;
-const DEFAULT_SPRINT_MAX_RUNS = 5;
+const DEFAULT_SPRINT_MAX_RUNS = 3;
 const MAX_RUN_LIMIT = 16;
 const HEARTBEAT_MINUTES_ALLOWED: readonly string[] = ['5', '10', '15', '20', '30', '60'];
 
@@ -299,7 +299,7 @@ export interface AppConfig {
   allowUnisolated: boolean;
   /**
    * BULLPEN-298: concurrency ceilings, read at start. BULLPEN_DAYTIME_MAX_RUNS (default 3) and BULLPEN_SPRINT_MAX_RUNS
-   * (default 5) cap runs in the whole process by band.
+   * (default 3) cap runs in the whole process by band.
    */
   runLimits: { daytime: number; sprint: number };
   /** IANA zone (BULLPEN_TZ) all time-of-day logic uses, never the container TZ. */

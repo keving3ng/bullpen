@@ -15,7 +15,7 @@ import { weeklyPaceLine } from './weekly-pace.js';
 
 const TZ = 'America/Toronto';
 /** The run ceilings from config.ts's defaults: an overall ceiling of three outside a sprint. */
-const CONFIG_DEFAULT_LIMITS = { daytime: 3, sprint: 5 };
+const CONFIG_DEFAULT_LIMITS = { daytime: 3, sprint: 3 };
 /** Toronto in December is UTC-5. */
 const DAYTIME = new Date('2026-12-01T17:00:00Z');
 const MORNING = new Date('2026-12-01T13:00:00Z');
