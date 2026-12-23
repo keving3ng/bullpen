@@ -10,8 +10,8 @@ import { refusePrototypeStart } from '../prototypes/budget.js';
 import { prototypeCredentialHelper } from '../prototypes/git-env.js';
 import { realFsOps } from '../fs-ops.js';
 import type { FsOps } from '../fs-ops.js';
-import { classifyMintFailure, isAlreadyRevoked, KEG_MINTER_NAME, mintProvenanceCode } from '../clients/keg.js';
-import type { KegMintRequest, KegMinterClient } from '../clients/keg.js';
+import { classifyMintFailure, isAlreadyRevoked, mintProvenanceCode } from '../clients/keg.js';
+import type { KegMinterClient } from '../clients/keg.js';
 import { isProjectPausedError, isWorkbenchUnreachable, WorkbenchError } from '../clients/workbench.js';
 import { parsePullUrl, pullUrlOf, repoSlugOf } from '../clients/github-pulls.js';
 import type { GitHubPullOpener, GitHubPullReader } from '../clients/github-pulls.js';
@@ -1016,23 +1016,13 @@ export class Supervisor {
     try {
       const minterToken = await this.kegTokens.readMinterToken();
       if (minterToken === undefined) return { refusal: 'keg_token_missing' };
-      const minted = await minter.mintCredential(this.mintRequestFor(input, service, runId), minterToken);
+      const minted = await minter.mintCredential({ service, subject: runId, ttlSeconds: this.kegCredentialTtl }, minterToken);
       // The coordinator can echo its token: redact it like every other secret.
       this.deps.redactor.register(minted.token);
       return { credential: { token: minted.token, mintedId: minted.id } };
     } catch (error) {
       return { refusal: this.mintRefusal(input, error) };
     }
-  }
-
-  /**
-   * Minting for Bullpen itself (Keg's gated self-deploy) must name the run's ticket: Keg records its
-   * provenance on the credential. Every other service gets the plain request.
-   */
-  private mintRequestFor(input: DispatchRequest, service: string, runId: string): KegMintRequest {
-    const request: KegMintRequest = { service, subject: runId, ttlSeconds: this.kegCredentialTtl };
-    if (service !== KEG_MINTER_NAME) return request;
-    return { ...request, workbenchTaskId: input.ticket };
   }
 
   /**

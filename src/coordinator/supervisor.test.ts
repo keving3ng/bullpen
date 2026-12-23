@@ -2754,6 +2754,10 @@ test('BULLPEN-391: a bullpen run mints no self-deploy credential; other keg serv
   const self = makeHarness({ missingSecrets: ['keg-token-bullpen'], overpourDeploy: bullpenDeploy, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(self);
   assert.equal(self.mints.length, 0, 'a bullpen run mints no self-deploy credential');
+  const withStatic = makeHarness({ overpourDeploy: bullpenDeploy, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  await dispatchAndWait(withStatic);
+  assert.equal(withStatic.spawns[0]?.kegTokenValue, '', 'BULLPEN-391 (review): a static keg-token-bullpen never reaches a bullpen run');
+  assert.equal(withStatic.mints.length, 0);
   const other = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(other);
   assert.equal(other.mints.length, 1);

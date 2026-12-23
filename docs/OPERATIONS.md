@@ -324,12 +324,9 @@ security gate, and Bullpen cannot change it. The binding interface is the keg-in
 `keg-self-deploy-contract.md`.
 
 Flow for a bullpen ticket:
-1. Dispatch mints the run's Keg credential with `workbench_task_id` set to the run's ticket
-   (`POST /api/minted-credentials`). Keg records the ticket's provenance on the credential; a ticket
-   from an untrusted creator makes every self-deploy under it need Kevin's tap. Keg's provenance
-   refusals refuse the dispatch with their own reason, and log a `keg_mint` error carrying Keg's code:
-   400 `provenance_required` → `keg_provenance_required`, 409 `provenance_unavailable` →
-   `keg_provenance_unavailable`, 403 `provenance_mismatch` → `keg_provenance_mismatch`.
+1. Dispatch gives a bullpen run no Keg credential (BULLPEN-391): its token file is empty, it reads no
+   `keg-token-bullpen` and mints nothing. Only the release job mints a self-deploy credential, with
+   `workbench_task_id` set to its anchor ticket (below); Keg's provenance refusals apply to that mint.
    Other services' mint requests are unchanged.
    Presence and dispatch count `bullpen` as mintable only when its catalog entry (in `/api/context`)
    lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
@@ -337,8 +334,8 @@ Flow for a bullpen ticket:
    job (below); it never deploys (BULLPEN-381). The release job runs `npm run self-deploy`
    (`tsc && node dist/selfdeploy/cli.js`). Before anything else the script refuses a coordinator run
    (`BULLPEN_RESULT_FILE` set) and any call without the release job's `self-deploy-attempt` file beside
-   `$KEG_TOKEN_FILE`. Both are early errors, not a security boundary: a run controls its env and its run dir and still
-   holds a minted Keg token (BULLPEN-391). Otherwise it:
+   `$KEG_TOKEN_FILE`. Both are early errors, not a security boundary: a run controls its env and its run dir. A run holds
+   no Keg token (BULLPEN-391); the release job's own token is the one that deploys. Otherwise it:
    - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
      commits on main);
    - reads the minted token from `$KEG_TOKEN_FILE` and never prints it;
