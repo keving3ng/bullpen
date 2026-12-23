@@ -357,6 +357,23 @@ test('LEON-NOTICE-8: after a skipped brief, the next brief covers the missed day
   assert.equal(mondayAsks(), 1, h.sent.join('\n---\n'));
 });
 
+test('LEON-NOTICE-10: after a skipped weekly digest, the next digest covers the missed week once, and the digest after it does not repeat it', async () => {
+  const h = tessQuestionHarness();
+  const lastDigest = new Date('2026-11-17T13:00:00Z');
+  const skippedFire = new Date('2026-11-24T13:00:00Z');
+  const nextFire = new Date('2026-12-01T13:00:00Z');
+  const weekAfter = new Date('2026-12-08T13:00:00Z');
+  const digestJob = (lastFireAt: Date): Job => ({ ...briefJob(lastFireAt.toISOString()), kind: 'digest' });
+  h.db.prepare("INSERT INTO report_details (kind, at, summary, detail) VALUES ('digest', ?, 's', 'd')").run(lastDigest.toISOString());
+  const insert = h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', ?, 'pour', 'POUR-9', ?)");
+  insert.run('2026-11-20T19:00:00Z', 'run_start', '{}');
+  insert.run('2026-11-20T20:00:00Z', 'done', JSON.stringify({ title: 'Missed week work' }));
+  assert.equal(await createDigestRunner(h.runAt(nextFire))(digestJob(skippedFire), nextFire), 'ok');
+  assert.equal(latestReport(h.db, 'digest')?.detail.split('Missed week work').length, 2, latestReport(h.db, 'digest')?.detail);
+  assert.equal(await createDigestRunner(h.runAt(weekAfter))(digestJob(nextFire), weekAfter), 'ok');
+  assert.doesNotMatch(latestReport(h.db, 'digest')?.detail ?? '', /Missed week work/);
+});
+
 test('BULLPEN-358: a failed stale-waits read costs the brief that section only, and is logged', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
