@@ -537,7 +537,7 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   const index = ask.options.findIndex((option) => normalize(option) === reply);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
   if (PLAIN_NO_PATTERN.test(reply)) return { ask, source: 'typed', answer: text.trim(), resolves: false };
-  if (!generic) return undefined;
+  if (!generic || text.includes('?')) return undefined;
   if (ask.options.length === 0) return { ask, source: 'typed', answer: text.trim(), resolves: true };
   const only = ask.resolving.length === 1 ? ask.resolving[0] : undefined;
   const option = only === undefined ? undefined : ask.options[only];
