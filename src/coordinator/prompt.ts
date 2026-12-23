@@ -78,20 +78,11 @@ const REVIEW_RULE = `- Never ask for review because the work waits for a release
 const NO_KEG_EVIDENCE = 'In the result, set evidence.release_id to the pushed commit SHA and evidence.health to a short note (for example "no deploy" or the health check outcome).';
 
 /**
- * Bullpen deploys itself only through Keg's gated commit endpoint (`npm run self-deploy`), which waits
- * for Keg's outcome. Done means live and healthy: only a succeeded self-deploy is reported done.
+ * BULLPEN-381: Bullpen never deploys its own change: once the change is on main, the release job ships main as a whole
+ * and closes the ticket when it is live, so the run ends blocked on it. The self-deploy script also refuses a run.
  */
-function selfDeploySteps(deployCommand: string): string {
-  return `5. Deploy with: \`${deployCommand}\`, only after your commit is pushed to main and your worktree is clean (WORKBENCH_TASK_ID, KEG_URL, KEG_TOKEN_FILE and KEG_AGENT are already set; do not change them).
-   It runs the tests and a reviewer pass, asks Keg to deploy the main commit, then waits up to 15 minutes for Keg's build, deploy and health watch.
-   Never run \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command yourself, and never call Keg's API directly.
-6. Report by its exit code and its last line:
-   - Exit 0: the last line is \`{"self_deploy_id", "state": "succeeded", "release_id", "watch"}\`. Write a "done" result with evidence.commit set to the main commit, evidence.release_id set to that release_id, and evidence.health set to "watch <watch>" (for example "watch passed").
-   - Exit 3: Keg is waiting for Kevin's approval. Write a "blocked" result with a plain summary line, then "Details:" and the last line, as blocker_reason, and an extra field "blocker_cause": "user_input".
-   - Exit 4 (Keg is frozen, rate limited or busy with another self-deploy, or the self-deploy was handed to the release job because main also carries other tickets not live yet): your commit is on main but did not ship for a reason that is not your change. Write a "blocked" result with "blocker_cause": "dependency". Bullpen releases main as a whole: its release job ships every ticket on main together and closes the ticket once it is live, so it stays blocked until then (${AWAITING_RELEASE_ACTION}). Never ask Kevin whether to release tickets together.
-   - Any other non-zero exit: write a "blocked" result with a plain summary line, then "Details:" and the last line, as blocker_reason (it names Keg's state and code, for example self_deploy_frozen or stale_base, or the tests or reviewer that failed).
-   Never report "done" for a self-deploy that has not succeeded.`;
-}
+const SELF_PROJECT_RELEASE_STEPS = `5. Do not deploy: once your commit is pushed to main and your worktree is clean, your part is done. Never run \`npm run self-deploy\`, \`keg deploy\`, \`keg build\`, \`keg rollback\` or any other Keg command, and never call Keg's API.
+6. Write a "blocked" result with evidence.commit set to the main commit, "blocker_cause": "dependency" and a blocker_reason saying the change is merged to main and Bullpen's release job ships it. The release job ships every ticket on main together and closes the ticket once it is live, so it stays blocked until then (${AWAITING_RELEASE_ACTION}). Never report "done", and never ask Kevin whether to release tickets together.`;
 
 /**
  * BULLPEN-216: a deploy Keg refuses until its infra changes waits on Keg's change request, never on a retry. Bullpen
@@ -102,7 +93,7 @@ const CONFIG_CHANGE_RULE = `   If Keg fails the deploy with code ${CONFIG_CHANGE
 /** Lifecycle steps 5 and 6: Keg projects deploy with their command; push projects ship on merge; none never deploy. */
 function deployAndVerifySteps(project: ProjectConfig): string {
   if (project.deploy.kind === 'keg' && project.deploy.kegService === SELF_DEPLOY_SERVICE) {
-    return selfDeploySteps(project.deploy.deployCommand.join(' '));
+    return SELF_PROJECT_RELEASE_STEPS;
   }
   if (project.prototype !== undefined && project.deploy.kind === 'keg') {
     return `5. Deploy with: \`${project.deploy.deployCommand.join(' ')}\` from the repo (WORKBENCH_TASK_ID and KEG_AGENT are already set; do not change them or keg.json).\n${CONFIG_CHANGE_RULE}\n6. Keg checks the app's health itself. Do not try to open its address: you cannot reach it. Report the release Keg gave you.`;

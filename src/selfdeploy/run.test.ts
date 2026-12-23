@@ -141,6 +141,18 @@ test('script refuses a dirty tree before fetching, testing or calling Keg', asyn
   assert.match(fake.printed.join('\n'), /not clean/);
 });
 
+test('BULLPEN-381: a coordinator run (BULLPEN_RESULT_FILE set) is refused before git, tests, the reviewer or Keg', async () => {
+  const fake = makeFake();
+  fake.deps.env = { ...ENV, BULLPEN_RESULT_FILE: '/run/result.json' };
+  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
+  assert.deepEqual(fake.gitCalls, []);
+  assert.deepEqual(fake.order, []);
+  assert.deepEqual(fake.posts, []);
+  assert.deepEqual(fake.writes, []);
+  assert.deepEqual(fake.registered, []);
+  assert.match(fake.printed.join('\n'), /a Bullpen run never deploys: the release job ships main/);
+});
+
 test('script refuses a HEAD that is not origin/main after fetching', async () => {
   const fake = makeFake({ mainSha: 'd'.repeat(40) });
   assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);

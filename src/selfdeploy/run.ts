@@ -448,7 +448,19 @@ async function submitOrRefuse(connection: KegConnection, submission: SelfDeployS
   }
 }
 
+/**
+ * BULLPEN-381: set only in a coordinator run's env (coordinator/env.ts), never in the release job's workspace. A run
+ * merges to main and leaves the release to the release job, so the script refuses one before it touches anything.
+ */
+const RUN_RESULT_FILE_ENV = 'BULLPEN_RESULT_FILE';
+
+function refuseCoordinatorRun(env: Record<string, string | undefined>): void {
+  if (env[RUN_RESULT_FILE_ENV] === undefined) return;
+  throw new Refusal('a Bullpen run never deploys: the release job ships main once the change is merged');
+}
+
 async function deploy(deps: SelfDeployDeps): Promise<void> {
+  refuseCoordinatorRun(deps.env);
   const settings = settingsFrom(deps.env);
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);

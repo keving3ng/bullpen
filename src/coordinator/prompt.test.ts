@@ -111,7 +111,7 @@ test('push projects are told merging is the deploy, none that there is no deploy
   assert.ok(!none.includes('undefined'));
 });
 
-test('the bullpen project deploys only through npm run self-deploy and reports the self_deploy_id', () => {
+test('BULLPEN-381: the bullpen project never deploys: it merges to main and ends blocked on the release job', () => {
   const bullpen: ProjectConfig = {
     name: 'bullpen',
     kind: 'code', workbenchProject: 'bullpen',
@@ -121,15 +121,14 @@ test('the bullpen project deploys only through npm run self-deploy and reports t
     healthUrl: 'https://bullpen.example.test/healthz',
   };
   const prompt = buildCoordinatorPrompt({ ...TICKET, id: 'BULLPEN-31', projectId: 'bullpen' }, bullpen, DIRECTIVE);
-  assert.match(prompt, /Deploy with: `npm run self-deploy`/);
-  assert.match(prompt, /Exit 3: Keg is waiting for Kevin's approval/);
-  assert.match(prompt, /"blocker_cause": "user_input"/);
-  assert.match(prompt, /evidence\.release_id set to that release_id/);
-  assert.match(prompt, /Never report "done" for a self-deploy that has not succeeded/);
-  assert.match(prompt, /Never run `keg deploy`, `keg build`/);
+  assert.doesNotMatch(prompt, /Deploy with:/);
+  assert.match(prompt, /Never run `npm run self-deploy`, `keg deploy`, `keg build`/);
+  assert.doesNotMatch(prompt, /self_deploy_id/);
+  assert.doesNotMatch(prompt, /Exit \d/);
   assert.doesNotMatch(prompt, /Verify the live service is healthy/);
   // BULLPEN-163: merged work Keg did not ship yet stays blocked (dependency) for the release job, never review.
-  assert.match(prompt, /"blocker_cause": "dependency"[^\n]*ships with next self-deploy/);
+  assert.match(prompt, /"blocker_cause": "dependency"[^\n]*release job ships it[^\n]*ships with next self-deploy/);
+  assert.match(prompt, /Never report "done"/);
 });
 
 test('BULLPEN-163: every coordinator prompt keeps awaiting-release work and manual steps out of review', () => {

@@ -1,5 +1,5 @@
 /**
- * `npm run self-deploy`, run by a bullpen coordinator after it pushed to main (see run.ts):
+ * `npm run self-deploy`, run by the release job (src/release/workspace.ts; a coordinator run is refused, see run.ts):
  * tests and a fresh reviewer pass in parallel, then Keg's gated self-deploy endpoint.
  * Every printed line goes through a redactor holding the Keg token.
  */
