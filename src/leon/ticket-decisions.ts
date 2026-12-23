@@ -584,14 +584,15 @@ export interface CommentReask {
 /**
  * BULLPEN-361: when Kevin's reply to question `askEventId` was saved only as a comment, asks it again with the same
  * stored question (a new ask event, so its buttons are open) and returns the options that approve without closing.
- * Undefined for any other outcome, or when no option approves.
+ * Undefined for any other outcome, when no option approves, or when the question was superseded or is too old to answer.
  */
-export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEventId: number): CommentReask | undefined {
+export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEventId: number, now: Date): CommentReask | undefined {
   const decision = db.prepare("SELECT json_extract(payload, '$.result') AS result FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
   if (decision?.['result'] !== 'recorded') return undefined;
   const stored = db.prepare("SELECT id, ts, project, payload FROM events WHERE id = ? AND kind = 'ask'").get(askEventId);
   const ask = stored === undefined ? undefined : askFromRow(stored);
   if (stored === undefined || ask === undefined) return undefined;
+  if (isSuperseded(db, ask) || now.getTime() - Date.parse(ask.askedAt) > TICKET_ASK_OPEN_MS) return undefined;
   const approving = ask.resolving.filter((index) => {
     const option = ask.options[index];
     return option !== undefined && ask.closing[index] === undefined && closingStatus(option, ask.ticket) === undefined;
