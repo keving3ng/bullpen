@@ -2727,11 +2727,12 @@ export class Supervisor {
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return fixed(run.termination);
+      const finished = outcome.kind === 'ok' || this.keepsResultDespiteError(run, outcome);
       // BULLPEN-307: whatever the stopped attempt wrote, a visual change is not a cheaper model's to finish.
       const visual = run.visualSwitch;
       run.visualSwitch = undefined;
       if (visual !== undefined) return { decision: { kind: 'blocked', reason: `This needs a visual change (${visual}), which runs on the frontier model` }, modelFixable: true };
-      if (run.restartReason !== undefined && !(outcome.kind === 'ok' && existsSync(run.paths.resultFile))) {
+      if (run.restartReason !== undefined && !(finished && existsSync(run.paths.resultFile))) {
         // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS. (An attempt that finished with
         // a result just as the restart landed keeps its result.)
         run.restartReason = undefined;
@@ -2740,12 +2741,18 @@ export class Supervisor {
       }
       if (outcome.kind === 'limit_hit') return fixed(this.limitHit(run, outcome.resetsAt));
       if (outcome.kind === 'billing_exhausted' && run.overflow !== undefined) return fixed(this.creditExhausted(run, run.overflow.provider, outcome.message));
-      if (outcome.kind === 'ok') return this.passFromResult(run);
+      if (finished) return this.passFromResult(run);
       lastError = outcome.message;
       this.runEvent(run, 'error', { runId: run.runId, attempt, message: outcome.message });
     }
     run.resultFailure = { kind: 'crash' };
     return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
+  }
+
+  private keepsResultDespiteError(run: ActiveRun, outcome: RunOutcome): boolean {
+    if (outcome.kind !== 'error' || !run.attemptResultSeen || readResult(run.paths.resultFile) === undefined) return false;
+    this.runEvent(run, 'warn', { runId: run.runId, stage: 'attempt_after_result', message: `result kept after: ${outcome.message}` });
+    return true;
   }
 
   /** The pass a finished attempt leads to: its result file read, its proposal, plain summary and writeup recorded. */

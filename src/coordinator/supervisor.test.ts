@@ -1185,6 +1185,13 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   assert.equal(ticketSummary(plain.db, TICKET_ID), undefined);
 });
 
+test('BULLPEN-394: an attempt that wrote its result before its stdout ended in an error keeps the result and is not run again', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 });
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1, 'the finished work is not redone');
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
 test('limit fixture → released, usage_pause with resetsAt', async () => {
   const h = makeHarness({ fixture: 'stream-limit.jsonl', exit: 1 });
   const runId = await dispatchAndWait(h);
