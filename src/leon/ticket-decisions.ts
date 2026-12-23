@@ -569,6 +569,34 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   return optionAnswer(ask, 'typed', words, undefined, closingStatus(words, ask.ticket) !== undefined || clearYes);
 }
 
+export interface CommentReask {
+  eventId: number;
+  options: string[];
+  approving: number[];
+}
+
+/**
+ * BULLPEN-361: when Kevin's reply to question `askEventId` was saved only as a comment, asks it again with the same
+ * stored question (a new ask event, so its buttons are open) and returns the options that approve without closing.
+ * Undefined for any other outcome, or when no option approves.
+ */
+export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEventId: number): CommentReask | undefined {
+  const decision = db.prepare("SELECT json_extract(payload, '$.result') AS result FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
+  if (decision?.['result'] !== 'recorded') return undefined;
+  const stored = db.prepare("SELECT id, ts, project, payload FROM events WHERE id = ? AND kind = 'ask'").get(askEventId);
+  const ask = stored === undefined ? undefined : askFromRow(stored);
+  if (stored === undefined || ask === undefined) return undefined;
+  const approving = ask.resolving.filter((index) => {
+    const option = ask.options[index];
+    return option !== undefined && ask.closing[index] === undefined && closingStatus(option, ask.ticket) === undefined;
+  });
+  if (approving.length === 0) return undefined;
+  const project = typeof stored['project'] === 'string' ? stored['project'] : undefined;
+  const payload = JSON.parse(String(stored['payload'])) as Record<string, unknown>;
+  const eventId = appendEvent(db, redactor, { actor: BULLPEN_ACTOR, kind: 'ask', ticket: ask.ticket, project, payload });
+  return { eventId, options: ask.options, approving };
+}
+
 /**
  * The router's hook: maps Kevin's reply to an open ticket question and applies it. Returns a code-written
  * note for Leon's turn, or undefined. Never throws: a failure is logged and the turn goes on.
