@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { screenshotDepsWhen } from './coordinator/live-screenshot.js';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ConfigError, deliveryModeOf, deniedPathsOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
+import { ConfigError, deliveryModeOf, deniedPathsOf, gitIdentityOf, guardedRunRefusal, hasGuardedPush, dispatchPriorityOf, githubTokenSecretOf, healthServiceKey, loadConfig, LOW_URGENCY_PRIORITY, ticketPrefixOf } from './config.js';
 import { ProjectsFileError, projectsFilePath, readProjectsFile } from './projects-file.js';
 import { isWorkbenchProject, isProtectedProject, PROTECTED_PROJECTS, PROTECTED_WORKBENCH_PROJECTS } from './dispatch-authority.js';
 import { decide } from './usage/pacer.js';
@@ -66,6 +66,7 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
     'sample-lib': 'none',
     workbench: 'none',
     kegclaude: 'none',
+    infra: 'none',
     'sample-notes': 'none',
   };
   const docsProjects = ['kegclaude', 'sample-notes'];
@@ -86,6 +87,9 @@ test('the projects fixture has valid deploy kinds and matches the protected-proj
   // The protected projects in the list match the gate's lists (src/dispatch-authority.ts).
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.name), [...PROTECTED_PROJECTS]);
   assert.deepEqual(projects.filter(isProtectedProject).map((project) => project.workbenchProject), [...PROTECTED_WORKBENCH_PROJECTS]);
+  // BULLPEN-375: the infra project (jonas-config, Workbench id infra) is protected by its id even under another name.
+  assert.ok(PROTECTED_PROJECTS.includes('infra') && PROTECTED_WORKBENCH_PROJECTS.includes('infra'));
+  assert.equal(isProtectedProject({ name: 'renamed-infra', workbenchProject: 'infra' }), true);
   const bullpen = projects.find((project) => project.name === 'bullpen');
   assert.equal(bullpen?.workbenchProject, 'bullpen');
   assert.deepEqual(bullpen?.deploy, { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] });
@@ -460,6 +464,39 @@ test('denied_paths: bad patterns, Keg deploys and docs projects are refused (BUL
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, denied_paths: ['x'] }])), /Keg project deploys its push during the run/);
   assert.doesNotThrow(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: keg, denied_paths: [] }])));
   assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, kind: 'docs', deploy: { kind: 'none' }, denied_paths: ['x'] }])), /docs project is already limited/);
+});
+
+test('BULLPEN-375: author is optional; set, it is the project\'s commit identity, unset it falls back to the global one', () => {
+  const plain = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' } }]));
+  const plainProject = plain.projects[0];
+  assert.ok(plainProject !== undefined);
+  assert.equal(plainProject.author, undefined);
+  assert.deepEqual(gitIdentityOf(plainProject, plain.gitIdentity), { name: 'Test Committer', email: 'committer@example.invalid' });
+  const author = { name: 'Jem Author', email: 'jem@example.invalid' };
+  const own = loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, author }]));
+  const ownProject = own.projects[0];
+  assert.ok(ownProject !== undefined);
+  assert.deepEqual(ownProject.author, author);
+  assert.deepEqual(gitIdentityOf(ownProject, own.gitIdentity), author);
+});
+
+test('BULLPEN-375: an invalid author refuses to start', () => {
+  const cases: Array<[unknown, string]> = [
+    [{ name: 'Jem' }, 'email missing'],
+    [{ email: 'jem@example.invalid' }, 'name missing'],
+    [{ name: '', email: 'jem@example.invalid' }, 'empty name'],
+    [{ name: 'Jem', email: '' }, 'empty email'],
+    [{ name: 'Jem', email: 'not-an-email' }, 'email without @'],
+    [{ name: 'Jem', email: 'jem@exa mple.invalid' }, 'space in email'],
+    [{ name: 'Jem', email: '<jem@example.invalid>' }, 'angle brackets in email'],
+    [{ name: 'Jem\nGIT_DIR=/x', email: 'jem@example.invalid' }, 'newline in name'],
+    [{ name: 'Jem <evil@example.invalid>', email: 'jem@example.invalid' }, 'angle brackets in name'],
+    [{ name: 'Jem', email: 'jem@example.invalid', signing_key: 'x' }, 'unknown key'],
+    ['Jem <jem@example.invalid>', 'a string instead of an object'],
+  ];
+  for (const [author, label] of cases) {
+    assert.throws(() => loadConfig(FULL_ENV, projectsFor([{ ...BASE_PROJECT, deploy: { kind: 'none' }, author }])), /projects\.json 0\.author/, label);
+  }
 });
 
 // ---- BULLPEN-62: the dedicated guarded coordinator user ------------------------------------------------------

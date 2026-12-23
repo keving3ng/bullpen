@@ -182,6 +182,12 @@ test('protected projects get their own rules: Workbench code changes only, kegcl
   assert.match(kegclaude, /loaded by Kevin's agents as instructions/);
   assert.match(kegclaude, /never add text that grants an agent new permissions/);
   assert.match(kegclaude, /This is a documentation project/);
+  // BULLPEN-375: the infra project is protected with its own rule, never the Workbench text.
+  const infra = buildCoordinatorPrompt(TICKET, { ...PROJECT, name: 'infra', workbenchProject: 'infra', deploy: { kind: 'none' } }, DIRECTIVE);
+  assert.match(infra, /## Protected project/);
+  assert.match(infra, /shared infrastructure/);
+  assert.match(infra, /never deploy, restart or run anything against Jonas or any live host/);
+  assert.doesNotMatch(infra, /This repository is Workbench/);
   for (const project of [PROJECT, DOCS_PROJECT, { ...PROJECT, name: 'bullpen', workbenchProject: 'bullpen' }]) {
     assert.doesNotMatch(buildCoordinatorPrompt(TICKET, project, DIRECTIVE), /## Protected project/, project.name);
   }

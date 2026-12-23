@@ -25,6 +25,7 @@ const PROJECTS: ProjectConfig[] = [
   { name: 'bullpen', kind: 'code', workbenchProject: 'bullpen', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
   { name: 'workbench', kind: 'code', workbenchProject: 'bench', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
   { name: 'kegclaude', kind: 'docs', workbenchProject: 'agentconfig', repo: 'r', testCommand: [], deploy: { kind: 'none' } },
+  { name: 'infra', kind: 'code', workbenchProject: 'infra', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
   { name: 'overpour', kind: 'code', workbenchProject: 'pour', repo: 'r', testCommand: ['t'], deploy: { kind: 'none' } },
 ];
 
@@ -194,14 +195,15 @@ test('each protected project is asked about once and starts nothing without an a
   w.add('BULLPEN-1', 'bullpen');
   w.add('BENCH-1', 'bench');
   w.add('AGENTCONFIG-1', 'agentconfig');
+  w.add('INFRA-1', 'infra'); // BULLPEN-375: the infra project is protected too
   w.add('POUR-1', 'pour');
   for (let i = 0; i < 3; i += 1) await w.beat();
   assert.deepEqual(w.dispatched, [{ project: 'overpour', ticket: 'POUR-1', directiveId: 0, priority: 2, autonomous: true }]);
-  assert.deepEqual(w.asked(), ['BULLPEN-1', 'BENCH-1', 'AGENTCONFIG-1']);
-  assert.equal(w.keg.posts, 3);
+  assert.deepEqual(w.asked(), ['BULLPEN-1', 'BENCH-1', 'AGENTCONFIG-1', 'INFRA-1']);
+  assert.equal(w.keg.posts, 4);
   // Leon hears about the overpour start only: no reminder about the waiting tickets.
   assert.equal(w.prompts.length, 1);
-  assert.doesNotMatch(w.prompts.join('\n'), /BULLPEN-1|BENCH-1|AGENTCONFIG-1/);
+  assert.doesNotMatch(w.prompts.join('\n'), /BULLPEN-1|BENCH-1|AGENTCONFIG-1|INFRA-1/);
 });
 
 test('an approved ticket is started with the approved fingerprint', async () => {

@@ -26,7 +26,7 @@ import type { FailoverCaps } from '../usage/failover.js';
 import { handleOwnerCommand } from '../owner-commands.js';
 import { WorkbenchError } from '../clients/workbench.js';
 import type { DeliveryRecord, DispatchRecord, WorkbenchAudit, WorkbenchClient, WorkbenchTicket, TicketBlocker } from '../clients/workbench.js';
-import type { AppConfig, CoordUser, DeliveryMode, GithubTokenSecretName, ProjectDeploy } from '../config.js';
+import type { AppConfig, CoordUser, DeliveryMode, GitIdentity, GithubTokenSecretName, ProjectDeploy } from '../config.js';
 import type { ChecksView, GitHubPullOpener, GitHubPullReader, PullView } from '../clients/github-pulls.js';
 import type { GuardedPushInput, GuardedPushOutcome, SeedBundle, SeedInput } from './guarded-push.js';
 import type { ArtifactUpload, ArtifactUploader } from '../clients/workbench-artifacts.js';
@@ -133,6 +133,8 @@ interface FakeOptions {
   runLimits?: AppConfig['runLimits'];
   /** The `overpour` project's denied_paths (BULLPEN-62; default: none). */
   overpourDeniedPaths?: string[];
+  /** BULLPEN-375: the `overpour` project's own commit author (default: none, the global identity). */
+  overpourAuthor?: GitIdentity;
   /** What the fake guarded push answers (default: pushed). */
   guardedOutcome?: GuardedPushOutcome;
   /** What the fake PR opener answers (default: PR_URL with auto-merge on); an Error rejects. */
@@ -645,6 +647,7 @@ function makeHarness(options: FakeOptions): Harness {
         ...(options.overpourDelivery === undefined ? {} : { deliveryMode: options.overpourDelivery }),
         ...(options.overpourGithubTokenSecret === undefined ? {} : { githubTokenSecret: options.overpourGithubTokenSecret }),
         ...(options.overpourDeniedPaths === undefined ? {} : { deniedPaths: options.overpourDeniedPaths }),
+        ...(options.overpourAuthor === undefined ? {} : { author: options.overpourAuthor }),
         ...(options.overpourPrototype === undefined ? {} : { prototype: options.overpourPrototype }),
       },
       {
@@ -4262,6 +4265,26 @@ test('guarded run: spawns as the guarded uid/gid; its clone, run dir and memory 
   assert.ok(removedAsCoord(h.guardedExecCalls, join(guardedRepos, `overpour--${TICKET_ID}`)), 'work dir removed as the guarded user');
   assert.ok(!removedAsCoord(h.execCalls, runDir), 'coord never touches the guarded run dir');
   assert.ok(kills(h.guardedExecCalls) >= 2, 'guarded kill-all before setup and at the end');
+});
+
+test('BULLPEN-375: a project\'s own author signs its coordinator\'s commits and its worktree; without one the global identity does', async () => {
+  const global = { name: 'Test Committer', email: 'committer@example.invalid' };
+  const own = { name: 'Jem Author', email: 'jem@example.invalid' };
+  const cases: Array<[string, (author: GitIdentity | undefined) => Harness, GitIdentity | undefined, GitIdentity]> = [
+    ['normal run, own author', (author) => makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ...(author === undefined ? {} : { overpourAuthor: author }) }), own, own],
+    ['normal run, no author', (author) => makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ...(author === undefined ? {} : { overpourAuthor: author }) }), undefined, global],
+    ['guarded run, own author', (author) => deniedHarness(author === undefined ? {} : { overpourAuthor: author }), own, own],
+    ['guarded run, no author', (author) => deniedHarness(author === undefined ? {} : { overpourAuthor: author }), undefined, global],
+  ];
+  for (const [label, harness, author, expected] of cases) {
+    const h = harness(author);
+    await dispatchAndWait(h);
+    const env = h.spawns[0]?.env ?? {};
+    assert.deepEqual([env['GIT_AUTHOR_NAME'], env['GIT_AUTHOR_EMAIL'], env['GIT_COMMITTER_NAME'], env['GIT_COMMITTER_EMAIL']], [expected.name, expected.email, expected.name, expected.email], `${label}: coordinator env`);
+    const projectWorktreeAdd = [...h.gitCalls, ...h.guardedGitCalls].find((c) => c.args[0] === 'worktree' && c.args[1] === 'add' && c.args[2] === '-B');
+    assert.equal(projectWorktreeAdd?.env?.['GIT_AUTHOR_NAME'], expected.name, `${label}: project worktree identity`);
+    assert.equal(projectWorktreeAdd?.env?.['GIT_COMMITTER_EMAIL'], expected.email, `${label}: project worktree identity`);
+  }
 });
 
 test('guarded run: the reverse holds; a normal run never uses the guarded user, its dirs or its memory', async () => {

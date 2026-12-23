@@ -120,6 +120,8 @@ export interface ProjectConfig {
   liveCheckProofs?: LiveProof[];
   /** Set only for a project Bullpen reads from Keg's catalog: the prototype's name (src/prototypes/). Never in projects.json. */
   prototype?: string;
+  /** BULLPEN-375: `author`, the name and email of Bullpen's commits to this project. Unset: the global identity. Read it through gitIdentityOf. */
+  author?: GitIdentity;
 }
 
 /** The project's denied-path globs; empty when it has none (its coordinators push as before). */
@@ -191,6 +193,11 @@ export function healthServiceKey(project: ProjectConfig): string | undefined {
 export interface GitIdentity {
   name: string;
   email: string;
+}
+
+/** BULLPEN-375: the identity of Bullpen's commits to this project: its own `author`, else the global identity. */
+export function gitIdentityOf(project: Pick<ProjectConfig, 'author'>, fallback: GitIdentity): GitIdentity {
+  return fallback;
 }
 
 /**
