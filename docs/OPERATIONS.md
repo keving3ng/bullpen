@@ -1059,28 +1059,45 @@ row). Both are created at startup. `runs.usage_delta` is added to existing volum
 Bullpen's own SDK queries and the coordinators it starts on Jonas keep no Claude Code logs under
 `~/.claude`, so Bullpen reports their usage itself (`src/usage/usage-rows.ts`).
 
-- One row per coordinator attempt (one claude process, one session), keyed `<session_id>:<ticket>`. The
-  tokens are the result line's `modelUsage` summed over every model (as its `total_cost_usd` is; top-level
-  `usage` only when `modelUsage` is missing); an attempt killed before its result line uses its streamed
-  per-message tokens (output counts there are placeholders) and their priced estimate.
-- One row per finished SDK query of Leon's chat, triage, the audit, the blog drafter, the live check, the
-  message router and the shadow judge, with no ticket (Workbench's unattributed bucket), keyed
+Workbench's receiver is BENCH-237. A count, cost or model Bullpen did not measure is sent as `null` (Workbench
+keeps it unknown and its report counts the unknown rows), never as a stand-in 0.
+
+- One row per coordinator attempt (one claude process, one session), keyed `<session_id>:<ticket>`, with the
+  run id and attempt number kept in Bullpen's table. It is stored, every number unknown, as soon as the attempt
+  names its session, so a crash or restart mid-attempt still leaves it; when the attempt ends its numbers fill it.
+  The tokens are the result line's `modelUsage` summed over every model (as its `total_cost_usd` is; top-level
+  `usage` only when `modelUsage` is missing), and each model's share is kept in Bullpen's table (`model_usage`).
+  An attempt that ended before its result line is flagged `interrupted`: its streamed input and cache tokens and
+  their priced estimate stand in, its output count (a streamed placeholder) is unknown and flagged
+  `output_placeholder`; with nothing streamed, everything is unknown.
+- One row per SDK query of Leon's chat, triage, the audit, the blog drafter, the live check, the message router
+  and the shadow judge, with no ticket (Workbench's unattributed bucket), keyed
   `<session_id>:unattributed:<result uuid>`: Leon's session is resumed across turns, so each turn is its own row.
+  A turn whose own totals cannot be known is a row of unknowns flagged `usage_unknown`; a query that ended
+  without a result line (it threw, or its caller stopped reading) is a row of unknowns flagged `interrupted`,
+  keyed by its first message's uuid.
 - Rows are stored in `usage_rows` first, then posted to `POST /api/usage-rows` as agent `bullpen` with
   `idempotency_key`, `session_id`, `task_id` (null when unattributed), `source` (`coordinator` or the SDK
   workload), `machine` (`jonas`), `model`, the raw `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
-  `cache_creation_input_tokens`, `estimated_cost_usd` and `recorded_at`.
-- The key is the idempotency key on both sides: storing a key again keeps the first row, and a 409 from
-  Workbench counts as posted, so a retried post or a claim moved to another run never counts a session twice.
+  `cache_creation_input_tokens`, `estimated_cost_usd`, `quality_flags` (null when there are none, so a later
+  post can still add them) and `recorded_at`. The run, attempt and per-model detail stay in Bullpen: the receiver
+  has no field for them.
+- The key is the idempotency key on both sides. Storing a key again only fills what is still unknown, never a
+  measured value or `recorded_at` (as Workbench's reconcile does), and a row that was filled is posted again:
+  Workbench answers 200 (filled) or 409 (nothing new), both counted as posted. So a retried post or a claim moved
+  to another run never counts a session twice, and a replay is safe.
   A failed post (Workbench down, or a 404 while the endpoint is not live) ends the round and leaves the row
   pending for the next one (each new row starts one; startup starts one too). A 400, 413 or 422 marks the row
   `refused_at` so it never holds up the rows behind it. A round drains the whole backlog, 50 rows per read. Each
   failure is logged once as a `warn` event with stage `usage_rows` (again after a post goes through), and a
   failure to log it never fails the run or Leon's reply. Rows older than 30 days are deleted; pending ones
   dropped that way are logged.
+- A volume from before unknown counts has its table rebuilt on startup; a pending row stored then with no model
+  and every number 0 measured nothing and goes out as unknown. Rows Workbench already took stay as they are.
 - Dollars are list-price estimates (the SDK's `total_cost_usd`, or the BULLPEN-172 token pricing), never a bill.
-- The web Usage tab shows the last 7 days by ticket, with no-ticket work as "Unattributed (no ticket)" and every
-  amount marked "(est.)".
+- The web Usage tab shows the last 7 days by ticket, with no-ticket work as "Unattributed" and every
+  amount marked "(est.)". Unknown counts are left out of its sums, and a line under the table says how many
+  sessions stopped before Claude reported all their usage.
 
 ## Usage failover chain (BULLPEN-159)
 

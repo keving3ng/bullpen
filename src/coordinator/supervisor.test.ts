@@ -2514,10 +2514,14 @@ test('BULLPEN-172: an overflow attempt with no reported cost is charged its stre
   const silentGuard = await silent.sup.dispatch(AUTONOMOUS);
   await silent.sup.whenIdle(silentGuard.runId ?? '');
   assert.deepEqual(overflowPayloads(silent).at(-1), { runId: silentGuard.runId, provider: 'anthropic', costUsd: NO_USAGE_FLOOR_USD }, 'no usage seen: the small floor');
-  // BULLPEN-219: each attempt is one usage row keyed by its session and the ticket; without a result line, its streamed tokens.
-  const usageRow = (h: Harness): unknown[] => h.db.prepare('SELECT key, ticket_id, source, cache_read_tokens > 0 AS cached, round(estimated_cost_usd, 4) AS usd FROM usage_rows').all().map((row) => Object.values(row));
-  assert.deepEqual(usageRow(killed), [['sess-fixture-172:' + TICKET_ID, TICKET_ID, 'coordinator', 1, 0.6521]]);
-  assert.deepEqual(usageRow(silent), [['sess-fixture-1:' + TICKET_ID, TICKET_ID, 'coordinator', 0, 0]]);
+  // BULLPEN-219: each attempt is one usage row keyed by its session and the ticket, linked to its run and attempt; without a
+  // result line it is flagged interrupted, its streamed input and cache tokens stand in and its output is unknown (null), not
+  // the streamed placeholder. A result line with no usage in it (and nothing streamed) is not interrupted, but every count and the
+  // cost are unknown, never a measured 0.
+  const usageRow = (h: Harness): unknown[] => h.db.prepare(`SELECT key, ticket_id, source, run_id, attempt, output_tokens, cache_read_tokens > 0 AS cached,
+    round(estimated_cost_usd, 4) AS usd, quality_flags, model_usage IS NOT NULL AS per_model FROM usage_rows`).all().map((row) => Object.values(row));
+  assert.deepEqual(usageRow(killed), [['sess-fixture-172:' + TICKET_ID, TICKET_ID, 'coordinator', killedGuard.runId, 1, null, 1, 0.6521, '["interrupted","output_placeholder"]', 1]]);
+  assert.deepEqual(usageRow(silent), [['sess-fixture-1:' + TICKET_ID, TICKET_ID, 'coordinator', silentGuard.runId, 1, null, null, null, null, 0]]);
 });
 
 test('only the first result line of an attempt is charged', async () => {

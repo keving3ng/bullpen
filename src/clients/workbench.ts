@@ -552,7 +552,12 @@ export function createWorkbenchRunReporter(opts: WorkbenchClientOptions): Workbe
 /** A row Workbench read and will never take (bad shape, too large). A 404 is not one: the endpoint may not be live yet. */
 const USAGE_ROW_REFUSALS = new Set([400, 413, 422]);
 
-/** BULLPEN-219: the Claude usage row writer (POST /api/usage-rows). Off WorkbenchClient so the client fakes need no new method. */
+/**
+ * BULLPEN-219: the Claude usage row writer (POST /api/usage-rows, Workbench's BENCH-237 receiver). Off WorkbenchClient
+ * so the client fakes need no new method. An unmeasured count or cost goes as null (Workbench keeps it unknown, and a
+ * later post of the same key fills it: 200); quality flags go only when there are some, so a later post can still add them.
+ * The run, attempt and per-model detail stay in Bullpen's table: the receiver has no field for them.
+ */
 export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): UsageRowPoster {
   return {
     async post(row) {
@@ -568,6 +573,7 @@ export function createWorkbenchUsageRowPoster(opts: WorkbenchClientOptions): Usa
         cache_read_input_tokens: row.cacheReadTokens,
         cache_creation_input_tokens: row.cacheWriteTokens,
         estimated_cost_usd: row.estimatedCostUsd,
+        quality_flags: row.flags.length === 0 ? null : row.flags,
         recorded_at: row.recordedAt,
       };
       try {

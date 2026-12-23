@@ -29,7 +29,11 @@ function claudeUsageSection(data: JsonRecord): HTMLElement {
       usd === undefined ? '' : `~$${usd.toFixed(2)}`,
     ];
   });
-  return section(CLAUDE_USAGE_TITLE, rows.length === 0 ? emptyNote('No Claude usage recorded yet.') : renderTable(CLAUDE_USAGE_HEADERS, rows));
+  if (rows.length === 0) return section(CLAUDE_USAGE_TITLE, emptyNote('No Claude usage recorded yet.'));
+  // An attempt stopped before Claude reported its usage has unknown counts: left out of the sums, never shown as zero.
+  const unmeasured = recordsField(data, 'claudeUsage').reduce((sum, row) => sum + (numberField(row, 'unmeasuredRows') ?? 0), 0);
+  const note = unmeasured === 0 ? [] : [el('p', { text: `${unmeasured} ${unmeasured === 1 ? 'session' : 'sessions'} stopped before Claude reported all usage: the unknown part is left out, not counted as zero.` })];
+  return section(CLAUDE_USAGE_TITLE, el('div', {}, [renderTable(CLAUDE_USAGE_HEADERS, rows), ...note]));
 }
 
 function pauseLine(pausedUntil: number | undefined, reason: string): HTMLElement {

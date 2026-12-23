@@ -9,12 +9,12 @@
  * a starting point, src/usage/turn-cost.ts) is not logged: a zero would pull the averages down.
  */
 import type { DatabaseSync } from 'node:sqlite';
-import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { QueryFn } from '../leon/agent.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { usageRowKey } from './usage-rows.js';
-import type { UsageRowSink } from './usage-rows.js';
+import { unknownUsage, usageRowKey } from './usage-rows.js';
+import type { ModelTokens, UsageRowSink } from './usage-rows.js';
 
 export type ModelWorkload = 'triage' | 'audit' | 'blog' | 'live_check' | 'router' | 'shadow_judge' | 'leon_chat';
 
@@ -64,39 +64,87 @@ function logModelCall(db: DatabaseSync, redactor: Redactor, call: ModelCallPaylo
   }
 }
 
+/** Each model's share of a result, as the SDK measured it. */
+function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> {
+  const detail: Record<string, ModelTokens> = {};
+  for (const [model, usage] of Object.entries(message.modelUsage ?? {})) {
+    detail[model] = {
+      inputTokens: finite(usage.inputTokens), outputTokens: finite(usage.outputTokens),
+      cacheReadTokens: finite(usage.cacheReadInputTokens), cacheWriteTokens: finite(usage.cacheCreationInputTokens),
+    };
+  }
+  return detail;
+}
+
 /**
  * BULLPEN-219: the result's usage row, filed under no ticket (Workbench's unattributed bucket). Leon's session is
  * resumed turn after turn, so the turn's result id joins the key: each turn is its own row, a repeat of it is not.
+ * A result whose own totals are unknown is still a row, with every count unknown (null), not zero.
  */
-function recordUnattributed(usageRows: UsageRowSink | undefined, message: SDKMessage, call: ModelCallPayload | undefined, now: number): void {
-  if (usageRows === undefined || call === undefined || message.type !== 'result') return;
+function recordUnattributed(usageRows: UsageRowSink, workload: ModelWorkload, message: SDKResultMessage, call: ModelCallPayload | undefined, now: number): void {
+  const common = { key: usageRowKey(message.session_id, null, message.uuid), sessionId: message.session_id, ticketId: null, source: workload, runId: null, attempt: null, recordedAt: new Date(now).toISOString() };
+  if (call === undefined) {
+    usageRows.record({ ...common, ...unknownUsage(), flags: ['usage_unknown'] });
+    return;
+  }
   usageRows.record({
-    key: usageRowKey(message.session_id, null, message.uuid),
-    sessionId: message.session_id,
-    ticketId: null,
-    source: call.workload,
-    model: call.models.join(','),
+    ...common,
+    model: call.models.length === 0 ? null : call.models.join(','),
     inputTokens: call.input_tokens,
     outputTokens: call.output_tokens,
     cacheReadTokens: call.cache_read_tokens,
     cacheWriteTokens: call.cache_write_tokens,
     estimatedCostUsd: call.cost_usd,
-    recordedAt: new Date(now).toISOString(),
+    modelUsage: modelTokensOf(message),
+    flags: [],
   });
+}
+
+/** One query's usage rows: each result's, or, when it ends without one, an `interrupted` row keyed by its first message. */
+class CallWatch {
+  private opened: { sessionId: string; uuid: string } | undefined;
+  private resulted = false;
+
+  constructor(private readonly usageRows: UsageRowSink | undefined, private readonly workload: ModelWorkload, private readonly now: () => number) {}
+
+  observe(message: SDKMessage, call: ModelCallPayload | undefined): void {
+    if (message.type === 'result') {
+      this.resulted = true;
+      if (this.usageRows !== undefined) recordUnattributed(this.usageRows, this.workload, message, call, this.now());
+    }
+    if (this.opened !== undefined || typeof message.session_id !== 'string' || typeof message.uuid !== 'string') return;
+    this.opened = { sessionId: message.session_id, uuid: message.uuid };
+  }
+
+  end(): void {
+    if (this.usageRows === undefined || this.opened === undefined || this.resulted) return;
+    const { sessionId, uuid } = this.opened;
+    this.usageRows.record({
+      key: usageRowKey(sessionId, null, uuid), sessionId, ticketId: null, source: this.workload,
+      runId: null, attempt: null, ...unknownUsage(), flags: ['interrupted'], recordedAt: new Date(this.now()).toISOString(),
+    });
+  }
 }
 
 /**
  * `query` that also logs one `model_call` event for each result line it yields, and stores its usage row when given
- * `usageRows`. Logging never breaks the query.
+ * `usageRows`. A query that named its session but ended without a result line (it threw, or its caller stopped
+ * reading) is still a row: every count unknown, flagged `interrupted`, keyed by its first message. Logging never
+ * breaks the query.
  */
 export function meteredQuery(query: QueryFn, db: DatabaseSync, redactor: Redactor, workload: ModelWorkload, usageRows?: UsageRowSink, now: () => number = Date.now): QueryFn {
   return (params) => (async function* () {
     const started = now();
-    for await (const message of query(params)) {
-      const call = modelCallOf(workload, message, now() - started);
-      logModelCall(db, redactor, call);
-      recordUnattributed(usageRows, message, call, now());
-      yield message;
+    const watch = new CallWatch(usageRows, workload, now);
+    try {
+      for await (const message of query(params)) {
+        const call = modelCallOf(workload, message, now() - started);
+        logModelCall(db, redactor, call);
+        watch.observe(message, call);
+        yield message;
+      }
+    } finally {
+      watch.end();
     }
   })();
 }

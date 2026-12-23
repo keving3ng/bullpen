@@ -135,8 +135,13 @@ test('BULLPEN-219: a result line carries its session and the process token total
     'claude-haiku-5-5': { inputTokens: 40, outputTokens: 100, cacheReadInputTokens: 0, cacheCreationInputTokens: 500 },
   };
   assert.equal(parseStreamLine(line({ modelUsage })).sessionId, 'sess-9');
-  // A Haiku helper's tokens count too: the top-level usage covers only the main loop.
-  assert.deepEqual(parseStreamLine(line({ modelUsage })).result?.tokens,
-    { models: ['claude-opus-5-5', 'claude-haiku-5-5'], inputTokens: 45, outputTokens: 1000, cacheReadTokens: 70000, cacheWriteTokens: 3500 });
-  assert.deepEqual(parseStreamLine(line({})).result?.tokens, { models: [], inputTokens: 5, outputTokens: 900, cacheReadTokens: 70000, cacheWriteTokens: 3000 }, 'no modelUsage: the top-level usage');
+  // A Haiku helper's tokens count too: the top-level usage covers only the main loop. Each model's share is kept.
+  assert.deepEqual(parseStreamLine(line({ modelUsage })).result?.tokens, {
+    models: ['claude-opus-5-5', 'claude-haiku-5-5'], inputTokens: 45, outputTokens: 1000, cacheReadTokens: 70000, cacheWriteTokens: 3500,
+    byModel: {
+      'claude-opus-5-5': { inputTokens: 5, outputTokens: 900, cacheReadTokens: 70000, cacheWriteTokens: 3000 },
+      'claude-haiku-5-5': { inputTokens: 40, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 500 },
+    },
+  });
+  assert.deepEqual(parseStreamLine(line({})).result?.tokens, { models: [], inputTokens: 5, outputTokens: 900, cacheReadTokens: 70000, cacheWriteTokens: 3000, byModel: {} }, 'no modelUsage: the top-level usage');
 });

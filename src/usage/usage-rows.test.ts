@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -5,19 +9,22 @@ import type { QueryFn } from '../leon/agent.js';
 import { openDatabase } from '../store/db.js';
 import { Redactor } from '../store/redact.js';
 import { meteredQuery } from './model-calls.js';
-import { createUsageRowSink, usageByTicket, usageRowKey } from './usage-rows.js';
+import { createUsageRowSink, unknownUsage, usageByTicket, usageRowKey } from './usage-rows.js';
 import type { UsageRow, UsageRowPoster } from './usage-rows.js';
 
 const NOW = new Date('2026-12-18T09:30:00Z');
 
 function coordinatorRow(sessionId: string, ticketId: string, inputTokens: number): UsageRow {
   return {
-    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', model: 'claude-opus-5-5',
-    inputTokens, outputTokens: 50, cacheReadTokens: 1000, cacheWriteTokens: 200, estimatedCostUsd: 0.4, recordedAt: NOW.toISOString(),
+    key: usageRowKey(sessionId, ticketId), sessionId, ticketId, source: 'coordinator', runId: 'run-1', attempt: 1, model: 'claude-opus-5-5',
+    inputTokens, outputTokens: 50, cacheReadTokens: 1000, cacheWriteTokens: 200, estimatedCostUsd: 0.4, modelUsage: null, flags: [], recordedAt: NOW.toISOString(),
   };
 }
 
-/** A Workbench that, like the real one, keeps each idempotency key to one row (409 on a repeat), and can be down. */
+/**
+ * A Workbench that, like the real one (BENCH-237), keeps each idempotency key to one row: a repeat only fills the
+ * fields it still holds as unknown (null), and can be down.
+ */
 function fakeWorkbench(): UsageRowPoster & { rows: Map<string, UsageRow>; posts: number; down: boolean; refuse: Set<string> } {
   const bench = {
     rows: new Map<string, UsageRow>(), posts: 0, down: false, refuse: new Set<string>(),
@@ -25,7 +32,9 @@ function fakeWorkbench(): UsageRowPoster & { rows: Map<string, UsageRow>; posts:
       bench.posts += 1;
       if (bench.down) throw new Error('Workbench 503');
       if (bench.refuse.has(row.key)) return 'refused';
-      if (!bench.rows.has(row.key)) bench.rows.set(row.key, row);
+      const held = bench.rows.get(row.key);
+      if (held === undefined) bench.rows.set(row.key, row);
+      else bench.rows.set(row.key, Object.fromEntries(Object.entries(held).map(([field, value]) => [field, value ?? row[field as keyof UsageRow]])) as unknown as UsageRow);
       return 'taken';
     },
   };
@@ -58,6 +67,47 @@ test('BULLPEN-219: a retried post and a claim transfer that reports the same ses
   assert.equal(errors.length, 2, 'the same outage after a recovery is told again');
 });
 
+test('BULLPEN-219: an attempt stored unknown at its start is filled once by its end, keeps its first time, and is re-sent only when filled', async () => {
+  const db = openDatabase(':memory:');
+  const bench = fakeWorkbench();
+  let now = NOW;
+  const sink = createUsageRowSink({ db, poster: bench, now: () => now });
+  const started = { ...coordinatorRow('sess-5', 'BULLPEN-7', 0), ...unknownUsage() };
+  sink.record(started);
+  await sink.flush();
+  assert.equal(bench.rows.get('sess-5:BULLPEN-7')?.inputTokens, null, 'a crash here still leaves the attempt, unknown, on Workbench');
+  now = new Date(NOW.getTime() + 60_000);
+  const ended = { ...coordinatorRow('sess-5', 'BULLPEN-7', 100), recordedAt: now.toISOString() };
+  sink.record(ended);
+  sink.record({ ...ended, inputTokens: 999 });
+  await sink.flush();
+  assert.deepEqual(bench.rows.get('sess-5:BULLPEN-7'), { ...ended, recordedAt: NOW.toISOString() }, 'filled, never changed, first time kept (BENCH-237 refuses another)');
+  assert.equal(bench.posts, 2, 'the start, then the fill once; a repeat that fills nothing is not sent');
+});
+
+test('BULLPEN-219: a volume from before unknown counts keeps its rows; a pending row that measured nothing goes out as unknown', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-rows-'));
+  const path = join(dir, 'bullpen.db');
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE usage_rows (key TEXT PRIMARY KEY, session_id TEXT NOT NULL, ticket_id TEXT, source TEXT NOT NULL, model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+    estimated_cost_usd REAL NOT NULL, recorded_at TEXT NOT NULL, posted_at TEXT)`);
+  const insert = old.prepare('INSERT INTO usage_rows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  insert.run('a:T-1', 'a', 'T-1', 'coordinator', '', 0, 0, 0, 0, 0, NOW.toISOString(), null);
+  insert.run('b:T-1', 'b', 'T-1', 'coordinator', '', 0, 0, 0, 0, 0, NOW.toISOString(), NOW.toISOString());
+  insert.run('c:T-1', 'c', 'T-1', 'coordinator', 'claude-opus-5-5', 7, 0, 0, 0, 0.1, NOW.toISOString(), null);
+  old.close();
+  try {
+    const db = openDatabase(path);
+    assert.deepEqual(db.prepare('SELECT key, input_tokens, posted_at IS NULL AS pending FROM usage_rows ORDER BY key').all().map((row) => Object.values(row)),
+      [['a:T-1', null, 1], ['b:T-1', 0, 0], ['c:T-1', 7, 1]]);
+    db.close();
+    assert.equal(openDatabase(path).prepare('SELECT COUNT(*) AS n FROM usage_rows').get()?.['n'], 3, 'opening again changes nothing');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('BULLPEN-219: a refused row does not hold up the rest, a backlog drains in one flush, and a failing reporter never fails the caller', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
@@ -88,6 +138,28 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   assert.deepEqual([...bench.rows.values()].map((row) => [row.key, row.ticketId, row.source, row.outputTokens]),
     [['leon-1:unattributed:turn-1', null, 'leon_chat', 20], ['leon-1:unattributed:turn-2', null, 'leon_chat', 20]]);
   assert.deepEqual(usageByTicket(db, NOW, 7), [{
-    ticket: 'unattributed', sessions: 1, inputTokens: 20, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 80, estimatedCostUsd: 0.5,
+    ticket: 'unattributed', sessions: 1, inputTokens: 20, outputTokens: 40, cacheReadTokens: 60, cacheWriteTokens: 80, estimatedCostUsd: 0.5, unmeasuredRows: 0,
   }]);
+  assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
+});
+
+test('BULLPEN-219: an unticketed SDK call stays visible as unknown, never zero, when its totals are unknown or it ends without a result', async () => {
+  const db = openDatabase(':memory:');
+  const bench = fakeWorkbench();
+  const sink = createUsageRowSink({ db, poster: bench, now: () => NOW });
+  const init = { type: 'system', subtype: 'init', session_id: 'tess-1', uuid: 'init-1' } as unknown as SDKMessage;
+  const unknownTurn = { type: 'result', subtype: 'success', is_error: false, session_id: 'leon-2', uuid: 'turn-9', total_cost_usd: undefined, modelUsage: undefined } as unknown as SDKMessage;
+  const cases: Array<[string, () => AsyncGenerator<SDKMessage>]> = [
+    ['leon-2:unattributed:turn-9', async function* () { yield unknownTurn; }],
+    ['tess-1:unattributed:init-1', async function* () { yield init; throw new Error('aborted'); }],
+  ];
+  for (const [key, messages] of cases) {
+    const metered = meteredQuery(() => messages(), db, new Redactor(), 'triage', sink);
+    await assert.rejects(async () => { for await (const message of metered({ prompt: 'go' })) void message; throw new Error('done'); });
+    await sink.flush();
+    const row = bench.rows.get(key);
+    assert.deepEqual([row?.inputTokens, row?.outputTokens, row?.estimatedCostUsd], [null, null, null], key);
+  }
+  assert.deepEqual([...bench.rows.values()].map((row) => row.flags), [['usage_unknown'], ['interrupted']]);
+  assert.equal(usageByTicket(db, NOW, 7)[0]?.unmeasuredRows, 2, 'the Usage tab says how many rows were not measured');
 });

@@ -1,3 +1,4 @@
+import type { ModelTokens } from '../usage/usage-rows.js';
 import type { NewEvent } from '../store/events.js';
 import type { MessageUsage } from '../usage/token-cost.js';
 
@@ -47,6 +48,8 @@ export interface ResultTokens {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Each model's share, from `modelUsage`; empty when the line had only its top-level `usage`. */
+  byModel: Record<string, ModelTokens>;
 }
 
 export interface RunCommands {
@@ -209,12 +212,17 @@ function parseRateLimit(line: JsonObject, parsed: ParsedLine): void {
 function resultTokens(line: JsonObject): ResultTokens | undefined {
   const byModel = line['modelUsage'];
   if (isObject(byModel)) {
-    const totals: ResultTokens = { models: Object.keys(byModel), inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-    for (const usage of Object.values(byModel).filter(isObject)) {
-      totals.inputTokens += asCount(usage['inputTokens']);
-      totals.outputTokens += asCount(usage['outputTokens']);
-      totals.cacheReadTokens += asCount(usage['cacheReadInputTokens']);
-      totals.cacheWriteTokens += asCount(usage['cacheCreationInputTokens']);
+    const totals: ResultTokens = { models: Object.keys(byModel), inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, byModel: {} };
+    for (const [model, usage] of Object.entries(byModel).filter((entry): entry is [string, JsonObject] => isObject(entry[1]))) {
+      const share = {
+        inputTokens: asCount(usage['inputTokens']), outputTokens: asCount(usage['outputTokens']),
+        cacheReadTokens: asCount(usage['cacheReadInputTokens']), cacheWriteTokens: asCount(usage['cacheCreationInputTokens']),
+      };
+      totals.byModel[model] = share;
+      totals.inputTokens += share.inputTokens;
+      totals.outputTokens += share.outputTokens;
+      totals.cacheReadTokens += share.cacheReadTokens;
+      totals.cacheWriteTokens += share.cacheWriteTokens;
     }
     return totals;
   }
@@ -226,6 +234,7 @@ function resultTokens(line: JsonObject): ResultTokens | undefined {
     outputTokens: asCount(usage['output_tokens']),
     cacheReadTokens: asCount(usage['cache_read_input_tokens']),
     cacheWriteTokens: asCount(usage['cache_creation_input_tokens']),
+    byModel: {},
   };
 }
 

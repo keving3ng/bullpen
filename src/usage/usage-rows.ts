@@ -10,6 +10,13 @@
  * Work with no ticket (Leon's chat, triage, the audit) is filed under no ticket: Workbench's unattributed bucket.
  * Its SDK sessions are resumed across turns, so each turn's row also carries the turn's result id in its key.
  * Dollars are list-price estimates, never a bill: the row's field says so (`estimated_cost_usd`).
+ *
+ * The receiver is Workbench's BENCH-237 (POST /api/usage-rows). A count Bullpen did not measure is null, never 0: an
+ * attempt stopped before Claude reported it, a streamed output count (a placeholder), a turn whose totals are unknown.
+ * Storing a key again only fills what is still unknown and never changes a measured value or `recorded_at`, as
+ * Workbench's reconcile does; a filled row goes out again, and Workbench answers 200 (filled) or 409 (nothing new).
+ * So an attempt's row is stored as soon as its session is known (a crash or restart still leaves it, unknown), and
+ * its numbers fill it when the attempt ends.
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { errorMessage } from '../errors.js';
@@ -19,21 +26,49 @@ export type UsageSource = 'coordinator' | 'leon_chat' | 'triage' | 'audit' | 'bl
 
 export const UNATTRIBUTED = 'unattributed';
 
+/**
+ * Why a row's numbers are not the whole story (Workbench's `quality_flags`): `interrupted`, the attempt or call ended
+ * without its result line; `output_placeholder`, the output count was only streamed, so it is sent as unknown;
+ * `usage_unknown`, a result came but its own totals cannot be known (a resumed session without a starting point).
+ */
+export type UsageFlag = 'interrupted' | 'output_placeholder' | 'usage_unknown';
+
+/** One model's share of a row, as measured (null: not measured). Kept by Bullpen; Workbench takes one model text. */
+export interface ModelTokens {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+}
+
 export interface UsageRow {
   key: string;
   sessionId: string;
   /** Null: no ticket, Workbench's unattributed bucket. */
   ticketId: string | null;
   source: UsageSource;
-  /** Every model the session used, comma separated. */
-  model: string;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  estimatedCostUsd: number;
-  /** ISO time the row was made. */
+  /** The coordinator run and its attempt number (1 is the first); null for Bullpen's own SDK work. */
+  runId: string | null;
+  attempt: number | null;
+  /** Every model the session used, comma separated; null when none was measured. */
+  model: string | null;
+  /** Null: not measured (never a stand-in 0). */
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  /** List-price estimate, never a bill; null when nothing was measured. */
+  estimatedCostUsd: number | null;
+  /** Per model, when the source gave it. */
+  modelUsage: Record<string, ModelTokens> | null;
+  flags: UsageFlag[];
+  /** ISO time the row was first stored. */
   recordedAt: string;
+}
+
+/** The row of work that has started but reported nothing yet: every number unknown. */
+export function unknownUsage(): Pick<UsageRow, 'model' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheWriteTokens' | 'estimatedCostUsd' | 'modelUsage'> {
+  return { model: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, estimatedCostUsd: null, modelUsage: null };
 }
 
 export interface UsageRowPoster {
@@ -56,24 +91,61 @@ const DAY_MS = 86_400_000;
 /** At most this many pending rows per post round, so a long outage drains over several rounds. */
 const POST_BATCH = 50;
 
+const numberOrNull = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+const textOrNull = (value: unknown): string | null => (value === null || value === undefined ? null : String(value));
+
 function rowOf(record: Record<string, unknown>): UsageRow {
+  const modelUsage = textOrNull(record['model_usage']);
+  const flags = textOrNull(record['quality_flags']);
   return {
     key: String(record['key']),
     sessionId: String(record['session_id']),
-    ticketId: record['ticket_id'] === null ? null : String(record['ticket_id']),
+    ticketId: textOrNull(record['ticket_id']),
     source: String(record['source']) as UsageSource,
-    model: String(record['model']),
-    inputTokens: Number(record['input_tokens']),
-    outputTokens: Number(record['output_tokens']),
-    cacheReadTokens: Number(record['cache_read_tokens']),
-    cacheWriteTokens: Number(record['cache_write_tokens']),
-    estimatedCostUsd: Number(record['estimated_cost_usd']),
+    runId: textOrNull(record['run_id']),
+    attempt: numberOrNull(record['attempt']),
+    model: textOrNull(record['model']),
+    inputTokens: numberOrNull(record['input_tokens']),
+    outputTokens: numberOrNull(record['output_tokens']),
+    cacheReadTokens: numberOrNull(record['cache_read_tokens']),
+    cacheWriteTokens: numberOrNull(record['cache_write_tokens']),
+    estimatedCostUsd: numberOrNull(record['estimated_cost_usd']),
+    modelUsage: modelUsage === null ? null : (JSON.parse(modelUsage) as Record<string, ModelTokens>),
+    flags: flags === null ? [] : (JSON.parse(flags) as UsageFlag[]),
     recordedAt: String(record['recorded_at']),
   };
 }
 
+/** Columns a later report of the same key may fill while they are unknown; a known value is never changed. */
+const FILLABLE: ReadonlyArray<[column: string, value: (row: UsageRow) => string | number | null]> = [
+  ['run_id', (row) => row.runId],
+  ['attempt', (row) => row.attempt],
+  ['model', (row) => row.model],
+  ['input_tokens', (row) => row.inputTokens],
+  ['output_tokens', (row) => row.outputTokens],
+  ['cache_read_tokens', (row) => row.cacheReadTokens],
+  ['cache_write_tokens', (row) => row.cacheWriteTokens],
+  ['estimated_cost_usd', (row) => row.estimatedCostUsd],
+  ['model_usage', (row) => (row.modelUsage === null ? null : JSON.stringify(row.modelUsage))],
+  ['quality_flags', (row) => (row.flags.length === 0 ? null : JSON.stringify([...new Set(row.flags)].sort()))],
+];
+
+/** Stores a new row, or fills an existing one's unknowns (and sends it again when anything was filled). */
+function storeRow(db: DatabaseSync, row: UsageRow): void {
+  const values = FILLABLE.map(([, value]) => value(row));
+  const inserted = db.prepare(`INSERT OR IGNORE INTO usage_rows (key, session_id, ticket_id, source, recorded_at, ${FILLABLE.map(([column]) => column).join(', ')})
+    VALUES (?, ?, ?, ?, ?, ${FILLABLE.map(() => '?').join(', ')})`).run(row.key, row.sessionId, row.ticketId, row.source, row.recordedAt, ...values).changes;
+  if (Number(inserted) > 0) return;
+  const filled = FILLABLE.filter(([, value]) => value(row) !== null);
+  if (filled.length === 0) return;
+  // Only columns still NULL take the new value; a row that changed is pending again (a refused one stays refused).
+  const changed = filled.map(([column]) => `${column} IS NULL`).join(' OR ');
+  db.prepare(`UPDATE usage_rows SET ${filled.map(([column]) => `${column} = COALESCE(${column}, ?)`).join(', ')}, posted_at = NULL
+    WHERE key = ? AND (${changed})`).run(...filled.map(([, value]) => value(row)), row.key);
+}
+
 export interface UsageRowSink {
-  /** Stores the row (a key already stored keeps the first) and starts a post round. Never throws. */
+  /** Stores the row (a key already stored only has its unknowns filled) and starts a post round. Never throws. */
   record(row: UsageRow): void;
   /** Posts every pending row; single flight, so a round already running is joined and runs once more. */
   flush(): Promise<void>;
@@ -159,10 +231,7 @@ export function createUsageRowSink(deps: UsageRowSinkDeps): UsageRowSink {
   return {
     record(row) {
       try {
-        deps.db.prepare(`INSERT OR IGNORE INTO usage_rows (key, session_id, ticket_id, source, model, input_tokens, output_tokens,
-          cache_read_tokens, cache_write_tokens, estimated_cost_usd, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .run(row.key, row.sessionId, row.ticketId, row.source, row.model, row.inputTokens, row.outputTokens,
-            row.cacheReadTokens, row.cacheWriteTokens, row.estimatedCostUsd, row.recordedAt);
+        storeRow(deps.db, row);
         const cutoff = new Date(now().getTime() - RETENTION_DAYS * DAY_MS).toISOString();
         const dropped = deps.db.prepare('DELETE FROM usage_rows WHERE recorded_at < ? AND posted_at IS NULL AND refused_at IS NULL').run(cutoff).changes;
         deps.db.prepare('DELETE FROM usage_rows WHERE recorded_at < ?').run(cutoff);
@@ -187,6 +256,8 @@ export interface TicketUsage {
   cacheReadTokens: number;
   cacheWriteTokens: number;
   estimatedCostUsd: number;
+  /** Rows with a count not measured (left out of the sums, not counted as zero): stopped attempts, unknown turns. */
+  unmeasuredRows: number;
 }
 
 /** The Usage tab's per-ticket table over the last `days` days, costliest first, with no-ticket work as `unattributed`. */
@@ -194,15 +265,17 @@ export function usageByTicket(db: DatabaseSync, now: Date, days: number): Ticket
   const since = new Date(now.getTime() - days * DAY_MS).toISOString();
   return db.prepare(`SELECT COALESCE(ticket_id, ?) AS ticket, COUNT(DISTINCT session_id) AS sessions,
       SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cache_read_tokens) AS cache_read_tokens,
-      SUM(cache_write_tokens) AS cache_write_tokens, SUM(estimated_cost_usd) AS estimated_cost_usd
-    FROM usage_rows WHERE recorded_at >= ? GROUP BY ticket ORDER BY estimated_cost_usd DESC`).all(UNATTRIBUTED, since)
+      SUM(cache_write_tokens) AS cache_write_tokens, SUM(estimated_cost_usd) AS estimated_cost_usd,
+      SUM(input_tokens IS NULL OR output_tokens IS NULL OR cache_read_tokens IS NULL OR cache_write_tokens IS NULL) AS unmeasured
+    FROM usage_rows WHERE recorded_at >= ? GROUP BY ticket ORDER BY COALESCE(estimated_cost_usd, 0) DESC`).all(UNATTRIBUTED, since)
     .map((row) => ({
       ticket: String(row['ticket']),
       sessions: Number(row['sessions']),
-      inputTokens: Number(row['input_tokens']),
-      outputTokens: Number(row['output_tokens']),
-      cacheReadTokens: Number(row['cache_read_tokens']),
-      cacheWriteTokens: Number(row['cache_write_tokens']),
-      estimatedCostUsd: Math.round(Number(row['estimated_cost_usd']) * 100) / 100,
+      inputTokens: Number(row['input_tokens'] ?? 0),
+      outputTokens: Number(row['output_tokens'] ?? 0),
+      cacheReadTokens: Number(row['cache_read_tokens'] ?? 0),
+      cacheWriteTokens: Number(row['cache_write_tokens'] ?? 0),
+      estimatedCostUsd: Math.round(Number(row['estimated_cost_usd'] ?? 0) * 100) / 100,
+      unmeasuredRows: Number(row['unmeasured'] ?? 0),
     }));
 }

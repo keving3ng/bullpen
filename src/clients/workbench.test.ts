@@ -429,17 +429,24 @@ test('BULLPEN-222: any other refusal of a run report is thrown to the caller', a
 
 test('BULLPEN-219: a usage row posts its key, ticket, raw tokens, source and estimated dollars; 409 is taken, 422 refused, 404 retried', async () => {
   const row = {
-    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, model: 'claude-opus-5-5', inputTokens: 1,
-    outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, estimatedCostUsd: 0.5, recordedAt: '2026-12-18T09:00:00.000Z',
+    key: 's-1:BULLPEN-7', sessionId: 's-1', ticketId: null, source: 'leon_chat' as const, runId: null, attempt: null, model: 'claude-opus-5-5', inputTokens: 1,
+    outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4, estimatedCostUsd: 0.5, modelUsage: null, flags: [], recordedAt: '2026-12-18T09:00:00.000Z',
   };
-  const fake = makeFake(201, {});
-  assert.equal(await createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: fake.fetch }).post(row), 'taken');
-  assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/usage-rows']]);
-  assert.deepEqual(fake.calls[0]?.body, {
+  const wire = {
     idempotency_key: 's-1:BULLPEN-7', session_id: 's-1', task_id: null, source: 'leon_chat', machine: 'jonas', model: 'claude-opus-5-5',
-    input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, estimated_cost_usd: 0.5, recorded_at: '2026-12-18T09:00:00.000Z',
-  });
-  for (const [status, answer] of [[409, 'taken'], [422, 'refused']] as const) {
+    input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4, estimated_cost_usd: 0.5, quality_flags: null, recorded_at: '2026-12-18T09:00:00.000Z',
+  };
+  // BENCH-237 contract: an unmeasured count is null, never 0, and the flags say why; no flags is null, so a later post can add them.
+  const stopped = { ...row, model: null, inputTokens: 9, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, estimatedCostUsd: null, flags: ['interrupted' as const, 'output_placeholder' as const] };
+  const stoppedWire = { ...wire, model: null, input_tokens: 9, output_tokens: null, cache_read_input_tokens: null, cache_creation_input_tokens: null, estimated_cost_usd: null, quality_flags: ['interrupted', 'output_placeholder'] };
+  for (const [posted, body] of [[row, wire], [stopped, stoppedWire]] as const) {
+    const fake = makeFake(201, {});
+    assert.equal(await createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: fake.fetch }).post(posted), 'taken');
+    assert.deepEqual(fake.calls.map((call) => [call.method, call.url]), [['POST', 'https://wb.test/api/usage-rows']]);
+    assert.deepEqual(fake.calls[0]?.body, body, posted.key);
+  }
+  // 200 is a filled earlier row, 409 a key Workbench already holds whole.
+  for (const [status, answer] of [[200, 'taken'], [409, 'taken'], [422, 'refused']] as const) {
     assert.equal(await createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: makeFake(status, { error: 'no' }).fetch }).post(row), answer, String(status));
   }
   await assert.rejects(createWorkbenchUsageRowPoster({ baseUrl: 'https://wb.test', agent: 'bullpen', fetch: makeFake(404, { error: 'no route' }).fetch }).post(row), WorkbenchError);

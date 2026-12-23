@@ -60,9 +60,10 @@ test('BULLPEN-171: the usage tab shows the API credit spend over its window', ()
   const node = asFake(renderUsage({ band: 'daytime', windows: [], apiCredit }));
   assert.ok(node.textContent.includes('API credit: $12.50 of $100.00, 2026-12-18 to 2027-01-17'), node.textContent);
   // BULLPEN-219: no-ticket work shows as its own bucket, and every dollar figure says it is an estimate.
-  const claudeUsage = [{ ticket: 'unattributed', sessions: 3, inputTokens: 1200, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: 1.5 }];
+  // An unmeasured session is said to be left out, never shown as a zero.
+  const claudeUsage = [{ ticket: 'unattributed', sessions: 3, inputTokens: 1200, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0, estimatedCostUsd: 1.5, unmeasuredRows: 2 }];
   const usage = asFake(renderUsage({ band: 'daytime', windows: [], claudeUsage })).textContent;
-  for (const shown of ['Unattributed', '1.2K', '~$1.50', 'Cost (est.)']) assert.ok(usage.includes(shown), shown);
+  for (const shown of ['Unattributed', '1.2K', '~$1.50', 'Cost (est.)', '2 sessions stopped before Claude reported all usage']) assert.ok(usage.includes(shown), shown);
 });
 
 test('untrusted directives are marked visibly; trusted ones are not', () => {

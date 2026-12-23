@@ -5,6 +5,8 @@
  * Prices are US dollars per million tokens at the published Anthropic API list prices (checked 2026-12-14).
  * Cache reads are 0.05x the input price on these two models; cache writes are 1.25x (5 minute) or 2x (1 hour).
  */
+import type { ModelTokens } from './usage-rows.js';
+
 export interface TokenPrices {
   inputPerMTok: number;
   outputPerMTok: number;
@@ -77,15 +79,25 @@ export class AttemptUsageMeter {
     this.byMessageId.set(usage.messageId, usage);
   }
 
-  /** BULLPEN-219: the streamed tokens summed, for an attempt whose result line never came (output counts are placeholders). */
-  tokens(): { models: string[]; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number } {
-    const totals = { models: [] as string[], inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  /**
+   * BULLPEN-219: the streamed input and cache tokens summed, overall and per model, for an attempt whose result line
+   * never came. Streamed output counts are placeholders, so output is not measured (null). Undefined until a message.
+   */
+  tokens(): { inputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; byModel: Record<string, ModelTokens> } | undefined {
+    if (this.byMessageId.size === 0) return undefined;
+    const totals = { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, byModel: {} as Record<string, ModelTokens> };
     for (const usage of this.byMessageId.values()) {
-      if (!totals.models.includes(usage.model)) totals.models.push(usage.model);
+      const share = totals.byModel[usage.model];
+      const cacheWrite = usage.cacheWrite5mTokens + usage.cacheWrite1hTokens;
+      totals.byModel[usage.model] = {
+        inputTokens: (share?.inputTokens ?? 0) + usage.inputTokens,
+        outputTokens: null,
+        cacheReadTokens: (share?.cacheReadTokens ?? 0) + usage.cacheReadTokens,
+        cacheWriteTokens: (share?.cacheWriteTokens ?? 0) + cacheWrite,
+      };
       totals.inputTokens += usage.inputTokens;
-      totals.outputTokens += usage.outputTokens;
       totals.cacheReadTokens += usage.cacheReadTokens;
-      totals.cacheWriteTokens += usage.cacheWrite5mTokens + usage.cacheWrite1hTokens;
+      totals.cacheWriteTokens += cacheWrite;
     }
     return totals;
   }

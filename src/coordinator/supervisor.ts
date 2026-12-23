@@ -33,7 +33,8 @@ import type {
   WorkbenchTicket,
 } from '../clients/workbench.js';
 import { AttemptUsageMeter, NO_USAGE_FLOOR_USD } from '../usage/token-cost.js';
-import { usageRowKey } from '../usage/usage-rows.js';
+import { unknownUsage, usageRowKey } from '../usage/usage-rows.js';
+import type { UsageFlag } from '../usage/usage-rows.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
 import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket } from '../dispatch-authority.js';
@@ -3186,24 +3187,45 @@ export class Supervisor {
   /**
    * BULLPEN-219: the attempt's Claude usage row for Workbench, keyed by its session and the ticket, so a second report
    * of the same session (a retry, the claim moved to another run) is one row. An attempt that never named its session
-   * (it did not start) used nothing to report. Without a result line its streamed tokens and their priced estimate stand in.
+   * (it did not start) used nothing to report. It is stored, every count unknown, as soon as the session is named, so a
+   * crash or restart mid-attempt still leaves it; when the attempt ends its numbers fill it. Without a result line it is
+   * flagged `interrupted`, its streamed input and cache tokens stand in and its output is unknown (the streamed count
+   * is a placeholder); the dollars stay a list-price estimate either way.
    */
-  private recordUsageRow(run: ActiveRun): void {
+  private recordUsageRow(run: ActiveRun, ended: boolean): void {
     const sessionId = run.attemptSessionId;
     if (this.deps.usageRows === undefined || sessionId === undefined) return;
-    const tokens = run.attemptTokens ?? run.attemptUsage.tokens();
+    const row = {
+      key: usageRowKey(sessionId, run.ticketId), sessionId, ticketId: run.ticketId, source: 'coordinator' as const,
+      runId: run.runId, attempt: run.attemptsStarted, recordedAt: this.deps.now().toISOString(),
+    };
+    const measured = run.attemptTokens;
+    if (ended && measured !== undefined) {
+      this.deps.usageRows.record({
+        ...row,
+        model: measured.models.length === 0 ? null : measured.models.join(','),
+        inputTokens: measured.inputTokens, outputTokens: measured.outputTokens,
+        cacheReadTokens: measured.cacheReadTokens, cacheWriteTokens: measured.cacheWriteTokens,
+        estimatedCostUsd: run.attemptCostUsd ?? run.attemptUsage.estimateUsd() ?? null,
+        modelUsage: Object.keys(measured.byModel).length === 0 ? null : measured.byModel,
+        flags: [],
+      });
+      return;
+    }
+    if (!ended) {
+      this.deps.usageRows.record({ ...row, ...unknownUsage(), flags: [] });
+      return;
+    }
+    const streamed = run.attemptUsage.tokens();
+    const flags: UsageFlag[] = [...(run.attemptResultSeen ? [] : ['interrupted' as const]), ...(streamed === undefined ? [] : ['output_placeholder' as const])];
     this.deps.usageRows.record({
-      key: usageRowKey(sessionId, run.ticketId),
-      sessionId,
-      ticketId: run.ticketId,
-      source: 'coordinator',
-      model: tokens.models.join(','),
-      inputTokens: tokens.inputTokens,
-      outputTokens: tokens.outputTokens,
-      cacheReadTokens: tokens.cacheReadTokens,
-      cacheWriteTokens: tokens.cacheWriteTokens,
-      estimatedCostUsd: run.attemptCostUsd ?? run.attemptUsage.estimateUsd() ?? 0,
-      recordedAt: this.deps.now().toISOString(),
+      ...row, ...unknownUsage(), flags,
+      estimatedCostUsd: run.attemptCostUsd ?? run.attemptUsage.estimateUsd() ?? null,
+      ...(streamed === undefined ? {} : {
+        model: Object.keys(streamed.byModel).join(','),
+        inputTokens: streamed.inputTokens, cacheReadTokens: streamed.cacheReadTokens, cacheWriteTokens: streamed.cacheWriteTokens,
+        modelUsage: streamed.byModel,
+      }),
     });
   }
 
@@ -3294,7 +3316,7 @@ export class Supervisor {
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
     this.chargeAttempt(run, grantedUsd, started);
-    this.recordUsageRow(run);
+    this.recordUsageRow(run, true);
     run.outputCutShort ||= started && !run.attemptResultSeen;
     this.recordReportedCost(run);
     if (started) this.recordCostCompleteness(run);
@@ -3496,7 +3518,10 @@ export class Supervisor {
     if (parsed.editedPaths.length > 0) this.stopForVisualEdit(run, parsed.editedPaths);
     const inferred = tracker.observe(parsed, safeLine);
     if (parsed.assistantUsage !== undefined) run.attemptUsage.observe(parsed.assistantUsage);
-    run.attemptSessionId ??= parsed.sessionId;
+    if (run.attemptSessionId === undefined && parsed.sessionId !== undefined) {
+      run.attemptSessionId = parsed.sessionId;
+      this.recordUsageRow(run, false);
+    }
     run.reportToolCalls += parsed.events.filter((event) => event.kind === 'tool_use').length;
     if (parsed.result !== undefined && !run.attemptResultSeen) {
       run.reportTurns += parsed.result.numTurns ?? 0;

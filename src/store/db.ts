@@ -232,22 +232,7 @@ CREATE TABLE IF NOT EXISTS session_totals (
 -- BULLPEN-219: Claude usage rows for Workbench, one per session and ticket; posted_at NULL until Workbench took it,
 -- refused_at set when Workbench read the row and will never take it
 -- (src/usage/usage-rows.ts). ticket_id NULL is work with no ticket (Workbench's unattributed bucket).
-CREATE TABLE IF NOT EXISTS usage_rows (
-  key TEXT PRIMARY KEY,
-  session_id TEXT NOT NULL,
-  ticket_id TEXT,
-  source TEXT NOT NULL,
-  model TEXT NOT NULL,
-  input_tokens INTEGER NOT NULL,
-  output_tokens INTEGER NOT NULL,
-  cache_read_tokens INTEGER NOT NULL,
-  cache_write_tokens INTEGER NOT NULL,
-  estimated_cost_usd REAL NOT NULL,
-  recorded_at TEXT NOT NULL,
-  posted_at TEXT,
-  refused_at TEXT
-);
-CREATE INDEX IF NOT EXISTS usage_rows_pending ON usage_rows(posted_at, recorded_at);
+${usageRowsTable('usage_rows')}
 -- BULLPEN-125: the plain note a run writes for Kevin when it finishes a ticket (src/store/writeups.ts).
 CREATE TABLE IF NOT EXISTS run_writeups (
   run_id TEXT PRIMARY KEY,
@@ -470,6 +455,60 @@ CREATE TABLE IF NOT EXISTS inferred_edges (
 );
 `;
 
+/**
+ * BULLPEN-219: a count or cost NULL is one Bullpen did not measure (never a stand-in 0), as Workbench's BENCH-237
+ * receiver takes it; run_id and attempt link a coordinator row to its run; model_usage is the per-model detail.
+ */
+function usageRowsTable(name: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${name} (
+  key TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  ticket_id TEXT,
+  source TEXT NOT NULL,
+  run_id TEXT,
+  attempt INTEGER,
+  model TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  estimated_cost_usd REAL,
+  model_usage TEXT,
+  quality_flags TEXT,
+  recorded_at TEXT NOT NULL,
+  posted_at TEXT,
+  refused_at TEXT
+);
+CREATE INDEX IF NOT EXISTS usage_rows_pending ON ${name}(posted_at, recorded_at);`;
+}
+
+/**
+ * BULLPEN-219: a volume from before the counts could be unknown has them NOT NULL: rebuild the table nullable.
+ * A pending row that measured nothing (no model, every count and the cost 0) was an unknown stored as zeros: it goes
+ * out as unknown. A posted one stays as Workbench holds it.
+ */
+function relaxUsageRows(db: DatabaseSync): void {
+  const inputColumn = db.prepare('PRAGMA table_info(usage_rows)').all().find((row) => row['name'] === 'input_tokens');
+  if (inputColumn === undefined || Number(inputColumn['notnull']) === 0) return;
+  const kept = 'key, session_id, ticket_id, source, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, estimated_cost_usd, recorded_at, posted_at, refused_at';
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`DROP INDEX IF EXISTS usage_rows_pending;
+      ALTER TABLE usage_rows RENAME TO usage_rows_before_219;
+      ${usageRowsTable('usage_rows')}
+      INSERT INTO usage_rows (${kept}) SELECT ${kept} FROM usage_rows_before_219;
+      UPDATE usage_rows SET model = NULL, input_tokens = NULL, output_tokens = NULL, cache_read_tokens = NULL,
+        cache_write_tokens = NULL, estimated_cost_usd = NULL
+        WHERE posted_at IS NULL AND refused_at IS NULL AND model = '' AND input_tokens = 0 AND output_tokens = 0
+          AND cache_read_tokens = 0 AND cache_write_tokens = 0 AND estimated_cost_usd = 0;
+      DROP TABLE usage_rows_before_219;`);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 /** Columns added after the first release: ALTER TABLE ... ADD COLUMN when missing (old volumes). */
 const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-179: buttons botkit shows under a prototype bot message (JSON [{label, reply}]); NULL for none.
@@ -585,6 +624,7 @@ export function openDatabase(path: string): DatabaseSync {
   db.exec('PRAGMA journal_mode = WAL');
   db.exec(SCHEMA);
   addMissingColumns(db);
+  relaxUsageRows(db);
   if (path !== MEMORY_DB) restrictDbFiles(path);
   return db;
 }
