@@ -74,15 +74,16 @@ test('second dispatch while a run is running → repo_busy', () => {
   assert.deepEqual(checkDispatch(db, { ...input, project: 'vivisualizer' }), { ok: true, directiveId: 0 });
 });
 
-test('BULLPEN-298: a repo takes runs up to its per-repo limit, and bullpen stays at one', () => {
-  const db = freshDb();
-  insertRun(db, 'overpour', 'running');
-  const input = { project: 'overpour', ticket: 'T3', directiveId: 0, knownProjects: [...PROJECTS, 'bullpen'] };
-  assert.deepEqual(checkDispatch(db, { ...input, perRepoRuns: 2 }), { ok: true, directiveId: 0 });
-  insertRun(db, 'overpour', 'running', '-second');
-  assert.deepEqual(checkDispatch(db, { ...input, ticket: 'T4', perRepoRuns: 2 }), { ok: false, reason: 'repo_busy' });
-  insertRun(db, 'bullpen', 'running', '-bp');
-  assert.deepEqual(checkDispatch(db, { ...input, project: 'bullpen', ticket: 'T5', perRepoRuns: 4 }), { ok: false, reason: 'repo_busy' });
+test('FIX1-NOCAP: the dispatch guard lets any repo, bullpen included, hold runs up to the overall ceiling', () => {
+  const ceiling = 5;
+  for (const project of ['overpour', 'bullpen']) {
+    const db = freshDb();
+    const input = { project, ticket: 'T3', directiveId: 0, knownProjects: [...PROJECTS, 'bullpen'], runCeiling: ceiling };
+    for (let held = 1; held < ceiling; held += 1) insertRun(db, project, 'running', `-${held}`);
+    assert.deepEqual(checkDispatch(db, input), { ok: true, directiveId: 0 }, `${project}: below the ceiling`);
+    insertRun(db, project, 'running', `-${ceiling}`);
+    assert.deepEqual(checkDispatch(db, { ...input, ticket: 'T4' }), { ok: false, reason: 'repo_busy' }, `${project}: at the ceiling`);
+  }
 });
 
 test('a ticket that already holds a run is refused in every repo, while another ticket in the same repo still starts', () => {

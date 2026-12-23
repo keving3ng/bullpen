@@ -37,6 +37,13 @@ test('the daytime run ceiling defaults to three and an env value still overrides
   assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).runLimits.sprint, 5);
 });
 
+test('FIX1-NOCAP: BULLPEN_PER_REPO_RUNS is no longer read, so a deployment that still sets it boots with only the overall ceilings', () => {
+  for (const perRepo of [undefined, '2', '0']) {
+    const env = perRepo === undefined ? FULL_ENV : { ...FULL_ENV, BULLPEN_PER_REPO_RUNS: perRepo };
+    assert.deepEqual(loadConfig(env, PROJECTS_JSON).runLimits, { daytime: 3, sprint: 5 }, `BULLPEN_PER_REPO_RUNS=${String(perRepo)}`);
+  }
+});
+
 test('the projects fixture has valid deploy kinds and matches the protected-project gate', () => {
   // Loads test/fixtures/projects.json (the real list is outside the repo, BULLPEN-118), so it also fails if the shape stops parsing.
   const expected: Record<string, 'keg' | 'push' | 'none'> = {
