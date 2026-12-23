@@ -164,6 +164,20 @@ test('BULLPEN-361: in a topic, only a clear yes in reply to a ticket question mo
   }
 });
 
+test('BULLPEN-361: a topic reply saved only as a comment says so in one line, with buttons whose tap approves', async () => {
+  const t = await setup();
+  await t.ask();
+  await t.routeGroup({ text: 'yes, ship it', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  assert.deepEqual(t.updates, []);
+  const notice = t.sent.at(-1);
+  assert.equal(notice?.opts.topic, 'overpour');
+  assert.match(notice?.text ?? '', /saved as a comment, not approved/i);
+  assert.doesNotMatch(notice?.text ?? '', /\n/);
+  assert.deepEqual(notice?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2']);
+  await t.tapInGroup({ data: notice?.opts.buttons?.[1]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
+  assert.equal(t.updates[0]?.[1]['status'], 'ready');
+});
+
 test('BULLPEN-122/179: in the overpour topic the router answers, files an overpour ticket or asks first; a group not adopted is ignored', async () => {
   const t = await setup();
   await t.ask();

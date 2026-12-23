@@ -5,11 +5,12 @@ import { rememberTurn } from '../message-router.js';
 import type { Route } from '../message-router.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { askNoticeRef, reaskAfterComment } from '../leon/ticket-decisions.js';
 import type { KevinReply } from '../leon/ticket-decisions.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { isTopicGone } from '../telegram.js';
 import type { GroupPlace, OwnerButtonTap, OwnerMessage, TelegramTarget } from '../telegram.js';
-import { buttonTapText, parseAskTap, recordAskTap } from './ask-buttons.js';
+import { askButtons, buttonTapText, parseAskTap, recordAskTap } from './ask-buttons.js';
 import { isNoneOfTheseTap } from './image-ask.js';
 import { askOfTopicMessage, GENERAL_TOPIC } from './notifier.js';
 import type { Notice, NotifyResult } from './notifier.js';
@@ -195,16 +196,33 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
     const project = projectOfPlace(deps.db, place);
     if (project === undefined) return deps.route(message);
     const askEventId = place.replyTo === undefined || message.forwarded === true ? undefined : askOfTopicMessage(deps.db, project, place.replyTo);
-    if (askEventId !== undefined) {
-      const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
-      return say(note === undefined ? NOT_OPEN : 'Got it: your answer is on the ticket.', project);
-    }
+    if (askEventId !== undefined) return answerInTopic(deps, message, askEventId, project);
     if (deps.fileInProject === undefined) return deps.route(message);
     await deps.fileInProject(message, project);
   };
 }
 
 const NOT_OPEN = 'That question is no longer open, so nothing changed.';
+const SAVED_NOT_APPROVED = 'Saved as a comment, not approved: tap to approve.';
+
+/**
+ * Kevin's reply to a ticket question in its topic. BULLPEN-361: a reply saved only as a comment is told so in one line,
+ * with the question's approving options as buttons again.
+ */
+async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEventId: number, project: string): Promise<void> {
+  const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
+  if (note === undefined) {
+    await deps.notify({ kind: 'command_reply', text: NOT_OPEN, topic: project });
+    return;
+  }
+  const reask = reaskAfterComment(deps.db, deps.redactor, askEventId);
+  if (reask === undefined) {
+    await deps.notify({ kind: 'command_reply', text: 'Got it: your answer is on the ticket.', topic: project });
+    return;
+  }
+  const buttons = askButtons(reask.eventId, reask.options).filter((_button, index) => reask.approving.includes(index));
+  await deps.notify({ kind: 'command_reply', text: SAVED_NOT_APPROVED, topic: project, ref: askNoticeRef(reask.eventId), buttons });
+}
 
 export interface TopicRoutingDeps {
   db: DatabaseSync;
