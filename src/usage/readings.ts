@@ -24,6 +24,14 @@ const READING_SOURCES: WindowReading['source'][] = ['coordinator', 'leon', 'prob
 const REJECTED_UTILIZATION = 1;
 /** Limit handling: a rejected window with no reset time is assumed to reset 30 min after it was observed. */
 const UNKNOWN_REJECTION_RESET_S = 30 * 60;
+const FIVE_HOURS_S = 5 * 60 * 60;
+const SEVEN_DAYS_S = 7 * 24 * 60 * 60;
+const WINDOW_LENGTH_S: Record<UsageWindow, number> = {
+  five_hour: FIVE_HOURS_S,
+  seven_day: SEVEN_DAYS_S,
+  seven_day_opus: SEVEN_DAYS_S,
+  seven_day_sonnet: SEVEN_DAYS_S,
+};
 const PERCENT = 100;
 const MS_PER_SECOND = 1_000;
 
@@ -160,7 +168,7 @@ export function recordReadings(db: DatabaseSync, readings: WindowReading[]): voi
 
 /**
  * When the window is known (or assumed) to reset: its `resetsAt`, else 30 min after the reading was
- * observed, so a reading without a reset time never blocks dispatch forever.
+ * observed, so a rejection without a reset time never blocks dispatch forever.
  */
 export function readingResetAt(reading: WindowReading): number | undefined {
   if (reading.resetsAt !== undefined) return reading.resetsAt;
@@ -169,10 +177,21 @@ export function readingResetAt(reading: WindowReading): number | undefined {
 
 /** A window whose reset time has passed is back to 0 and allowed. */
 export function effectiveReading(reading: WindowReading, now: Date): WindowReading {
+  if (reading.resetsAt === undefined && reading.status !== 'rejected') return unrejectedReadingWithoutReset(reading, now);
   const resetAt = readingResetAt(reading);
   if (resetAt === undefined || resetAt > nowSeconds(now)) return reading;
-  if (reading.resetsAt === undefined && reading.status !== 'rejected') return { ...reading, status: 'allowed' };
   return { ...reading, utilization: 0, status: 'allowed' };
+}
+
+/**
+ * BULLPEN-394: a reading with no reset time keeps its utilization until a newer reading replaces it or a whole window
+ * has passed since it was observed; only its warning status lapses after 30 min.
+ */
+function unrejectedReadingWithoutReset(reading: WindowReading, now: Date): WindowReading {
+  const ageS = nowSeconds(now) - nowSeconds(new Date(reading.observedAt));
+  if (ageS >= WINDOW_LENGTH_S[reading.window]) return { ...reading, utilization: 0, status: 'allowed' };
+  if (ageS >= UNKNOWN_REJECTION_RESET_S) return { ...reading, status: 'allowed' };
+  return reading;
 }
 
 function toReading(row: Record<string, unknown>): WindowReading | undefined {

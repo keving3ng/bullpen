@@ -833,3 +833,16 @@ test('usage pacing: a usage pause lifted by a fresh allowed reading no longer co
   const verdict = await pacer.admit({ priority: 1, activeRuns: 0 });
   assert.deepEqual(verdict, { allow: true, band: 'daytime' }, 'an idle Bullpen starts P1 work on the recorded-run estimate');
 });
+
+test('usage pacing: a reading with no reset time stops counting once a whole window has passed since it was taken', () => {
+  const fiveHoursAgo = new Date(DAYTIME.getTime() - 5 * HOUR_S * 1000);
+  const weekAgo = new Date(DAYTIME.getTime() - 7 * 24 * HOUR_S * 1000);
+  const cases: [string, WindowReading[]][] = [
+    ['five-hour at 97%, 5 h old', [reading('five_hour', 0.97, fiveHoursAgo)]],
+    ['weekly at 97.5%, 7 days old', [reading('five_hour', 0.1, DAYTIME), reading('seven_day', 0.975, weekAgo)]],
+  ];
+  for (const [label, readings] of cases) {
+    const verdict = decide(input(DAYTIME, { readings, priority: 0 }));
+    assert.equal(verdict.allow, true, label);
+  }
+});
