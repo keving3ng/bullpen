@@ -523,3 +523,12 @@ test('BULLPEN-361: a question saved as a comment is asked again only while it is
     assert.equal(reaskAfterComment(db, new Redactor(), askId, now) !== undefined, name === 'open', name);
   }
 });
+
+test('BULLPEN-361: a typed plain no naming the ticket never resolves or approves it', async () => {
+  for (const options of [[], ['Yes', 'Later']]) {
+    const { db, calls, deps } = setup();
+    storeAsk(db, { options, resolving: resolvingOptions(options, 'BULLPEN-62') });
+    await createTicketAnswerHandler(deps)({ text: 'BULLPEN-62 no' }, KEVIN);
+    assert.deepEqual(calls.updates, [], JSON.stringify(options));
+  }
+});
