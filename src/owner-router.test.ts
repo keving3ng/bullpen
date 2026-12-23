@@ -7,6 +7,7 @@ import type { Notice } from './messaging/notifier.js';
 import { createNotifier } from './messaging/notifier.js';
 import { createOwnerMessageRouter } from './owner-router.js';
 import { TurnContext } from './leon/turn-context.js';
+import { createLeonNotify } from './leon/turn-notices.js';
 import { openDatabase } from './store/db.js';
 import { appendEvent } from './store/events.js';
 import { Redactor } from './store/redact.js';
@@ -246,26 +247,25 @@ test('LEON-REPLY-10: a heartbeat notice queued ahead of Kevin\'s message does no
   const sent: string[] = [];
   const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => new Date('2026-12-03T15:00:00Z'), send: async (text) => { sent.push(text); } });
   const turn = new TurnContext();
-  let notifiedMessageId: number | undefined;
-  const leonNotify = async (text: string): Promise<void> => {
-    const current = turn.current();
-    if (current.kind === 'kevin_telegram') notifiedMessageId = current.messageId;
-    await notifier.notify({ kind: 'question', text });
-  };
+  const leonNotify = createLeonNotify(turn, (notice) => notifier.notify(notice));
   const leon = {
     handle: async (_text: string, origin: TurnOrigin): Promise<string> => {
       turn.begin({ kind: 'heartbeat' });
-      await leonNotify('Heartbeat: the nightly job is done.');
+      await leonNotify.notify({ kind: 'question', text: 'Heartbeat: the nightly job is done.' });
       turn.end();
       turn.begin(origin);
+      if (origin.kind === 'kevin_telegram' && origin.text === 'deploy?') await leonNotify.notify({ kind: 'question', text: 'Which project?' });
       turn.end();
       return '';
     },
   };
   const route = createOwnerMessageRouter({
-    db, redactor, leon, notifier, leonSpokeIn: (messageId: number) => notifiedMessageId === messageId,
+    db, redactor, leon, notifier, leonSpokeIn: leonNotify.spokeIn,
     holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' },
   });
+  const fallbacks = (): number => sent.filter((text) => /without writing a reply/.test(text)).length;
   await route({ text: 'status?', messageId: 3 });
-  assert.ok(sent.some((text) => /without writing a reply/.test(text)), sent.join('\n---\n'));
+  assert.equal(fallbacks(), 1, sent.join('\n---\n'));
+  await route({ text: 'deploy?', messageId: 4 });
+  assert.equal(fallbacks(), 1, 'a turn that asked Kevin something needs no fallback');
 });
