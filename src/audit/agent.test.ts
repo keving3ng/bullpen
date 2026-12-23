@@ -21,6 +21,7 @@ import { DAILY_AUDIT_SCOPE, WEEKLY_AUDIT_SCOPE } from './phase.js';
 import type { AuditScope, FactoryPhase } from './phase.js';
 import { latestAuditLine, learnedChangedLine } from './report.js';
 import { auditFindingsView } from './findings-lifecycle.js';
+import type { BoardroomMetric } from './weekly-review.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from './transcripts.js';
 
 const TZ = 'America/Toronto';
@@ -412,6 +413,8 @@ interface Lifecycle {
   /** One audit at t0 + hours; returns the filed document's title and content, or undefined when nothing was filed. */
   audit(hours: number, scope: AuditScope, steps: Array<[string, unknown]>, statuses?: Record<string, string>): Promise<{ title: string; content: string } | undefined>;
   finding(id: string): Record<string, unknown>;
+  /** BULLPEN-264: the Boardroom metrics source the next audits get (none when unset). */
+  metrics?: () => Promise<BoardroomMetric[] | undefined>;
 }
 
 function lifecycle(): Lifecycle {
@@ -419,13 +422,13 @@ function lifecycle(): Lifecycle {
   const t0 = Date.now();
   const calls: WbCall[] = [];
   const outputs = new Map<string, string>();
-  return {
+  const h: Lifecycle = {
     s, t0, calls, outputs,
     async audit(hours, scope, steps, statuses = {}) {
       const capture: Capture = { options: [], tools: [], outputs };
       const result = await runAudit({
         query: scriptedQuery(capture, steps), db: s.db, redactor: s.redactor, workbench: recordingWorkbench(calls, statuses),
-        transcriptsDir: s.transcriptsDir, now: () => new Date(t0 + hours * HOUR), buildServer: capturingServer(capture),
+        transcriptsDir: s.transcriptsDir, now: () => new Date(t0 + hours * HOUR), buildServer: capturingServer(capture), boardroomMetrics: h.metrics,
       }, scope);
       if (result === undefined) return undefined;
       const created = calls.filter((call) => call.method === 'createDocument').at(-1)?.args[0] as { title: string; content: string };
@@ -437,6 +440,7 @@ function lifecycle(): Lifecycle {
       return found;
     },
   };
+  return h;
 }
 
 function idIn(content: string, title: string): string {
@@ -550,4 +554,101 @@ test('BULLPEN-262: audit_runs pages past 100 runs, and a report that read fewer 
   assert.match(h.outputs.get('audit_runs') ?? '', /\(runs 100-121 of 121; no more runs\)$/);
   assert.match(full?.content ?? '', /Coverage: read 121 of 121 runs/);
   assert.doesNotMatch(full?.content ?? '', /Partial coverage/);
+});
+
+// BULLPEN-264: the weekly roll-up reviews the week's outcomes and recommends at most three things, without acting on them.
+
+function runAt(db: DatabaseSync, id: string, startHours: number, minutes: number, t0: number, ticket = 'POUR-2'): void {
+  db.prepare("INSERT INTO runs (id, project, ticket, directive, status, claim_token, started_at, ended_at, cost_usd) VALUES (?, 'overpour', ?, 5, 'done', 't', ?, ?, 1.5)")
+    .run(id, ticket, new Date(t0 + startHours * HOUR).toISOString(), new Date(t0 + startHours * HOUR + minutes * 60_000).toISOString());
+}
+
+/** The audit event the runner appends once a weekly audit finished: the next weekly review counts changes from it. */
+function weeklyReviewed(db: DatabaseSync, at: number, status = 'ok', cadence = 'weekly'): void {
+  db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, directive, payload) VALUES (?, 'audit', 'audit', NULL, NULL, NULL, ?)")
+    .run(new Date(at).toISOString(), JSON.stringify({ status, cadence, week: new Date(at).toISOString(), at: new Date(at).toISOString() }));
+}
+
+function reviewOf(content: string): string {
+  const match = /## Week in review\n[\s\S]*?(?=\n\n## |$)/.exec(content);
+  assert.ok(match, 'no weekly review section');
+  return match[0];
+}
+
+test('BULLPEN-264: the weekly review lists changes since the last weekly review, checks earlier fixes, ranks recurring run time and recommends at most three linked findings', async () => {
+  const h = lifecycle();
+  const { db } = h.s;
+  eventAt(db, h.t0 - 200 * HOUR); // Bullpen's record covers the whole week.
+  runAt(db, 'run-slow-1', -50, 90, h.t0, 'POUR-7');
+  runAt(db, 'run-mid-1', -50, 30, h.t0);
+  const [b1, d1, e1, k1] = [eventAt(db, h.t0 - 50 * HOUR), eventAt(db, h.t0 - 50 * HOUR), eventAt(db, h.t0 - 50 * HOUR), eventAt(db, h.t0 - 50 * HOUR)];
+  const titles = ['Slow deploys', 'Lost replies', 'Flaky lint', 'Stale memory', 'Quiet issue', 'Retry storm'];
+  const first = await h.audit(-48, DAILY_AUDIT_SCOPE, [submit([
+    finding([{ kind: 'run', ref: 'run-slow-1' }], 'Slow deploys'), finding([{ kind: 'event', ref: b1 }], 'Lost replies'),
+    finding([{ kind: 'run', ref: 'run-mid-1' }], 'Flaky lint'), finding([{ kind: 'event', ref: d1 }], 'Stale memory'),
+    finding([{ kind: 'event', ref: e1 }], 'Quiet issue'), finding([{ kind: 'event', ref: k1 }], 'Retry storm'),
+  ])]);
+  const [a, b, c, d, , k] = titles.map((title) => idIn(first?.content ?? '', title));
+  const [dFix, kFix] = [eventAt(db, h.t0 - 47.5 * HOUR), eventAt(db, h.t0 - 47.5 * HOUR)];
+  await h.audit(-47, DAILY_AUDIT_SCOPE, [['audit_runs', {}], submit([], [{ finding_id: d, evidence: [{ kind: 'event', ref: dFix }] }, { finding_id: k, evidence: [{ kind: 'event', ref: kFix }] }])]);
+  weeklyReviewed(db, h.t0 - 40 * HOUR);
+  runAt(db, 'run-slow-2', -22, 90, h.t0, 'POUR-7');
+  runAt(db, 'run-mid-2', -22, 30, h.t0);
+  runAt(db, 'run-f1', -21, 10, h.t0);
+  runAt(db, 'run-f2', -21, 10, h.t0);
+  const [kBack, g1, b2] = [eventAt(db, h.t0 - 21 * HOUR), eventAt(db, h.t0 - 21 * HOUR), eventAt(db, h.t0 - HOUR)];
+  const daily = await h.audit(-20, DAILY_AUDIT_SCOPE, [submit([
+    { ...finding([{ kind: 'run', ref: 'run-slow-2' }], 'Slow deploys'), finding_id: a }, { ...finding([{ kind: 'run', ref: 'run-mid-2' }], 'Flaky lint'), finding_id: c },
+    finding([{ kind: 'run', ref: 'run-f1' }, { kind: 'run', ref: 'run-f2' }], 'Timeouts'), finding([{ kind: 'event', ref: g1 }], 'One-off crash'),
+    { ...finding([{ kind: 'event', ref: kBack }], 'Retry storm'), finding_id: k },
+  ])]);
+  const [f, g] = ['Timeouts', 'One-off crash'].map((title) => idIn(daily?.content ?? '', title));
+  h.metrics = async () => [{ name: 'Tickets shipped', value: 12, previous: 9 }];
+  const weekly = await h.audit(0, WEEKLY_AUDIT_SCOPE, [['audit_runs', {}], submit([
+    { ...finding([{ kind: 'run', ref: 'run-slow-2' }], 'Slow deploys'), finding_id: a }, { ...finding([{ kind: 'event', ref: b2 }], 'Lost replies'), finding_id: b },
+  ])]);
+  const review = reviewOf(weekly?.content ?? '');
+  assert.ok(review.startsWith(`## Week in review\n\nChanges since the last weekly review (${new Date(h.t0 - 40 * HOUR).toISOString()}):\n`));
+  const changes = review.split('\n').filter((line) => line.startsWith('- AF-') && line.includes('(now '));
+  assert.deepEqual(changes.map((line) => line.split(' ')[1]), [a, c, f, k, g, b], 'ranked by run time lost; the unchanged finding is not a change');
+  assert.match(review, new RegExp(`- ${k} Retry storm: came back after a fix \\(now reopened, 1 new occurrence\\)`));
+  assert.match(review, new RegExp(`- ${g} One-off crash: new \\(now new, 1 new occurrence\\)`));
+  assert.match(review, /Complete week: every scheduled audit ran/);
+  assert.match(review, new RegExp(`### Earlier fixes\n- ${d} Stale memory: holding: no repeat since \\S+\n- ${k} Retry storm: came back after the fix verified`));
+  assert.match(review, new RegExp(`### Recurring time loss\n1\\. ${a} Slow deploys: 90 run minutes over 1 run, \\$1\\.50, 1 occurrence\n2\\. ${c} Flaky lint: 30 run minutes[^\n]*\n3\\. ${f} Timeouts: 20 run minutes over 2 runs, \\$3\\.00, 2 occurrences\n4\\. ${k} [^\n]*\n5\\. ${b} `));
+  assert.doesNotMatch(review.split('### Recurring time loss')[1] ?? '', new RegExp(String(g)), 'a one-off new finding is not recurring time loss');
+  assert.match(review, /Boardroom metrics:\n- Tickets shipped: 12 \(last week 9\)/);
+  const recommendations = review.split('### Recommendations (at most 3)\nSuggestions only: nothing was filed, started or approved.\n')[1]?.split('\n') ?? [];
+  assert.deepEqual(recommendations.map((line) => line.split(' ')[1]), [a, c, f], 'at most three, highest time lost first');
+  assert.match(recommendations[0] ?? '', /linked tasks POUR-7\): Fix: Slow deploys$/);
+  assert.match(recommendations[1] ?? '', /linked tasks POUR-2\): see report DOC-3$/, 'a finding not seen by the weekly audit points at its last report');
+  const writes = h.calls.filter((call) => !['createDocument', 'submitDocument', 'getTicketState'].includes(call.method));
+  assert.deepEqual(writes, [], 'no new work is created or approved');
+});
+
+test('BULLPEN-264: a first, partial or interrupted week is named as incomplete, missing or failed Boardroom metrics are named, and a duplicate weekly run with no change files nothing', async () => {
+  const cases: Array<[string, (() => Promise<BoardroomMetric[] | undefined>) | undefined, RegExp]> = [
+    ['no metrics source', undefined, /Boardroom metrics: not available, so impact is measured from Bullpen's own runs only\./],
+    ['source has none', async () => undefined, /Boardroom metrics: not available/],
+    ['metrics read fails', async () => { throw new Error('boardroom down'); }, /Boardroom metrics: the read failed this week/],
+  ];
+  for (const [name, metrics, expected] of cases) {
+    const h = lifecycle();
+    const e1 = eventAt(h.s.db, h.t0 - HOUR);
+    await h.audit(0, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests')])]);
+    weeklyReviewed(h.s.db, h.t0 - 2 * HOUR, 'failed', 'daily');
+    h.metrics = metrics;
+    const weekly = await h.audit(1, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests')])]);
+    const review = reviewOf(weekly?.content ?? '');
+    assert.match(review, expected, name);
+    assert.match(review, /Incomplete week:\n- No earlier weekly review: changes are counted from the start of this window\.\n- Bullpen's record starts [^\n]+, after the window start\.\n- 1 scheduled audit in the window failed or was skipped\.\n- This audit read 0 of 1 runs\./, name);
+    assert.match(review, /holding|No verified fixes yet\./, name);
+    const failures = listEvents(h.s.db, 0, 100).filter((event) => event.kind === 'error' && event.payload['stage'] === 'audit boardroom metrics');
+    assert.equal(failures.length, name === 'metrics read fails' ? 1 : 0, name);
+    // The runner records the finished weekly audit; the same findings again (a duplicate run) are no change.
+    weeklyReviewed(h.s.db, h.t0 + HOUR);
+    const documents = h.calls.filter((call) => call.method === 'createDocument').length;
+    assert.equal(await h.audit(2, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Flaky tests')])]), undefined, name);
+    assert.equal(h.calls.filter((call) => call.method === 'createDocument').length, documents, `${name}: no second report`);
+  }
 });

@@ -1652,6 +1652,16 @@ directives, jobs or messages.
 - Report title and header name the cadence and exact window (`Bullpen daily self-audit, <start> to <end>`), the
   coverage (`read <n> of <m> runs and ... events`; `audit_runs` pages with `offset`, 100 per page, and a report
   that read fewer runs says "Partial coverage"), and the counts by state.
+- Weekly outcome review (BULLPEN-264): the weekly report (the `self-audit-weekly` roll-up, or the mature
+  phase's weekly `self-audit`) opens with `## Week in review`, built in code from the recorded findings: no extra
+  model call, schedule or budget. It lists what changed since the last `ok` weekly audit (new, recurred, came back
+  after a fix, fixed, state changed; at most 10), how earlier verified fixes did (holding or came back), recurring
+  findings ranked by the run minutes and cost of their runs this week (at most 5), and at most 3 recommendations,
+  each naming an existing finding and its linked tasks. It only writes text: no ticket, directive or job is
+  created or approved. It names an incomplete week (no earlier weekly review, a missed week, a record that starts
+  inside the window, failed or skipped audits, partial coverage). Boardroom metrics are shown when a source is
+  wired (`boardroomMetrics`; none is yet); otherwise it says they are missing and a failed read is logged as an
+  `error` event. A weekly run with no change since the last weekly review (a duplicate run included) files nothing.
 - Read surface: `GET /api/audit-findings` (Bullpen's read API, redacted) gives counts by state and, per finding,
   its dates, reports, linked tasks and evidence links (Workbench report ids, event and run ids). Titles only with
   Kevin's session.

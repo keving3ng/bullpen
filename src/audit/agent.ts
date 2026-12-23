@@ -17,6 +17,8 @@ import { emptyLedger, runCoverage } from './coverage.js';
 import type { ReadLedger } from './coverage.js';
 import { applyLifecycle, evidenceTickets, isWaitingStatus, knownOpenFindings, planLifecycle, projectedCounts, waitingFindings } from './findings-lifecycle.js';
 import type { AuditWindow } from './findings-lifecycle.js';
+import { buildWeeklyReview, renderWeeklyReview, reviewHasChanges } from './weekly-review.js';
+import type { BoardroomMetric, MetricsRead } from './weekly-review.js';
 import { isTranscriptRunId, pruneTranscripts, readTranscriptChunk } from './transcripts.js';
 import { errorMessage } from '../errors.js';
 import { errorResult, textResult } from '../tool-results.js';
@@ -131,6 +133,11 @@ export interface AuditDeps {
   transcriptsDir: string;
   memory?: MemoryReader;
   now: () => Date;
+  /**
+   * BULLPEN-264: Boardroom metrics for the weekly review, when Bullpen has a source for them; undefined (or a read that
+   * returns undefined) is reported as missing, and impact is then measured from Bullpen's own runs only.
+   */
+  boardroomMetrics?: () => Promise<BoardroomMetric[] | undefined>;
   /** Builds the in-process MCP server from the audit tools; tests capture the tools here. */
   buildServer?: (tools: SdkMcpToolDefinition[]) => McpSdkServerConfigWithInstance;
 }
@@ -337,6 +344,18 @@ async function linkedTicketStates(deps: AuditDeps, findings: readonly Finding[])
   return { waiting, unblocked };
 }
 
+/** BULLPEN-264: a failed metrics read is logged and reported as failed; it never stops the weekly report. */
+async function readMetrics(deps: AuditDeps): Promise<MetricsRead> {
+  if (deps.boardroomMetrics === undefined) return { kind: 'missing' };
+  try {
+    const metrics = await deps.boardroomMetrics();
+    return metrics === undefined ? { kind: 'missing' } : { kind: 'ok', metrics };
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: AUDIT_ACTOR, kind: 'error', payload: { stage: 'audit boardroom metrics', message: errorMessage(error) } });
+    return { kind: 'failed' };
+  }
+}
+
 async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditWindow): Promise<AuditResult | undefined> {
   const { kept, dropped } = keepEvidencedFindings(deps.db, session.findings ?? []);
   const coverage = runCoverage(deps.db, window.start, window.end, session.ledger ?? emptyLedger());
@@ -345,9 +364,18 @@ async function fileReport(deps: AuditDeps, session: AuditSession, window: AuditW
     window, observedAt: deps.now(), findings: kept, fixes: session.fixes ?? [],
     waitingTickets: tickets.waiting, unblockedTickets: tickets.unblocked, coverageComplete: !coverage.partial,
   });
-  // Nothing to report and no fix verified: no document, and no finding changes state.
-  if (kept.length === 0 && !plan.fixes.some((fix) => fix.accepted) && plan.releases.length === 0) return undefined;
-  const report = renderAuditReport(plan, dropped, coverage, projectedCounts(deps.db, plan));
+  const settled = plan.fixes.some((fix) => fix.accepted) || plan.releases.length > 0;
+  let review: string | undefined;
+  if (window.cadence === 'weekly') {
+    // BULLPEN-264: the weekly roll-up reviews the week's outcomes; a week with no change (a duplicate run included) files nothing.
+    const weekly = buildWeeklyReview(deps.db, { window, plan, coverage, metrics: await readMetrics(deps) });
+    if (!reviewHasChanges(weekly) && !settled) return undefined;
+    review = renderWeeklyReview(weekly);
+  } else if (kept.length === 0 && !settled) {
+    // Nothing to report and no fix verified: no document, and no finding changes state.
+    return undefined;
+  }
+  const report = renderAuditReport(plan, dropped, coverage, projectedCounts(deps.db, plan), review);
   const doc = await deps.workbench.createDocument({
     projectId: AUDIT_WORKBENCH_PROJECT,
     kind: 'proposal',
