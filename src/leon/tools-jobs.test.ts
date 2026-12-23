@@ -195,7 +195,7 @@ test('prompt runner sends turn with job origin and header; telegram delivery sen
   assert.match(text, /daily 08:00/);
   assert.match(text, /only authority/);
   assert.ok(text.endsWith(VALID_JOB.prompt));
-  assert.deepEqual(sent, [{ kind: 'job_report', text: 'all quiet' }]);
+  assert.deepEqual(sent, [{ kind: 'job_report', message: 'prompt_job.reply', text: 'all quiet' }]);
 });
 
 test('delivery none sends nothing; empty telegram reply sends nothing', async () => {
