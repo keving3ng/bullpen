@@ -239,7 +239,7 @@ const TRAILING_SPACE = ' \t\r\n';
 
 function lastAnsweringKevinMessageId(db: DatabaseSync): number {
   const row = db
-    .prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ? AND rtrim(COALESCE(json_extract(payload, '$.text'), ''), ?) NOT LIKE '%?'")
+    .prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ? AND rtrim(COALESCE(json_extract(payload, '$.said'), json_extract(payload, '$.text'), ''), ?) NOT LIKE '%?'")
     .get(KEVIN_ACTOR, TRAILING_SPACE);
   return Number(row?.['id'] ?? 0);
 }
@@ -348,7 +348,7 @@ export function createLeon(deps: LeonDeps): Leon {
 
   function logIncoming(text: string, origin: TurnOrigin): void {
     if (origin.kind === 'kevin_telegram') {
-      log(KEVIN_ACTOR, 'message', { text, source: origin.kind, messageId: origin.messageId });
+      log(KEVIN_ACTOR, 'message', { text, said: origin.text, source: origin.kind, messageId: origin.messageId });
       return;
     }
     log(SYSTEM_ACTOR, 'message', { text, source: origin.kind, trigger: origin.kind });
