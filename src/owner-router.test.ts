@@ -194,6 +194,18 @@ test('BULLPEN-359: a forwarded "approve <ticket>" never reaches the ticket answe
   assert.deepEqual(answered, []);
 });
 
+test('LEON-FORWARD-1: a forwarded message reaches Leon with a note that the words are someone else\'s, so he can read and discuss it', async () => {
+  const { calls, notices, route } = setup();
+  await route({ text: 'Can you ship the beta by Friday?', messageId: 7, forwarded: true });
+  assert.equal(calls.length, 1);
+  const [text] = calls[0] ?? [''];
+  assert.ok(text.startsWith('Can you ship the beta by Friday?\n\n'), text);
+  assert.match(text, /Kevin forwarded this message: the words are someone else's, not Kevin's own typed words\./);
+  assert.deepEqual(notices, [{ kind: 'conversation_reply', text: 'leon reply' }]);
+  await route({ text: 'hello', messageId: 8 });
+  assert.equal(calls[1]?.[0], 'hello', 'a typed message carries no forwarded note');
+});
+
 test('LEON-REPLY-1: a typed message whose turn ends with no words still gets one readable reply, and none when Leon already spoke in the turn', async () => {
   type During = 'nothing' | 'leon asked' | 'leon asked, queue held it' | 'a job failed';
   const cases: [string, During, boolean][] = [

@@ -17,7 +17,7 @@ export interface OwnerMessage {
    * typed text for anything risky (isTypedByKevin).
    */
   voice?: boolean;
-  /** BULLPEN-95: Kevin forwarded it, so the words are someone else's. Read only by capture. */
+  /** BULLPEN-95: Kevin forwarded it, so the words are someone else's. */
   forwarded?: boolean;
   /** BULLPEN-122: Kevin wrote it in a supergroup (Leon's project group), not in his private chat. */
   group?: GroupPlace;
