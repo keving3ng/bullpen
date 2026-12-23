@@ -65,9 +65,11 @@ test('BULLPEN-171: the usage tab shows the API credit spend over its window', ()
   const usage = asFake(renderUsage({ band: 'daytime', windows: [], claudeUsage })).textContent;
   for (const shown of ['Unattributed', '1.2K', '~$1.50', 'Cost (est.)']) assert.ok(usage.includes(shown), shown);
   // BULLPEN-388: unmeasuredRows counts rows (one per turn for work with no ticket, usage_unknown turns included), not sessions.
-  assert.ok(usage.includes('2 usage rows (one per session, or one per turn for work with no ticket) were not fully measured'), usage);
+  assert.ok(usage.includes('2 usage rows are missing some counts (a row is one ticket session, or one turn of Unattributed work)'), usage);
   assert.ok(usage.includes('usage_unknown'), usage);
   assert.ok(!usage.includes('sessions stopped'), usage);
+  const one = asFake(renderUsage({ band: 'daytime', windows: [], claudeUsage: [{ ...claudeUsage[0], unmeasuredRows: 1 }] })).textContent;
+  assert.ok(one.includes('1 usage row is missing some counts'), one);
 });
 
 test('untrusted directives are marked visibly; trusted ones are not', () => {

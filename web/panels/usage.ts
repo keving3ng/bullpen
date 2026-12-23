@@ -30,11 +30,11 @@ function claudeUsageSection(data: JsonRecord): HTMLElement {
     ];
   });
   if (rows.length === 0) return section(CLAUDE_USAGE_TITLE, emptyNote('No Claude usage recorded yet.'));
-  // A row with an unknown count (an attempt stopped before Claude reported its usage, or a usage_unknown turn) is left
-  // out of the sums, never shown as zero. Rows are one per session for a ticket and one per turn for no-ticket work.
+  // A row with an unknown count (still running, stopped before Claude reported its usage, or a usage_unknown turn) is
+  // left out of the sums, never shown as zero. Rows are one per session for a ticket and one per turn for no-ticket work.
   const unmeasured = recordsField(data, 'claudeUsage').reduce((sum, row) => sum + (numberField(row, 'unmeasuredRows') ?? 0), 0);
-  const rowWord = unmeasured === 1 ? 'usage row' : 'usage rows';
-  const note = unmeasured === 0 ? [] : [el('p', { text: `${unmeasured} ${rowWord} (one per session, or one per turn for work with no ticket) were not fully measured, from attempts stopped before Claude reported their usage or usage_unknown turns: the unknown part is left out, not counted as zero.` })];
+  const rowsAre = unmeasured === 1 ? 'usage row is' : 'usage rows are';
+  const note = unmeasured === 0 ? [] : [el('p', { text: `${unmeasured} ${rowsAre} missing some counts (a row is one ticket session, or one turn of Unattributed work): still running, stopped early, or Claude could not report them (usage_unknown). The missing part is left out, not counted as zero.` })];
   return section(CLAUDE_USAGE_TITLE, el('div', {}, [renderTable(CLAUDE_USAGE_HEADERS, rows), ...note]));
 }
 
