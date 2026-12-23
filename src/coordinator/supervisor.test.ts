@@ -1021,7 +1021,7 @@ test('with a run ceiling of three, two starts of the same ticket in one beat sta
     const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, runLimits: CEILING_OF_THREE });
     const results = await Promise.all([0, 1].map(() => h.sup.dispatch({ project, ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH })));
     assert.deepEqual(results.map((result) => result.ok).sort(), [false, true], project);
-    assert.deepEqual(results.find((result) => !result.ok), { ok: false, reason: 'repo_busy' }, project);
+    assert.deepEqual(results.find((result) => !result.ok), { ok: false, reason: 'ticket_running' }, project);
     assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE ticket = ?').get(TICKET_ID)?.['n'], 1, project);
     for (const result of results) await h.sup.whenIdle(result.runId ?? '');
     assert.equal(h.spawns.length, 1, project);
@@ -1035,7 +1035,7 @@ test('with a run ceiling of three, a restart of a ticket in the middle of its ru
     assert.equal(first.ok, true, project);
     await waitFor(() => h.spawns.length === 1);
     const restart = await h.sup.dispatch({ project, ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
-    assert.deepEqual(restart, { ok: false, reason: 'repo_busy' }, project);
+    assert.deepEqual(restart, { ok: false, reason: 'ticket_running' }, project);
     const other = await h.sup.dispatch({ project, ticket: 'POUR-8', directiveId: 0, ...QUEUE_DISPATCH });
     assert.equal(other.ok, true, project);
     for (const result of [first, other]) await h.sup.whenIdle(result.runId ?? '');
