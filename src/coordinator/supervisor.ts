@@ -37,8 +37,9 @@ import { unknownUsage, usageRowKey } from '../usage/usage-rows.js';
 import type { UsageFlag } from '../usage/usage-rows.js';
 import type { UsageRowSink } from '../usage/usage-rows.js';
 import { ensureTranscriptsDir, transcriptPathFor, TranscriptWriter } from '../audit/transcripts.js';
-import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket } from '../dispatch-authority.js';
+import { CLAIM_UNREACHABLE_OUTCOME, refuseSupervisedStart, refuseHumanOnlyTicket, refuseLabelledTicket, refuseWorkbenchHold } from '../dispatch-authority.js';
 import { checkDispatch, getDirective, previewDispatch } from '../directives.js';
+import { refuseHeldTicket } from '../holds.js';
 import type { Directive, GuardResult, HumanOnlyRefusal, KegProvenanceRefusal } from '../directives.js';
 import { createKegTokenResolver } from '../keg-token-presence.js';
 import type { KegTokenResolver } from '../keg-token-presence.js';
@@ -630,6 +631,19 @@ interface RunRequest {
   selfStartWindow?: true;
 }
 
+/**
+ * BULLPEN-282: what a start rests on, snapshotted in its `dispatch` event, so a later edit, approval or relink cannot
+ * change who the run is attributed to: Kevin's own start, a keg-stamper approval of the ticket text, the sprint
+ * window's grant, or the Ready queue (directive #0 or a standing rule, named by the event's directive).
+ */
+type StartBasis = 'kevin' | 'keg_approval' | 'self_start_window' | 'queue';
+
+function startBasisOf(request: RunRequest): StartBasis {
+  if (!request.autonomous) return 'kevin';
+  if (request.selfStartWindow === true) return 'self_start_window';
+  return request.approvedFingerprint === undefined ? 'queue' : 'keg_approval';
+}
+
 /** What a run works on, as resolved by the dispatch guard. */
 interface RunTarget {
   project: ProjectConfig;
@@ -784,6 +798,12 @@ export class Supervisor {
    */
   private async dispatchNow(input: DispatchRequest): Promise<GuardResult & { runId?: string }> {
     const request = { priority: input.priority, auto: input.autonomous };
+    // BULLPEN-282: a held ticket is refused first, before any usage probe, Workbench read, mint or claim (checkDispatch checks again).
+    const held = refuseHeldTicket(this.deps.db, input.ticket, this.deps.now());
+    if (held !== undefined) {
+      this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: held, ...request } });
+      return { ok: false, reason: held };
+    }
     // BULLPEN-73: the self-check holds every dispatch (Kevin's, Leon's and the heartbeat's) while the container is in trouble.
     const hold = this.deps.dispatchHold?.();
     if (hold !== undefined) {
@@ -955,8 +975,13 @@ export class Supervisor {
     } catch (error) {
       return { reason: 'human_only_unreadable', detail: `${HUMAN_ONLY_UNREADABLE_REASON}: ${errorMessage(error)}` };
     }
-    const refusal = refuseHumanOnlyTicket(ticket) ?? (input.autonomous && project ? refuseSupervisedStart(project, ticket) : undefined);
-    return refusal === undefined ? { version: ticket.version, ticket } : { reason: 'human_only', detail: refusal };
+    const humanOnly = refuseHumanOnlyTicket(ticket);
+    if (humanOnly !== undefined) return { reason: 'human_only', detail: humanOnly };
+    // BULLPEN-282: a Workbench hold label refuses every path, Kevin's included, before any mint or claim.
+    const hold = refuseWorkbenchHold(ticket);
+    if (hold !== undefined) return { reason: 'workbench_hold', detail: hold };
+    const supervised = input.autonomous && project ? refuseSupervisedStart(project, ticket) : undefined;
+    return supervised === undefined ? { version: ticket.version, ticket } : { reason: 'human_only', detail: supervised };
   }
 
   /**
@@ -1611,7 +1636,7 @@ export class Supervisor {
     const ownLast = ownVersion(this.deps.db, ticketId);
     const reset = ticketVersion !== undefined && ownLast !== undefined && ticketVersion > ownLast;
     const version = ticketVersion === undefined ? {} : { version: ticketVersion, reset };
-    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, ...(request.usageOverride === true && !request.autonomous ? { usageOverride: true } : {}), overflow: overflow !== undefined, tier: overflow?.provider ?? 'subscription', ...version });
+    this.runEvent(run, 'dispatch', { runId, priority: request.priority, auto: request.autonomous, basis: startBasisOf(request), ...(request.usageOverride === true && !request.autonomous ? { usageOverride: true } : {}), overflow: overflow !== undefined, tier: overflow?.provider ?? 'subscription', ...version });
     this.runEvent(run, 'run_start', { runId });
     // Durable before any spend: if Bullpen dies mid-run, the monthly sum still counts the full run budget.
     if (overflow !== undefined) this.runEvent(run, 'overflow_run', { runId, provider: overflow.provider, costUsd: overflow.budgetUsd, reserved: true });
@@ -1627,7 +1652,8 @@ export class Supervisor {
         return;
       }
       // A label added between the pre-dispatch read and the claim: hand the ticket straight back, untouched.
-      const labelRefusal = run.ticket === undefined ? undefined : refuseHumanOnlyTicket(run.ticket);
+      // BULLPEN-282: so is a hold placed during the awaits (a Workbench hold label, or Kevin's or Leon's /hold), before any worktree.
+      const labelRefusal = (run.ticket === undefined ? undefined : refuseLabelledTicket(run.ticket)) ?? refuseHeldTicket(this.deps.db, run.ticketId, this.deps.now());
       if (labelRefusal !== undefined) {
         await this.refuseHumanOnlyClaim(run, labelRefusal);
         return;

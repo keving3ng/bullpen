@@ -1382,9 +1382,20 @@ Holds live in Bullpen's database (`ticket_holds`), not in Leon's memory notes.
   for a hold Leon set) by Leon's `dispatch` tool
   (in every turn, Kevin's included: lifting a hold is `/release` or `release_hold`, never a dispatch) and
   by the Ready candidate list (verdict `refused`, before the pacer is asked), so the heartbeat and the
-  overnight kickoff never offer it. The supervisor's dispatch guard checks again right before the
-  run is inserted, so a hold set while a dispatch is in flight still stops it, whatever the caller. Tess skips held `needs_spec` tickets (not counted as stuck). Expired
+  overnight kickoff never offer it. The supervisor refuses a held ticket first (BULLPEN-282: before the usage
+  probe, any Workbench read, mint or claim), its dispatch guard checks again right before the run is inserted,
+  and the claim checks once more before any worktree or coordinator exists (the ticket is released at once),
+  so a hold set while a dispatch is in flight still stops it, whatever the caller. The outage retry never moves
+  a held ticket back to Ready. Tess skips held `needs_spec` tickets (not counted as stuck). Expired
   holds are ignored everywhere; when one expires the ticket reappears as admissible and wakes Leon.
+- **Workbench hold labels (BULLPEN-282):** a ticket labelled `hold` or `on-hold` in Workbench (any project, any
+  priority) is treated like a hold: refused by the Ready candidate list, Leon's `dispatch` and `add_to_queue`, and
+  every supervisor dispatch (Kevin's own included, refusal `workbench_hold`, before any mint or claim), released
+  at once if the label is on the claimed ticket, and never moved back to Ready by the outage retry. A keg-stamper
+  approval does not lift it. Removing the label lifts it.
+- **Attribution (BULLPEN-282):** each `dispatch` event records `basis`, what the start rests on as of that moment:
+  `kevin` (his own start), `keg_approval` (a keg-stamper approval of the ticket text), `self_start_window` or
+  `queue` (the Ready queue; the event's directive names the rule), so a later edit or approval cannot change it.
 - **Visibility:** active holds are listed in the Kevin-turn status snapshot, the heartbeat wake prompt
   and the morning brief (counted under "Also:"). When Leon dispatches a ticket that was held since its last dispatch
   (the hold has expired or was released), the dispatch result tells him to say so in his reply (once per hold).
@@ -1666,7 +1677,10 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
 - **Dispatch waits for her:** auto-dispatch does not start a new Ready ticket (refusal `awaiting_triage`) until
   Tess has triaged it, for at most an hour after it was created (`TRIAGE_WAIT_SECONDS` in `src/triage/events.ts`),
   so a paused or failing triage never stalls the queue. After that hour it is offered as usual and Tess still
-  triages it later if it is still unclaimed in Ready.
+  triages it later if it is still unclaimed in Ready. BULLPEN-282 (Kevin's decisions DOC-C512F0F6DDB7 and
+  DOC-97E90CDF5245): deterministic first, so a P0, and a ticket that already has both acceptance criteria and a
+  complexity (what Tess would fill), never wait for her. She still triages them later and still fills only
+  missing fields; priority, provenance and every start gate are unchanged.
 - **Backfill rule for the existing backlog:** tickets created before that moment are **not** swept up. On
   2026-12-20 about 900 tickets created since Dec 3 had never passed through triage (most filed straight into
   Ready, including those filed between 2026-12-18 and 2026-12-20 while Ready tickets skipped triage). Only their

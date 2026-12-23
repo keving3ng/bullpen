@@ -11,7 +11,7 @@ import { appendEvent } from '../store/events.js';
 import { placeHold } from '../holds.js';
 import { Redactor } from '../store/redact.js';
 import type { PacerDecision, PacerDenial } from '../usage/pacer.js';
-import { HUMAN_ONLY_REASON } from '../dispatch-authority.js';
+import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON } from '../dispatch-authority.js';
 import { EXTERNAL_UNAPPROVED_REASON, ticketFingerprint } from '../triage/approval.js';
 import { TRIAGE_EVERY_TICKET_SINCE } from '../triage/select.js';
 import { readyCandidates } from './auto-dispatch.js';
@@ -251,16 +251,20 @@ test('a held Ready ticket is refused with the hold reason, before the pacer; an 
 
 test('BULLPEN-232: a new Ready ticket waits for triage before it is started, at most an hour; the backlog never waits', async () => {
   const since = TRIAGE_EVERY_TICKET_SINCE;
-  const cases: Array<[number, number, boolean, string | undefined, string]> = [
-    [since + 60, since + 120, false, 'awaiting_triage', 'new and not triaged yet: waits, before the pacer'],
-    [since + 60, since + 120, true, undefined, 'triaged: offered'],
-    [since + 60, since + 60 + 3600, false, undefined, 'an hour without triage: offered anyway'],
-    [since - 1, since + 120, false, undefined, 'backlog: never waits'],
+  const cases: Array<[number, number, boolean, Partial<WorkbenchTicket>, string | undefined, string]> = [
+    [since + 60, since + 120, false, {}, 'awaiting_triage', 'new and not triaged yet: waits, before the pacer'],
+    [since + 60, since + 120, true, {}, undefined, 'triaged: offered'],
+    [since + 60, since + 60 + 3600, false, {}, undefined, 'an hour without triage: offered anyway'],
+    [since - 1, since + 120, false, {}, undefined, 'backlog: never waits'],
+    [since + 60, since + 120, false, { priority: 0 }, undefined, 'BULLPEN-282: a P0 starts without the triage wait'],
+    [since + 60, since + 120, false, { acceptance: 'It works.', complexity: 3 }, undefined, 'BULLPEN-282: already classified (acceptance and complexity): no wait for Tess'],
+    [since + 60, since + 120, false, { acceptance: 'It works.' }, 'awaiting_triage', 'BULLPEN-282: acceptance alone leaves complexity for Tess: waits'],
+    [since + 60, since + 120, false, { complexity: 3 }, 'awaiting_triage', 'BULLPEN-282: complexity alone leaves acceptance for Tess: waits'],
   ];
-  for (const [createdAt, nowSeconds, triaged, reason, label] of cases) {
+  for (const [createdAt, nowSeconds, triaged, fields, reason, label] of cases) {
     const s = setup();
     if (triaged) appendEvent(s.db, s.redactor, { actor: 'triage', kind: 'triage', project: 'pour', ticket: 'P-1', payload: { action: 'ready' } });
-    const [candidate] = await s.run({ ready: { pour: [{ ...ticket('P-1', 'pour', 2), createdAt }] }, now: new Date(nowSeconds * 1000) });
+    const [candidate] = await s.run({ ready: { pour: [{ ...ticket('P-1', 'pour', 2), createdAt, ...fields }] }, now: new Date(nowSeconds * 1000) });
     assert.deepEqual([candidate?.verdict, candidate?.reason, s.admitted.length], reason === undefined ? ['admissible', undefined, 1] : ['refused', reason, 0], label);
   }
 });
@@ -320,6 +324,15 @@ test('BULLPEN-60: a Ready ticket labelled human-step or human-only, in any proje
     assert.equal(byTicket.get(id)?.directiveId, undefined, id);
   }
   assert.equal(byTicket.get('P-2')?.verdict, 'admissible', 'other labels are unaffected');
+  assert.deepEqual(s.admitted, [2]);
+});
+
+test('BULLPEN-282: a Ready ticket labelled hold or on-hold, in any project and even P0, is refused before the pacer and never admissible', async () => {
+  const s = setup();
+  const candidates = await s.run({ ready: { pour: [{ ...ticket('P-1', 'pour', 0), labels: ['hold'] }, ticket('P-2', 'pour', 2)], vivi: [{ ...ticket('V-1', 'vivi', 1), labels: [' On-Hold '] }] } });
+  const byTicket = new Map(candidates.map((candidate) => [candidate.ticket, candidate]));
+  for (const id of ['P-1', 'V-1']) assert.deepEqual([byTicket.get(id)?.verdict, byTicket.get(id)?.reason], ['refused', WORKBENCH_HOLD_REASON], id);
+  assert.equal(byTicket.get('P-2')?.verdict, 'admissible');
   assert.deepEqual(s.admitted, [2]);
 });
 
