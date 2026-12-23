@@ -351,6 +351,7 @@ test('BULLPEN-163: the self-deploy names the oldest trusted ticket and batches t
   assert.equal(h.runs.length, 1);
   const env = h.runs[0]?.selfDeployEnv ?? {};
   assert.equal(env['WORKBENCH_TASK_ID'], 'BULLPEN-94');
+  // BULLPEN-200: every unreleased ticket on main rides in this one release on its own, with no approval asked.
   assert.equal(env['BULLPEN_SELF_DEPLOY_ALSO'], 'BULLPEN-95,BULLPEN-127');
   assert.equal(env['BULLPEN_TICKET_TITLE'], 'Ship BULLPEN-94/95/127');
   // BULLPEN-163 (security review): trusted titles lose control characters.

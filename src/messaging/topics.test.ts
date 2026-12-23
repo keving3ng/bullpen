@@ -95,10 +95,10 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
   });
   await routeGroup({ text: '/usegroup', messageId: 1, group: { chatId: GROUP } });
   const albums: { photos: number; target: unknown }[] = [];
-  const ask = (notify = (notice: Notice): Promise<NotifyResult> => notifier.notify(notice), options = ['Design 1', 'Design 2']): Promise<string> => askWithImages({
+  const ask = (notify = (notice: Notice): Promise<NotifyResult> => notifier.notify(notice), options = ['Design 1', 'Design 2'], images = [PNG, PNG]): Promise<string> => askWithImages({
     db, redactor, projects: PROJECTS, workbench, now, notify,
     sendPhotos: (_caption, photos, topic) => sendToTopic(topicDeps, topic, async (target) => { albums.push({ photos: photos.length, target }); }),
-  }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options, images: [PNG, PNG] });
+  }, { ticket: 'OVERPOUR-3', question: 'Which header do you like?', options, images });
   return { db, sent, topicsCreated, comments, updates, filed, route, routeGroup, tapInGroup, albums, ask, decisions, routed };
 }
 
@@ -125,11 +125,13 @@ test('BULLPEN-122: Kevin\'s button press records his choice on the ticket; a tap
   assert.match(t.comments[0]?.[1] ?? '', /answer "Design 2"/);
   assert.equal(t.updates[0]?.[1]['status'], 'ready');
   assert.equal(t.sent.at(-1)?.opts.topic, 'overpour');
-  // BULLPEN-200: a later run offering the design he picked is not asked again (no album, no question); new designs are.
+  // BULLPEN-200: a later run offering the same pictures with the design he picked is not asked again (no album, no
+  // question); new pictures are, even under the same labels.
   const [sent, albums] = [t.sent.length, t.albums.length];
   assert.match(await t.ask(undefined, ['Design 2', 'Design 3']), /^not sent: Kevin already answered this decision on OVERPOUR-3 .*"Design 2"/);
   assert.deepEqual([t.sent.length, t.albums.length], [sent, albums]);
-  assert.match(await t.ask(undefined, ['Design 4', 'Design 5']), /asked/);
+  const newPicture = Uint8Array.from([...PNG, 0]);
+  assert.match(await t.ask(undefined, ['Design 1', 'Design 2'], [PNG, newPicture]), /asked/);
 });
 
 test('BULLPEN-122: "None of these" asks for Kevin\'s words; his reply to the question lands on the ticket', async () => {

@@ -1177,10 +1177,14 @@ the Telegram client.
   ticket field plus ticket codes in the text; for none, the same words) is open: asked since Kevin's last message,
   under 7 days old, not answered and not tapped.
 - **Answered decisions (BULLPEN-200):** a question Kevin already answered is not sent again. `ask_kevin` with a
-  ticket and a `decision` name that Kevin answered on that ticket in the last 30 days returns `not sent:` with his
-  earlier answer and its date, for Leon to act on; a run's screenshot choice (BULLPEN-122) whose options again offer
-  the design Kevin picked for that ticket is not posted (no album, no question) and the run's `choice_ask` event names
-  his pick. Only Kevin's own answers count ("None of these" and a question withdrawn unseen do not).
+  ticket and a `decision` name that Kevin answered on that ticket in the last 30 days (any answer of his own, a hold
+  such as "Not yet" included) returns `not sent:` with his earlier answer and its date, for Leon to act on. A run's
+  screenshot choice (BULLPEN-122) is not posted (no album, no question) when Kevin answered a choice on that ticket
+  with the same pictures (a SHA-256 of the album, stored on the ask as `album`) by picking a design that is offered
+  again; new pictures are a new question whatever their labels, and "None of these" or a question withdrawn unseen is
+  no pick. The `not sent:` line with his pick is the outcome of the run's `choice_ask` event (supervisor.ts).
+  The "release together" approval the ticket asked to remember is not needed: since BULLPEN-201 every release ships
+  main as a whole with every unreleased ticket on it and nobody is asked (see "Self-deploy" and the release job).
 - **Taps (BULLPEN-53):** acknowledging a tap (`answerCallbackQuery`, then removing the buttons) is retried like a
   send, and the buttons are removed even when the spinner could not be stopped. Only Kevin's first tap on a
   question counts (recorded as an `answer` event, command `ask_tap`); a later tap on it, or on a question already
