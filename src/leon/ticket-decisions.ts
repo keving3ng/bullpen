@@ -381,10 +381,6 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     return { result: 'refused', reason: refusal };
   }
   if (answer.closes !== undefined) return closeTicket(deps, state, answer.closes, line);
-  // BULLPEN-199: "Let runs there change code" on an unprotected docs project switches it to the code lifecycle.
-  const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
-  const switched = project !== undefined && letsRunsChangeCode(answer.answer)
-    && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, deps.now());
   // The answer text may be an option label Leon wrote: never fold it into a protected ticket's spec (Bullpen's own tickets
   // included), whose creator the dispatch gate trusts. There the decision is recorded in the comment only.
   // A first-version prototype ticket is also left as filed: its text is what Kevin's tap approved.
@@ -394,6 +390,12 @@ async function writeAnswer(deps: TicketDecisionDeps, answer: TicketAnswer): Prom
     ? { status: READY_STATUS, blocker: null, acceptance: foldedAcceptance(state.ticket.acceptance, foldedDecision(answer.answer, deps.now())) }
     : { status: READY_STATUS, blocker: null };
   await deps.workbench.updateTicket(state.ticket.id, state.ticket.version, patch);
+  // BULLPEN-199: "Let runs there change code" on an unprotected docs project switches it to the code lifecycle.
+  // BULLPEN-368: only once the ticket update succeeded, so a failed or conflicting update leaves the project as it was
+  // and a retried answer still switches it and names the switch in its comment.
+  const project = deps.projects.find((each) => each.workbenchProject === state.ticket.projectId);
+  const switched = project !== undefined && letsRunsChangeCode(answer.answer)
+    && recordCodeLifecycle(deps.db, deps.projects, isProtectedProject, project.name, state.ticket.id, answer.answer, deps.now());
   // The ticket is Ready now: a failed comment must not report the answer as unapplied.
   try {
     const where = fold ? '' : (isPrototypeFiled ? ' Its acceptance was left as the approved brief wrote it.' : ' The ticket is in a protected project, so its acceptance was left as written.');
