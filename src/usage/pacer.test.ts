@@ -147,16 +147,25 @@ test('BULLPEN-259 (stale-pause deadlock): a usage pause that has already ended d
   }
 });
 
-test('BULLPEN-259 (stale-pause deadlock): a pause that names no end stays recent for the five-hour lookback', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pacer-no-end-'));
-  const db = openDatabase(join(dir, 'bullpen.db'));
-  try {
-    appendEvent(db, new Redactor(), { actor: 'pacer', kind: 'usage_pause', payload: { reason: 'unknown' } });
-    pacerAt(db, DAYTIME).observe([reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))]);
-    assert.equal((await pacerAt(db, DAYTIME).admit({ priority: 1, activeRuns: 0 })).allow, false, 'a pause with no end still counts');
-  } finally {
-    db.close();
-    rmSync(dir, { recursive: true, force: true });
+test('BULLPEN-259 (stale-pause deadlock): when a recorded pause still blocks a stale-reading start', async () => {
+  const minutesBefore = (minutes: number): Date => new Date(DAYTIME.getTime() - minutes * MINUTE_MS);
+  const cases: Array<[string, { ts: Date; payload: string }, boolean]> = [
+    ['a pause with no reset, written 40 minutes ago, has ended', { ts: minutesBefore(40), payload: '{"resetsAt":null}' }, true],
+    ['a pause with no reset, written 10 minutes ago, still counts', { ts: minutesBefore(10), payload: '{"resetsAt":null}' }, false],
+    ['a pause whose payload cannot be read stays recent for the lookback', { ts: minutesBefore(60), payload: 'not json' }, false],
+  ];
+  for (const [name, pause, allowed] of cases) {
+    const dir = mkdtempSync(join(tmpdir(), 'pacer-pause-end-'));
+    const db = openDatabase(join(dir, 'bullpen.db'));
+    try {
+      db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'pacer', 'usage_pause', ?)").run(pause.ts.toISOString(), pause.payload);
+      const pacer = pacerAt(db, DAYTIME);
+      pacer.observe([reading('five_hour', 0.1, minutesBefore(16))]);
+      assert.equal((await pacer.admit({ priority: 1, activeRuns: 0 })).allow, allowed, name);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
