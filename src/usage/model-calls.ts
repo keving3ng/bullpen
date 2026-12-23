@@ -64,8 +64,8 @@ function logModelCall(db: DatabaseSync, redactor: Redactor, call: ModelCallPaylo
   }
 }
 
-/** Each model's share of a result, as the SDK measured it. */
-function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> {
+/** Each model's share of a result, as the SDK measured it; null when it names no model, as the coordinator's row does (BULLPEN-386). */
+function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> | null {
   const detail: Record<string, ModelTokens> = {};
   for (const [model, usage] of Object.entries(message.modelUsage ?? {})) {
     detail[model] = {
@@ -73,7 +73,7 @@ function modelTokensOf(message: SDKResultMessage): Record<string, ModelTokens> {
       cacheReadTokens: finite(usage.cacheReadInputTokens), cacheWriteTokens: finite(usage.cacheCreationInputTokens),
     };
   }
-  return detail;
+  return Object.keys(detail).length === 0 ? null : detail;
 }
 
 /**
