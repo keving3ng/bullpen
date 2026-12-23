@@ -337,7 +337,7 @@ test('BULLPEN-174: overnight nothing pings: one silent summary is edited as ques
   const sends = t.log.filter((entry) => entry.startsWith('send'));
   assert.equal(sends.length, 2, 'the summary and the urgent question only');
   assert.deepEqual(t.chat.get(t.summaryId()), { text: '3 decisions waiting. Log: 1 new.', buttons: ['dq:ready', 'dq:notices'], silent: true });
-  assert.equal(t.chat.get(t.summaryId() + 1)?.silent, false, 'an urgent question rings even overnight');
+  assert.equal(t.chat.get(t.summaryId() + 1)?.silent, true, 'an urgent question stays silent overnight: only an emergency rings');
   const waiting = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'waiting' AND kind = 'question'").all().map((row) => String(row['text']));
   assert.deepEqual(waiting, OVERPOUR_NIGHT.slice(2), 'the newest Overpour phrasing is kept');
 });

@@ -335,7 +335,9 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
   const emergency = deps.decisionQueue === true && isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
-  const silent = overnight && !emergency && !(deps.decisionQueue === true && original.bypassQueue === 'urgent');
+  // Only an emergency rings overnight (the data disk full, or Keg unreachable: refs built in code from the real check).
+  // A question marked urgent by Leon, or a P0, goes to the front of the queue but stays silent overnight.
+  const silent = overnight && !emergency;
   // Labels are redacted and put in plain words like the text.
   const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
   if (original.replacesRef !== undefined && await updateInPlace(deps, original.replacesRef, notice, text, buttons ?? [])) {
