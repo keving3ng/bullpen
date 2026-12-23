@@ -570,6 +570,7 @@ export class ReleaseJob {
     this.waiting = waiting;
     this.holdingStarts = this.updateHold(this.deps.now());
     if (this.waitsForRuns(waiting)) return;
+    this.holdingStarts = true;
     const auth = await this.releaseAuth(ready.head);
     if (auth === undefined) {
       // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.

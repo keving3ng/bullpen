@@ -377,6 +377,20 @@ test('BULLPEN-191 (review): automatic starts are held while a release gets ready
   }
 });
 
+test('BUGHUNT sprint-auth-slip: in a sprint with no running ticket, automatic starts are still held while the release reads its credential', async () => {
+  const sprint = new Date('2026-12-23T17:00:00Z');
+  const holds: (string | undefined)[] = [];
+  const options: Setup = { activeRuns: [] };
+  const h = setup(options);
+  h.clock.now = sprint;
+  options.during = (reached) => {
+    if (reached === 'auth') holds.push(h.job.holdReason());
+  };
+  await h.beats(1);
+  assert.equal(holds.length, 1, 'the credential was read');
+  assert.notEqual(holds[0], undefined, 'a run started while the credential is read would make the release wait a whole run');
+});
+
 test('BULLPEN-166: a release asks the pacer without the weekly pace, and each pacer denial is logged with its reason', async () => {
   const allowed = setup();
   await allowed.beats(1);
