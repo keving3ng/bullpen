@@ -532,3 +532,12 @@ test('BULLPEN-361: a typed plain no naming the ticket never resolves or approves
     assert.deepEqual(calls.updates, [], JSON.stringify(options));
   }
 });
+
+test('BULLPEN-361: a typed yes that is a question never resolves the ticket', async () => {
+  for (const text of ['BULLPEN-62 yes?', 'BULLPEN-62 ok?']) {
+    const { db, calls, deps } = setup();
+    storeAsk(db, { options: [], resolving: [] });
+    await createTicketAnswerHandler(deps)({ text }, KEVIN);
+    assert.deepEqual(calls.updates, [], text);
+  }
+});
