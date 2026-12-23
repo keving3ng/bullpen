@@ -1079,6 +1079,6 @@ test('BULLPEN-376: a request whose runs never end stops holding starts at the wa
   await h.job.stop();
   assert.equal(readReleaseNow(h.db), undefined);
   assert.equal(h.job.holdReason(), undefined);
-  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release/);
+  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\./, 'review: names the run it waited for');
   assert.equal(h.runs.length, 0);
 });
