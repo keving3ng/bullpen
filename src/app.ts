@@ -130,7 +130,9 @@ import { runTriageQuery } from './triage/agent.js';
 import { createRepoDocsReader } from './triage/repo-docs.js';
 import { createMessageRouter, ROUTER_PRIORITY } from './message-router.js';
 import { routerFacts } from './router-facts.js';
-import { createTriageRunner, runTriage, TRIAGE_PRIORITY } from './triage/runner.js';
+import { createTriageRunner, runTriage, sweepOnly, TRIAGE_PRIORITY } from './triage/runner.js';
+import { capabilityFingerprint, weeklyCapabilityLine, weeklyCapabilityReport } from './triage/capability-ledger.js';
+import type { CapabilityConfig } from './triage/capability-ledger.js';
 import { createTriageTapHandler } from './triage/tap.js';
 import { healthUrlStatus } from './clients/health-url.js';
 import { Pacer } from './usage/pacer.js';
@@ -336,6 +338,8 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
   const db = openDatabase(join(config.dataDir, DB_FILE_NAME));
   // BULLPEN-199: docs projects Kevin let change code run the code lifecycle, before anything reads a project's kind.
   applyCodeLifecycles(db, config.projects, isProtectedProject);
+  // BULLPEN-203: the capability ledger reads the live project list (lifecycle changes included) on every use.
+  const capabilityConfig: CapabilityConfig = { get projects() { return config.projects; }, isProtected: isProtectedProject };
   seedDirectiveZero(db);
   seedBuiltinJobs(db, config.heartbeatMinutes);
   syncAuditJobs(db, config.factoryPhase);
@@ -850,6 +854,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     staleWaits: () => staleWaitsOrReport(db, redactor, () => currentWaitRows({ db, projects: config.projects, inactiveProjects: async () => inactiveWorkbenchProjects(leonWorkbench), listTasks: (projectId, status) => leonWorkbench.listTasks(projectId, status), onError: (message) => appendEvent(db, redactor, { actor: APP_ACTOR, kind: 'error', payload: { stage: 'stale_waits', message } }) }).then((rows) => groupStaleWaits(rows, now()))),
     failoverLine: () => failoverStatusLine(db, config.failoverCaps, now(), config.tz),
     runtimeLine: () => (config.runtimeSettings ? runtimeDigestLine() : undefined),
+    capabilityLine: () => weeklyCapabilityLine(weeklyCapabilityReport(db, capabilityFingerprint(capabilityConfig), now())),
     // Without the minter token the brief omits the self-deploy lines.
     selfDeploys: listOwnSelfDeploys,
     ticketState: (id: string) => leonWorkbench.getTicketState(id),
@@ -909,11 +914,13 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     redactor,
     pacer,
     activeRuns: () => supervisor.activeRuns().length,
+    sweepOnly: () => sweepOnly({ db, redactor, workbench: triageWorkbench, capability: capabilityConfig, now }),
     triage: () => whileActive(triageActivity, () => runTriage({
       db,
       redactor,
       workbench: triageWorkbench,
       authCutover,
+      capability: capabilityConfig,
       lowUrgencyProjects: config.projects.filter((project) => project.kind === 'docs').map((project) => project.workbenchProject),
       protectedProjects: config.projects.filter(isProtectedProject).map((project) => project.workbenchProject),
       readingListProjects: config.projects.filter((project) => project.readingList === true).map((project) => project.workbenchProject),
@@ -1187,6 +1194,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     tz: config.tz,
     ticketStatus: (ticket) => ticketStatuses.statusOf(ticket),
     history: () => history.read(),
+    capabilityFingerprint: () => capabilityFingerprint(capabilityConfig),
   });
   const webSite = loadStaticSite(defaultSiteDir(), config.publicUrl);
   if (webSite.index === undefined) {

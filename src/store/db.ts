@@ -444,6 +444,20 @@ CREATE TABLE IF NOT EXISTS run_diagnostics (
   created_at TEXT NOT NULL,
   escalated_at TEXT
 );
+-- BULLPEN-203: the capability preflight's latest verdict per open ticket (src/triage/capability-ledger.ts), at the
+-- ticket version and capability fingerprint it was computed from. closed_at is set while the ticket is not open.
+CREATE TABLE IF NOT EXISTS capability_verdicts (
+  ticket TEXT PRIMARY KEY,
+  workbench_project TEXT NOT NULL,
+  project TEXT,
+  version INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  verdict TEXT NOT NULL,
+  gaps TEXT NOT NULL,
+  checked_at TEXT NOT NULL,
+  changed_at TEXT NOT NULL,
+  closed_at TEXT
+);
 -- BULLPEN-318: ordering edges Bullpen added to Workbench depends_on because two tickets name the same code. Only these
 -- are ever removed again (when waits_on is done or cancelled); every other depends_on entry is a real prerequisite.
 CREATE TABLE IF NOT EXISTS inferred_edges (

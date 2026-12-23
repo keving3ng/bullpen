@@ -11,6 +11,8 @@ import type { Redactor } from '../store/redact.js';
 import type { Pacer } from '../usage/pacer.js';
 import type { DecideTicket } from './agent.js';
 import { applyDecision, cleanDecision } from './apply.js';
+import { sweepCapabilities } from './capability-ledger.js';
+import type { CapabilityConfig } from './capability-ledger.js';
 import { hasCancelRequest } from './cancel-request.js';
 import type { TriageWorkbench } from './apply.js';
 import { validateDecision } from './decision.js';
@@ -62,6 +64,8 @@ export interface TriageRunDeps {
   protectedProjects?: readonly string[];
   /** BULLPEN-72 trial: Workbench ids of projects whose tickets get a "Start here" / "Skip" list. Absent: none. */
   readingListProjects?: readonly string[];
+  /** BULLPEN-203: every listed open ticket's capability verdict is recomputed from the same listing. Absent: none. */
+  capability?: CapabilityConfig;
 }
 
 export interface TriageRunSummary {
@@ -240,11 +244,31 @@ async function triageBatch(deps: TriageRunDeps, state: RunState, batch: TriageCa
   return summary;
 }
 
+/** BULLPEN-203: the capability sweep never stops triage; a failure is logged and the verdicts turn stale. */
+function sweepGuarded(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'capability'>, listed: ProjectTickets[], now: Date): void {
+  if (deps.capability === undefined) return;
+  try {
+    sweepCapabilities(deps.db, deps.redactor, listed, deps.capability, now);
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage: 'capability_sweep', message: errorMessage(error) } });
+  }
+}
+
+/**
+ * BULLPEN-203: the capability sweep alone (no model query), for a triage fire the pacer denied, so verdicts stay
+ * fresh while triage itself waits. Throws only when Workbench's project list cannot be read.
+ */
+export async function sweepOnly(deps: Pick<TriageRunDeps, 'db' | 'redactor' | 'workbench' | 'capability' | 'now'>): Promise<void> {
+  const gathered = await gatherOpenTickets(deps.workbench);
+  sweepGuarded(deps, gathered.projects, deps.now?.() ?? new Date());
+}
+
 /** One triage pass, summarised in a `triage_run` event. Throws only when Workbench's project list cannot be read. */
 export async function runTriage(deps: TriageRunDeps): Promise<TriageRunSummary> {
   const gathered = await gatherOpenTickets(deps.workbench);
   logListingFailures(deps, gathered.failures);
   const now = deps.now?.() ?? new Date();
+  sweepGuarded(deps, gathered.projects, now);
   // Kevin's holds: Tess leaves a held ticket alone (it is neither triaged nor counted as stuck).
   const candidates = triageCandidates(gathered.projects, triagedTicketIds(deps.db)).filter((candidate) => activeHold(deps.db, candidate.ticket.id, now) === undefined);
   const workable = candidates.filter((candidate) => !isStuck(deps.db, candidate.ticket.id, candidate.ticket.version));
@@ -264,6 +288,8 @@ export interface TriageRunnerDeps {
   activeRuns: () => number;
   /** One pass (runTriage with its deps bound). */
   triage: () => Promise<TriageRunSummary>;
+  /** BULLPEN-203: the capability sweep alone, run when the pacer denies triage (sweepOnly). Absent: none. */
+  sweepOnly?: () => Promise<void>;
 }
 
 /** Runner for the `triage` kind. The pacer gates every run at P3; a denial is logged and the next fire retries. */
@@ -276,6 +302,11 @@ export function createTriageRunner(deps: TriageRunnerDeps): JobRunner {
         kind: 'job_skipped',
         payload: { job: TRIAGE_JOB_NAME, fireAt: fireAt.toISOString(), reason: 'pacer_denied' },
       });
+      try {
+        await deps.sweepOnly?.();
+      } catch (error) {
+        appendEvent(deps.db, deps.redactor, { actor: TRIAGE_ACTOR, kind: 'error', payload: { stage: 'capability_sweep', message: errorMessage(error) } });
+      }
       return 'skipped';
     }
     await deps.triage();

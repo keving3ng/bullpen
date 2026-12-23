@@ -1,6 +1,7 @@
 import type { ServerResponse } from 'node:http';
 import { usageByTicket } from '../usage/usage-rows.js';
 import { auditFindingsView } from '../audit/findings-lifecycle.js';
+import { CAPABILITY_EXCLUDES, capabilityOf, listCapabilities } from '../triage/capability-ledger.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { RunSummary } from '../coordinator/supervisor.js';
 import { listDirectives } from '../directives.js';
@@ -62,6 +63,8 @@ export interface ApiDeps {
   ticketStatus?(ticket: string): string | undefined;
   /** BULLPEN-96: the daily shipped history, undefined until first built. */
   history(): HistoryFeed | undefined;
+  /** BULLPEN-203: the current capability fingerprint (capability-ledger.ts); absent: /api/capability is not served. */
+  capabilityFingerprint?(): string;
 }
 
 interface ApiResult {
@@ -221,7 +224,31 @@ function historyRoute(_query: URLSearchParams, deps: ApiDeps, viewer: Viewer): A
   return feed === undefined ? { status: HTTP_UNAVAILABLE, body: { error: 'not_ready' } } : ok(feed);
 }
 
+const TICKET_PARAM = 'ticket';
+const PROJECT_PARAM = 'project';
+const TICKET_ID = /^[A-Za-z][A-Za-z0-9]{0,31}-\d{1,9}$/;
+const PROJECT_ID = /^[A-Za-z0-9][\w.-]{0,63}$/;
+
+/**
+ * BULLPEN-203: the capability preflight's read-only result, for Workbench's milestone list (optionally one Workbench
+ * `project`) and detail (`ticket`): revision, freshness, verdict, stable reason, remedy and owner. Ticket text (the
+ * evidence) only with a session. Reads stored verdicts only: it never starts a run or asks Workbench.
+ */
+function capabilityRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (deps.capabilityFingerprint === undefined) return { status: HTTP_NOT_FOUND, body: { error: 'not_found' } };
+  const ticket = query.get(TICKET_PARAM);
+  const project = query.get(PROJECT_PARAM);
+  if (ticket !== null && !TICKET_ID.test(ticket)) return badRequest(TICKET_PARAM);
+  if (project !== null && !PROJECT_ID.test(project)) return badRequest(PROJECT_PARAM);
+  const read = { fingerprint: deps.capabilityFingerprint(), now: deps.now(), withEvidence: viewer.chat, ...(project === null ? {} : { workbenchProject: project }) };
+  const scope = { scope: 'capability', excludes: CAPABILITY_EXCLUDES, fingerprint: read.fingerprint };
+  if (ticket !== null) return ok({ ...scope, ticket: capabilityOf(deps.db, ticket, read) });
+  const capped = capBySize(listCapabilities(deps.db, read), 'first');
+  return ok({ ...scope, tickets: capped.items, truncated: capped.truncated });
+}
+
 const ROUTES = new Map<string, ApiRoute>([
+  ['/api/capability', capabilityRoute],
   ['/api/events', eventsRoute],
   ['/api/queue', queueRoute],
   ['/api/directives', directivesRoute],

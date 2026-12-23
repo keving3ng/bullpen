@@ -20,7 +20,12 @@ export type CapabilityVerdict = 'supported' | 'unavailable' | 'unknown';
 export type CapabilityRoute = 'config_change' | 'handoff' | 'split_or_link' | 'attach_data';
 
 /** Stable reason codes, one per capability a run lacks. */
-export type CapabilityReason = 'code_in_docs_project' | 'needs_kevins_mac' | 'needs_bigger_model' | 'no_deploy' | 'bullpen_data' | 'other_repo' | 'no_ticket_text';
+export type CapabilityReason = 'code_in_docs_project' | 'needs_kevins_mac' | 'needs_bigger_model' | 'no_deploy' | 'bullpen_data' | 'other_repo' | 'no_ticket_text'
+  // Ledger only (src/triage/capability-ledger.ts): the ticket's Workbench project is no Bullpen project, or the evidence is missing or stale.
+  | 'no_bullpen_project' | 'stale_evidence' | 'not_assessed';
+
+/** Bumped whenever the rules below change what they find, so every stored verdict is recomputed (capability-ledger.ts). */
+export const PREFLIGHT_RULES_VERSION = 1;
 
 export interface CapabilityGap {
   reason: CapabilityReason;

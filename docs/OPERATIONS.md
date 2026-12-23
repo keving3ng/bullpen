@@ -1745,6 +1745,24 @@ to Ready, or blocks it with a question for Kevin when that would mean guessing. 
   an `answer` event). Leon has `triage_status` (24 h counts by action, stuck count, last 10 decisions
   as ids) and `pause_triage` (pause only; logs `triage_paused`). Leon never triages and never moves
   tickets to Ready himself.
+- **Capability check (BULLPEN-203):** before an autonomous start, the dispatcher and Leon's start check the
+  ticket's text against what a run for its project can do (`src/triage/preflight.ts`: code in a docs-only
+  project, Kevin's Mac or local skills, a bigger model or max effort, a deploy the project lacks, Bullpen's
+  own database, another repository). A mismatch refuses the start with `capability_mismatch: <reason>
+  ("<evidence>"): <remedy>`; Kevin's own start goes ahead. Every triage fire (also one the pacer denies)
+  recomputes every open ticket in every Workbench project from the same listing and stores the verdict
+  with the ticket version and a fingerprint of the project config (`capability_verdicts`,
+  `src/triage/capability-ledger.ts`). A ticket in a Workbench project no Bullpen project runs is
+  `unavailable` (`no_bullpen_project`); a verdict older than two hours or from before a config change
+  reads `unknown` (`stale_evidence`); a ticket never assessed is `unknown` (`not_assessed`). Repeated and
+  older-version updates change nothing; a ticket that leaves the listing is closed and reopens when it
+  comes back. `GET /api/capability` (optionally `?project=<workbench id>` or `?ticket=<id>`) is the
+  read-only result for Workbench's milestone list and detail: revision, freshness, verdict, stable reason,
+  remedy and owner; the ticket words behind a gap only with a session. It covers capability only, not
+  dependencies, approvals, release gates or capacity, and never starts a run, changes a permission or
+  asks for an approval. The weekly digest's detail carries a "Capability check" line: open tickets by
+  verdict, coverage, runs blocked on a capability this week, the ones the check missed and flagged
+  tickets that finished anyway, for the routing follow-up.
 
 ## Captures from Telegram (BULLPEN-95)
 

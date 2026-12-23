@@ -116,6 +116,8 @@ export interface DigestInput {
   auditLine?: string;
   /** BULLPEN-145: one line on the models and fast mode, only with BULLPEN_RUNTIME_SETTINGS=on. */
   runtimeLine?: string;
+  /** BULLPEN-203: the capability check's coverage and predicted-versus-actual line (weeklyCapabilityLine); absent: none. */
+  capabilityLine?: string;
   /** BULLPEN-201: how many releases needed Kevin's approval over 30 days (approvalRateLine); absent when unknown. */
   approvalLine?: string;
   titles?: ReadonlyMap<string, string>;
@@ -619,7 +621,7 @@ export function digestDetail(input: DigestInput): string {
     ...done,
     ...stuck,
     ...(input.flow === undefined ? [] : flowLines(input.flow)),
-    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine)]),
+    ...fyiSection([input.approvalLine === undefined ? undefined : bullet(input.approvalLine), highPeakLine([...stats.usageReadings, ...input.readings]), overflowLine(input.overflowUsd), ...mutedPushLines(input.db, input.since, input.now), auditLine, input.runtimeLine === undefined ? undefined : bullet(input.runtimeLine), input.capabilityLine === undefined ? undefined : bullet(input.capabilityLine)]),
   ]).join('\n');
 }
 
@@ -765,6 +767,8 @@ export interface BriefRunnerDeps {
   auditLine?: () => string | undefined;
   /** BULLPEN-145: the weekly digest's models-and-fast-mode line; absent (flag off): none. */
   runtimeLine?: () => string | undefined;
+  /** BULLPEN-203: the weekly digest's capability-check line; absent or undefined: none. */
+  capabilityLine?: () => string | undefined;
   /** BULLPEN-130: the daily "Learned / changed" line for the morning brief. */
   learnedLine?: () => string | undefined;
   staleWaits?: () => Promise<StaleWaitGroup[]>;
@@ -1015,6 +1019,17 @@ function runtimeLineOf(deps: BriefRunnerDeps): { runtimeLine?: string } {
   return line === undefined ? {} : { runtimeLine: line };
 }
 
+/** A failure only omits the capability line. */
+function capabilityLineOf(deps: BriefRunnerDeps): { capabilityLine?: string } {
+  try {
+    const line = deps.capabilityLine?.();
+    return line === undefined ? {} : { capabilityLine: line };
+  } catch (error) {
+    appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: 'error', payload: { stage: 'digest_capability', message: error instanceof Error ? error.message : String(error) } });
+    return {};
+  }
+}
+
 export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
   return async (job) => {
     const now = deps.now();
@@ -1033,6 +1048,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       resolved,
       ...(deps.auditLine === undefined ? {} : { auditLine: deps.auditLine() }),
       ...runtimeLineOf(deps),
+      ...capabilityLineOf(deps),
       ...(await flowOrEmpty(deps)),
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };

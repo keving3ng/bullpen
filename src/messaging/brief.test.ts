@@ -105,10 +105,12 @@ test('golden digest from fixture, in the brief\'s style', () => {
   );
 });
 
-test('BULLPEN-145: the digest carries the models line only when the runner passes one', () => {
+test('BULLPEN-145: the digest carries the models line only when the runner passes one; BULLPEN-203: likewise the capability line', () => {
   const base = { db: seededDb(), since: DIGEST_SINCE, now: BRIEF_NOW, tz: TZ, readings: READINGS, overflowUsd: 0 };
   assert.equal(digestDetail(base).includes('Models:'), false);
+  assert.equal(digestDetail(base).includes('Capability check:'), false);
   assert.match(digestDetail({ ...base, runtimeLine: runtimeDigestLine() }), /^- Models: fast mode is off everywhere/m);
+  assert.match(digestDetail({ ...base, capabilityLine: 'Capability check: 3 open tickets.' }), /^- Capability check: 3 open tickets\.$/m);
 });
 
 test('the digest mentions usage only when it peaked high', () => {

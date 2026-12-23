@@ -103,8 +103,11 @@ test('every Workbench project is triaged, oldest first, and claimed or non-needs
       infra: [task('INFRA-7', 20)],
     },
   });
+  // BULLPEN-203: every listed open ticket gets a capability verdict, the Ready and claimed ones triage skips included.
+  h.deps.capability = { projects: [], isProtected: () => false };
   const summary = await runTriage(h.deps);
   assert.deepEqual(summary, { triaged: 3, skipped: 0, stuck: 0, stopped: false });
+  assert.deepEqual(h.db.prepare('SELECT ticket FROM capability_verdicts ORDER BY ticket').all().map((row) => row['ticket']), ['INFRA-7', 'POUR-1', 'POUR-2', 'POUR-3', 'POUR-4']);
   assert.deepEqual(h.updates.map((update) => update.id), ['POUR-1', 'INFRA-7', 'POUR-2']);
   assert.ok(h.updates.every((update) => update.version === 7 && update.patch['status'] === 'ready'));
   assert.deepEqual(h.comments.map((comment) => comment.id), ['POUR-1', 'INFRA-7', 'POUR-2']);
@@ -194,10 +197,11 @@ test('a blocked decision records the question and options for the brief', async 
 
 const JOB: Job = { id: 1, name: 'backlog-triage', kind: 'triage', schedule: 'every 30m', prompt: '', delivery: 'none', active: true, directiveId: undefined, lastFireAt: undefined };
 
-test('the runner asks the pacer at P3 and logs a denial as job_skipped pacer_denied', async () => {
+test('the runner asks the pacer at P3 and logs a denial as job_skipped pacer_denied; BULLPEN-203: the capability sweep still runs', async () => {
   const db = openDatabase(':memory:');
   const asked: Array<{ priority: number; activeRuns: number }> = [];
   let ran = 0;
+  let swept = 0;
   const deny: PacerDecision = { allow: false, band: 'daytime', reason: 'daytime_reserve', retryAt: undefined };
   const runner = createTriageRunner({
     db,
@@ -205,10 +209,12 @@ test('the runner asks the pacer at P3 and logs a denial as job_skipped pacer_den
     pacer: { admit: async (input) => { asked.push(input); return deny; } },
     activeRuns: () => 2,
     triage: async () => { ran += 1; return { triaged: 0, skipped: 0, stuck: 0, stopped: false }; },
+    sweepOnly: async () => { swept += 1; },
   });
   assert.equal(await runner(JOB, new Date('2026-12-03T10:00:00Z')), 'skipped');
   assert.deepEqual(asked, [{ priority: 3, activeRuns: 2 }]);
   assert.equal(ran, 0);
+  assert.equal(swept, 1);
   assert.deepEqual(events(db, 'job_skipped')[0]?.payload, { job: 'backlog-triage', fireAt: '2026-12-03T10:00:00.000Z', reason: 'pacer_denied' });
 });
 
