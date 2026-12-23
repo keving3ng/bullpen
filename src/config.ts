@@ -197,7 +197,7 @@ export interface GitIdentity {
 
 /** BULLPEN-375: the identity of Bullpen's commits to this project: its own `author`, else the global identity. */
 export function gitIdentityOf(project: Pick<ProjectConfig, 'author'>, fallback: GitIdentity): GitIdentity {
-  return fallback;
+  return project.author ?? fallback;
 }
 
 /**
@@ -565,6 +565,16 @@ const DOCS_KIND = 'docs';
 
 const deliverySchema = z.object({ mode: z.enum(DELIVERY_MODES as [DeliveryMode, ...DeliveryMode[]]) }).strict();
 
+/** BULLPEN-375: git would split a name on `<` or `>` and the env carries it as is, so neither they nor control characters may appear. */
+const AUTHOR_NAME_PATTERN = /^[^<>\p{Cc}]+$/u;
+/** One `@`, no whitespace, no angle brackets: the shape git writes between `<` and `>`. */
+const AUTHOR_EMAIL_PATTERN = /^[^\s<>@]+@[^\s<>@]+$/;
+
+const authorSchema = z.object({
+  name: z.string().regex(AUTHOR_NAME_PATTERN, 'must be a non-empty name with no <, > or control characters'),
+  email: z.string().regex(AUTHOR_EMAIL_PATTERN, 'must be an email like name@example.com'),
+}).strict();
+
 const projectSchema = z
   .object({
     name: requiredString,
@@ -583,6 +593,7 @@ const projectSchema = z
     })).optional(),
     reading_list: z.boolean().optional(),
     live_check_proofs: z.array(z.enum(LIVE_PROOFS)).optional(),
+    author: authorSchema.optional(),
   })
   .superRefine((project, ctx) => {
     if ((project.denied_paths?.length ?? 0) > 0 && project.deploy.kind === 'keg') {
@@ -667,6 +678,7 @@ function toProjectConfig(project: z.infer<typeof projectSchema>): ProjectConfig 
   if (project.denied_paths !== undefined && project.denied_paths.length > 0) config.deniedPaths = [...project.denied_paths];
   if (project.reading_list === true) config.readingList = true;
   if (project.live_check_proofs !== undefined) config.liveCheckProofs = [...new Set(project.live_check_proofs)];
+  if (project.author !== undefined) config.author = { name: project.author.name, email: project.author.email };
   return config;
 }
 

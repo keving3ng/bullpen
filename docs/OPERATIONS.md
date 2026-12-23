@@ -66,7 +66,11 @@ The real project list is not in this repository. Bullpen reads it from `BULLPEN_
 directory (`/data/projects.json`) when that is unset, and refuses to start if the file is missing or empty (it never falls
 back to the example). `config/projects.example.json` shows the shape with made-up entries. The file lists the projects coordinators work on. Each entry has `name`, an optional `kind`,
 `workbench_project`, `repo`, `test_command`, an optional `health_url`, an optional `ticket_prefix`, an optional
-`delivery`, an optional `github_token_secret`, an optional `denied_paths`, and `deploy`.
+`delivery`, an optional `github_token_secret`, an optional `denied_paths`, an optional `author`, and `deploy`.
+`author` (BULLPEN-375) is `{"name": "...", "email": "..."}`: the identity of every commit Bullpen and the project's
+coordinators make in that project's worktree. Unset, they use `BULLPEN_GIT_NAME`/`BULLPEN_GIT_EMAIL`. A name with `<`,
+`>` or a control character, an email that is not `local@domain`, or any other key refuses to start. Bullpen's own
+release candidates and the jonas-config tool worktree always use the global identity.
 `ticket_prefix` is the prefix of the project's Workbench ticket ids (`BULLPEN` in `BULLPEN-51`). It defaults to the upper-cased
 `workbench_project`. Leon's `dispatch` refuses a ticket id whose prefix is not the target project's (BULLPEN-51). `deploy` is one of:
 - `{"kind": "keg", "keg_service": "...", "command": [...]}`: the coordinator runs `command` with a
@@ -212,11 +216,13 @@ its runs to use the repo's own tests, add tests for what they change, and never 
 `tv-but-better` was switched this way (Kevin's answer on TV-16, 2026-12-15); it had been docs-only since BULLPEN-58
 only because it had no real test gate (its old gate was a Python compile check), not for a device-safety reason.
 
-Protected projects (BULLPEN-58; `PROTECTED_PROJECTS` in src/dispatch-authority.ts): `bullpen`, `workbench` and
-`kegclaude`, matched by Bullpen name or by Workbench id (`bullpen`, `bench`, `agentconfig`), so the rule holds even
-for a renamed or unmanaged entry. Their changes reach Bullpen's own authority: Bullpen deploys itself, Workbench
-authorizes Bullpen (creator trust, claims, the Ready queue), and kegclaude's Markdown is loaded by Kevin's agents as
-instructions. For all three:
+Protected projects (BULLPEN-58; `PROTECTED_PROJECTS` in src/dispatch-authority.ts): `bullpen`, `workbench`,
+`kegclaude` and `infra`, matched by Bullpen name or by Workbench id (`bullpen`, `bench`, `agentconfig`, `infra`), so
+the rule holds even for a renamed or unmanaged entry. Their changes reach Bullpen's own authority: Bullpen deploys
+itself, Workbench authorizes Bullpen (creator trust, claims, the Ready queue), kegclaude's Markdown is loaded by
+Kevin's agents as instructions, and infra (jonas-config, BULLPEN-375) is the shared server and Keg configuration.
+Name the infra entry `infra`, not `jonas-config`: `jonas-config` is the coordinators' tool worktree directory
+(src/coordinator/paths.ts) and a project of that name would share its path. For all four:
 - dispatch needs a trusted, believable creator (the self-ticket trust rule under "Directives and approvals");
 - Leon cannot edit their tickets;
 - a ticket starts only once Kevin approved it in keg-stamper, or when he asks for it in his own Telegram turn (see
@@ -229,7 +235,9 @@ instructions. For all three:
   research and proposals from the shipped list. A change that lets either steer dispatch, the model or the prompt
   must drop the model's value on protected projects first;
 - the coordinator prompt adds a "Protected project" section. Workbench: code changes only, never deploy or restart the live
-  Workbench, never touch its data, secrets or auth configuration. kegclaude: change only what the ticket asks, and
+  Workbench, never touch its data, secrets or auth configuration. infra: code and config changes only, never deploy,
+  restart or run anything against Jonas or a live host, never touch secrets or the vault, never weaken an approval,
+  protected list, allowlist or access rule. kegclaude: change only what the ticket asks, and
   never add text that grants agents permissions or weakens a safety rule. Code cannot check that, so a kegclaude
   run whose main changed at all ends blocked for Kevin's review, whatever the run's own outcome (`blocker_cause:
   user_input`, a `warn` event with `stage: docs_review`). The block names the paths and the sha range, keeps the run's

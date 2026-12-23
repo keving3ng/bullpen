@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
+import { DEFAULT_GITHUB_TOKEN_SECRET, KEG_CLI_TOKEN_SECRET, deliveryModeOf, deniedPathsOf, dispatchPriorityOf, gitIdentityOf, githubTokenSecretOf, guardedRunRefusal, hasGuardedPush, prBranchFor, prototypeRunRefusal, sandboxOf, ticketPrefixOf } from '../config.js';
 import type { AppConfig, CoordUser, ProjectConfig, Sandbox } from '../config.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -3033,9 +3033,9 @@ export class Supervisor {
       { repoUrl: this.deps.config.kegCliRepo, token: kegCli.token, secret: kegCli.secret, target: toolSeedBundleFor(runDir) },
     ], (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, user, seeds));
     this.ensureReposDir(sandbox, user);
-    const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
-    await this.prepareToolWorktree(sandbox, toolWorktreeDir, toolSeedBundleFor(runDir), identity);
-    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, identity));
+    const projectIdentity = gitIdentityOf(run.project, this.deps.config.gitIdentity);
+    await this.prepareToolWorktree(sandbox, toolWorktreeDir, toolSeedBundleFor(runDir), buildGitIdentityEnv(this.deps.config.gitIdentity));
+    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, buildGitIdentityEnv(projectIdentity)));
     return buildRunEnv({
       claudeAuth,
       ...(run.project.prototype === undefined ? { githubToken } : { githubToken: undefined, gitCredentialHelper: prototypeCredentialHelper(run.project.prototype) }),
@@ -3046,7 +3046,7 @@ export class Supervisor {
       agent: run.agent,
       ticketId: run.ticketId,
       resultFile: run.paths.resultFile,
-      gitIdentity: this.deps.config.gitIdentity,
+      gitIdentity: projectIdentity,
       coordHome: run.paths.homeDir,
       worktreeDir: run.paths.worktreeDir,
       memoryProjectDir: projectAreaOf(this.deps.config.dataDir, run.project.name, sandboxOf(run.project)),
@@ -3077,8 +3077,8 @@ export class Supervisor {
     await this.withSeeds([{ repoUrl: run.project.repo, token: githubToken, secret: githubTokenSecretOf(run.project), target: seedBundleFor(runDir) }],
       (seeds) => this.prepareRunDir(run.paths, run.kegToken, reviewerAuth, guarded.user, seeds));
     this.ensureGuardedReposDir(guarded.user);
-    const identity = buildGitIdentityEnv(this.deps.config.gitIdentity);
-    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(guarded.git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, identity));
+    const projectIdentity = gitIdentityOf(run.project, this.deps.config.gitIdentity);
+    await this.withRepoLock(repoDir, () => prepareWorktreeFromBundle(guarded.git, repoDir, worktreeDir, run.ticketId, seedBundleFor(runDir), run.project.repo, buildGitIdentityEnv(projectIdentity)));
     const dataDir = this.deps.config.dataDir;
     return buildRunEnv({
       claudeAuth,
@@ -3090,7 +3090,7 @@ export class Supervisor {
       agent: run.agent,
       ticketId: run.ticketId,
       resultFile: run.paths.resultFile,
-      gitIdentity: this.deps.config.gitIdentity,
+      gitIdentity: projectIdentity,
       coordHome: run.paths.homeDir,
       worktreeDir: run.paths.worktreeDir,
       memoryProjectDir: projectAreaOf(dataDir, run.project.name, 'guarded'),

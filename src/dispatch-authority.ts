@@ -31,13 +31,14 @@ export const SELF_UNAUTHENTICATED_REASON = 'self-improvement tickets created aft
  * Managed projects whose changes reach Bullpen's own authority or Kevin's agents (BULLPEN-58), by Bullpen project name:
  * - bullpen deploys itself;
  * - workbench is Bullpen's authorization source (tickets, creators, claims, the Ready queue);
- * - kegclaude is Markdown that Kevin's agents load as instructions (root CLAUDE.md/AGENTS.md link to it).
+ * - kegclaude is Markdown that Kevin's agents load as instructions (root CLAUDE.md/AGENTS.md link to it);
+ * - infra (jonas-config, BULLPEN-375) is the shared server and deployment configuration, Keg included.
  * Their tickets get the self-ticket trust rule, Leon may not edit them, and they start only
  * once Kevin approved the start in keg-stamper or asked for it in Telegram (src/ticket-starts.ts, BULLPEN-74).
  */
-export const PROTECTED_PROJECTS: readonly string[] = [SELF_PROJECT, 'workbench', 'kegclaude'];
+export const PROTECTED_PROJECTS: readonly string[] = [SELF_PROJECT, 'workbench', 'kegclaude', 'infra'];
 /** The Workbench ids of PROTECTED_PROJECTS, so the gate holds even if an entry is renamed or missing from projects.json. */
-export const PROTECTED_WORKBENCH_PROJECTS: readonly string[] = [SELF_PROJECT, 'bench', 'agentconfig'];
+export const PROTECTED_WORKBENCH_PROJECTS: readonly string[] = [SELF_PROJECT, 'bench', 'agentconfig', 'infra'];
 
 /** The protected-project reasons for a project other than Bullpen itself. */
 export function protectedUntrustedReason(name: string): string {
@@ -167,7 +168,7 @@ export function isSelfTicket(ticket: WorkbenchTicket, projects: readonly Project
  * Bullpen may deploy itself, so a ticket in the Bullpen project is dispatched only when its Workbench
  * `created_by` is trusted (SELF_TRUSTED_CREATORS plus BULLPEN_SELF_TRUSTED_CREATORS) and, after Workbench's auth
  * cutover (BENCH-85), Workbench authenticated it or the ticket predates the cutover (src/creator-auth.ts). The same rule
- * holds for every other protected project (Workbench, kegclaude: see PROTECTED_PROJECTS). Keyed on the ticket's
+ * holds for every other protected project (Workbench, kegclaude, infra: see PROTECTED_PROJECTS). Keyed on the ticket's
  * Workbench project and on the Bullpen project name, so it holds whichever the dispatch path sees.
  * Returns the refusal reason, or undefined (other projects are unaffected).
  */
