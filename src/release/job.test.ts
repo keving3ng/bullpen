@@ -984,6 +984,19 @@ test('BULLPEN-378: a sprint wait with no running ticket goes out and logs no dra
   assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0);
 });
 
+test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptance that waited for him', async () => {
+  const options: Setup = { status: { state: 'pending_approval' } };
+  const h = setup(options);
+  await h.beats(2);
+  h.clock.now = new Date(START.getTime() + 2 * HOUR_MS);
+  options.status = { state: 'building' };
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /swapping in/, 'an hour after the tap the swap is still held');
+  h.clock.now = new Date(START.getTime() + 2 * HOUR_MS + SWAP_HOLD_CAP_MS);
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts an hour after the tap');
+});
+
 test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
   const h = setup();
   await h.job.requestNow();
