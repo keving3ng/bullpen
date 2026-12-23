@@ -367,6 +367,7 @@ export class ReleaseJob {
   private lastAuthDenied = false;
   /** BULLPEN-366: the last gate that held the start, so a long hold is logged once. */
   private lastGate: string | undefined = undefined;
+  private noCredentialHead: string | undefined = undefined;
   /** BULLPEN-309: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
   private drainEndsMs = 0;
   private nextDrainMs = 0;
@@ -428,6 +429,7 @@ export class ReleaseJob {
     const ready = await this.readyToStart();
     if (ready === undefined) {
       this.waiting = undefined;
+      this.noCredentialHead = undefined;
       return;
     }
     const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
@@ -438,12 +440,19 @@ export class ReleaseJob {
     const auth = await this.releaseAuth(ready.head);
     if (auth === undefined) {
       // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
-      if (!this.lastAuthDenied) this.event('deploy', { stage: 'release_no_credential', head: ready.head });
+      if (!this.lastAuthDenied) this.logNoCredential(ready.head);
       this.waiting = undefined;
       return;
     }
+    this.noCredentialHead = undefined;
     if (this.waitsForRuns(waiting)) return;
     this.startRelease(ready, auth);
+  }
+
+  private logNoCredential(head: string): void {
+    if (this.noCredentialHead === head) return;
+    this.event('deploy', { stage: 'release_no_credential', head });
+    this.noCredentialHead = head;
   }
 
   /** Main's head when it is unreleased and nothing but active runs keeps a release from starting now. */
