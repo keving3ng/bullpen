@@ -10,7 +10,7 @@ import type { TicketAsk } from '../leon/ticket-decisions.js';
 import { recommendedLabels, withRecommendationLine } from '../leon/recommended-option.js';
 import type { TicketState } from '../clients/workbench.js';
 import { askButtons } from './ask-buttons.js';
-import { queueView } from './decision-queue.js';
+import { logCounts, LOG_VIEW_MS, QUEUE_LOG_DATA, queueView } from './decision-queue.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
 import type { Job } from '../store/jobs.js';
@@ -23,7 +23,7 @@ import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
-import type { Notice, Notifier, NotifyResult, TicketHeading } from './notifier.js';
+import type { Notice, NoticeButton, Notifier, NotifyResult, TicketHeading } from './notifier.js';
 import { latestReport, recordReport } from '../store/report-details.js';
 import type { ReportKind } from '../store/report-details.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
@@ -88,6 +88,7 @@ export interface BriefInput {
   /** Ready tickets across projects; undefined when Workbench could not be asked. Mentioned only on a day nothing ran. */
   readyCount: number | undefined;
   held: Notice[];
+  logLine?: string;
   /** Leon's open questions that are not ticket decisions. */
   openQuestions: number;
   /** Keg services whose token is not in the vault; their projects are skipped. */
@@ -786,7 +787,7 @@ export function buildBrief(input: BriefInput): string {
   const alerts = new Set(input.held.map((notice) => notice.text)).size;
   const triage = latestStuckCount(input.db, input.now);
   const usageTight = highUsageLine(input.readings, input.tz) !== undefined || weeklyPaceNews(input.readings, input.now) !== undefined;
-  return bigPicture({
+  const picture = bigPicture({
     name: 'Morning brief',
     period: 'day',
     when: `since ${dayTime(input.since, input.tz)}`,
@@ -800,6 +801,15 @@ export function buildBrief(input: BriefInput): string {
       usageTight ? 'usage near its limit' : undefined,
     ],
   });
+  return input.logLine === undefined ? picture : `${picture}\n${input.logLine}`;
+}
+
+const LOG_DAYS = LOG_VIEW_MS / (24 * 60 * 60 * 1000);
+
+function logLineFor(db: DatabaseSync, now: Date): { line: string; buttons: NoticeButton[] } {
+  const counts = logCounts(db, now);
+  if (counts.lastWeek === 0) return { line: `Log: nothing in the last ${LOG_DAYS} days.`, buttons: [] };
+  return { line: `Log: ${counts.fresh} new since you last opened it, ${counts.lastWeek} in the last ${LOG_DAYS} days. Tap Log to read it.`, buttons: [{ label: 'Log', data: QUEUE_LOG_DATA }] };
 }
 
 /** The weekly digest Kevin gets: the big picture only (BULLPEN-169). */
@@ -1119,6 +1129,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const staleWaits = await staleWaitsOrUndefined(deps);
     const flow = await flowOrEmpty(deps);
     const held = deps.notifier.takeHeld();
+    const log = logLineFor(deps.db, now);
     const input: BriefInput = {
       db: deps.db,
       since,
@@ -1127,6 +1138,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       readings: latestReadings(deps.db, now),
       readyCount,
       held: held.notices,
+      logLine: log.line,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,
       decisionPlaces: decisions.picked.map(() => (decisions.queued ? 'queue' : 'sent')),
@@ -1142,7 +1154,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     };
     const ref = briefRef(fireAt);
     const predicted = buildBrief(input);
-    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref }))) return 'error';
+    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref, ...(log.buttons.length === 0 ? {} : { buttons: log.buttons }) }))) return 'error';
     held.clear();
     await sendTriageQuestions(deps, since, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };

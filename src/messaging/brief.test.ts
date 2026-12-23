@@ -879,3 +879,13 @@ test('BULLPEN-169: the full detail is stored with the sent summary and Leon answ
   assert.equal(reply.detail, briefDetail({ ...BASE, db: h.db, since: BRIEF_SINCE, resolved: new Set(), titles: new Map() }));
   assert.match(reply.detail, /^Done since Mon 08:00:\n- overpour: 5 tickets finished\.$/m);
 });
+
+test('LEON-LOG-5: the morning brief ends with one line about the log', async () => {
+  const h = runnerHarness();
+  const insert = h.db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state) VALUES (?, ?, NULL, ?, '{}', '', '', ?)");
+  insert.run(new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString(), 'exception', 'Deploy failed.', 'logged');
+  insert.run(new Date(BRIEF_NOW.getTime() - 2 * HOUR_MS).toISOString(), 'job_report', 'Release is live.', 'logged');
+  insert.run(new Date(BRIEF_NOW.getTime() - HOUR_MS).toISOString(), 'question', 'Ship it?', 'waiting');
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.equal(h.sent[0]?.split('\n').at(-1), 'Log: 2 new since you last opened it, 2 in the last 7 days. Tap Log to read it.');
+});
