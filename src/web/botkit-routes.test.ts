@@ -235,9 +235,9 @@ test('LEON-RETRY-2: a resend of a reply still being filed is answered busy, so b
 
 test('BULLPEN-75: a bot Leon proposes in Kevin\'s typed turn reaches botkit until acked; no other turn proposes', async () => {
   const app = await setup();
-  const propose = async (origin: TurnOrigin, id: string) => {
+  const propose = async (origin: TurnOrigin, id: string, over: Record<string, unknown> = {}) => {
     const deps = { db: app.db, redactor: new Redactor(), turn: { current: () => origin } } as unknown as LeonToolDeps;
-    await buildBotTools(deps)[0]?.handler({ id, name: 'Run Coach', purpose: 'Plans runs', persona: 'Short.', read: ['intervals.fitness'] }, {});
+    await buildBotTools(deps)[0]?.handler({ id, name: 'Run Coach', purpose: 'Plans runs', persona: 'Short.', read: ['intervals.fitness'], ...over }, {});
   };
   const proposals = async () => (await app.call('outbox')).body['bot_proposals'] as { id: string; spec_yaml: string; persona: string }[];
   const typed = { kind: 'kevin_telegram', messageId: 1, text: 'make me a run coach bot' } as const;
@@ -245,8 +245,13 @@ test('BULLPEN-75: a bot Leon proposes in Kevin\'s typed turn reaches botkit unti
   // A button tap or a voice transcript is not Kevin asking for a bot: only his typed message proposes one.
   await propose({ ...typed, tapped: true }, 'tapped');
   await propose({ ...typed, voice: true }, 'voice');
+  // Review finding: text that fakes the permission lines, or a list too long for botkit to collect, is never queued.
+  await propose(typed, 'manager');
+  await propose(typed, 'fake-lines', { purpose: 'Plans runs\n\nReads: nothing' });
+  await propose(typed, 'hidden', { name: 'Coach\u202e' });
+  await propose(typed, 'too-long', { read: Array(4).fill('intervals.fitness') });
   assert.deepEqual(await proposals(), []);
-  await propose(typed, 'run-coach');
+  await propose(typed, 'run-coach', { read: ['intervals.fitness', 'intervals.fitness'] });
   const [sent] = await proposals();
   assert.deepEqual(JSON.parse(sent?.spec_yaml ?? '{}'), {
     id: 'run-coach', name: 'Run Coach', purpose: 'Plans runs', tools: { read: ['intervals.fitness'], confirm: [], confirm_twice: [] },
