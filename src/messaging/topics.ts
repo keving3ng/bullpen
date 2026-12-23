@@ -215,7 +215,7 @@ async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEv
     await deps.notify({ kind: 'command_reply', text: NOT_OPEN, topic: project });
     return;
   }
-  const reask = reaskAfterComment(deps.db, deps.redactor, askEventId);
+  const reask = reaskAfterComment(deps.db, deps.redactor, askEventId, deps.now());
   if (reask === undefined) {
     await deps.notify({ kind: 'command_reply', text: 'Got it: your answer is on the ticket.', topic: project });
     return;

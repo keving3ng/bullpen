@@ -8,7 +8,7 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import {
-  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, resolvingOptions, unblockRefusal,
+  answerFromReply, answerFromTap, answerFromTyped, applyTicketAnswer, askNoticeRef, createTicketAnswerHandler, openTicketAsks, planTicketAsk, reaskAfterComment, resolvingOptions, TICKET_ASK_OPEN_MS, unblockRefusal,
 } from './ticket-decisions.js';
 import { ticketFingerprint } from '../triage/approval.js';
 import { createNotifier } from '../messaging/notifier.js';
@@ -510,5 +510,16 @@ test('BULLPEN-199: "Let runs there change code" switches an unprotected docs pro
     assert.equal(row.length, expected === 'code' ? 1 : 0, label);
     if (projectId === 'notes') assert.equal(calls.updates[0]?.[2]['status'], 'ready', label);
     assert.equal(/may change code and tests/.test(calls.comments[0]?.[1] ?? ''), expected === 'code', label);
+  }
+});
+
+test('BULLPEN-361: a question saved as a comment is asked again only while it is the latest question and not too old', () => {
+  const tooOld = new Date(Date.now() + TICKET_ASK_OPEN_MS * 2);
+  for (const [name, superseded, now] of [['open', false, new Date()], ['superseded', true, new Date()], ['too old', false, tooOld]] as const) {
+    const { db } = setup();
+    const askId = storeAsk(db);
+    appendEvent(db, new Redactor(), { actor: 'kevin', kind: 'ticket_decision', ticket: 'BULLPEN-62', payload: { askEventId: askId, result: 'recorded' } });
+    if (superseded) storeAsk(db);
+    assert.equal(reaskAfterComment(db, new Redactor(), askId, now) !== undefined, name === 'open', name);
   }
 });
