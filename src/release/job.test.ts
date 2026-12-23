@@ -289,6 +289,13 @@ test('silent gate: a credential that comes back empty is logged and leaves the r
   assert.equal(h.runs.length, 0, 'no release started');
 });
 
+test('BULLPEN-366: a hold that clears and comes back is logged again, for the gate and for the empty credential', async () => {
+  const h = setup({ auth: undefined, autonomy: [false, true, true, false, true] });
+  await h.beats(5);
+  const held = h.stages().filter((stage) => stage === 'release_gate' || stage === 'release_no_credential');
+  assert.deepEqual(held, ['release_gate', 'release_no_credential', 'release_gate', 'release_no_credential']);
+});
+
 test('BULLPEN-191: a release waits for any project\'s runs and never interrupts one; at the limit the wait is reported and the hold lifts for a beat', async () => {
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
   const h = setup({ activeRuns: active });

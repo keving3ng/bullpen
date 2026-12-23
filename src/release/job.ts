@@ -444,7 +444,6 @@ export class ReleaseJob {
       this.waiting = undefined;
       return;
     }
-    this.noCredentialHead = undefined;
     if (this.waitsForRuns(waiting)) return;
     this.startRelease(ready, auth);
   }
