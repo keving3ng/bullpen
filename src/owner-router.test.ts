@@ -232,7 +232,7 @@ test('LEON-REPLY-1: a typed message whose turn ends with no words still gets one
         return reply;
       },
     };
-    const route = createOwnerMessageRouter({ db, redactor, leon, notifier, leonSpokeIn: () => leonNotices > 0, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+    const route = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: () => leonNotices, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
     await route({ text: 'status?', messageId: 3 });
     const label = `${JSON.stringify(reply)} ${during}`;
     assert.equal(sent.some((text) => /without writing a reply/.test(text)), expectsFallback, label);
@@ -260,7 +260,7 @@ test('LEON-REPLY-10: a heartbeat notice queued ahead of Kevin\'s message does no
     },
   };
   const route = createOwnerMessageRouter({
-    db, redactor, leon, notifier, leonSpokeIn: leonNotify.spokeIn,
+    db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn,
     holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' },
   });
   const fallbacks = (): number => sent.filter((text) => /without writing a reply/.test(text)).length;
@@ -268,4 +268,29 @@ test('LEON-REPLY-10: a heartbeat notice queued ahead of Kevin\'s message does no
   assert.equal(fallbacks(), 1, sent.join('\n---\n'));
   await route({ text: 'deploy?', messageId: 4 });
   assert.equal(fallbacks(), 1, 'a turn that asked Kevin something needs no fallback');
+});
+
+test('LEON-REPLY-11: a later wordless turn on the same message id (a second tap on one message) still gets the fallback', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  seedDirectiveZero(db);
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => new Date('2026-12-03T15:00:00Z'), send: async (text) => { sent.push(text); } });
+  const turn = new TurnContext();
+  const leonNotify = createLeonNotify(turn, (notice) => notifier.notify(notice));
+  let calls = 0;
+  const leon = {
+    handle: async (_text: string, origin: TurnOrigin): Promise<string> => {
+      calls += 1;
+      turn.begin(origin);
+      if (calls === 1) await leonNotify.notify({ kind: 'question', text: 'Next question?' });
+      turn.end();
+      return '';
+    },
+  };
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+  const fallbacks = (): number => sent.filter((text) => /without writing a reply/.test(text)).length;
+  await route({ text: 'answer one', messageId: 50 });
+  await route({ text: 'answer two', messageId: 50 });
+  assert.equal(fallbacks(), 1, sent.join('\n---\n'));
 });
