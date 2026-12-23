@@ -63,13 +63,17 @@ export function isSensitiveTicket(ticket: Pick<WorkbenchTicket, 'title' | 'descr
   });
 }
 
-/** Kevin's approval (22 Dec 2026, 06:39 UTC) of these six ids, each bound to its text digest. */
 export const SELF_START_GRANTS: readonly SelfStartGrant[] = [
   { ticket: 'BULLPEN-239', digest: '41ec78f7d9f1f4864335814b1684e99fa1173ed430c9344498dd4c9cd8b74c1c' },
   { ticket: 'BULLPEN-252', digest: 'f1d1fdbf8742790d3d298645e48e0b8995329dd9f5aaafda2b5768b8a3ca2d79' },
   { ticket: 'BULLPEN-253', digest: '3448db05428abca2919b9faecb4c41d6e01cb801114eaac006d1951ca15a85d1' },
   { ticket: 'BULLPEN-267', digest: '91fb0a8cde941cd08cded128e8003c925b396a97f92db93112fa3b688c472221' },
   { ticket: 'BULLPEN-271', digest: '124981cb412ea0d6ed6d89ac2133c1f82713265f998e5a878e1ab5a679c9daba' },
+  { ticket: 'BULLPEN-292', digest: 'b05058c2c6477a8912445d52bc6f87a6d891e85deee1b37e52bf67a61d6265cc' },
+  { ticket: 'BULLPEN-297', digest: 'fdef63123891d103eed65c6bae8d063e582d1f192f3b5317b665e6c8b7d5a718' },
+  { ticket: 'BULLPEN-329', digest: 'ff58ae27466f420428b60168e4bbdceca1b4606b524a4999cb483fdece5e008e' },
+  { ticket: 'BULLPEN-344', digest: '9fbaede7cde1d2f452968e46e80d10d337dff1b339adf96e8408b44b4d14807a' },
+  { ticket: 'BULLPEN-346', digest: '926207c35486cd2acdff09cdb60251f7d8324ef84f74188587c9adfc47182299' },
 ];
 
 /**
