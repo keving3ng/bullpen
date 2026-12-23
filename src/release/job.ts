@@ -113,6 +113,9 @@ export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 export const SPRINT_DRAIN_MS = 30 * 60 * 1000;
 export const SPRINT_DRAIN_GAP_MS = 4 * 60 * 60 * 1000;
 
+/** BULLPEN-378: a wait holds new starts for at most this long, then starts flow and the look logs the runs still active. */
+export const RELEASE_HOLD_CAP_MS = 60 * 60 * 1000;
+
 /** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
 export const MAX_DEFERRED_TRIES = 3;
 /** Tries at closing a live release's tickets (one per beat) before the rest are reported stranded. */
@@ -269,6 +272,8 @@ interface ReleaseWait {
   sinceMs: number;
   head: string;
   announced: boolean;
+  /** BULLPEN-378: the hold-cap event is logged once per wait. */
+  capLogged: boolean;
 }
 
 interface RunResult {
@@ -461,8 +466,23 @@ export class ReleaseJob {
    */
   holdReason(): string | undefined {
     if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
-    if (this.waiting !== undefined && (this.holdingStarts || this.requested())) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    // BULLPEN-378: from Keg's accepting the release to its container swap, nothing may start (a run would be killed).
+    if (openRelease(this.deps.db)?.state === 'submitted') return 'a Bullpen release that Keg accepted is swapping in';
+    if (this.waiting !== undefined && !this.holdCapped() && (this.holdingStarts || this.requested())) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     return undefined;
+  }
+
+  /** BULLPEN-378: whether the current wait has held new starts for RELEASE_HOLD_CAP_MS, so the hold lifts. */
+  private holdCapped(): boolean {
+    return this.waiting !== undefined && this.deps.now().getTime() - this.waiting.sinceMs >= RELEASE_HOLD_CAP_MS;
+  }
+
+  /** BULLPEN-378: logs once per wait that its hold lifted at the cap, naming the runs it still waited for. */
+  private logHoldCap(waiting: ReleaseWait): void {
+    if (waiting.capLogged || this.waiting !== waiting || !this.holdCapped()) return;
+    waiting.capLogged = true;
+    const waitedMs = this.deps.now().getTime() - waiting.sinceMs;
+    this.event('deploy', { stage: 'release_hold_capped', head: waiting.head, waitedMs, runs: this.deps.supervisor.activeRuns().map(runRef) });
   }
 
   /** Resolves once no release is being prepared or run in this process. */
@@ -547,9 +567,10 @@ export class ReleaseJob {
       this.noCredentialHead = undefined;
       return;
     }
-    const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
+    const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false, capLogged: false };
     waiting.head = ready.head;
     this.waiting = waiting;
+    this.logHoldCap(waiting);
     this.holdingStarts = this.updateHold(this.deps.now());
     if (this.waitsForRuns(waiting)) return;
     const auth = await this.releaseAuth(ready.head);
