@@ -1198,6 +1198,7 @@ test('BULLPEN-394: a failed event write while reading the coordinator\'s output 
   const runId = await dispatchAndWait(h);
   assert.equal(h.spawns.length, 1);
   assert.equal(h.runRow(runId)?.['status'], 'done');
+  assert.ok(kinds(h.events()).includes('deploy'), 'the deploy event on the same line as the failed write is still recorded');
 });
 
 test('limit fixture → released, usage_pause with resetsAt', async () => {

@@ -2727,11 +2727,11 @@ export class Supervisor {
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return fixed(run.termination);
-      const finished = outcome.kind === 'ok' || this.keepsResultDespiteError(run, outcome);
       // BULLPEN-307: whatever the stopped attempt wrote, a visual change is not a cheaper model's to finish.
       const visual = run.visualSwitch;
       run.visualSwitch = undefined;
       if (visual !== undefined) return { decision: { kind: 'blocked', reason: `This needs a visual change (${visual}), which runs on the frontier model` }, modelFixable: true };
+      const finished = outcome.kind === 'ok' || this.keepsResultDespiteError(run, outcome);
       if (run.restartReason !== undefined && !(finished && existsSync(run.paths.resultFile))) {
         // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS. (An attempt that finished with
         // a result just as the restart landed keeps its result.)
@@ -3598,6 +3598,12 @@ export class Supervisor {
       this.noteProgress(run, event);
       if (event.kind === 'usage') this.observeUsage(run, event.payload);
       if (event.kind === 'deploy') run.deployCommandsSeen += 1;
+      this.recordStreamEvent(run, event);
+    }
+  }
+
+  private recordStreamEvent(run: ActiveRun, event: ParsedEvent): void {
+    try {
       this.event(event.kind, {
         actor: run.agent,
         project: run.project.name,
@@ -3605,6 +3611,8 @@ export class Supervisor {
         directive: run.directive.id,
         payload: event.payload,
       });
+    } catch (error) {
+      this.reportUnrecordedLine(run, error);
     }
   }
 
