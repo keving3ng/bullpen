@@ -51,6 +51,11 @@ export interface TicketStartGate {
   ask(ticket: string, fingerprint: string): Promise<void>;
   /** Reads Kevin's new answers; a denied ticket that is still Ready with the same text becomes Blocked, once per denial. */
   applyAnswers(): Promise<void>;
+  /**
+   * BULLPEN-330: whether Keg lists a request for this ticket, at any text, that Kevin denied or has not answered yet,
+   * whether or not Bullpen recorded it or read its answer. True (fail closed) when Keg's list cannot be read.
+   */
+  deniedOrWaitingAtKeg(ticket: string): Promise<boolean>;
 }
 
 export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGate {
@@ -138,6 +143,14 @@ export function createTicketStartGate(deps: TicketStartGateDeps): TicketStartGat
         } catch (error) {
           logError('ticket_start_answer', row.ticket, error);
         }
+      }
+    },
+    async deniedOrWaitingAtKeg(ticket) {
+      try {
+        return (await keg.list()).some((start) => start.ticket === ticket && (start.state === 'denied' || start.state === 'pending'));
+      } catch (error) {
+        logError('ticket_start_list', ticket, error);
+        return true;
       }
     },
   };

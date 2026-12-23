@@ -174,7 +174,9 @@ async function candidateFor(
   if (prototypeRefusal !== undefined) return refused(base, directive.directiveId, prototypeRefusal);
   const trusted = (deps.trustedStarts === true || project.workbenchProject === 'bench') && isTrustedCreatorStart(ticket);
   const realStatus = isProtectedProject(project) ? await deps.ticketStarts.status(ticket) : undefined;
-  const selfWindow = project.name === SELF_PROJECT && realStatus === 'unasked' && windowAllowsTicket(deps.db, ticket, realStatus, deps.now());
+  // BULLPEN-330: Keg's list is read last, so an older request denied or still open at Keg (answer not applied yet) refuses the window.
+  const selfWindow = project.name === SELF_PROJECT && realStatus === 'unasked' && windowAllowsTicket(deps.db, ticket, realStatus, deps.now())
+    && !(await deps.ticketStarts.deniedOrWaitingAtKeg(ticket.id));
   const start = isProtectedProject(project) && realStatus !== undefined ? { fingerprint: ticketFingerprint(ticket), status: selfWindow ? 'approved' as const : realStatus, ...(trusted ? { trusted: true as const } : {}), ...(selfWindow ? { selfWindow: true as const } : {}) } : undefined;
   const passed = { ...base, directiveId: directive.directiveId, ...(start === undefined ? {} : { start }) };
   if (start !== undefined && start.status !== 'approved') return { ...passed, verdict: 'refused', reason: START_UNAPPROVED_REASON };

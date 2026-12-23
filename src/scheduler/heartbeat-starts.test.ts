@@ -514,3 +514,28 @@ test('BULLPEN-126: with the flag on, a human-held label, an unauthenticated crea
     assert.equal(w.starts.every((start) => start.state === 'pending'), true, name);
   }
 });
+
+/** BULLPEN-267's text as Kevin granted it in the BULLPEN-326 start window. */
+const GRANTED_267: Partial<WorkbenchTicket> = {
+  title: 'Show Leon where work waits between implementation and healthy release',
+  description: 'Approved process review #8 (Dec 19). Reuse the BULLPEN-96 scoreboard history in briefings. Separate queued, active, implemented and verified, waiting for release, live and external waits.',
+  acceptance: 'Show stage counts and median implementation and release waits with time windows. Verify five ticket timelines including a retry and a failed release. Count each ticket once per stage, mark missing times unknown and never label a merge live.',
+};
+
+test('BULLPEN-330: the start window reads Keg\'s list at any text: a request Bullpen has not read (denied or waiting) or an unreadable list refuses it', async () => {
+  const cases: Array<[string, (w: World) => void, string[]]> = [
+    ['nothing at Keg: the window starts it', () => undefined, ['BULLPEN-267']],
+    ['denied at an earlier text, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-267', project_id: 'bullpen', fingerprint: 'earlier-text', state: 'denied' }), []],
+    ['denied after an earlier start, answer not read yet', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-267', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-267') as WorkbenchTicket), state: 'denied' }), []],
+    ['waiting for Kevin, request not recorded', (w) => w.starts.push({ id: 'old', task_id: 'BULLPEN-267', project_id: 'bullpen', fingerprint: ticketFingerprint(w.tickets.get('BULLPEN-267') as WorkbenchTicket), state: 'pending' }), []],
+    ['Keg list unreadable', (w) => { w.keg.mode = 'down'; }, []],
+  ];
+  for (const [name, arrange, started] of cases) {
+    const w = world();
+    w.add('BULLPEN-267', 'bullpen', GRANTED_267);
+    arrange(w);
+    await w.beat();
+    assert.deepEqual(tickets(w), started, name);
+    if (w.keg.mode === 'down') assert.ok(errorStages(w.db).includes('ticket_start_list'), name);
+  }
+});
