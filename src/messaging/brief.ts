@@ -22,7 +22,7 @@ import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
 import type { WindowReading } from '../usage/readings.js';
 import { isWeeklyPaceTight, weeklyPaceLine } from '../usage/weekly-pace.js';
-import type { Notice, Notifier, TicketHeading } from './notifier.js';
+import type { Notice, Notifier, NotifyResult, TicketHeading } from './notifier.js';
 import { latestReport, recordReport } from '../store/report-details.js';
 import type { ReportKind } from '../store/report-details.js';
 import { ticketSummary } from '../store/ticket-summaries.js';
@@ -99,10 +99,9 @@ export interface BriefInput {
   /** BULLPEN-159: the backup-billing line (API credit and OpenRouter switches and this month's spend). */
   failoverLine?: string;
   /** Ticket decisions sent right after the brief (BULLPEN-66). */
-  decisions?: number;
+  decisionPlaces?: readonly DecisionPlace[];
   /** Open ticket decisions beyond the ones sent (over the cap); counted in the same line. */
   moreDecisions?: number;
-  decisionsQueued?: boolean;
   sentDecisions?: readonly SentDecision[];
   /** Tickets blocked on Kevin that the runner read as no longer blocked in Workbench. */
   resolved?: ReadonlySet<string>;
@@ -497,43 +496,78 @@ function sentDecisionList(already: readonly SentDecision[]): string {
   return already.map((decision) => (decision.link === undefined ? decision.ticket : `${decision.ticket} ${decision.link}`)).join(', ');
 }
 
+export type DecisionPlace = 'sent' | 'queue' | 'telegram' | 'failed';
+
+const DECISION_PLACES: readonly DecisionPlace[] = ['sent', 'queue', 'telegram', 'failed'];
+
+const PLACE_WORDS: Record<DecisionPlace, string> = {
+  sent: 'sent below with buttons',
+  queue: 'waiting in the queue',
+  telegram: 'waiting for Telegram to recover',
+  failed: 'not sent',
+};
+
 interface DecisionCounts {
-  sent: number;
-  queued: boolean;
+  places: readonly DecisionPlace[];
   more: number;
   already: readonly SentDecision[];
+}
+
+interface PlaceGroup {
+  place: DecisionPlace;
+  count: number;
 }
 
 function isAre(count: number): string {
   return plural(count, 'is', 'are');
 }
 
-function placeOf(counts: DecisionCounts): string {
-  return counts.queued ? 'waiting in the queue' : 'sent below with buttons';
+function placeGroups(places: readonly DecisionPlace[]): PlaceGroup[] {
+  return DECISION_PLACES.map((place) => ({ place, count: places.filter((each) => each === place).length })).filter((group) => group.count > 0);
+}
+
+function mixedPlaces(groups: readonly PlaceGroup[]): string {
+  const parts = groups.map((group) => `${group.count} ${isAre(group.count)} ${PLACE_WORDS[group.place]}`);
+  const last = parts.pop() ?? '';
+  return `${parts.join(', ')} and ${last}`;
 }
 
 function belowPart(counts: DecisionCounts): string {
-  const { sent, more } = counts;
-  if (more > 0) return `the first ${sent} of the other ${sent + more} are ${placeOf(counts)}`;
-  return `${sent} ${isAre(sent)} ${placeOf(counts)}`;
+  const sent = counts.places.length;
+  const groups = placeGroups(counts.places);
+  const of = `the first ${sent} of the other ${sent + counts.more}`;
+  const [only] = groups;
+  if (groups.length === 1 && only !== undefined) return counts.more > 0 ? `${of} are ${PLACE_WORDS[only.place]}` : `${sent} ${isAre(sent)} ${PLACE_WORDS[only.place]}`;
+  return counts.more > 0 ? `of ${of}, ${mixedPlaces(groups)}` : mixedPlaces(groups);
 }
 
 function withSentDecisions(counts: DecisionCounts): Need {
-  const { sent, more, already } = counts;
-  const total = sent + more + already.length;
+  const { places, more, already } = counts;
+  const total = places.length + more + already.length;
   const head = `Answer ${total} ticket ${plural(total, 'decision', 'decisions')}: ${already.length} already sent (${sentDecisionList(already)})`;
-  const line = sent + more === 0 ? `${head}.` : `${head}; ${belowPart(counts)}.`;
+  const line = places.length + more === 0 ? `${head}.` : `${head}; ${belowPart(counts)}.`;
   return { line: bullet(line), items: total };
+}
+
+function unsentPart(counts: DecisionCounts): string {
+  const sent = counts.places.length;
+  const groups = placeGroups(counts.places);
+  const [only] = groups;
+  if (groups.length !== 1 || only === undefined) return counts.more > 0 ? `of the first ${sent}, ${mixedPlaces(groups)}` : mixedPlaces(groups);
+  if (counts.more > 0) return `the first ${sent} ${isAre(sent)} ${PLACE_WORDS[only.place]}`;
+  return sent === 1 ? `it is ${PLACE_WORDS[only.place]}` : `they are ${PLACE_WORDS[only.place]}`;
+}
+
+function decisionCountsOf(input: BriefInput): DecisionCounts {
+  return { places: input.decisionPlaces ?? [], more: input.moreDecisions ?? 0, already: input.sentDecisions ?? [] };
 }
 
 /** "Answer 9 ticket decisions; the first 8 are sent below with buttons." */
 function decisionNeed(counts: DecisionCounts): Need | undefined {
-  const { sent, more } = counts;
   if (counts.already.length > 0) return withSentDecisions(counts);
-  const total = sent + more;
+  const total = counts.places.length + counts.more;
   if (total <= 0) return undefined;
-  if (more > 0) return { line: bullet(`Answer ${total} ticket decisions; the first ${sent} ${isAre(sent)} ${placeOf(counts)}.`), items: total };
-  return { line: bullet(total === 1 ? `Answer 1 ticket decision; it is ${placeOf(counts)}.` : `Answer ${total} ticket decisions; they are ${placeOf(counts)}.`), items: total };
+  return { line: bullet(`Answer ${total} ticket ${plural(total, 'decision', 'decisions')}; ${unsentPart(counts)}.`), items: total };
 }
 
 /** Every ticket's latest state over the Kevin lookback: where tickets still blocked on Kevin are found. */
@@ -575,7 +609,7 @@ function briefBase(input: BriefInput): ReportBase {
   const tess = blockedQuestionsSince(input.db, input.since, input.now).length;
   const wanted = needs([
     ...ticketNeeds(standing, parked, input.resolved, input.now, titleOf),
-    decisionNeed({ sent: input.decisions ?? 0, queued: input.decisionsQueued === true, more: input.moreDecisions ?? 0, already: input.sentDecisions ?? [] }),
+    decisionNeed(decisionCountsOf(input)),
     countNeed(tess, 'Answer Tess\'s question about a new ticket; it is sent below.', (n) => `Answer Tess's ${n} questions about new tickets; they are sent below.`),
     countNeed(input.openQuestions, 'Leon is waiting for your reply to a question.', (n) => `Leon is waiting for your replies to ${n} questions.`),
     need(missingTokenLine(input.missingKegTokens)),
@@ -797,7 +831,7 @@ export function ticketsWithoutTitles(db: DatabaseSync, since: Date, now: Date, k
 export interface BriefRunnerDeps {
   db: DatabaseSync;
   redactor: Redactor;
-  notifier: Pick<Notifier, 'notify' | 'takeHeld'>;
+  notifier: Pick<Notifier, 'notify' | 'takeHeld' | 'editByRef'>;
   tz: string;
   now: () => Date;
   /** Ready tickets across projects (Workbench). A failure only omits the Queue count. */
@@ -975,18 +1009,30 @@ async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<OpenDeci
  * After the brief, one message per never-sent ticket decision with its original ask buttons, so a tap unblocks the
  * ticket in code. Questions Leon deferred to the brief go out here for the first time, and only once.
  */
-async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketAsk[]): Promise<void> {
-  for (const ask of asks) {
-    const text = `Decision waiting: ${ask.question}`;
-    // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
-    const ref = askNoticeRef(ask.eventId);
-    const tickets = [await headingFor(deps, ask.ticket)];
-    const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref, tickets } : { kind: 'question', text, ref, tickets, buttons: askButtons(ask.eventId, ask.options) };
-    try {
-      await deps.notifier.notify(notice);
-    } catch (error) {
-      logSendFailure(deps, 'brief_decision_send', error);
-    }
+async function sendTicketDecisions(deps: BriefRunnerDeps, asks: readonly TicketAsk[]): Promise<DecisionPlace[]> {
+  const places: DecisionPlace[] = [];
+  for (const ask of asks) places.push(await sendTicketDecision(deps, ask));
+  return places;
+}
+
+function placeOfResult(result: NotifyResult): DecisionPlace {
+  if (result === 'sent' || result === 'updated') return 'sent';
+  if (result === 'waiting' || result === 'deduped') return 'queue';
+  if (result === 'queued') return 'telegram';
+  return 'failed';
+}
+
+async function sendTicketDecision(deps: BriefRunnerDeps, ask: TicketAsk): Promise<DecisionPlace> {
+  const text = `Decision waiting: ${ask.question}`;
+  // The ref records the delivery: a deferred question counts as seen by Kevin from here (ticket-decisions.ts).
+  const ref = askNoticeRef(ask.eventId);
+  const tickets = [await headingFor(deps, ask.ticket)];
+  const notice: Notice = ask.options.length === 0 ? { kind: 'question', text, ref, tickets } : { kind: 'question', text, ref, tickets, buttons: askButtons(ask.eventId, ask.options) };
+  try {
+    return placeOfResult(await deps.notifier.notify(notice));
+  } catch (error) {
+    logSendFailure(deps, 'brief_decision_send', error);
+    return 'failed';
   }
 }
 
@@ -1029,14 +1075,33 @@ function recordTicketRead(reads: TicketReads, kevinBlocks: readonly string[], re
   if (kevinBlocks.includes(id) && ticket.status !== 'blocked') reads.resolved.add(id);
 }
 
-async function sendSummary(deps: BriefRunnerDeps, kind: ReportKind, summary: string): Promise<boolean> {
+async function sendSummary(deps: BriefRunnerDeps, notice: Notice & { kind: ReportKind }): Promise<boolean> {
+  const { kind } = notice;
   try {
-    await deps.notifier.notify({ kind, text: summary });
+    await deps.notifier.notify(notice);
   } catch (error) {
     logSendFailure(deps, `${kind}_send`, error);
     return false;
   }
   return true;
+}
+
+function briefRef(fireAt: Date): string {
+  return `brief:${fireAt.toISOString()}`;
+}
+
+function decisionLineOf(input: BriefInput): string {
+  return decisionNeed(decisionCountsOf(input))?.line ?? '';
+}
+
+async function correctDecisionLine(deps: BriefRunnerDeps, ref: string, actual: BriefInput, summary: string): Promise<void> {
+  const results = await deps.notifier.editByRef(ref, () => summary);
+  if (results.includes('edited')) return;
+  try {
+    await deps.notifier.notify({ kind: 'brief', text: `Brief update:\n${decisionLineOf(actual)}` });
+  } catch (error) {
+    logSendFailure(deps, 'brief_update_send', error);
+  }
 }
 
 /** Job runner for the `brief` kind. Held notices are cleared only after the brief was sent. */
@@ -1064,9 +1129,8 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       held: held.notices,
       openQuestions: pendingGeneralAskCount(deps.db),
       missingKegTokens,
-      decisions: decisions.picked.length,
+      decisionPlaces: decisions.picked.map(() => (decisions.queued ? 'queue' : 'sent')),
       moreDecisions: decisions.more,
-      decisionsQueued: decisions.queued,
       sentDecisions: decisions.already,
       resolved,
       titles,
@@ -1076,12 +1140,15 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
       ...(deps.failoverLine === undefined ? {} : { failoverLine: deps.failoverLine() }),
       ...flow,
     };
-    const summary = buildBrief(input);
-    if (!(await sendSummary(deps, 'brief', summary))) return 'error';
+    const ref = briefRef(fireAt);
+    const predicted = buildBrief(input);
+    if (!(await sendSummary(deps, { kind: 'brief', text: predicted, ref }))) return 'error';
     held.clear();
     await sendTriageQuestions(deps, since, now);
-    await sendTicketDecisions(deps, decisions.picked);
-    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(input) });
+    const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
+    const summary = buildBrief(actual);
+    if (summary !== predicted) await correctDecisionLine(deps, ref, actual, summary);
+    recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(actual) });
     return 'ok';
   };
 }
@@ -1127,7 +1194,7 @@ export function createDigestRunner(deps: BriefRunnerDeps): JobRunner {
       ...(deps.selfDeploys === undefined ? {} : { approvalLine: approvalRateLine(approvalRate(deps.db, now)) }),
     };
     const summary = buildDigest(input);
-    if (!(await sendSummary(deps, 'digest', summary))) return 'error';
+    if (!(await sendSummary(deps, { kind: 'digest', text: summary }))) return 'error';
     recordReport(deps.db, deps.redactor, { kind: 'digest', at: now.toISOString(), summary, detail: digestDetail(input) });
     return 'ok';
   };

@@ -569,6 +569,28 @@ test('LEON-NOTICE-7: a decision still waiting in Kevin\'s queue only goes back t
   assert.doesNotMatch(`${single}\n${mixed}`, /sent below/);
 });
 
+test('LEON-NOTICE-9: the brief words each decision by what happened to it: one sent below, the next waiting in the queue behind it', async () => {
+  const actual = '- Answer 2 ticket decisions; 1 is sent below with buttons and 1 is waiting in the queue.';
+  for (const editable of [true, false]) {
+    const h = runnerHarness();
+    const edits: string[] = [];
+    h.deps.notifier = createNotifier({
+      db: h.db, redactor: h.deps.redactor, tz: TZ, now: () => BRIEF_NOW, decisionQueue: true,
+      send: async (text) => { h.sent.push(text); return [h.sent.length]; },
+      ...(editable ? { edit: async (_messageId: number, text: string) => { edits.push(text); } } : {}),
+    });
+    const ts = new Date(BRIEF_NOW.getTime() - 60_000).toISOString();
+    for (const ticket of ['BULLPEN-62', 'BULLPEN-63']) {
+      const payload = JSON.stringify({ question: `${ticket}: ship it?`, options: ['Yes', 'No'], ticket, resolving: [0], deferred: true });
+      h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', ?, ?)").run(ts, ticket, payload);
+    }
+    assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+    const seen = editable ? (edits.at(-1) ?? '') : h.sent.filter((text) => !text.includes('Decision waiting')).join('\n');
+    assert.ok(seen.split('\n').includes(actual), `editable=${String(editable)}\n${h.sent.join('\n---\n')}\n---edits---\n${edits.join('\n')}`);
+    assert.ok((latestReport(h.db, 'brief')?.summary ?? '').split('\n').includes(actual), latestReport(h.db, 'brief')?.summary);
+  }
+});
+
 // ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
 
 interface BusyEvent {
@@ -618,7 +640,7 @@ const PHONE_CHARS = 1_400;
 test('a busy day fits on one phone screen, leads with what needs Kevin, and groups and merges', () => {
   const selfDeploys = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-36' }), selfDeployRow({ ticket: 'BULLPEN-37' })];
   const text = briefDetail({
-    ...BASE, db: busyDayDb(), readings: [reading('five_hour', 0.5), reading('seven_day', 0.6)], openQuestions: 0, decisions: 1, selfDeploys,
+    ...BASE, db: busyDayDb(), readings: [reading('five_hour', 0.5), reading('seven_day', 0.6)], openQuestions: 0, decisionPlaces: ['sent'], selfDeploys,
     held: [{ kind: 'exception', ref: 'BULLPEN-35', text: 'run for BULLPEN-35 failed' }],
     titles: new Map([['BULLPEN-51', 'Done clears the park reason']]),
   });
@@ -720,7 +742,7 @@ test('the brief runner drops a Kevin block that Workbench reads as no longer blo
 });
 
 test('open ticket decisions beyond the cap are still counted', () => {
-  const text = briefDetail({ ...BASE, db: openDatabase(':memory:'), decisions: 8, moreDecisions: 2 });
+  const text = briefDetail({ ...BASE, db: openDatabase(':memory:'), decisionPlaces: Array.from({ length: 8 }, () => 'sent' as const), moreDecisions: 2 });
   assert.equal(text.split('\n').slice(0, 2).join('\n'), 'Morning brief: 10 things need you.\n- Answer 10 ticket decisions; the first 8 are sent below with buttons.');
 });
 
@@ -758,7 +780,7 @@ const BUSY_TITLES = /Self-deploy README|login bodies|Dark mode|Faster checkout|C
 test('BULLPEN-169: from a busy day, the brief and digest are a few sentences plus Kevin\'s actions, one line each', () => {
   const selfDeploys = [selfDeployRow({}), selfDeployRow({ ticket: 'BULLPEN-37', state: 'rolled_back' })];
   const brief = buildBrief({
-    ...BASE, db: busyDayDb(), decisions: 1, selfDeploys,
+    ...BASE, db: busyDayDb(), decisionPlaces: ['sent'], selfDeploys,
     held: [{ kind: 'exception', ref: 'BULLPEN-35', text: 'run for BULLPEN-35 failed' }],
     titles: new Map([['BULLPEN-51', 'Done clears the park reason']]),
   });
