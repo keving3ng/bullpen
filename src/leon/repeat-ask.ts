@@ -78,6 +78,14 @@ export function sameKeyAsk(
 /** BULLPEN-200: how long Kevin's answer to a ticket's decision stands against the same question asked again. */
 export const ANSWER_STANDS_MS = 30 * 24 * 60 * 60 * 1000;
 
+const REUSED_RESULT = 'ready';
+
+export interface AskedTicket {
+  ticket: string;
+  fingerprint: string;
+  blockerReason: string;
+}
+
 /** BULLPEN-200: Kevin's earlier answer to an equivalent question, to show instead of asking him again. */
 export interface EarlierAnswer {
   askId: number;
@@ -93,14 +101,16 @@ export interface EarlierAnswer {
  * Bullpen withdrew because it never reached him was not answered.
  */
 export function answeredAsk(
-  db: DatabaseSync, now: Date, ticket: string, equivalent: (asked: Record<string, unknown>, answer: string) => boolean,
+  db: DatabaseSync, now: Date, current: AskedTicket, equivalent: (asked: Record<string, unknown>, answer: string) => boolean,
 ): EarlierAnswer | undefined {
   const since = new Date(now.getTime() - ANSWER_STANDS_MS).toISOString();
   const rows = db
     .prepare(`SELECT a.id, a.payload AS asked, d.ts, json_extract(d.payload, '$.answer') AS answer FROM events d
       JOIN events a ON a.id = json_extract(d.payload, '$.askEventId') AND a.kind = 'ask'
-      WHERE d.kind = 'ticket_decision' AND d.actor = ? AND d.ts >= ? AND upper(a.ticket) = ? ORDER BY d.id DESC`)
-    .all(KEVIN_ACTOR, since, ticket.toUpperCase());
+      WHERE d.kind = 'ticket_decision' AND d.actor = ? AND d.ts >= ? AND upper(a.ticket) = ?
+        AND json_extract(d.payload, '$.result') = ? AND json_extract(a.payload, '$.fingerprint') = ? AND json_extract(a.payload, '$.blockerReason') = ?
+      ORDER BY d.id DESC`)
+    .all(KEVIN_ACTOR, since, current.ticket.toUpperCase(), REUSED_RESULT, current.fingerprint, current.blockerReason);
   for (const row of rows) {
     const answer = row['answer'];
     if (typeof answer !== 'string' || answer.trim() === '') continue;

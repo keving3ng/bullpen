@@ -8,6 +8,7 @@ import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protec
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
+import { ticketFingerprint } from '../triage/approval.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -664,6 +665,8 @@ export interface TicketAskPlan {
   deferred: boolean;
   /** The options as sent, in order (BULLPEN-178 stores the closing marks against them). */
   options: readonly string[];
+  fingerprint: string;
+  blockerReason: string;
 }
 
 export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; reason: string };
@@ -709,15 +712,17 @@ export async function planTicketAsk(
   // BULLPEN-236 (release reviewer on BULLPEN-178): Kevin sees, in code's words, how each marked option closes the ticket.
   const outcomes = closing.map((mark) => `"${options[mark.index] ?? ''}" closes ${ticket} as ${mark.outcome}.`);
   const asked = outcomes.length === 0 ? named : `${named}\n${outcomes.join(' ')}`;
+  const fingerprint = ticketFingerprint(state.ticket);
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
+    fingerprint,
     resolving: [...new Set([...resolvingOptions(options, ticket, keepBlocked), ...closing.map((mark) => mark.index)])].sort((a, b) => a - b),
     priority: state.ticket.priority,
   };
   if (deferred) payload['deferred'] = true;
   if (closing.length > 0) payload['closing'] = closing;
-  return { ok: true, plan: { question: asked, ticket, project: project.name, payload, deferred, options } };
+  return { ok: true, plan: { question: asked, ticket, project: project.name, payload, deferred, options, fingerprint, blockerReason: state.blocker.reason } };
 }
 
 const sameLabel = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();

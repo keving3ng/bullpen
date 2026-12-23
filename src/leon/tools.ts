@@ -9,6 +9,7 @@ import { queueView } from '../messaging/decision-queue.js';
 import { resolveAskOptions } from './ask-options.js';
 import { recommendedFirst, recommendedLabels, withRecommendationLine } from './recommended-option.js';
 import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
+import type { TicketAskPlan } from './ticket-decisions.js';
 import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
@@ -187,6 +188,15 @@ function buildServiceStatusTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   );
 }
 
+function earlierTicketAnswer(deps: LeonToolDeps, now: Date, plan: TicketAskPlan, decisionKey: string): string | undefined {
+  if (decisionKey === '') return undefined;
+  const question = deps.redactor.redact(plan.question);
+  const current = { ticket: plan.ticket, fingerprint: plan.fingerprint, blockerReason: deps.redactor.redact(plan.blockerReason) };
+  const earlier = answeredAsk(deps.db, now, current, (asked) => asked['decision'] === decisionKey && asked['question'] === question);
+  if (earlier === undefined) return undefined;
+  return `not sent: ${earlierAnswerLine(plan.ticket, earlier)}. Act on that answer instead of asking again; it approves no start, release, access, secret or deletion. Only a decision that really changed is a new question, under its own decision name`;
+}
+
 function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
@@ -205,12 +215,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       // BULLPEN-193: a run that failed only because GitHub or the vault was down is retried by Bullpen, not asked about.
       const outage = input.ticket === undefined ? undefined : outageRetryRefusal(deps.db, input.ticket, now);
       if (outage !== undefined) return outage;
-      // BULLPEN-200: the same decision on the same ticket that Kevin already answered is never asked again.
       const decisionKey = decisionKeyOf(input.decision);
-      const earlier = input.ticket === undefined || decisionKey === '' ? undefined : answeredAsk(deps.db, now, input.ticket, (asked) => asked['decision'] === decisionKey);
-      if (earlier !== undefined && input.ticket !== undefined) {
-        return `not sent: ${earlierAnswerLine(input.ticket.toUpperCase(), earlier)}. Act on that answer instead of asking again; only a decision that really changed is a new question, under its own decision name`;
-      }
       // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
       const prefixes = deps.projects.map(ticketPrefixOf);
       const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
@@ -226,6 +231,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       if (input.ticket !== undefined) {
         const planned = await planTicketAsk({ db: deps.db, projects: deps.projects, workbench: deps.workbench, now: deps.now ?? (() => new Date()) }, input.ticket, input.question, options, input.keep_blocked, deps.turn.current(), input.closing, replacing);
         if (!planned.ok) return planned.reason;
+        const earlier = earlierTicketAnswer(deps, now, planned.plan, decisionKey);
+        if (earlier !== undefined) return earlier;
         ({ question, ticket, project, deferred, options } = planned.plan);
         extra = planned.plan.payload;
         if (extra['priority'] === 0) urgent = true;
