@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { askButtons } from '../messaging/ask-buttons.js';
 import type { Notifier } from '../messaging/notifier.js';
 import { localParts } from '../scheduler/schedule.js';
 import type { JobRunner } from '../scheduler/scheduler.js';
@@ -30,9 +31,18 @@ export interface SecretAgeDeps {
   policies?: readonly SecretPolicy[];
 }
 
+export interface RotationTicket {
+  title: string;
+  description: string;
+  acceptance: string;
+  labels: string[];
+  idempotencyKey: string;
+}
+
 export interface RotationDeps extends SecretAgeDeps {
   secrets: Pick<SecretReader, 'getSecret' | 'getSecretMetadata' | 'putSecret'>;
   notifier: Pick<Notifier, 'notify'>;
+  fileTicket: (ticket: RotationTicket) => Promise<string>;
 }
 
 /** How one provider makes and checks a value. */
@@ -101,13 +111,63 @@ function noteAbsentOnce(deps: SecretAgeDeps, secret: SecretName): void {
   appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'warn', payload: { stage: ABSENT_STAGE, secret } });
 }
 
+function isVaultDenial(error: unknown): boolean {
+  return error instanceof SecretError && error.code === 'vault_auth_failed';
+}
+
 function logRotationError(deps: SecretAgeDeps, stage: string, secret: SecretName, code: string): void {
   appendEvent(deps.db, deps.redactor, { actor: ROTATION_ACTOR, kind: 'error', payload: { stage, secret, code } });
 }
 
-async function sendException(deps: RotationDeps, secret: SecretName, text: string): Promise<void> {
+const TICKET_ACTOR = 'rotation_ticket';
+const KEVIN_FIX_OPTIONS = ['Fixed, try again', 'Leave it for now'];
+
+function lastRotatedEventId(db: DatabaseSync, secret: SecretName): number {
+  const row = db
+    .prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'rotation' AND actor = ? AND json_extract(payload, '$.secret') = ? AND json_extract(payload, '$.stage') = 'rotated'")
+    .get(ROTATION_ACTOR, secret);
+  return Number(row?.['id'] ?? 0);
+}
+
+function streakTicket(db: DatabaseSync, secret: SecretName, since: number): string | undefined {
+  const row = db
+    .prepare("SELECT json_extract(payload, '$.ticket') AS ticket FROM events WHERE kind = 'warn' AND actor = ? AND json_extract(payload, '$.secret') = ? AND id > ? ORDER BY id DESC LIMIT 1")
+    .get(TICKET_ACTOR, secret, since);
+  return typeof row?.['ticket'] === 'string' ? row['ticket'] : undefined;
+}
+
+async function failureTicket(deps: RotationDeps, secret: SecretName, text: string, kevinOnly: boolean): Promise<string | undefined> {
+  const since = lastRotatedEventId(deps.db, secret);
+  const earlier = streakTicket(deps.db, secret, since);
+  if (earlier !== undefined) return earlier;
   try {
-    await deps.notifier.notify({ kind: 'exception', message: 'rotation.failed', ref: `rotation:${secret}`, text });
+    const ticket = await deps.fileTicket({
+      title: `Secret rotation failed: ${secret}`,
+      description: [text, '', kevinOnly ? 'Only Kevin can fix this: it needs vault access Bullpen does not have.' : 'An agent can look into this; the rotation job tries again each day.'].join('\n'),
+      acceptance: `- ${secret} rotates again, or the ticket says why it should not.\n- The rotation job reports no failure for it.`,
+      labels: kevinOnly ? ['rotation', 'human-step'] : ['rotation'],
+      idempotencyKey: `rotation-${secret}-after-${since}`,
+    });
+    appendEvent(deps.db, deps.redactor, { actor: TICKET_ACTOR, kind: 'warn', payload: { stage: 'rotation_ticket', secret, ticket } });
+    return ticket;
+  } catch (error) {
+    logStage(deps, secret, 'ticket_failed', { error: errorCode(error) });
+    return undefined;
+  }
+}
+
+async function reportFailure(deps: RotationDeps, secret: SecretName, text: string, kevinOnly: boolean): Promise<void> {
+  const ticket = await failureTicket(deps, secret, text, kevinOnly);
+  const tickets = ticket === undefined ? {} : { tickets: [{ id: ticket }] };
+  const ref = `rotation:${secret}`;
+  try {
+    if (!kevinOnly) {
+      await deps.notifier.notify({ kind: 'exception', message: 'rotation.failed', ref, text, ...tickets });
+      return;
+    }
+    const question = `${text} Only you can fix this. Tell Leon when it is fixed?`;
+    const askId = appendEvent(deps.db, deps.redactor, { actor: TICKET_ACTOR, kind: 'ask', payload: { question, options: KEVIN_FIX_OPTIONS } });
+    await deps.notifier.notify({ kind: 'question', message: 'rotation.kevin_fix', ref, text: question, buttons: askButtons(askId, KEVIN_FIX_OPTIONS), decision: { tickets: ticket === undefined ? [] : [ticket], key: ref }, ...tickets });
   } catch (error) {
     logStage(deps, secret, 'notice_failed', { error: errorCode(error) });
   }
@@ -229,10 +289,10 @@ async function restorePrevious(deps: RotationDeps, policy: SecretPolicy, previou
   try {
     const version = await deps.secrets.putSecret(policy.name, previous, failedVersion);
     logStage(deps, policy.name, 'restored', { version });
-    await sendException(deps, policy.name, `Rotation of ${policy.name} failed verification; the previous value was restored as version ${version}.`);
+    await reportFailure(deps, policy.name, `Rotation of ${policy.name} failed verification; the previous value was restored as version ${version}.`, false);
   } catch (error) {
     logStage(deps, policy.name, 'restore_failed', { error: errorCode(error), version: failedVersion });
-    await sendException(deps, policy.name, `Rotation of ${policy.name} failed verification and restoring the previous value failed too. Check it now.`);
+    await reportFailure(deps, policy.name, `Rotation of ${policy.name} failed verification and restoring the previous value failed too.`, true);
   }
 }
 
@@ -250,7 +310,7 @@ async function rotateWith(deps: RotationDeps, policy: SecretPolicy, provider: Pr
     // The stored value is untouched. A policy denial (403) lands here: logged, never thrown.
     logStage(deps, policy.name, 'store_failed', { error: errorCode(error), cas: fromVersion });
     logRotationError(deps, STORE_ERROR_STAGE, policy.name, errorCode(error));
-    await sendException(deps, policy.name, `Rotation of ${policy.name} could not store the new value (${errorCode(error)}); nothing was changed.`);
+    await reportFailure(deps, policy.name, `Rotation of ${policy.name} could not store the new value (${errorCode(error)}); nothing was changed.`, isVaultDenial(error));
     return 'failed';
   }
   logStage(deps, policy.name, 'stored', { fromVersion, version });
@@ -285,7 +345,7 @@ export async function rotateSecret(deps: RotationDeps, policy: SecretPolicy): Pr
   } catch (error) {
     logStage(deps, policy.name, 'failed', { error: errorCode(error) });
     logRotationError(deps, ROTATION_ERROR_STAGE, policy.name, errorCode(error));
-    await sendException(deps, policy.name, `Rotation of ${policy.name} failed (${errorCode(error)}).`);
+    await reportFailure(deps, policy.name, `Rotation of ${policy.name} failed (${errorCode(error)}).`, isVaultDenial(error));
     return 'failed';
   }
 }

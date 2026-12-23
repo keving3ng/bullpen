@@ -8,7 +8,7 @@ import { Redactor } from '../store/redact.js';
 import { SECRET_POLICIES, secretPolicies } from './policy.js';
 import type { SecretPolicy } from './policy.js';
 import { createRotationRunner, createSecretsDue, rotateSecret } from './rotate.js';
-import type { RotationDeps } from './rotate.js';
+import type { RotationDeps, RotationTicket } from './rotate.js';
 
 const TZ = 'America/Toronto';
 const BAO_ADDR = 'http://bao.test:8200';
@@ -129,6 +129,7 @@ function setup(options: { writes?: boolean } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const notices: Notice[] = [];
+  const filed: RotationTicket[] = [];
   const secrets = createSecretReader({ baoAddr: BAO_ADDR, roleId: 'role-1', readSecretId: async () => 'secret-id-abc', fetch: vault.fetch, redactor, now: () => clock.now.getTime() });
   const deps: RotationDeps = {
     db,
@@ -143,8 +144,12 @@ function setup(options: { writes?: boolean } = {}) {
       },
     },
     writes: options.writes ?? true,
+    fileTicket: async (ticket) => {
+      filed.push(ticket);
+      return `BULLPEN-${700 + filed.length}`;
+    },
   };
-  return { clock, vault, db, redactor, notices, deps };
+  return { clock, vault, db, redactor, notices, filed, deps };
 }
 
 function rotationStages(db: ReturnType<typeof openDatabase>, secret: string): string[] {
@@ -501,4 +506,37 @@ test('BULLPEN-63: github-keg-cli-token is manual at 90 days; absent it is skippe
   assert.ok((await createSecretsDue(t.deps)()).includes('github-keg-cli-token'));
   assert.equal(await rotateSecret(t.deps, policyFor('github-keg-cli-token')), 'manual_due');
   assert.deepEqual(t.vault.writes(), []);
+});
+
+test('LEON-LOG-10: a failed rotation files one ticket, asks Kevin when only he can fix it, and never sits only in the log', async () => {
+  const cases: Array<[string, (t: ReturnType<typeof setup>) => void, boolean]> = [
+    ['the vault refuses the write (403)', (t) => { t.vault.writeStatus = 403; }, true],
+    ['a concurrent writer wins the check-and-set', (t) => {
+      t.vault.beforeWrite = (name) => {
+        t.vault.beforeWrite = () => undefined;
+        t.vault.secrets.get(name)?.versions.push('concurrent-writer-value-01');
+      };
+    }, false],
+    ['verify fails and the old value is restored', (t) => { t.vault.tamperReadBack = true; }, false],
+    ['verify fails and the restore is refused', (t) => {
+      t.vault.tamperReadBack = true;
+      t.vault.beforeWrite = () => {
+        t.vault.beforeWrite = () => undefined;
+        t.vault.writeStatus = 403;
+      };
+    }, true],
+  ];
+  for (const [name, breakIt, kevinOnly] of cases) {
+    const t = setup();
+    t.vault.seed('rotation-canary', OLD_CANARY, 3, daysAgo(8));
+    breakIt(t);
+    assert.equal(await rotateSecret(t.deps, policyFor('rotation-canary')), 'failed', name);
+    t.clock.now = new Date(NOW.getTime() + DAY_MS);
+    await rotateSecret(t.deps, policyFor('rotation-canary'));
+    assert.equal(t.filed.length, 1, `${name}: one ticket, the repeat adds none`);
+    const questions = t.notices.filter((notice) => notice.kind === 'question');
+    assert.equal(questions.length > 0, kevinOnly, `${name}: a question only when only Kevin can fix it`);
+    for (const question of questions) assert.ok((question.buttons ?? []).length >= 2, `${name}: the question has options`);
+    for (const notice of t.notices) assert.deepEqual(notice.tickets?.map((ticket) => ticket.id), ['BULLPEN-701'], `${name}: every notice names the ticket, so none is log-only`);
+  }
 });

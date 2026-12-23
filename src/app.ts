@@ -91,6 +91,7 @@ import { workbenchTicketLookup } from './hold-command.js';
 import { scheduleFirstCanaryRotation } from './rotation/first-run.js';
 import { secretPolicies } from './rotation/policy.js';
 import { createRotationRunner, createSecretsDue } from './rotation/rotate.js';
+import type { RotationTicket } from './rotation/rotate.js';
 import { createHeartbeatRunners } from './scheduler/heartbeat.js';
 import { createReleaseJob, releaseProjectActive } from './release/create.js';
 import type { ReleaseJob } from './release/job.js';
@@ -943,7 +944,12 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     })),
   });
   // Only the canary is ever written (vault policy INFRA-55); Keg runs use minted credentials (INFRA-57).
-  const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier, policies });
+  const fileRotationTicket = async (ticket: RotationTicket): Promise<string> => {
+    const projectId = config.projects.find((project) => project.name === SELF_DEPLOY_SERVICE)?.workbenchProject ?? SELF_DEPLOY_SERVICE;
+    const filed = await leonWorkbench.createTicket({ ...ticket, projectId, status: 'ready' });
+    return filed.id;
+  };
+  const rotation = createRotationRunner({ db, redactor, tz: config.tz, now, secrets, writes: config.rotationWrites, notifier, policies, fileTicket: fileRotationTicket });
   const scheduler = new Scheduler({
     db,
     redactor,

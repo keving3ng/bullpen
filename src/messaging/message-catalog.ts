@@ -20,6 +20,7 @@ export const MESSAGES = {
   'push_health.unhealthy': { asksKevin: false },
   'healer.gave_up': { asksKevin: false },
   'rotation.failed': { asksKevin: false },
+  'rotation.kevin_fix': { asksKevin: true },
   'prompt_job.reply': { asksKevin: false },
   'leon.act_done': { asksKevin: false },
   'leon.notice': { asksKevin: false },
