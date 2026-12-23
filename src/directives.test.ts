@@ -95,6 +95,25 @@ test('FIX1-NOCAP: the dispatch guard lets any repo, bullpen included, hold runs 
   }
 });
 
+test('a held ticket is refused whatever the case of its id, so a lower-case duplicate cannot start', () => {
+  const projects = [...PROJECTS, 'bullpen'];
+  const db = freshDb();
+  insertRun(db, 'bullpen', 'running', '', 'BULLPEN-1');
+  const input = { project: 'bullpen', directiveId: 0, knownProjects: projects, runCeiling: 3 };
+  assert.deepEqual(previewDispatch(db, { ...input, ticket: 'bullpen-1' }), { ok: false, reason: 'repo_busy' });
+});
+
+test('a P0 start in a fourth repo is still refused while three runs hold the overall ceiling in other repos', () => {
+  const projects = [...PROJECTS, 'kwant', 'bullpen'];
+  const db = freshDb();
+  insertRun(db, 'overpour', 'running', 'a', 'A-1');
+  insertRun(db, 'vivisualizer', 'awaiting_deploy', 'b', 'B-1');
+  insertRun(db, 'kwant', 'running', 'c', 'C-1');
+  const input = { project: 'bullpen', directiveId: 0, knownProjects: projects, runCeiling: 3, ticket: 'P0-1' };
+  assert.deepEqual(previewDispatch(db, input), { ok: false, reason: 'repo_busy' });
+  assert.deepEqual(checkDispatch(db, input), { ok: false, reason: 'repo_busy' });
+});
+
 test('a ticket that already holds a run is refused in every repo, bullpen included, while another ticket in the same repo still starts', () => {
   const projects = [...PROJECTS, 'bullpen'];
   for (const project of projects) {

@@ -463,6 +463,8 @@ const FINALIZE_BACKOFF_MS = 1_000;
 const WRONG_PROJECT_REASON = 'ticket belongs to another project';
 const WRONG_PROJECT_STATUS = 'wrong_project';
 const HUMAN_ONLY_OUTCOME = 'human_only';
+/** A hold placed during the claim (a /hold or a Workbench hold), not a human-only label: stored as a hold, not as a human-only refusal. */
+const HELD_OUTCOME = 'held';
 const START_TEXT_CHANGED_REASON = 'The ticket text changed after Kevin approved its start';
 export const HUMAN_ONLY_UNREADABLE_REASON = 'ticket labels unreadable, so a human-only label cannot be ruled out';
 const FINALIZE_FAILED_STATUS = 'finalize_failed';
@@ -1651,9 +1653,14 @@ export class Supervisor {
       }
       // A label added between the pre-dispatch read and the claim: hand the ticket straight back, untouched.
       // BULLPEN-282: so is a hold placed during the awaits (a Workbench hold label, or Kevin's or Leon's /hold), before any worktree.
-      const labelRefusal = (run.ticket === undefined ? undefined : refuseLabelledTicket(run.ticket)) ?? refuseHeldTicket(this.deps.db, run.ticketId, this.deps.now());
+      const labelRefusal = run.ticket === undefined ? undefined : refuseLabelledTicket(run.ticket);
       if (labelRefusal !== undefined) {
-        await this.refuseHumanOnlyClaim(run, labelRefusal);
+        await this.refuseHumanOnlyClaim(run, labelRefusal, HUMAN_ONLY_OUTCOME);
+        return;
+      }
+      const holdRefusal = refuseHeldTicket(this.deps.db, run.ticketId, this.deps.now());
+      if (holdRefusal !== undefined) {
+        await this.refuseHumanOnlyClaim(run, holdRefusal, HELD_OUTCOME);
         return;
       }
       if (run.approvedFingerprint !== undefined && (run.ticket === undefined || ticketFingerprint(run.ticket) !== run.approvedFingerprint)) {
@@ -1665,7 +1672,7 @@ export class Supervisor {
         return;
       }
       if (run.approvedFingerprint !== undefined && run.ticket !== undefined && refuseSupervisedStart(run.project, run.ticket) !== undefined) {
-        await this.refuseHumanOnlyClaim(run, 'Workbench ticket now has a human-held label');
+        await this.refuseHumanOnlyClaim(run, 'Workbench ticket now has a human-held label', HUMAN_ONLY_OUTCOME);
         return;
       }
       await this.workClaimed(run);
@@ -1848,15 +1855,15 @@ export class Supervisor {
   }
 
   /** The claim races a human-only label: release at once, before any worktree or coordinator exists. */
-  private async refuseHumanOnlyClaim(run: ActiveRun, reason: string): Promise<void> {
+  private async refuseHumanOnlyClaim(run: ActiveRun, reason: string, outcome: string): Promise<void> {
     this.runEvent(run, 'refused', { runId: run.runId, reason });
     try {
       await run.wb.release(run.ticketId, run.claimToken, reason);
     } catch (error) {
       this.runEvent(run, 'error', { runId: run.runId, message: `release after human-only label failed: ${errorMessage(error)}` });
     }
-    this.endRow(run.runId, 'ended', HUMAN_ONLY_OUTCOME);
-    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome: HUMAN_ONLY_OUTCOME });
+    this.endRow(run.runId, 'ended', outcome);
+    this.runEvent(run, 'run_end', { runId: run.runId, status: 'ended', outcome });
   }
 
   /** BULLPEN-74: the claim races an edit of the approved text: release at once, so Kevin is asked about the new text. */

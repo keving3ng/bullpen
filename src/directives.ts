@@ -160,7 +160,7 @@ function isAtRunCeiling(db: DatabaseSync, runCeiling: number): boolean {
 }
 
 function isTicketHeld(db: DatabaseSync, ticket: string): boolean {
-  const row = db.prepare('SELECT 1 AS held FROM runs WHERE ticket = ? AND status IN (?, ?) LIMIT 1').get(ticket, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
+  const row = db.prepare('SELECT 1 AS held FROM runs WHERE upper(ticket) = upper(?) AND status IN (?, ?) LIMIT 1').get(ticket, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
   return row !== undefined;
 }
 

@@ -1077,7 +1077,7 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
     // BULLPEN-198: "Start now" starts the approved ticket in code, never through a Leon turn.
     startNow: (ticket) => startApprovedTicket({
       projects: config.projects,
-      candidates: (project) => readyCandidates({ db, projects: config.projects, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts }, [project]),
+      candidates: (project) => readyCandidates({ db, projects: config.projects, runLimits: config.runLimits, workbench: leonWorkbench, supervisor, pacer, hasKegToken: hasDispatchKegToken, now, selfTrustedCreators: config.selfTrustedCreators, authCutover, ticketStarts, trustedStarts: config.trustedStarts }, [project]),
       supervisor,
     }, ticket),
   });
