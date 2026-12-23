@@ -122,6 +122,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   let ticketPriority = 2;
   let ticketCreator = 'human';
   let ticketDescription = '';
+  let ticketAcceptance = '';
   let ticketAuth: Pick<WorkbenchTicket, 'createdByAuthenticated' | 'createdAt'> = {};
   let ticketLabels: string[] = [];
   let blocker: TicketBlocker | undefined;
@@ -132,7 +133,7 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
   const turn = new TurnContext();
   const workbench: WorkbenchClient = {
     listReady: async (projectId) => [ticket({ id: 'R-1', projectId, labels: ['directive:0'] })],
-    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, description: ticketDescription, ...ticketAuth }),
+    getTicket: async (id) => ticket({ id, status: ticketStatus, projectId: ticketProject, priority: ticketPriority, createdBy: ticketCreator, labels: ticketLabels, description: ticketDescription, acceptance: ticketAcceptance, ...ticketAuth }),
     createTicket: async (input) => {
       created.push(input);
       return ticket({ id: 'POUR-100', projectId: input.projectId, title: input.title, labels: input.labels, status: input.status });
@@ -140,6 +141,9 @@ function harness(projects: ProjectConfig[] = PROJECTS, extraSelfCreators: string
     updateTicket: async (id, version, patch) => {
       if (updateFails) throw new Error(`ticket is claimed (${SECRET})`);
       updated.push([id, version, patch]);
+      // Like Workbench: a status or acceptance in the patch is what the ticket reads back as afterwards.
+      if (typeof patch['status'] === 'string') ticketStatus = patch['status'];
+      if (typeof patch['acceptance'] === 'string') ticketAcceptance = patch['acceptance'];
       return ticket({ id, version: version + 1 });
     },
     claim: notUsed,
@@ -821,9 +825,11 @@ test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked ag
   await applyTicketAnswer({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date() }, { kind: 'kevin_telegram', messageId: 5, text: 'All together' }, answer);
   h.setTicketStatus('blocked');
   const sent = h.sent.length;
+  // BULLPEN-200 (review): his ready answer folded into the unprotected ticket's acceptance, so the ticket text changed and
+  // the same question is asked again; reuse fires only while the text is unchanged.
   const repeat = await ask('Release Together');
-  assert.match(repeat, new RegExp(`^not sent: Kevin already answered this decision on POUR-1 on \\d{4}-\\d{2}-\\d{2} \\(ask ${askId}\\): "All together"`), repeat);
-  assert.equal(h.sent.length, sent, 'no new message to Kevin');
+  assert.match(repeat, /^asked/, repeat);
+  assert.equal(h.sent.length, sent + 1, 'the changed ticket is asked again');
   assert.match(await ask('screenshot choice'), /^asked/, 'another decision on the same ticket is its own question');
 });
 

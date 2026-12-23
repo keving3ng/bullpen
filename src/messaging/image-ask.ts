@@ -55,7 +55,7 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
   const offered = new Set(options.map(sameOption));
   const current = { ticket, fingerprint: planned.plan.fingerprint, blockerReason: deps.redactor.redact(planned.plan.blockerReason) };
   const asked = deps.redactor.redact(question);
-  const earlier = answeredAsk(deps.db, deps.now(), current, (earlierAsk, answer) => earlierAsk['question'] === asked && earlierAsk['album'] === album && sameOption(answer) !== sameOption(NONE_OF_THESE) && offered.has(sameOption(answer)));
+  const earlier = answeredAsk(deps.db, deps.now(), current, (earlierAsk) => earlierAsk['question'] === asked, (earlierAsk, answer) => earlierAsk['question'] === asked && earlierAsk['album'] === album && sameOption(answer) !== sameOption(NONE_OF_THESE) && offered.has(sameOption(answer)));
   if (earlier !== undefined) return `not sent: ${earlierAnswerLine(ticket, earlier)}; build that design`;
   // Screenshots cannot wait for the morning brief (it carries no pictures): they always go now.
   const { deferred: _deferred, ...payload } = planned.plan.payload;
