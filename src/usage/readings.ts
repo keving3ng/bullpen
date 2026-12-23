@@ -171,6 +171,7 @@ export function readingResetAt(reading: WindowReading): number | undefined {
 export function effectiveReading(reading: WindowReading, now: Date): WindowReading {
   const resetAt = readingResetAt(reading);
   if (resetAt === undefined || resetAt > nowSeconds(now)) return reading;
+  if (reading.resetsAt === undefined && reading.status !== 'rejected') return { ...reading, status: 'allowed' };
   return { ...reading, utilization: 0, status: 'allowed' };
 }
 

@@ -618,10 +618,15 @@ export class Pacer {
    */
   private hadRecentPause(now: Date): boolean {
     const since = new Date(now.getTime() - RECENT_PAUSE_MS).toISOString();
-    const rows = this.deps.db.prepare("SELECT ts, payload FROM events WHERE kind = 'usage_pause' AND ts >= ?").all(since);
+    const rows = this.deps.db.prepare("SELECT ts, payload FROM events WHERE kind = 'usage_pause' AND ts >= ? AND id > ?").all(since, this.lastResumeId());
     const nowS = nowSeconds(now);
     // An unreadable pause has no end, so it stays recent for the whole lookback.
     return rows.some((row) => (pauseEndS(String(row['payload']), String(row['ts'])) ?? Number.POSITIVE_INFINITY) > nowS);
+  }
+
+  private lastResumeId(): number {
+    const row = this.deps.db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'usage_resume'").get();
+    return Number(row?.['id'] ?? 0);
   }
 
   private event(kind: EventKind, payload: Record<string, unknown>): void {
