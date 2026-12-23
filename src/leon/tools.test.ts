@@ -1077,9 +1077,9 @@ test('the standing-rule notice collapses newlines and quotes; a rule over 300 ch
 test('BULLPEN-53: notify_kevin sends what the notice is about for Bullpen to key it, never a ref of Leon\'s; within 1000 chars', async () => {
   const h = harness();
   const cases: [Record<string, unknown>, Notice | string][] = [
-    [{ category: 'exception', tickets: ['POUR-1', 'POUR-2'], ref: 'leon-picked', text: 'Deploy failed twice' }, { kind: 'exception', about: { tickets: ['POUR-1', 'POUR-2'] }, text: 'Deploy failed twice', tickets: [{ id: 'POUR-1', title: 't' }, { id: 'POUR-2', title: 't' }], topic: 'overpour' }], // BULLPEN-122: one project's tickets: its topic
-    [{ category: 'rule_fired', cause: 'service_down', subject: 'instagram', text: 'Instagram is down' }, { kind: 'rule_fired', about: { cause: 'service_down', subject: 'instagram' }, text: 'Instagram is down' }],
-    [{ category: 'exception', cause: 'dispatch_cap', text: 'The dispatch cap was hit' }, { kind: 'exception', about: { cause: 'dispatch_cap' }, text: 'The dispatch cap was hit' }],
+    [{ category: 'exception', tickets: ['POUR-1', 'POUR-2'], ref: 'leon-picked', text: 'Deploy failed twice' }, { kind: 'exception', message: 'leon.notice', about: { tickets: ['POUR-1', 'POUR-2'] }, text: 'Deploy failed twice', tickets: [{ id: 'POUR-1', title: 't' }, { id: 'POUR-2', title: 't' }], topic: 'overpour' }], // BULLPEN-122: one project's tickets: its topic
+    [{ category: 'rule_fired', cause: 'service_down', subject: 'instagram', text: 'Instagram is down' }, { kind: 'rule_fired', message: 'leon.rule_fired', about: { cause: 'service_down', subject: 'instagram' }, text: 'Instagram is down' }],
+    [{ category: 'exception', cause: 'dispatch_cap', text: 'The dispatch cap was hit' }, { kind: 'exception', message: 'leon.notice', about: { cause: 'dispatch_cap' }, text: 'The dispatch cap was hit' }],
     [{ category: 'exception', text: 'Something broke' }, 'refused: say what the notice is about'],
     [{ category: 'exception', tickets: ['POUR-1'], cause: 'dispatch_cap', text: 'Both' }, 'refused: say what the notice is about'],
     [{ category: 'exception', cause: 'other', text: 'Something else' }, 'refused: cause other needs a subject'],
@@ -1129,7 +1129,7 @@ test('first dispatch under a standing directive sends a rule_fired notice; #0 an
   h.setGuard({ ok: true, directiveId: standing.id, runId: 'run-1' });
   const dispatched = await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-1', directive_id: standing.id });
   assert.equal(dispatched.isError, false, dispatched.text);
-  assert.deepEqual(h.notices, [{ kind: 'rule_fired', ref: `${standing.id}:POUR-1`, text: `Standing rule #${standing.id} started work on overpour: “t”. Nothing for you to do.`, tickets: [{ id: 'POUR-1', title: 't' }] }]);
+  assert.deepEqual(h.notices, [{ kind: 'rule_fired', message: 'leon.rule_fired', ref: `${standing.id}:POUR-1`, text: `Standing rule #${standing.id} started work on overpour: “t”. Nothing for you to do.`, tickets: [{ id: 'POUR-1', title: 't' }] }]);
 
   h.setGuard({ ok: true, directiveId: 0, runId: 'run-2' });
   await call(h, 'dispatch', { project: 'overpour', ticket: 'POUR-2', directive_id: 0 });
