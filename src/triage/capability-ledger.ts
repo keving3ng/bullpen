@@ -4,6 +4,7 @@ import type { WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import type { Redactor } from '../store/redact.js';
 import { listRecentRuns } from '../store/runs.js';
+import type { RecentRun } from '../store/runs.js';
 import { PREFLIGHT_RULES_VERSION, preflightTicket } from './preflight.js';
 import type { CapabilityGap, CapabilityVerdict, PreflightResult } from './preflight.js';
 
@@ -42,9 +43,10 @@ export const CAPABILITY_EXCLUDES = ['dependencies', 'human_approvals', 'release_
 
 /**
  * A blocked run's reason that names a capability the run lacked (the audit's mismatches), as opposed to a failing
- * test, a dependency or capacity. A heuristic over free text, only for the weekly predicted-versus-actual count.
+ * test, a dependency or capacity. A heuristic over free text, only for the weekly predicted-versus-actual count. The
+ * docs-run block on non-documentation paths is left out: an unrelated concurrent change to main gives it too.
  */
-const CAPABILITY_BLOCK = /capability_mismatch|paths that are not documentation|not a bullpen project|kevin'?s (?:mac|laptop)|home folder|only on the mac|bigger model|max(?:imum)? effort|(?:has|have) no deploy|no deploy (?:configured|step)|(?:cannot|can't|could not) (?:read|reach|open) (?:bullpen'?s (?:own )?database|the (?:\w+ )?repo)|another repo(?:sitory)?|not a (?:managed|configured) (?:project|repo)/i;
+const CAPABILITY_BLOCK = /capability_mismatch|not a bullpen project|kevin'?s (?:mac|laptop)|home folder|only on the mac|bigger model|max(?:imum)? effort|(?:has|have) no deploy|no deploy (?:configured|step)|(?:cannot|can't|could not) (?:read|reach|open) (?:bullpen'?s (?:own )?database|the (?:\w+ )?repo)|another repo(?:sitory)?|not a (?:managed|configured) (?:project|repo)/i;
 
 export type CapabilityFreshness = 'fresh' | 'stale';
 
@@ -122,7 +124,10 @@ export function recordVerdict(db: DatabaseSync, redactor: Redactor, input: Verdi
   // Evidence is ticket text: redacted before it is stored.
   const gaps = JSON.stringify(input.result.gaps.map((gap) => ({ ...gap, evidence: redactor.redact(gap.evidence) })));
   const row = db.prepare('SELECT version, fingerprint, verdict, gaps FROM capability_verdicts WHERE ticket = ?').get(id);
-  if (row !== undefined && Number(row['version']) > input.result.version) return 'older';
+  if (row !== undefined && Number(row['version']) > input.result.version) {
+    db.prepare('UPDATE capability_verdicts SET closed_at = NULL WHERE ticket = ?').run(id);
+    return 'older';
+  }
   if (row !== undefined && Number(row['version']) === input.result.version && row['fingerprint'] === input.fingerprint && row['verdict'] === input.result.verdict && row['gaps'] === gaps) {
     db.prepare('UPDATE capability_verdicts SET checked_at = ?, closed_at = NULL WHERE ticket = ?').run(at, id);
     return 'repeated';
@@ -232,7 +237,7 @@ export interface WeeklyCapabilityReport {
   coverage: number;
   /** Runs that ended blocked this week on a capability the run lacked. */
   blockedOnCapability: number;
-  /** Of those, tickets the preflight had said a run could do: the misses. */
+  /** Of those, tickets the preflight had said a run could do when the run started: the misses. */
   missed: string[];
   /** Runs that ended done this week on a ticket the preflight says a run cannot do: sampled incorrect blocks. */
   incorrectBlocks: string[];
@@ -243,13 +248,20 @@ export function weeklyCapabilityReport(db: DatabaseSync, fingerprint: string, no
   const rows = listCapabilities(db, { fingerprint, now, withEvidence: false });
   const count = (verdict: CapabilityVerdict): number => rows.filter((row) => row.verdict === verdict).length;
   const fresh = rows.filter((row) => row.freshness === 'fresh').length;
-  const stored = new Map<string, string>();
-  for (const row of db.prepare('SELECT ticket, verdict FROM capability_verdicts').all()) stored.set(String(row['ticket']), String(row['verdict']));
+  const stored = new Map<string, { verdict: string; since: number }>();
+  for (const row of db.prepare('SELECT ticket, verdict, changed_at FROM capability_verdicts').all()) {
+    stored.set(String(row['ticket']), { verdict: String(row['verdict']), since: Date.parse(String(row['changed_at'])) });
+  }
+  // Only the verdict in force when the run started counts: one recomputed later (an edit, a rules change) is not compared.
+  const verdictAtStart = (run: RecentRun): string | undefined => {
+    const entry = stored.get(run.ticket.toUpperCase());
+    return entry !== undefined && entry.since <= Date.parse(run.startedAt) ? entry.verdict : undefined;
+  };
   const since = now.getTime() - WEEK_MS;
   const week = listRecentRuns(db, { limit: WEEKLY_RUNS_LIMIT }).filter((run) => Date.parse(run.endedAt) >= since);
   const capabilityBlocks = week.filter((run) => run.outcome === BLOCKED_OUTCOME && CAPABILITY_BLOCK.test(run.reason ?? ''));
-  const missed = [...new Set(capabilityBlocks.map((run) => run.ticket.toUpperCase()).filter((ticket) => stored.get(ticket) === 'supported'))];
-  const incorrectBlocks = [...new Set(week.filter((run) => run.outcome === DONE_OUTCOME && stored.get(run.ticket.toUpperCase()) === 'unavailable').map((run) => run.ticket.toUpperCase()))];
+  const missed = [...new Set(capabilityBlocks.filter((run) => verdictAtStart(run) === 'supported').map((run) => run.ticket.toUpperCase()))];
+  const incorrectBlocks = [...new Set(week.filter((run) => run.outcome === DONE_OUTCOME && verdictAtStart(run) === 'unavailable').map((run) => run.ticket.toUpperCase()))];
   return {
     open: rows.length,
     supported: count('supported'),

@@ -60,6 +60,8 @@ test('BULLPEN-203: edits, repeated and out-of-order events, revoke and restore l
     ['a project whose listing failed keeps its verdicts', [], { assessed: 0, changed: 0, closed: 0 }, 'supported', 2],
     ['a revoked (done or cancelled) ticket is closed', [{ projectId: 'tv', open: [] }], { assessed: 0, changed: 0, closed: 1 }, 'unknown', undefined],
     ['a restored ticket is open again', [{ projectId: 'tv', open: [edited] }], { assessed: 1, changed: 0, closed: 0 }, 'supported', 2],
+    ['revoked again', [{ projectId: 'tv', open: [] }], { assessed: 0, changed: 0, closed: 1 }, 'unknown', undefined],
+    ['restored, listed at an older revision, it reopens with the latest verdict', [{ projectId: 'tv', open: [TV16] }], { assessed: 1, changed: 0, closed: 0 }, 'supported', 2],
   ];
   for (const [label, listed, summary, verdict, revision] of steps) {
     assert.deepEqual(sweep(listed, LATER), summary, label);
@@ -101,17 +103,22 @@ test('BULLPEN-203: ticket text in the evidence is redacted when stored and left 
 
 function endRun(db: ReturnType<typeof openDatabase>, id: string, ticketId: string, outcome: string, reason: string | null): void {
   db.prepare("INSERT INTO runs (id, project, ticket, directive, status, started_at, ended_at, outcome, reason) VALUES (?, 'tv-notes', ?, 0, 'ended', ?, ?, ?, ?)")
-    .run(id, ticketId, NOW.toISOString(), LATER.toISOString(), outcome, reason);
+    .run(id, ticketId, NOW.toISOString(), new Date(LATER.getTime() + 60_000).toISOString(), outcome, reason);
 }
 
 test('BULLPEN-203: the weekly review counts capability blocks, the ones the check missed, flagged tickets that finished, unknowns and coverage', () => {
   const { db, sweep } = setup();
   sweep([{ projectId: 'tv', open: [TV16, DOCS, { ...ticket('TV-21', ''), acceptance: '' }] }]);
-  endRun(db, 'r1', 'TV-20', 'blocked', 'docs project: main changed paths that are not documentation during the run (x.ts)');
+  // TV-22's verdict was computed after its run started, so its run is not compared with it.
+  sweep([{ projectId: 'tv', open: [TV16, DOCS, { ...ticket('TV-21', ''), acceptance: '' }, ticket('TV-22', 'Document the cast.')] }], LATER);
+  endRun(db, 'r1', 'TV-20', 'blocked', "this needs Kevin's Mac, where the skill lives");
   endRun(db, 'r2', 'TV-16', 'done', null);
   endRun(db, 'r3', 'TV-20', 'blocked', 'tests fail');
+  // An unrelated concurrent change to main gives this block too: not a capability failure.
+  endRun(db, 'r4', 'TV-20', 'blocked', 'docs project: main changed paths that are not documentation during the run (x.ts)');
+  endRun(db, 'r5', 'TV-22', 'blocked', 'another repo is needed: botkit');
   const report = weeklyCapabilityReport(db, capabilityFingerprint(CONFIG), LATER);
-  assert.deepEqual(report, { open: 3, supported: 1, unavailable: 1, unknown: 1, coverage: 1, blockedOnCapability: 1, missed: ['TV-20'], incorrectBlocks: ['TV-16'] });
-  assert.equal(weeklyCapabilityLine(report), 'Capability check: 3 open tickets (1 a run can do, 1 it cannot, 1 unknown; 100% checked in the last two hours); 1 run blocked this week on something a run cannot do (1 the check missed: TV-20); 1 flagged ticket finished anyway (TV-16).');
+  assert.deepEqual(report, { open: 4, supported: 2, unavailable: 1, unknown: 1, coverage: 1, blockedOnCapability: 2, missed: ['TV-20'], incorrectBlocks: ['TV-16'] });
+  assert.equal(weeklyCapabilityLine(report), 'Capability check: 4 open tickets (2 a run can do, 1 it cannot, 1 unknown; 100% checked in the last two hours); 2 runs blocked this week on something a run cannot do (1 the check missed: TV-20); 1 flagged ticket finished anyway (TV-16).');
   assert.equal(weeklyCapabilityLine(weeklyCapabilityReport(openDatabase(':memory:'), 'x', LATER)), undefined, 'nothing assessed: no line');
 });
