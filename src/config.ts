@@ -48,7 +48,7 @@ const POSITIVE_DECIMAL_PATTERN = /^\d+(\.\d+)?$/;
 export const DEFAULT_TZ = 'America/Toronto';
 const DEFAULT_HEARTBEAT_MINUTES = '30';
 /** BULLPEN-298: run-limit defaults (see AppConfig.runLimits); the upper bound is the largest a setting may take. */
-const DEFAULT_DAYTIME_MAX_RUNS = 1;
+const DEFAULT_DAYTIME_MAX_RUNS = 3;
 const DEFAULT_SPRINT_MAX_RUNS = 5;
 /** Sprint only (repo-limit.ts): five is the sprint ceiling, so the default imposes no per-repo limit then. */
 const DEFAULT_PER_REPO_RUNS = 5;
@@ -300,7 +300,7 @@ export interface AppConfig {
   /** BULLPEN_ALLOW_UNISOLATED=1: lets a root process start without a coord user (never set in the image). */
   allowUnisolated: boolean;
   /**
-   * BULLPEN-298: concurrency ceilings, read at start. BULLPEN_DAYTIME_MAX_RUNS (default 1) and BULLPEN_SPRINT_MAX_RUNS
+   * BULLPEN-298: concurrency ceilings, read at start. BULLPEN_DAYTIME_MAX_RUNS (default 3) and BULLPEN_SPRINT_MAX_RUNS
    * (default 5) cap runs in the whole process by band. BULLPEN_PER_REPO_RUNS (default 5) caps runs per repo during a
    * sprint only; outside one it is 1 (the old rule). The bullpen repo stays at one (Keg allows one self-deploy in flight).
    */
