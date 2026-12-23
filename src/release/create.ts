@@ -99,6 +99,7 @@ export function createReleaseJob(options: ReleaseJobOptions): ReleaseJob | undef
     redactor: options.redactor,
     now: () => new Date(),
     kegUrl: config.kegUrl,
+    tz: config.tz,
     projectName: project.name,
     supervisor: options.supervisor,
     keg: createReleaseKeg(options),

@@ -84,6 +84,7 @@ interface Setup {
   updateFailures?: Record<string, number>;
   /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
   pacerDenial?: 'weekly_reserve' | 'usage_paused';
+  pacerRetryAt?: number;
   /** BULLPEN-201 (decision 6): joining the live candidate into main fails. */
   joinFails?: boolean;
   /** BULLPEN-201 (decision 6): building the held-out candidate fails. */
@@ -142,7 +143,7 @@ function setup(options: Setup = {}) {
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
-    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
+    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', tz: 'America/Toronto', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
       remoteMain: async () => {
@@ -172,7 +173,7 @@ function setup(options: Setup = {}) {
         pacerAsks.push(asked);
         options.during?.('auth');
         if (options.pacerDenial !== undefined) {
-          asked.onDenied?.({ allow: false, band: 'daytime', reason: options.pacerDenial, retryAt: undefined });
+          asked.onDenied?.({ allow: false, band: 'daytime', reason: options.pacerDenial, retryAt: options.pacerRetryAt });
           return undefined;
         }
         return 'auth' in options ? options.auth : { kind: 'oauth', token: 'oauth-secret' };
@@ -968,6 +969,20 @@ test('BULLPEN-376 (review): a second /ship while one waits keeps the same messag
   await h.job.requestNow();
   await h.job.stop();
   assert.equal(releaseNowTexts(h.db).length, 1);
+});
+
+test('BULLPEN-376: /ship short of usage says it waits for usage and when room returns, in Kevin\'s time zone', async () => {
+  const backAt = (START.getTime() + 2 * HOUR_MS) / 1000;
+  const cases: Array<[string, number | undefined, RegExp]> = [
+    ['the pacer names a time', backAt, /waiting for usage; room returns at Sat 12:00\. It goes as soon as there is room/],
+    ['the pacer names none', undefined, /waiting for usage: .*give no time it returns/],
+  ];
+  for (const [name, pacerRetryAt, expected] of cases) {
+    const h = setup({ pacerDenial: 'usage_paused', ...(pacerRetryAt === undefined ? {} : { pacerRetryAt }) });
+    await h.job.requestNow();
+    await h.job.stop();
+    assert.match(releaseNowTexts(h.db)[0] ?? '', expected, name);
+  }
 });
 
 test('BULLPEN-376: two looks at once start one release', async () => {
