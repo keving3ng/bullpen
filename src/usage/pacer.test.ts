@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
-import { listEvents } from '../store/events.js';
+import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { decide, deadlineRunLimit, Pacer, predictedRunCost } from './pacer.js';
 import type { PacerInput } from './pacer.js';
@@ -130,6 +130,21 @@ test('seven_day_opus 0.98 blocks overnight', () => {
   assert.equal(decide(input(DAYTIME, { readings: high })).allow, false);
   const sonnet = [reading('five_hour', 0.1, DAYTIME), reading('seven_day_sonnet', 0.99, DAYTIME)];
   assert.equal(decide(input(DAYTIME, { readings: sonnet })).allow, true);
+});
+
+test('BULLPEN-259 (stale-pause deadlock): a usage pause that has already ended does not block one start that refreshes a stale reading', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pacer-stale-pause-'));
+  const db = openDatabase(join(dir, 'bullpen.db'));
+  try {
+    const pauseEnded = nowSeconds(new Date(DAYTIME.getTime() - HOUR_S * 1000));
+    appendEvent(db, new Redactor(), { actor: 'pacer', kind: 'usage_pause', payload: { pausedUntil: pauseEnded, reason: 'five_hour rejected' } });
+    const pacer = pacerAt(db, DAYTIME);
+    pacer.observe([reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))]);
+    assert.equal((await pacer.admit({ priority: 1, activeRuns: 0 })).allow, true, 'an ended pause no longer counts as recent');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a weekly-only plan uses any fresh reading', () => {
