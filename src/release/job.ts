@@ -365,6 +365,8 @@ export class ReleaseJob {
   private holdingStarts = true;
   /** Set by releaseAuth when the pacer denied, so a silent empty credential can be told apart. */
   private lastAuthDenied = false;
+  /** BULLPEN-366: the last gate that held the start, so a long hold is logged once. */
+  private lastGate: string | undefined = undefined;
   /** BULLPEN-309: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
   private drainEndsMs = 0;
   private nextDrainMs = 0;
@@ -447,16 +449,27 @@ export class ReleaseJob {
   /** Main's head when it is unreleased and nothing but active runs keeps a release from starting now. */
   private async readyToStart(): Promise<ReadyRelease | undefined> {
     const { deps } = this;
-    if (retryAfter(deps.db, deps.now().toISOString()) !== undefined) return undefined;
-    if (!(await deps.autonomyAllowed())) return undefined;
+    if (retryAfter(deps.db, deps.now().toISOString()) !== undefined) return this.gate('retry_window');
+    if (!(await deps.autonomyAllowed())) return this.gate('autonomy');
     const head = await deps.supervisor.remoteMain(deps.projectName);
     const base = await deps.keg.liveCommit();
-    if (base !== head && (await this.joinedLiveCandidate(head, base))) return undefined;
-    if (base === head || finalReleaseOf(deps.db, head) !== undefined) return undefined;
+    if (base !== head && (await this.joinedLiveCandidate(head, base))) return this.gate('joined_candidate', head);
+    if (base === head || finalReleaseOf(deps.db, head) !== undefined) return this.gate('already_live', head);
     const kegRows = await deps.keg.selfDeploys();
     recordSelfDeploys(deps.db, kegRows); // BULLPEN-201: the approval rate's record
-    if (kegReadiness(kegRows, deps.now().getTime()).kind !== 'ok') return undefined;
+    const readiness = kegReadiness(kegRows, deps.now().getTime());
+    if (readiness.kind !== 'ok') return this.gate(`keg_${readiness.kind}`, head);
+    this.lastGate = undefined;
     return { head, base, kegRows };
+  }
+
+  /** BULLPEN-366: a start that returns nothing names its gate in one event, logged again only when the gate changes. */
+  private gate(name: string, head?: string): undefined {
+    if (this.lastGate !== name) {
+      this.event('deploy', { stage: 'release_gate', gate: name, ...(head === undefined ? {} : { head }) });
+      this.lastGate = name;
+    }
+    return undefined;
   }
 
   /** Whether runs are active, so the release must wait; the first look that finds some logs them, once per wait. */

@@ -267,6 +267,19 @@ test('BULLPEN-163: unreleased main starts one batched self-deploy; released main
   }
 });
 
+test('BULLPEN-366: a start that holds names its gate in one event, logged again only when the gate changes', async () => {
+  const cases: Array<[string, Setup, string]> = [
+    ['autonomy off', { autonomy: [false] }, 'autonomy'],
+    ['a self-deploy in flight at Keg', { kegRows: [row('building', START.getTime() - 60_000)] }, 'keg_in_flight'],
+  ];
+  for (const [name, options, gate] of cases) {
+    const h = setup(options);
+    await h.beats(2);
+    const gates = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_gate').map((entry) => entry.payload['gate']);
+    assert.deepEqual(gates, [gate], name);
+  }
+});
+
 test('silent gate: a credential that comes back empty is logged and leaves the release unstarted', async () => {
   const h = setup({ auth: undefined });
   await h.beats(2);
