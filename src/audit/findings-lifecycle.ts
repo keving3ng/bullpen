@@ -16,7 +16,7 @@ import type { Evidence, Finding, VerifiedFix } from './report.js';
  *
  * States: new (first report), open (seen again), waiting (a linked Workbench task is blocked or waiting), resolved
  * (only by a verified fix: the auditor cites evidence dated after the finding's last evidence, and the run read was
- * complete), reopened (evidence dated after a resolution: a regression). A report that does not mention a finding,
+ * complete), reopened (evidence dated after the evidence that verified the fix: a regression). A report that does not mention a finding,
  * a skipped audit or partial coverage changes nothing: missing data never resolves a finding.
  */
 
@@ -65,7 +65,7 @@ export interface FindingObservation {
   evidence: DatedEvidence[];
   /** True when this report cites evidence no earlier report of this finding cited. */
   recurrence: boolean;
-  /** True when a resolved finding has evidence dated after its resolution. */
+  /** True when a resolved finding has evidence dated after the evidence that verified its fix. */
   regression: boolean;
   tickets: string[];
 }
@@ -183,13 +183,23 @@ function nextState(previous: FindingRecord | undefined, regression: boolean, wai
   return previous.reopens > 0 ? 'reopened' : 'open';
 }
 
+/**
+ * The time the fix was verified at: its latest verification evidence. A regression is evidence dated after it, not after
+ * the audit that accepted the fix ran: with overlapping daily and weekly windows, a later report can cite a repeat that
+ * happened between the verifying evidence and that audit (BULLPEN-262).
+ */
+function verifiedThrough(db: DatabaseSync, id: string): string | undefined {
+  const row = db.prepare("SELECT MAX(at) AS at FROM audit_finding_evidence WHERE finding_id = ? AND role = 'verified'").get(id);
+  return row === undefined ? undefined : optionalText(row['at']);
+}
+
 function observe(db: DatabaseSync, id: string, finding: Finding, waitingTickets: ReadonlySet<string>): FindingObservation {
   const previous = readFinding(db, id);
   const evidence = datedEvidence(db, finding.evidence);
   const seen = previous === undefined ? new Set<string>() : seenEvidence(db, id);
   const recurrence = previous !== undefined && evidence.some((item) => !seen.has(`${item.kind}:${item.ref}`));
-  const resolvedAt = previous?.resolvedAt;
-  const regression = previous?.state === 'resolved' && resolvedAt !== undefined && evidence.some((item) => item.at !== undefined && item.at > resolvedAt);
+  const fixedThrough = previous?.state === 'resolved' ? verifiedThrough(db, id) : undefined;
+  const regression = fixedThrough !== undefined && evidence.some((item) => item.at !== undefined && item.at > fixedThrough);
   const tickets = evidenceTickets(db, finding.evidence);
   const waiting = tickets.some((ticket) => waitingTickets.has(ticket));
   return { id, finding, previous, next: nextState(previous, regression, waiting), evidence, recurrence, regression, tickets };

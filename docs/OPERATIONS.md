@@ -1610,8 +1610,8 @@ directives, jobs or messages.
   linked Workbench task, from the evidence's ticket, is blocked, waiting or in review: the audit only reads its
   status), `resolved`, `reopened`. Evidence already cited (a daily and a weekly window overlapping) is not a
   recurrence. Only `verified_fixes` resolves: evidence dated after the finding's last evidence, from an audit that
-  read every run in its window. Silence, a skipped audit or partial coverage never resolves. Evidence dated after a
-  resolution reopens it.
+  read every run in its window. Silence, a skipped audit or partial coverage never resolves. Evidence dated after the
+  evidence that verified the fix reopens it, even when the audit that accepted the fix ran later.
 - Report title and header name the cadence and exact window (`Bullpen daily self-audit, <start> to <end>`), the
   coverage (`read <n> of <m> runs and ... events`; `audit_runs` pages with `offset`, 100 per page, and a report
   that read fewer runs says "Partial coverage"), and the counts by state.

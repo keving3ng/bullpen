@@ -505,8 +505,10 @@ test('BULLPEN-262: only a verified fix with full run coverage resolves; silence 
   const stale = await h.audit(4, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: e1 }], 'Deploys stall on review')])]);
   assert.match(stale?.content ?? '', /resolved earlier; this evidence predates the fix/);
   assert.equal(h.finding(id)['state'], 'resolved', 'a weekly report over the old window is not a regression');
-  const regression = eventAt(h.s.db, h.t0 + 3.5 * HOUR);
-  const reopened = await h.audit(5, DAILY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: regression }], 'Deploys stall on review')])]);
+  // BULLPEN-262: the repeat happened after the verifying event but before the audit that accepted the fix; a weekly
+  // report over the overlapping window still reopens it.
+  const regression = eventAt(h.s.db, h.t0 + 2 * HOUR);
+  const reopened = await h.audit(5, WEEKLY_AUDIT_SCOPE, [submit([finding([{ kind: 'event', ref: regression }], 'Deploys stall on review')])]);
   assert.match(reopened?.content ?? '', /reopened after a fix[\s\S]*It came back after a verified fix\./);
   assert.deepEqual([h.finding(id)['state'], h.finding(id)['reopens'], h.finding(id)['resolvedAt']], ['reopened', 1, null]);
   assert.match(reopened?.content ?? '', /Findings to date: 0 new, 0 open, 0 waiting, 0 resolved, 1 reopened\./);
