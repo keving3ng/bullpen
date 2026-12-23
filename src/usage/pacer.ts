@@ -99,7 +99,7 @@ export interface RunLimits {
   daytime: number;
   sprint: number;
 }
-/** Daytime and morning: one coordinator in total for P1–P3 work. Sprint: a ceiling, not a count. */
+/** The overall run ceiling across all repos, every band and P0 included, when no config is given (config.ts defaults daytime to 3). */
 export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 1, sprint: 5 };
 /** Workbench P0 skips ceilings and warnings, but never a pause, the stale-usage rule, the overall run ceiling or the hard ceiling. */
 const P0_PRIORITY = 0;
