@@ -827,6 +827,51 @@ test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked ag
   assert.match(await ask('screenshot choice'), /^asked/, 'another decision on the same ticket is its own question');
 });
 
+const REUSE_BLOCKER: TicketBlocker = { cause: 'user_input', reason: 'Release the stuck changes together?', resolutionOwner: 'user' };
+const REUSE_QUESTION = 'Release the stuck changes together?';
+const REUSE_OPTIONS = ['All together', 'One at a time', 'Cancel the ticket'];
+
+interface ReuseCase {
+  name: string;
+  tap: number;
+  result: string;
+  beforeAnswer?: (h: Harness) => void;
+  afterAnswer?: (h: Harness) => void;
+  question?: string;
+}
+
+const REUSE_CASES: ReuseCase[] = [
+  { name: 'an answer only recorded on the ticket', tap: 1, result: 'recorded' },
+  { name: 'an answer refused because the blocker changed', tap: 0, result: 'refused', beforeAnswer: (h) => h.setBlocker({ ...REUSE_BLOCKER, reason: 'Something else now' }) },
+  { name: 'an answer that cancelled the ticket', tap: 2, result: 'cancelled' },
+  { name: 'a ready answer after the ticket text was edited', tap: 0, result: 'ready', afterAnswer: (h) => h.setTicketDescription('Edited after the answer') },
+  { name: 'a ready answer after the blocker changed', tap: 0, result: 'ready', afterAnswer: (h) => h.setBlocker({ ...REUSE_BLOCKER, reason: 'A new blocker' }) },
+  { name: 'a ready answer to other question words', tap: 0, result: 'ready', question: 'Release the stuck changes one by one?' },
+];
+
+test('BULLPEN-200: only a ready answer to the same question on the same unedited ticket and blocker is reused; anything else is asked again', async () => {
+  for (const reuse of REUSE_CASES) {
+    const h = harness();
+    h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about POUR-1?' });
+    h.setTicketStatus('blocked');
+    h.setBlocker(REUSE_BLOCKER);
+    const ask = async (question: string): Promise<string> => (await call(h, 'ask_kevin', {
+      question, options: REUSE_OPTIONS, ticket: 'POUR-1', decision: 'release together', keep_blocked: ['One at a time'], closing: [{ option: 'Cancel the ticket', outcome: 'cancelled' }],
+    })).text;
+    assert.match(await ask(REUSE_QUESTION), /^asked/, reuse.name);
+    const askId = Number(events(h.db).find((event) => event.kind === 'ask')?.id);
+    const answer = answerFromTap(h.db, askId, reuse.tap, new Date());
+    assert.ok(answer !== undefined, reuse.name);
+    reuse.beforeAnswer?.(h);
+    await applyTicketAnswer({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date() }, { kind: 'kevin_telegram', messageId: 5, text: 'answer' }, answer);
+    assert.equal(events(h.db).filter((event) => event.kind === 'ticket_decision').at(-1)?.payload['result'], reuse.result, reuse.name);
+    h.setTicketStatus('blocked');
+    h.setBlocker(REUSE_BLOCKER);
+    reuse.afterAnswer?.(h);
+    assert.match(await ask(reuse.question ?? REUSE_QUESTION), /^asked/, reuse.name);
+  }
+});
+
 test('create_directive kind direct is refused when the turn was not started by Kevin', async () => {
   const h = harness();
   const result = await call(h, 'create_directive', { kind: 'direct', text: 'Deploy everything hourly' });
