@@ -47,10 +47,10 @@ function endedStatus(latest: ReleaseOutcome | undefined): ReleaseNowStatus | und
 
 function goingStatus(view: ReleaseNowView): ReleaseNowStatus | undefined {
   if (view.releasing || view.latest?.state === 'preparing') return { text: RELEASING_TEXT, done: false };
-  if (view.latest === undefined && view.earlierOpen) return { text: EARLIER_TEXT, done: false };
-  if (view.latest?.state !== 'submitted') return undefined;
+  const waitsOnKeg = view.latest?.state === 'submitted' || (view.latest === undefined && view.earlierOpen);
+  if (!waitsOnKeg) return undefined;
   if (view.watchExpired) return { text: STOPPED_WATCHING_TEXT, done: true };
-  return { text: SUBMITTED_TEXT, done: false };
+  return { text: view.latest === undefined ? EARLIER_TEXT : SUBMITTED_TEXT, done: false };
 }
 
 function runsText(tickets: readonly string[]): string {

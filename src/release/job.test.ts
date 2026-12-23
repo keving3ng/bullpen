@@ -949,6 +949,27 @@ test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and 
   await h.job.stop();
 });
 
+test('BULLPEN-376 (review): a gate from an earlier look never tells Kevin there is nothing to release', async () => {
+  const remoteFails = { fail: false };
+  const h = setup({ base: HEAD, remoteFails });
+  await h.beats(1);
+  h.clock.head = NEXT_HEAD;
+  remoteFails.fail = true;
+  await h.job.requestNow();
+  await h.job.stop();
+  assert.notEqual(readReleaseNow(h.db), undefined, 'the request stays open');
+  assert.doesNotMatch(releaseNowTexts(h.db)[0] ?? '', /Nothing to release/);
+});
+
+test('BULLPEN-376 (review): a second /ship while one waits keeps the same message', async () => {
+  const h = setup({ activeRuns: [run('T-1', 'overpour')] });
+  await h.job.requestNow();
+  h.clock.now = new Date(START.getTime() + 60_000);
+  await h.job.requestNow();
+  await h.job.stop();
+  assert.equal(releaseNowTexts(h.db).length, 1);
+});
+
 test('BULLPEN-376: two looks at once start one release', async () => {
   const h = setup();
   await Promise.all([h.job.tick(), h.job.tick()]);
