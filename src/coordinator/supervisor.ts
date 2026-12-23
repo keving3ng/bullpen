@@ -3339,7 +3339,7 @@ export class Supervisor {
     const startWriteError = this.recordAttemptStart(run, child, started);
     const tracker = new OutcomeTracker();
     const redact = (text: string): string => this.deps.redactor.redact(text);
-    const exit = await streamChild(child, (line) => this.recordLine(run, tracker, line), redact);
+    const exit = await streamChild(child, (line) => this.recordLineSafely(run, tracker, line), redact);
     run.child = undefined;
     clearTimeout(run.killTimer);
     run.killTimer = undefined;
@@ -3553,6 +3553,23 @@ export class Supervisor {
     if (run.messages.length === 0) return prompt;
     const notes = run.messages.map((text) => `- ${FROM_LEON_LABEL} ${fenceUntrusted('leon', text)}`).join('\n');
     return `${prompt}\n${LEON_NOTES_HEADING}\n${LEON_NOTES_PREAMBLE}\n${notes}\n`;
+  }
+
+  private recordLineSafely(run: ActiveRun, tracker: OutcomeTracker, line: string): void {
+    try {
+      this.recordLine(run, tracker, line);
+    } catch (error) {
+      this.reportUnrecordedLine(run, error);
+    }
+  }
+
+  private reportUnrecordedLine(run: ActiveRun, error: unknown): void {
+    const message = `coordinator output line not recorded: ${errorMessage(error)}`;
+    try {
+      this.runEvent(run, 'warn', { runId: run.runId, stage: 'record_line', message });
+    } catch (logError) {
+      process.stderr.write(`bullpen: run ${run.runId}: ${this.deps.redactor.redact(message)}; logging it failed too: ${this.deps.redactor.redact(errorMessage(logError))}\n`);
+    }
   }
 
   private recordLine(run: ActiveRun, tracker: OutcomeTracker, line: string): void {

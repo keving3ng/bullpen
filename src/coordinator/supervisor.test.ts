@@ -1192,6 +1192,14 @@ test('BULLPEN-394: an attempt that wrote its result before its stdout ended in a
   assert.equal(h.runRow(runId)?.['status'], 'done');
 });
 
+test('BULLPEN-394: a failed event write while reading the coordinator\'s output does not end the run', async () => {
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+  h.db.exec("CREATE TRIGGER fail_tool_use BEFORE INSERT ON events WHEN NEW.kind = 'tool_use' BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END");
+  const runId = await dispatchAndWait(h);
+  assert.equal(h.spawns.length, 1);
+  assert.equal(h.runRow(runId)?.['status'], 'done');
+});
+
 test('limit fixture → released, usage_pause with resetsAt', async () => {
   const h = makeHarness({ fixture: 'stream-limit.jsonl', exit: 1 });
   const runId = await dispatchAndWait(h);
