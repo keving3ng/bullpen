@@ -137,7 +137,7 @@ test('BULLPEN-259 (stale-pause deadlock): a usage pause that has already ended d
   const db = openDatabase(join(dir, 'bullpen.db'));
   try {
     const pauseEnded = nowSeconds(new Date(DAYTIME.getTime() - HOUR_S * 1000));
-    appendEvent(db, new Redactor(), { actor: 'pacer', kind: 'usage_pause', payload: { pausedUntil: pauseEnded, reason: 'five_hour rejected' } });
+    db.prepare("INSERT INTO events (ts, actor, kind, payload) VALUES (?, 'pacer', 'usage_pause', ?)").run(new Date(DAYTIME.getTime() - HOUR_S * 1000).toISOString(), JSON.stringify({ pausedUntil: pauseEnded, reason: 'five_hour rejected' }));
     const pacer = pacerAt(db, DAYTIME);
     pacer.observe([reading('five_hour', 0.1, new Date(DAYTIME.getTime() - 16 * MINUTE_MS))]);
     assert.equal((await pacer.admit({ priority: 1, activeRuns: 0 })).allow, true, 'an ended pause no longer counts as recent');
