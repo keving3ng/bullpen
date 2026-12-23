@@ -191,6 +191,16 @@ test('BULLPEN-361: when the saved-as-comment notice does not reach Kevin, its qu
   assert.deepEqual(openTicketAsks(t.db, NOW), []);
 });
 
+test('BULLPEN-361: a plain no in reply to a ticket question in a topic closes the question and is not approved', async () => {
+  const t = await setup();
+  await t.ask();
+  await t.routeGroup({ text: 'no', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } });
+  assert.deepEqual(t.updates, []);
+  assert.equal(t.sent.at(-1)?.text, 'OK, not approved.');
+  assert.equal(t.sent.at(-1)?.opts.buttons, undefined);
+  assert.deepEqual(openTicketAsks(t.db, NOW), []);
+});
+
 test('BULLPEN-122/179: in the overpour topic the router answers, files an overpour ticket or asks first; a group not adopted is ignored', async () => {
   const t = await setup();
   await t.ask();

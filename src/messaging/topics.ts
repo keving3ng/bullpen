@@ -5,7 +5,7 @@ import { rememberTurn } from '../message-router.js';
 import type { Route } from '../message-router.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { askNoticeRef, reaskAfterComment, withdrawUnsentAsk } from '../leon/ticket-decisions.js';
+import { askNoticeRef, reaskAfterComment, wasPlainNo, withdrawUnsentAsk } from '../leon/ticket-decisions.js';
 import type { KevinReply } from '../leon/ticket-decisions.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { isTopicGone } from '../telegram.js';
@@ -203,6 +203,7 @@ export function createGroupRouter(deps: GroupRouterDeps): (message: OwnerMessage
 }
 
 const NOT_OPEN = 'That question is no longer open, so nothing changed.';
+const NOT_APPROVED = 'OK, not approved.';
 const SAVED_NOT_APPROVED = 'Saved as a comment, not approved: tap to approve.';
 
 /**
@@ -213,6 +214,10 @@ async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEv
   const note = await deps.ticketAnswers({ text: message.text, askReply: { eventId: askEventId } }, { kind: 'kevin_telegram', messageId: message.messageId, text: message.text });
   if (note === undefined) {
     await deps.notify({ kind: 'command_reply', text: NOT_OPEN, topic: project });
+    return;
+  }
+  if (wasPlainNo(deps.db, askEventId, message.text)) {
+    await deps.notify({ kind: 'command_reply', text: NOT_APPROVED, topic: project });
     return;
   }
   const reask = reaskAfterComment(deps.db, deps.redactor, askEventId, deps.now());
