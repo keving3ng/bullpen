@@ -143,6 +143,22 @@ test('BULLPEN-219: work with no ticket is one unattributed row per turn, also on
   assert.deepEqual([...bench.rows.values()][0]?.modelUsage, { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } }, 'per-model detail is kept');
 });
 
+test('BULLPEN-386: an unticketed result stores model_usage as null without modelUsage, as the coordinator does, and as JSON with it', async () => {
+  const opus = { 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 30, cacheCreationInputTokens: 40, webSearchRequests: 0, costUSD: 0.25 } };
+  const cases: Array<[string, typeof opus | undefined, string | null]> = [
+    ['no modelUsage', undefined, null],
+    ['with modelUsage', opus, JSON.stringify({ 'claude-opus-5-5': { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 40 } })],
+  ];
+  for (const [name, modelUsage, stored] of cases) {
+    const db = openDatabase(':memory:');
+    const sink = createUsageRowSink({ db, poster: fakeWorkbench(), now: () => NOW });
+    const result = { type: 'result', subtype: 'success', is_error: false, session_id: 'tess-9', uuid: 'turn-1', total_cost_usd: 0.25, modelUsage } as unknown as SDKMessage;
+    const metered = meteredQuery(() => (async function* (): AsyncGenerator<SDKMessage> { yield result; })(), db, new Redactor(), 'triage', sink);
+    for await (const message of metered({ prompt: 'go' })) void message;
+    assert.equal(db.prepare('SELECT model_usage FROM usage_rows').get()?.['model_usage'], stored, name);
+  }
+});
+
 test('BULLPEN-219: an unticketed SDK call stays visible as unknown, never zero, when its totals are unknown or it ends without a result', async () => {
   const db = openDatabase(':memory:');
   const bench = fakeWorkbench();
