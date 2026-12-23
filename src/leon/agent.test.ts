@@ -526,6 +526,22 @@ test('pending asks preface lists a heartbeat-turn question, fenced', async () =>
   assert.equal(prompts[1], `${KEVIN_REPLY_FORMAT_REMINDER}\n\nthanks`);
 });
 
+test('LEON-OPEN-1: a "why?" in reply to an open question keeps it open, so the next turn still has it to answer', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Postgres or SQLite for POUR-4?' } });
+  const fake = fakeQuery([1, 2, 3, 4].map((turn) => [successResult('ok', `s-${turn}`)]));
+  const prompts: string[] = [];
+  const recording: QueryFn = (params) => {
+    prompts.push(String(params.prompt));
+    return fake.fn(params);
+  };
+  const leon = createLeon({ query: recording, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext() });
+  for (const text of ['why?', 'What does each cost? ', 'Postgres', 'thanks']) await leon.handle(text, kevin(text));
+  const listed = prompts.map((prompt) => prompt.includes('Postgres or SQLite for POUR-4?'));
+  assert.deepEqual(listed, [true, true, true, false], prompts.join('\n---\n'));
+});
+
 test('Kevin turns start with the status snapshot before pending asks; heartbeat turns do not; BULLPEN-180: a time zone adds the clock', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
