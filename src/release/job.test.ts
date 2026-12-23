@@ -284,6 +284,7 @@ test('silent gate: a credential that comes back empty is logged and leaves the r
   const h = setup({ auth: undefined });
   await h.beats(2);
   assert.ok(h.stages().includes('release_no_credential'), 'an empty credential is logged, so the wait is visible');
+  assert.equal(h.stages().filter((stage) => stage === 'release_no_credential').length, 1, 'BULLPEN-366: logged once per wait, not on every beat');
   assert.equal(h.runs.length, 0, 'no release started');
 });
 
