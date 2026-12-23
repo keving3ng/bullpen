@@ -291,11 +291,11 @@ test('BULLPEN-101: the header line is not added twice, and a long title is cut',
 });
 
 /** BULLPEN-174: a notifier with the decision queue on, over a fake chat that keeps message ids, edits and deletes. */
-function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps> = {}) {
+function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps> = {}, firstMessageId = 100) {
   const db = openDatabase(path);
   const chat = new Map<number, { text: string; buttons: string[]; silent: boolean }>();
   const log: string[] = [];
-  let nextId = 100;
+  let nextId = firstMessageId;
   let now = start;
   let editFails = false;
   const notifier = createNotifier({
@@ -475,6 +475,55 @@ test('LEON-LOG-3: the old waiting notices move to the log without being cleared;
   const states = t.db.prepare('SELECT kind, state, COUNT(*) AS n FROM decision_queue GROUP BY kind, state ORDER BY kind').all().map((row) => `${String(row['kind'])}:${String(row['state'])}:${Number(row['n'])}`);
   assert.deepEqual(states, ['exception:waiting:29', 'question:waiting:1'], 'nothing dropped, nothing marked done');
   assert.equal(t.chat.get(t.summaryId())?.text, '1 decision waiting.');
+});
+
+test('LEON-LOG-15: the first start on the live queue keeps all 28 notices in the log and serves the 4 decisions one at a time, each once', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'leon-log-'));
+  const path = join(dir, 'bullpen.db');
+  try {
+    const seeded = openDatabase(path);
+    const insert = seeded.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state) VALUES (?, ?, ?, ?, '{\"layout\":true}', ?, '', 'waiting')");
+    const notices = Array.from({ length: 28 }, (_, index) => `Made-up notice ${index + 1}.`);
+    const decisions = Array.from({ length: 4 }, (_, index) => `Made-up decision ${index + 1}?`);
+    notices.forEach((text, index) => insert.run(new Date(DAYTIME.getTime() - (index + 1) * HOUR_MS).toISOString(), 'exception', `notice-${index}`, text, `POUR-${index + 1}`));
+    decisions.forEach((text, index) => insert.run(new Date(DAYTIME.getTime() - (index + 1) * DAY_MS).toISOString(), 'question', `decision-${index}`, text, `MAP-${index + 1}`));
+    seeded.close();
+    const sent: string[] = [];
+    const keepSent = (t: ReturnType<typeof queueSetup>): void => {
+      sent.push(...[...t.chat.values()].map((message) => message.text));
+    };
+    const shownRows = (t: ReturnType<typeof queueSetup>): string[] => t.db.prepare("SELECT text FROM decision_queue WHERE state = 'shown'").all().map((row) => String(row['text']));
+    const serveAndAnswer = async (t: ReturnType<typeof queueSetup>, text: string): Promise<void> => {
+      await t.notifier.queueTap(READY_TAP, t.summaryId());
+      assert.deepEqual(shownRows(t), [text], `only ${text} is on screen`);
+      const shownId = Number(t.db.prepare("SELECT message_id FROM decision_queue WHERE state = 'shown'").get()?.['message_id']);
+      t.notifier.markAnswered(shownId);
+      await t.notifier.resendPending();
+      assert.deepEqual(shownRows(t), [], `${text} answered, the next waits for Ready`);
+    };
+    const first = queueSetup(DAYTIME, path);
+    await first.notifier.resendPending();
+    assert.equal(first.chat.get(first.summaryId())?.text, '4 decisions waiting. Log: 28 new.');
+    const [firstDecision = '', ...laterDecisions] = decisions;
+    await serveAndAnswer(first, firstDecision);
+    keepSent(first);
+    first.db.close();
+    const t = queueSetup(new Date(DAYTIME.getTime() + HOUR_MS), path, {}, 1000);
+    await t.notifier.resendPending();
+    for (const text of laterDecisions) await serveAndAnswer(t, text);
+    await t.notifier.queueTap(READY_TAP, t.summaryId());
+    await t.notifier.queueTap(LOG_TAP, t.summaryId());
+    const log = newestText(t.chat);
+    keepSent(t);
+    for (const text of decisions) assert.equal(sent.filter((message) => message === text).length, 1, `${text} is sent exactly once`);
+    for (const text of notices) assert.ok(log.includes(text), `${text} is in the log`);
+    for (const text of notices) assert.ok(!sent.includes(text), `${text} is never sent on its own`);
+    const states = t.db.prepare('SELECT kind, state, COUNT(*) AS n FROM decision_queue GROUP BY kind, state ORDER BY kind').all().map((row) => `${String(row['kind'])}:${String(row['state'])}:${Number(row['n'])}`);
+    assert.deepEqual(states, ['exception:waiting:28', 'question:answered:4'], 'no notice dropped or marked done, every decision answered');
+    t.db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('LEON-LOG-4: only the short named emergency list rings at once, even overnight; any other exception goes to the log', async () => {
