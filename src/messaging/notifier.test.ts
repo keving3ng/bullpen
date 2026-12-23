@@ -598,3 +598,14 @@ test('LEON-LOG-13: a question that reuses a release ask\'s decision name does no
   const waiting = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'waiting' AND kind = 'question' ORDER BY id").all().map((row) => String(row['text']));
   assert.deepEqual(waiting, ['Close POUR-1 now?', 'Something else entirely?']);
 });
+
+test('LEON-LOG-14: a code-sent ask that asks Kevin to act is never replaced away by a later question on the same ticket', async () => {
+  for (const message of MESSAGE_IDS.filter((id) => MESSAGES[id].asksKevin)) {
+    const t = queueSetup(DAYTIME);
+    await t.ask('Waiting?');
+    assert.equal(await t.notifier.notify({ kind: 'job_report', message, ref: `code:${message}`, text: 'Retry the deploy of POUR-1?', tickets: [{ id: 'POUR-1' }] }), 'waiting', message);
+    assert.equal(await t.notifier.notify({ kind: 'question', text: 'Is POUR-1 done?', decision: { tickets: ['POUR-1'] } }), 'waiting', message);
+    const kept = t.db.prepare("SELECT 1 FROM decision_queue WHERE state = 'waiting' AND ref = ?").get(`code:${message}`) !== undefined;
+    assert.ok(kept, `${message} still waits for Kevin`);
+  }
+});
