@@ -54,13 +54,17 @@ import { recordSelfDeploys } from './approval-rate.js';
 import type { MainCommit } from './history.js';
 import { chooseAnchor, decidedByKeg, KEG_VERDICT_STATES, kegReadiness, releaseTickets, releaseTitle, revertedTickets } from './plan.js';
 import { unknownTicketNotice } from './unknown-notice.js';
-import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, insertRelease, markSubmitted, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
+import { countCloseAttempt, deferredTriesOf, endRelease, finalReleaseOf, latestReleaseSince, insertRelease, markSubmitted, openRelease, blamedFor, liveCandidateOf, recordCandidate, recordHeld, recordFinal, recordFindings, refusedReleases, retryAfter, setCredentialId } from './store.js';
 import type { CandidateRecord, EndedReleaseState, ReleaseRow, StoredFinding } from './store.js';
 import { releasePaths } from './workspace.js';
 import type { ReleaseRunInput, ReleaseRunOutcome } from './workspace.js';
 import { recordReviewerBlock } from './block-event.js';
 import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
+import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
+import type { ReleaseNowRequest } from './now-store.js';
+import { releaseNowStatus } from './now-status.js';
+import type { NothingToShip, ReleaseNowStatus } from './now-status.js';
 
 /** A ticket not waiting on a release needs no word to Kevin: only an untrusted one is left unhandled. */
 function handBackHandled(result: HeldResult): boolean {
@@ -115,6 +119,16 @@ export const MAX_DEFERRED_TRIES = 3;
 export const MAX_CLOSE_ATTEMPTS = 5;
 /** How often a running release re-checks that it may still ship (`stopReason`; it is aborted once it may not). */
 const STOP_POLL_MS = 30_000;
+const REQUEST_POLL_MS = 60_000;
+const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
+const RELEASE_NOW_REF = 'release:now';
+const NOTHING_GATES: Record<string, NothingToShip> = { already_live: 'live', already_final: 'final' };
+const GATE_WORDS: Record<string, string> = {
+  retry_window: 'a release retry is scheduled',
+  autonomy: 'Bullpen is paused',
+  keg_in_flight: 'Keg is still busy with an earlier self-deploy',
+  keg_rate_limited: "Keg's limit on self-deploys is reached for now",
+};
 /** Tries to hand a refused change's ticket back to the agent before the release is reported to Kevin. */
 const HAND_BACK_ATTEMPTS = 2;
 const AUTONOMY_PAUSED = 'autonomy was paused before Keg accepted the release';
@@ -202,6 +216,7 @@ export interface ReleaseJobDeps {
   dataDir: string;
   /** How often a running release re-checks that it may still ship; default STOP_POLL_MS. */
   stopPollMs?: number;
+  requestPollMs?: number;
   notify?: (notice: Notice) => Promise<unknown>;
 }
 
@@ -374,12 +389,40 @@ export class ReleaseJob {
   /** Live candidates main is known to carry (joined), so main is not fetched again for them. */
   private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
+  private looking: Promise<void> | undefined;
+  private requestWatch: Promise<void> | undefined;
 
   constructor(private readonly deps: ReleaseJobDeps) {}
 
   /** One heartbeat's look. Never throws; a release it starts runs on in the background (see `whenIdle`). */
   async tick(): Promise<void> {
-    if (this.busy !== undefined) return;
+    if (this.looking !== undefined) return this.looking;
+    this.looking = this.look().finally(() => {
+      this.looking = undefined;
+    });
+    return this.looking;
+  }
+
+  async requestNow(): Promise<void> {
+    const now = this.deps.now();
+    startReleaseNow(this.deps.db, now.toISOString(), `${RELEASE_NOW_REF}:${now.getTime()}`);
+    this.event('deploy', { stage: 'release_now_requested' });
+    if (this.waiting !== undefined) this.waiting.sinceMs = now.getTime();
+    await this.tick();
+    await this.reportRequest();
+    this.watchRequest();
+  }
+
+  resumeRequest(): void {
+    if (readReleaseNow(this.deps.db) !== undefined) this.watchRequest();
+  }
+
+  private async look(): Promise<void> {
+    if (this.busy === undefined) await this.lookOnce();
+    await this.reportRequest();
+  }
+
+  private async lookOnce(): Promise<void> {
     try {
       const open = openRelease(this.deps.db);
       if (open === undefined) await this.maybeStart();
@@ -393,6 +436,7 @@ export class ReleaseJob {
   async stop(): Promise<void> {
     this.abort.abort();
     await this.busy;
+    await this.requestWatch;
   }
 
   /**
@@ -401,13 +445,66 @@ export class ReleaseJob {
    */
   holdReason(): string | undefined {
     if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
-    if (this.waiting !== undefined && this.holdingStarts) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    if (this.waiting !== undefined && (this.holdingStarts || this.requested())) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     return undefined;
   }
 
   /** Resolves once no release is being prepared or run in this process. */
   async whenIdle(): Promise<void> {
     await this.busy;
+  }
+
+  // ---- release now -----------------------------------------------------------------------------
+
+  private requested(): boolean {
+    return readReleaseNow(this.deps.db) !== undefined;
+  }
+
+  private watchRequest(): void {
+    if (this.requestWatch !== undefined) return;
+    this.requestWatch = this.pollRequest()
+      .catch((error: unknown) => this.event('error', { stage: 'release_now', message: errorMessage(error) }))
+      .finally(() => {
+        this.requestWatch = undefined;
+      });
+  }
+
+  private async pollRequest(): Promise<void> {
+    const pollMs = this.deps.requestPollMs ?? REQUEST_POLL_MS;
+    while (!this.abort.signal.aborted && this.requested()) {
+      await sleepUnlessAborted(pollMs, this.abort.signal);
+      if (this.abort.signal.aborted) return;
+      await this.tick();
+    }
+  }
+
+  private async reportRequest(): Promise<void> {
+    const request = readReleaseNow(this.deps.db);
+    if (request === undefined) return;
+    try {
+      const status = this.requestStatus(request);
+      if (status.text !== request.status) await this.deps.notify?.({ kind: 'job_report', ref: request.ref, replacesRef: request.ref, text: status.text });
+      if (status.done) endReleaseNow(this.deps.db, request.ref);
+      else setReleaseNowStatus(this.deps.db, request.ref, status.text);
+    } catch (error) {
+      this.event('error', { stage: 'release_now_notice', message: errorMessage(error) });
+    }
+  }
+
+  private requestStatus(request: ReleaseNowRequest): ReleaseNowStatus {
+    const ageMs = this.deps.now().getTime() - Date.parse(request.requestedAt);
+    const active = this.waiting === undefined ? [] : this.deps.supervisor.activeRuns();
+    return releaseNowStatus({
+      latest: latestReleaseSince(this.deps.db, request.requestedAt),
+      releasing: this.busy !== undefined,
+      earlierOpen: openRelease(this.deps.db) !== undefined,
+      nothingToShip: this.lastGate === undefined ? undefined : NOTHING_GATES[this.lastGate],
+      waitingForRuns: active.map((run) => run.ticket),
+      waitWords: this.lastGate === undefined ? undefined : GATE_WORDS[this.lastGate],
+      noCredential: this.lastAuthDenied || this.noCredentialHead !== undefined,
+      waitExpired: ageMs >= RELEASE_WAIT_LIMIT_MS,
+      watchExpired: ageMs >= REQUEST_WATCH_MS,
+    });
   }
 
   // ---- starting ----------------------------------------------------------------------------------
@@ -462,7 +559,8 @@ export class ReleaseJob {
     const head = await deps.supervisor.remoteMain(deps.projectName);
     const base = await deps.keg.liveCommit();
     if (base !== head && (await this.joinedLiveCandidate(head, base))) return this.gate('joined_candidate', head);
-    if (base === head || finalReleaseOf(deps.db, head) !== undefined) return this.gate('already_live', head);
+    if (base === head) return this.gate('already_live', head);
+    if (finalReleaseOf(deps.db, head) !== undefined) return this.gate('already_final', head);
     const kegRows = await deps.keg.selfDeploys();
     recordSelfDeploys(deps.db, kegRows); // BULLPEN-201: the approval rate's record
     const readiness = kegReadiness(kegRows, deps.now().getTime());

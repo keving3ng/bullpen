@@ -13,6 +13,7 @@ import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { FROZEN_RETRY_MS, MAX_CLOSE_ATTEMPTS, MAX_DEFERRED_TRIES, RELEASE_WAIT_LIMIT_MS, ReleaseJob } from './job.js';
+import { readReleaseNow } from './now-store.js';
 import type { ReleaseJobDeps } from './job.js';
 import { REVIEWER_BLOCKED_STAGE } from './block-event.js';
 import { releaseTitle } from './plan.js';
@@ -125,7 +126,8 @@ function setup(options: Setup = {}) {
   let lastCommit = HEAD;
   let lastOk = true;
   const sent: string[] = [];
-  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async () => undefined });
+  const edits: string[] = [];
+  const notifier = createNotifier({ db, redactor: new Redactor(), tz: 'America/Toronto', now: () => clock.now, send: async (text) => { sent.push(text); return [sent.length]; }, edit: async (_id, text) => { edits.push(text); } });
   const tickets: Record<string, FakeTicket> = { ...(options.tickets ?? ALL_WAITING) };
   const runs: Array<Parameters<ReleaseJobDeps['run']>[0]> = [];
   const updates: Array<{ id: string; patch: Record<string, unknown> }> = [];
@@ -140,7 +142,7 @@ function setup(options: Setup = {}) {
   let accepted = options.accepted ?? true;
   let mintFailures = options.mintFailures ?? 0;
   const deps: ReleaseJobDeps = {
-    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5,
+    db, redactor: new Redactor(), now: () => clock.now, kegUrl: 'https://keg.test', projectName: 'bullpen', dataDir: '/data', stopPollMs: 5, requestPollMs: 5,
     supervisor: {
       activeRuns: () => options.activeRuns ?? [],
       remoteMain: async () => {
@@ -244,7 +246,7 @@ function setup(options: Setup = {}) {
     }
   };
   const stages = (): unknown[] => listEvents(db, 0, 500).map((event) => event.payload['stage']);
-  return { db, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
+  return { db, deps, job, clock, runs, candidates, joins, updates, filed, pacerAsks, minted, revoked, sent, edits, beats, stages, setAccepted: (value: boolean) => { accepted = value; } };
 }
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
@@ -902,3 +904,82 @@ test('BULLPEN-309: in a sprint a waiting release holds new starts for one drain 
   assert.equal(h.job.holdReason(), undefined, 'the next drain waits for the gap, not the next beat');
 });
 
+
+async function until(condition: () => boolean, name: string): Promise<void> {
+  const giveUpAt = Date.now() + 2 * RUN_WAIT_MS;
+  while (!condition()) {
+    if (Date.now() > giveUpAt) assert.fail(`timed out: ${name}`);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+function releaseNowTexts(db: ReturnType<typeof openDatabase>): string[] {
+  return db.prepare("SELECT text FROM notices WHERE ref LIKE 'release:now:%'").all().map((entry) => String(entry['text']));
+}
+
+test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
+  const h = setup();
+  await h.job.requestNow();
+  assert.match(h.sent[0] ?? '', /releasing now: the tests, the reviewer/);
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 1, 'the release ran without waiting for a beat');
+  await until(() => readReleaseNow(h.db) === undefined, 'the request ends once the release is live');
+  await h.job.stop();
+  assert.deepEqual(releaseNowTexts(h.db), ["Bullpen's release is live and healthy."], 'one message, edited in place');
+  assert.equal(h.sent.length, 1, 'no second message');
+  assert.match(h.edits.at(-1) ?? '', /live and healthy/);
+});
+
+test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and releases as soon as the running ticket ends', async () => {
+  const active: RunSummary[] = [];
+  const h = setup({ activeRuns: active });
+  h.clock.now = new Date('2026-12-22T12:00:00Z');
+  await h.beats(5);
+  h.clock.head = NEXT_HEAD;
+  active.push(run('T-2', 'overpour'));
+  h.clock.now = new Date('2026-12-22T12:40:00Z');
+  await h.beats(1);
+  assert.equal(h.job.holdReason(), undefined, 'past the sprint drain window nothing is held without a request');
+  await h.job.requestNow();
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/);
+  assert.match(releaseNowTexts(h.db)[0] ?? '', /as soon as this run finishes: T-2\. New automatic ticket starts are held/);
+  assert.equal(h.runs.length, 1, 'a running ticket is never interrupted');
+  active.length = 0;
+  await until(() => h.runs.length === 2, 'the release starts once the run ends, with no beat');
+  await h.job.stop();
+});
+
+test('BULLPEN-376: two looks at once start one release', async () => {
+  const h = setup();
+  await Promise.all([h.job.tick(), h.job.tick()]);
+  await h.job.whenIdle();
+  await h.job.whenIdle();
+  assert.equal(h.runs.length, 1);
+});
+
+test('BULLPEN-376: after the restart its release causes, the same message says when it is live; Keg still asks for the tap', async () => {
+  const options: Setup = { status: { state: 'pending_approval' } };
+  const h = setup(options);
+  await h.job.requestNow();
+  await until(() => (releaseNowTexts(h.db)[0] ?? '').startsWith('Keg accepted'), 'Kevin is told Keg has it');
+  await h.job.stop();
+  assert.ok(h.sent.some((text) => /waits for your tap/.test(text)), 'the protected-release tap message is unchanged');
+  options.status = {};
+  const restarted = new ReleaseJob(h.deps);
+  restarted.resumeRequest();
+  await until(() => readReleaseNow(h.db) === undefined, 'the request ends once live');
+  await restarted.stop();
+  assert.deepEqual(releaseNowTexts(h.db), ["Bullpen's release is live and healthy."]);
+});
+
+test('BULLPEN-376: a request whose runs never end stops holding starts at the wait limit and says so', async () => {
+  const h = setup({ activeRuns: [run('T-1', 'overpour')] });
+  await h.job.requestNow();
+  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
+  await h.job.tick();
+  await h.job.stop();
+  assert.equal(readReleaseNow(h.db), undefined);
+  assert.equal(h.job.holdReason(), undefined);
+  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release/);
+  assert.equal(h.runs.length, 0);
+});

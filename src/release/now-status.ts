@@ -1,0 +1,83 @@
+import type { ReleaseOutcome } from './store.js';
+
+export type NothingToShip = 'live' | 'final';
+
+export interface ReleaseNowView {
+  latest: ReleaseOutcome | undefined;
+  releasing: boolean;
+  earlierOpen: boolean;
+  nothingToShip: NothingToShip | undefined;
+  waitingForRuns: readonly string[];
+  waitWords: string | undefined;
+  noCredential: boolean;
+  waitExpired: boolean;
+  watchExpired: boolean;
+}
+
+export interface ReleaseNowStatus {
+  text: string;
+  done: boolean;
+}
+
+const MAX_REASON_CHARS = 200;
+const LIVE_TEXT = "Bullpen's release is live and healthy.";
+const RELEASING_TEXT = "Bullpen is releasing now: the tests, the reviewer and Keg's checks are running. New automatic ticket starts are held until it is done.";
+const SUBMITTED_TEXT = "Keg accepted Bullpen's release and is deploying it. If it needs your tap, Keg asks in its own message. This message changes when the release is live.";
+const STOPPED_WATCHING_TEXT = "Bullpen stopped watching this release after a day. Keg's own messages say whether it went live.";
+const EARLIER_TEXT = "An earlier Bullpen release is still with Keg, waiting for your tap or deploying. This release goes as soon as it is done.";
+const NOTHING_TEXTS: Record<NothingToShip, string> = {
+  live: 'Nothing to release: every change on main is already live.',
+  final: "Nothing to release: main's newest change already had its release, and it did not go live. Bullpen releases again once main moves.",
+};
+const CHECKING_TEXT = 'Bullpen is getting the release ready.';
+const NOT_READY_REASON = 'the release could not get ready';
+const NO_CREDENTIAL_REASON = 'Claude has no usage room for the release reviewer';
+
+function oneLine(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length <= MAX_REASON_CHARS ? flat : `${flat.slice(0, MAX_REASON_CHARS - 1)}…`;
+}
+
+function endedStatus(latest: ReleaseOutcome | undefined): ReleaseNowStatus | undefined {
+  if (latest?.state === 'succeeded') return { text: LIVE_TEXT, done: true };
+  if (latest?.state !== 'failed') return undefined;
+  const reason = latest.reason === undefined ? '' : `: ${oneLine(latest.reason)}`;
+  return { text: `Bullpen's release did not go live${reason}. Its tickets stay open.`, done: true };
+}
+
+function goingStatus(view: ReleaseNowView): ReleaseNowStatus | undefined {
+  if (view.releasing || view.latest?.state === 'preparing') return { text: RELEASING_TEXT, done: false };
+  if (view.latest === undefined && view.earlierOpen) return { text: EARLIER_TEXT, done: false };
+  if (view.latest?.state !== 'submitted') return undefined;
+  if (view.watchExpired) return { text: STOPPED_WATCHING_TEXT, done: true };
+  return { text: SUBMITTED_TEXT, done: false };
+}
+
+function runsText(tickets: readonly string[]): string {
+  const finish = tickets.length === 1 ? 'this run finishes' : 'these runs finish';
+  return `Bullpen will release as soon as ${finish}: ${tickets.join(', ')}. New automatic ticket starts are held until then.`;
+}
+
+function waitingText(view: ReleaseNowView): string {
+  if (view.waitingForRuns.length > 0) return runsText(view.waitingForRuns);
+  if (view.waitWords !== undefined) return `Bullpen's release is waiting: ${view.waitWords}. It goes as soon as that clears.`;
+  if (view.noCredential) return `Bullpen's release is waiting: ${NO_CREDENTIAL_REASON} right now. It goes as soon as there is.`;
+  return CHECKING_TEXT;
+}
+
+function gaveUpReason(view: ReleaseNowView): string {
+  if (view.waitingForRuns.length > 0) return `these runs are still going: ${view.waitingForRuns.join(', ')}`;
+  if (view.waitWords !== undefined) return view.waitWords;
+  if (view.noCredential) return NO_CREDENTIAL_REASON;
+  return NOT_READY_REASON;
+}
+
+export function releaseNowStatus(view: ReleaseNowView): ReleaseNowStatus {
+  const ended = endedStatus(view.latest);
+  if (ended !== undefined) return ended;
+  const going = goingStatus(view);
+  if (going !== undefined) return going;
+  if (view.nothingToShip !== undefined) return { text: NOTHING_TEXTS[view.nothingToShip], done: true };
+  if (view.waitExpired) return { text: `Bullpen stopped waiting to release: ${gaveUpReason(view)}. New automatic ticket starts are no longer held for it; the regular release check keeps trying.`, done: true };
+  return { text: waitingText(view), done: false };
+}

@@ -243,3 +243,14 @@ export function blamedFor(db: DatabaseSync, head: string, exceptId: string): str
   if (raw === undefined) return [];
   return raw['held_blamed'] === null ? idList(raw['held_tickets']) : idList(raw['held_blamed']);
 }
+
+export interface ReleaseOutcome {
+  state: ReleaseRow['state'];
+  reason: string | undefined;
+}
+
+export function latestReleaseSince(db: DatabaseSync, sinceIso: string): ReleaseOutcome | undefined {
+  const raw = db.prepare('SELECT state, reason FROM self_releases WHERE started_at >= ? ORDER BY started_at DESC, rowid DESC LIMIT 1').get(sinceIso);
+  if (raw === undefined) return undefined;
+  return { state: String(raw['state']) as ReleaseRow['state'], reason: optionalText(raw['reason']) };
+}
