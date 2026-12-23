@@ -97,6 +97,10 @@ interface EpisodeState {
   alerted: boolean;
 }
 
+export function giveUpRef(conditionId: string, key: string): string {
+  return `healing:gave_up:${conditionId}:${key}`;
+}
+
 export class Healer {
   private readonly episodes = new Map<string, EpisodeState>();
   private readonly lastErrors = new Map<string, string>();
@@ -216,7 +220,7 @@ export class Healer {
     this.event(condition, finding, { action: 'gave_up', attempts: episode.attempts, hold: episode.holding });
     const tried = condition.fixes.map((fix) => fix.name).join(', ');
     const triedText = tried === '' ? '' : ` after ${tried}`;
-    this.sendNotice(`Self-check gave up on ${condition.id}${triedText}: ${finding.summary}. ${condition.giveUpAdvice}`, `healing:gave_up:${condition.id}:${finding.key}`);
+    this.sendNotice(`Self-check gave up on ${condition.id}${triedText}: ${finding.summary}. ${condition.giveUpAdvice}`, giveUpRef(condition.id, finding.key));
   }
 
   private recovered(condition: Condition, episode: EpisodeState): void {

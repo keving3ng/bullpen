@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { DATA_DISK_FULL, EMERGENCY_REFS, KEG_UNREACHABLE } from './emergencies.js';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
 import type { Notice, SendOptions } from './notifier.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
@@ -471,4 +472,22 @@ test('LEON-LOG-3: the old waiting notices move to the log without being cleared;
   const states = t.db.prepare('SELECT kind, state, COUNT(*) AS n FROM decision_queue GROUP BY kind, state ORDER BY kind').all().map((row) => `${String(row['kind'])}:${String(row['state'])}:${Number(row['n'])}`);
   assert.deepEqual(states, ['exception:waiting:29', 'question:waiting:1'], 'nothing dropped, nothing marked done');
   assert.equal(t.chat.get(t.summaryId())?.text, '1 decision waiting.');
+});
+
+test('LEON-LOG-4: only the short named emergency list rings at once, even overnight; any other exception goes to the log', async () => {
+  assert.deepEqual(EMERGENCY_REFS, [DATA_DISK_FULL, KEG_UNREACHABLE]);
+  const cases: [string, string][] = [
+    [DATA_DISK_FULL, 'sent'],
+    [KEG_UNREACHABLE, 'sent'],
+    ['healing:gave_up:unreachable:GitHub', 'logged'],
+    ['healing:gave_up:memory:bullpen', 'logged'],
+    ['push-health:vball:abc1234', 'logged'],
+  ];
+  for (const [ref, expected] of cases) {
+    const t = queueSetup(LATE_EVENING);
+    await t.ask('Waiting?');
+    assert.equal(await t.notifier.notify({ kind: 'exception', ref, text: `Self-check gave up: ${ref}` }), expected, ref);
+    const rang = [...t.chat.values()].some((message) => message.text.includes(ref) && !message.silent);
+    assert.equal(rang, expected === 'sent', `${ref} rings only when it is an emergency`);
+  }
 });

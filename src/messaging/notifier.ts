@@ -8,6 +8,7 @@ import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
 import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
+import { isEmergency } from './emergencies.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
@@ -325,7 +326,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   // BULLPEN-53: a notice that says what it is about gets its ref from that, never from the caller.
   const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
-  const emergency = false;
+  const emergency = deps.decisionQueue === true && isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
   const silent = overnight && !emergency && !(deps.decisionQueue === true && original.bypassQueue === 'urgent');
   // Labels are redacted and put in plain words like the text.
