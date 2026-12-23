@@ -952,16 +952,16 @@ function releaseNowTexts(db: ReturnType<typeof openDatabase>): string[] {
   return db.prepare("SELECT text FROM notices WHERE ref LIKE 'release:now:%'").all().map((entry) => String(entry['text']));
 }
 
-test('BULLPEN-378: a release Keg accepted holds starts until its swap, for at most an hour from its start, and logs when that cap lifts it', async () => {
+test('BULLPEN-378: a release Keg accepted holds starts until its swap, for at most an hour from its acceptance, and logs when that cap lifts it', async () => {
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
-  const h = setup({ activeRuns: active });
+  const h = setup({ activeRuns: active, status: { state: 'building' } });
   await h.beats(1);
   active.length = 0;
   await h.beats(1);
   assert.match(h.job.holdReason() ?? '', /swapping in/, 'accepted and not yet swapped: starts held');
   h.clock.now = new Date(START.getTime() + SWAP_HOLD_CAP_MS);
   await h.beats(1);
-  assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts at its cap');
+  assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts an hour after Keg accepted it');
   const capped = listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_swap_capped');
   assert.equal(capped.length, 1, 'logged once');
 });
@@ -971,6 +971,17 @@ test('BULLPEN-378: a release Keg holds for Kevin\'s tap does not hold starts whi
   await h.beats(2);
   assert.equal(h.runs.length, 1, 'the release was accepted');
   assert.equal(h.job.holdReason(), undefined, 'waiting for the tap is not a swap');
+});
+
+test('BULLPEN-378: a sprint wait with no running ticket goes out and logs no drain end', async () => {
+  const sprint = new Date('2026-12-23T17:00:00Z');
+  const h = setup({ activeRuns: [] });
+  h.clock.now = sprint;
+  await h.beats(1);
+  h.clock.now = new Date(sprint.getTime() + 65 * 60 * 1000);
+  await h.beats(1);
+  assert.equal(h.runs.length, 1, 'it went out at once');
+  assert.equal(listEvents(h.db, 0, 50).filter((entry) => entry.payload['stage'] === 'release_drain_ended').length, 0);
 });
 
 test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
@@ -993,7 +1004,9 @@ test('BULLPEN-376: /ship holds new starts in a sprint past its drain window and 
   await h.beats(5);
   h.clock.head = NEXT_HEAD;
   active.push(run('T-2', 'overpour'));
-  h.clock.now = new Date('2026-12-22T13:05:00Z');
+  h.clock.now = new Date('2026-12-22T12:40:00Z');
+  await h.beats(1);
+  h.clock.now = new Date('2026-12-22T13:45:00Z');
   await h.beats(1);
   assert.equal(h.job.holdReason(), undefined, 'past the sprint drain window nothing is held without a request');
   await h.job.requestNow();
