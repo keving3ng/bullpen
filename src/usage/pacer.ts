@@ -110,6 +110,16 @@ const DEFAULT_PAUSE_S = 30 * 60;
 const STALE_AFTER_MS = 15 * 60_000;
 const PROBE_INTERVAL_MS = 5 * 60_000;
 const RECENT_PAUSE_MS = 5 * 60 * 60_000;
+
+/** When a recorded usage pause ends (epoch seconds): its pausedUntil, else its reset; a pause with neither never ends early. */
+function pauseEndS(payloadJson: string): number {
+  const payload: unknown = JSON.parse(payloadJson);
+  if (typeof payload !== 'object' || payload === null) return Number.POSITIVE_INFINITY;
+  const pausedUntil = 'pausedUntil' in payload ? payload.pausedUntil : undefined;
+  if (typeof pausedUntil === 'number') return pausedUntil;
+  const resetsAt = 'resetsAt' in payload ? payload.resetsAt : undefined;
+  return typeof resetsAt === 'number' ? resetsAt + PAUSE_MARGIN_S : Number.POSITIVE_INFINITY;
+}
 /** BULLPEN-259: with no five-hour reading, the recorded-run estimate counts the runs of one five-hour window. */
 const FIVE_HOUR_MS = 5 * 60 * 60_000;
 const WEEK_MS = 7 * 24 * 60 * 60_000;
@@ -567,10 +577,15 @@ export class Pacer {
   }
 
   /** A `usage_pause` event in the last 5 h. */
+  /**
+   * BULLPEN-259 (stale-pause deadlock): a pause counts as recent only while it has not ended. A pause that ended an
+   * hour ago kept every daytime start refused for five hours, and with no fresh reading and no run, nothing refreshed it.
+   */
   private hadRecentPause(now: Date): boolean {
     const since = new Date(now.getTime() - RECENT_PAUSE_MS).toISOString();
-    const row = this.deps.db.prepare("SELECT 1 AS found FROM events WHERE kind = 'usage_pause' AND ts >= ? LIMIT 1").get(since);
-    return row !== undefined;
+    const rows = this.deps.db.prepare("SELECT payload FROM events WHERE kind = 'usage_pause' AND ts >= ?").all(since);
+    const nowS = nowSeconds(now);
+    return rows.some((row) => pauseEndS(String(row['payload'])) > nowS);
   }
 
   private event(kind: EventKind, payload: Record<string, unknown>): void {
