@@ -390,6 +390,7 @@ export class ReleaseJob {
   private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
   private looking: Promise<void> | undefined;
+  private lookGate: string | undefined;
   private requestWatch: Promise<void> | undefined;
 
   constructor(private readonly deps: ReleaseJobDeps) {}
@@ -404,10 +405,7 @@ export class ReleaseJob {
   }
 
   async requestNow(): Promise<void> {
-    const now = this.deps.now();
-    startReleaseNow(this.deps.db, now.toISOString(), `${RELEASE_NOW_REF}:${now.getTime()}`);
-    this.event('deploy', { stage: 'release_now_requested' });
-    if (this.waiting !== undefined) this.waiting.sinceMs = now.getTime();
+    if (!this.requested()) this.openRequest();
     await this.tick();
     await this.reportRequest();
     this.watchRequest();
@@ -417,7 +415,15 @@ export class ReleaseJob {
     if (readReleaseNow(this.deps.db) !== undefined) this.watchRequest();
   }
 
+  private openRequest(): void {
+    const now = this.deps.now();
+    startReleaseNow(this.deps.db, now.toISOString(), `${RELEASE_NOW_REF}:${now.getTime()}`);
+    this.event('deploy', { stage: 'release_now_requested' });
+    if (this.waiting !== undefined) this.waiting.sinceMs = now.getTime();
+  }
+
   private async look(): Promise<void> {
+    this.lookGate = undefined;
     if (this.busy === undefined) await this.lookOnce();
     await this.reportRequest();
   }
@@ -498,9 +504,9 @@ export class ReleaseJob {
       latest: latestReleaseSince(this.deps.db, request.requestedAt),
       releasing: this.busy !== undefined,
       earlierOpen: openRelease(this.deps.db) !== undefined,
-      nothingToShip: this.lastGate === undefined ? undefined : NOTHING_GATES[this.lastGate],
+      nothingToShip: this.lookGate === undefined ? undefined : NOTHING_GATES[this.lookGate],
       waitingForRuns: active.map((run) => run.ticket),
-      waitWords: this.lastGate === undefined ? undefined : GATE_WORDS[this.lastGate],
+      waitWords: this.lookGate === undefined ? undefined : GATE_WORDS[this.lookGate],
       noCredential: this.lastAuthDenied || this.noCredentialHead !== undefined,
       waitExpired: ageMs >= RELEASE_WAIT_LIMIT_MS,
       watchExpired: ageMs >= REQUEST_WATCH_MS,
@@ -571,6 +577,7 @@ export class ReleaseJob {
 
   /** BULLPEN-366: a start that returns nothing names its gate in one event, logged again only when the gate changes. */
   private gate(name: string, head?: string): undefined {
+    this.lookGate = name;
     if (this.lastGate !== name) {
       this.event('deploy', { stage: 'release_gate', gate: name, ...(head === undefined ? {} : { head }) });
       this.lastGate = name;
