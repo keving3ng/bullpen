@@ -644,3 +644,27 @@ test('LEON-REPLY-8: after a resumed turn fails following a tool call, the next m
     assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-2', failure);
   }
 });
+
+test('LEON-REPLY-9: a turn that times out after calling a tool keeps Kevin\'s session, so the next message resumes it', async () => {
+  const toolUse = { type: 'assistant', session_id: 's-1', message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__bullpen__notify_kevin', input: { text: 'Working on it' } }] } } as unknown as SDKMessage;
+  const resumes: (string | undefined)[] = [];
+  const query: QueryFn = (params) => {
+    const options = params.options ?? {};
+    resumes.push(options.resume);
+    const first = resumes.length === 1;
+    return (async function* (): AsyncGenerator<SDKMessage> {
+      if (!first) {
+        yield successResult('Hi.', 's-1');
+        return;
+      }
+      yield toolUse;
+      await waitForAbort(options.abortController?.signal);
+    })();
+  };
+  const { db, leon } = setup([], 30, query);
+  saveConversationSession(db, MAIN_CONVERSATION, 's-1');
+  await leon.handle('deploy vball', kevin('deploy vball'));
+  assert.equal(getConversationSession(db, MAIN_CONVERSATION), 's-1');
+  await leon.handle('hi', kevin('hi'));
+  assert.deepEqual(resumes, ['s-1', 's-1']);
+});
