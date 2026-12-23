@@ -113,6 +113,16 @@ test('nothing moves while the dependency is open, another dependency is open, or
   assert.deepEqual(h.updates, []);
 });
 
+test('BULLPEN-258: a ticket blocked on a release under the legacy awaiting text is not woken by a finished dependency', async () => {
+  const legacy = 'ships with next self-deploy';
+  const h = harness({
+    'BULLPEN-61': { status: 'done' },
+    'BULLPEN-70': { status: 'blocked', blocker: { cause: 'dependency', reason: 'merged', resolutionOwner: 'agent', resolutionAction: legacy, resolutionTaskId: 'BULLPEN-61' }, dependsOn: ['BULLPEN-61'] },
+  });
+  assert.deepEqual(await h.run(), []);
+  assert.deepEqual(h.updates, []);
+});
+
 test('BULLPEN-258: a finished dependency wakes its ticket once; a duplicate sweep at the same moment or a later poll does not wake it again', async () => {
   const tickets: Record<string, Spec> = { 'BULLPEN-62': { status: 'done' }, 'BULLPEN-63': { status: 'blocked', blocker: waitsOn('BULLPEN-62') } };
   const h = harness(tickets);
