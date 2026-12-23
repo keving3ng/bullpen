@@ -18,8 +18,11 @@ export interface Directive {
 /** Keg refused to mint for Bullpen itself over the ticket's provenance (400 required, 409 unavailable, 403 mismatch). */
 export type KegProvenanceRefusal = 'keg_provenance_required' | 'keg_provenance_unavailable' | 'keg_provenance_mismatch';
 
-/** The supervisor's human-only label guard (dispatch-authority.ts refuseHumanOnlyTicket): labelled, or labels unreadable. */
-export type HumanOnlyRefusal = 'human_only' | 'human_only_unreadable';
+/**
+ * The supervisor's label guard (dispatch-authority.ts refuseLabelledTicket): human-only, a Workbench hold label
+ * (BULLPEN-282), or labels unreadable.
+ */
+export type HumanOnlyRefusal = 'human_only' | 'workbench_hold' | 'human_only_unreadable';
 
 export type GuardResult =
   | { ok: true; directiveId: number }

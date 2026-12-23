@@ -129,14 +129,34 @@ export function isStuck(db: DatabaseSync, ticketId: string, version: number): bo
 export const TRIAGE_WAIT_SECONDS = 60 * 60;
 export const AWAITING_TRIAGE_REASON = 'awaiting_triage';
 
+/** A ticket as the triage wait reads it: the fields Tess would fill, and its priority. */
+export interface TriageWaitTicket {
+  id: string;
+  createdAt?: number;
+  priority: number;
+  acceptance: string;
+  complexity?: number;
+}
+
+/**
+ * BULLPEN-282: deterministic first. A ticket that already carries what Tess would write into an empty field (its
+ * acceptance and its complexity, set by Kevin or its filer) is already classified, and a P0 is never paced; neither
+ * waits for her. She still triages it later if it is still unclaimed in Ready, and still fills only missing fields.
+ */
+function needsNoTriageWait(ticket: TriageWaitTicket): boolean {
+  return ticket.priority === 0 || (ticket.acceptance.trim() !== '' && ticket.complexity !== undefined);
+}
+
 /**
  * BULLPEN-232: a Ready ticket created since the cutover waits for Tess's first pass before dispatch starts it, so every
  * new ticket goes through triage. The wait ends after TRIAGE_WAIT_SECONDS, so a paused or failing triage never stalls
- * the queue. Backlog tickets (created before the cutover, or with no creation time) never wait.
+ * the queue. Backlog tickets (created before the cutover, or with no creation time) never wait, and neither does a
+ * P0 or an already classified ticket (needsNoTriageWait).
  */
-export function refuseUntriagedTicket(db: DatabaseSync, ticket: { id: string; createdAt?: number }, now: Date, since: number): string | undefined {
+export function refuseUntriagedTicket(db: DatabaseSync, ticket: TriageWaitTicket, now: Date, since: number): string | undefined {
   const createdAt = ticket.createdAt ?? 0;
   if (createdAt <= 0 || createdAt < since || now.getTime() / 1000 - createdAt >= TRIAGE_WAIT_SECONDS) return undefined;
+  if (needsNoTriageWait(ticket)) return undefined;
   const row = db.prepare("SELECT 1 AS hit FROM events WHERE kind = 'triage' AND upper(ticket) = ? LIMIT 1").get(ticket.id.toUpperCase());
   return row === undefined ? AWAITING_TRIAGE_REASON : undefined;
 }

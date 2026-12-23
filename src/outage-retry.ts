@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { TicketState, WorkbenchClient } from './clients/workbench.js';
-import { ASK_FIRST_LABELS } from './ask-first-labels.js';
+import { ASK_FIRST_LABELS, hasWorkbenchHoldLabel } from './ask-first-labels.js';
+import { refuseHeldTicket } from './holds.js';
 import { reportSafely, sleepUnlessAborted } from './async.js';
 import { appendEvent } from './store/events.js';
 import type { Redactor } from './store/redact.js';
@@ -114,6 +115,11 @@ async function retryOne(deps: OutageRetryDeps, each: PendingRetry): Promise<bool
   const kept = state.ticket.labels.map((label) => label.toLowerCase()).find((label) => ASK_FIRST_LABELS.includes(label));
   if (kept !== undefined) {
     settle(deps, each, 'skipped', { why: `label ${kept} stays with Kevin` });
+    return false;
+  }
+  // BULLPEN-282: a held ticket (a Workbench hold label, or Kevin's or Leon's /hold) stays out: a retry never takes it back to Ready.
+  if (hasWorkbenchHoldLabel(state.ticket.labels) || refuseHeldTicket(deps.db, each.ticket, deps.now()) !== undefined) {
+    settle(deps, each, 'skipped', { why: 'the ticket is on hold' });
     return false;
   }
   if (deps.isProtectedTicket(state.ticket)) {

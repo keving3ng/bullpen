@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { WorkbenchTicket } from '../clients/workbench.js';
 import { ticketPrefixOf } from '../config.js';
 import type { ProjectConfig } from '../config.js';
-import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, isAutoDispatchCapped, isProtectedProject, NO_DIRECTIVE_REASON, READY_QUEUE_DIRECTIVE_ID, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { getDirective } from '../directives.js';
 import { holdReasonSinceLastDispatch, refuseHeldTicket } from '../holds.js';
 import { capabilityRefusal, preflightTicket } from '../triage/preflight.js';
@@ -127,7 +127,7 @@ async function addOneToQueue(deps: LeonToolDeps, id: string, approval: { via: 't
     return `${id}: not added (${error instanceof Error ? error.message : String(error)})`;
   }
   if (ticket.status !== READY_QUEUE_STATUS) return `${ticket.id}: not added (it is ${fenceUntrusted('workbench', ticket.status)}, not Ready)`;
-  const humanRefusal = refuseHumanOnlyTicket(ticket);
+  const humanRefusal = refuseLabelledTicket(ticket);
   if (humanRefusal !== undefined) return `${ticket.id}: not added (${humanRefusal})`;
   if (refuseUnapprovedExternalTicket(deps.db, ticket, await deps.authCutover(), deps.selfTrustedCreators) === undefined) {
     return `${ticket.id}: already in the queue (not from outside, or Kevin already approved it as it reads now)`;
@@ -175,7 +175,7 @@ export function buildRunTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
         const owner = deps.projects.find((candidate) => candidate.workbenchProject === ticket.projectId);
         return refuseDispatch(deps, project.name, ticket.id, `ticket ${ticket.id} belongs to project ${owner?.name ?? ticket.projectId}, not ${project.name}`);
       }
-      const humanRefusal = refuseHumanOnlyTicket(ticket);
+      const humanRefusal = refuseLabelledTicket(ticket);
       if (humanRefusal !== undefined) return refuseDispatch(deps, project.name, ticket.id, humanRefusal);
       const cutover = await deps.authCutover();
       const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, cutover);

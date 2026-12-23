@@ -54,7 +54,8 @@ import type { GitRunner } from './worktree.js';
 import { createCoordExec, KILL_ALL_COORD_PROCESSES, removeTreeCommand } from './coord-exec.js';
 import type { CoordExec } from './coord-exec.js';
 import { GITHUB_CREDENTIAL_HELPER } from './env.js';
-import { HUMAN_ONLY_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
+import { HUMAN_ONLY_REASON, WORKBENCH_HOLD_REASON, refuseRepeatClaimFailure } from '../dispatch-authority.js';
+import { placeHold } from '../holds.js';
 import { createUsageRowSink } from '../usage/usage-rows.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../test/fixtures');
@@ -198,6 +199,8 @@ interface FakeOptions {
   ticketLabels?: string[];
   /** Labels on the ticket the claim returns (a label added after the pre-dispatch read). */
   claimLabels?: string[];
+  /** BULLPEN-282: called as the claim is made, before Workbench answers (e.g. to place a hold during the claim). */
+  onClaim?: () => unknown;
   /** getTicket throws (Workbench unreachable). */
   getTicketFails?: boolean;
   /** HTTP statuses thrown by successive updateTicket calls (0 = unreachable); afterwards calls succeed. */
@@ -406,6 +409,7 @@ function fakeWorkbench(calls: WbCall[], options: FakeOptions, states: FakeTicket
       },
       async claim(id, leaseSeconds, reason) {
         record('claim', id, leaseSeconds, ...(reason === undefined ? [] : [reason]));
+        options.onClaim?.();
         if (options.claimLandsUnanswered !== undefined && claimHolder === undefined) {
           claimHolder = options.claimLandsUnanswered === 'self' ? agent : options.claimLandsUnanswered;
           options.onClaimLanded?.();
@@ -1083,6 +1087,14 @@ test('BULLPEN-54: a dispatch that reads a version past Bullpen\'s own last write
   assert.equal(dispatch?.payload['reset'], true);
   // Whatever happened during the run is Bullpen's own: the ticket's version at the end (the fake's 5) is noted.
   assert.equal(ownVersion(h.db, TICKET_ID), 5);
+});
+
+test('BULLPEN-282: the dispatch event snapshots what the start rests on: Kevin\'s own start or the Ready queue', async () => {
+  for (const [autonomous, basis] of [[false, 'kevin'], [true, 'queue']] as const) {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT });
+    await dispatchAndWait(h, autonomous);
+    assert.equal(h.events().find((e) => e.kind === 'dispatch')?.payload['basis'], basis, `autonomous ${autonomous}`);
+  }
 });
 
 test('blocked result → ticket blocked with the coordinator reason', async () => {
@@ -3344,6 +3356,51 @@ test('a human-only label seen on the claim releases the ticket at once, with no 
   assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, HUMAN_ONLY_REASON]);
   const row = h.db.prepare('SELECT status, outcome FROM runs').get();
   assert.equal(row?.['outcome'], 'human_only');
+});
+
+// BULLPEN-282: a Workbench hold label keeps the ticket out of every start, Kevin's own included, before any mint or claim.
+for (const label of ['hold', ' On-Hold ']) {
+  test(`BULLPEN-282: a ticket labelled ${JSON.stringify(label)} is refused before any mint or claim, Kevin's dispatch included`, async () => {
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, ticketLabels: ['infra', label] });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 2, autonomous: false });
+    assert.deepEqual(guard, { ok: false, reason: 'workbench_hold' });
+    assert.deepEqual(h.wbCalls.map((c) => c.method), ['getTicket']);
+    assert.equal(h.spawns.length, 0);
+    assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
+    assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['detail'], WORKBENCH_HOLD_REASON);
+  });
+}
+
+test('BULLPEN-282: a held ticket is refused before the pacer is asked and before any Workbench read, on every path', async () => {
+  for (const autonomous of [true, false]) {
+    const admitted: number[] = [];
+    const pacer = { admit: async (input: { priority: number }): Promise<PacerDecision> => { admitted.push(input.priority); return { allow: true, band: 'overnight' }; }, observe: () => undefined, onLimitHit: () => undefined };
+    const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, pacer: () => pacer });
+    placeHold(h.db, new Redactor(), { ticket: TICKET_ID, reason: 'wait for the vendor', actor: 'kevin', until: undefined, now: new Date() });
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, priority: 0, autonomous });
+    assert.deepEqual(guard, { ok: false, reason: 'held by Kevin: wait for the vendor' }, `autonomous ${autonomous}`);
+    assert.deepEqual([admitted, h.wbCalls.length, h.spawns.length], [[], 0, 0], `autonomous ${autonomous}`);
+  }
+});
+
+test('BULLPEN-282: a hold that lands during the claim releases the ticket at once, with no coordinator', async () => {
+  const kevinHolds = (): Harness => {
+    const h: Harness = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onClaim: () => placeHold(h.db, new Redactor(), { ticket: TICKET_ID, reason: 'not today', actor: 'kevin', until: undefined, now: new Date() }) });
+    return h;
+  };
+  const cases: Array<[string, () => Harness, string]> = [
+    ['a hold label on the claimed ticket', () => makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLabels: ['on-hold'] }), WORKBENCH_HOLD_REASON],
+    ['Kevin\'s /hold placed while the claim was in flight', kevinHolds, 'held by Kevin: not today'],
+  ];
+  for (const [label, harness, reason] of cases) {
+    const h = harness();
+    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
+    assert.equal(guard.ok, true, label);
+    await h.sup.whenIdle(guard.runId ?? '');
+    assert.equal(h.spawns.length, 0, label);
+    assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, reason], label);
+    assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false, label);
+  }
 });
 
 // BULLPEN-74: the last gate for protected projects, whichever path dispatched.

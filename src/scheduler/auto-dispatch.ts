@@ -6,7 +6,7 @@ import { githubSecretsUsedBy, pauseCovers, pausedGithubSecrets } from '../coordi
 import type { Supervisor } from '../coordinator/supervisor.js';
 import type { AuthCutover } from '../creator-auth.js';
 import { getDirective } from '../directives.js';
-import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseHumanOnlyTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
+import { AUTO_CAP_REASON, SELF_PROJECT, isAutoDispatchCapped, isHumanOnlyTicket, protectedUnblockRefusal, isProtectedProject, openSubticketsOf, refuseSupervisedStart, refuseLabelledTicket, refuseRepeatClaimFailure, refuseUnclaimableTicket, refuseUntrustedSelfTicket, resolveDispatchDirective } from '../dispatch-authority.js';
 import { inferredWaitsOf } from '../store/inferred-edges.js';
 import { refuseEditedPrototypeTicket } from '../prototypes/approval.js';
 import { refusePrototypeStart } from '../prototypes/budget.js';
@@ -138,7 +138,7 @@ function refused(base: CandidateBase, directiveId: number | undefined, reason: s
 async function refusalBeforeDirective(
   deps: ReadyCandidateDeps, project: ProjectConfig, ticket: WorkbenchTicket, openSubtickets: readonly string[], cutoverOnce: CutoverOnce,
 ): Promise<string | undefined> {
-  const humanRefusal = refuseHumanOnlyTicket(ticket) ?? refuseSupervisedStart(project, ticket);
+  const humanRefusal = refuseLabelledTicket(ticket) ?? refuseSupervisedStart(project, ticket);
   if (humanRefusal !== undefined) return humanRefusal;
   const selfRefusal = refuseUntrustedSelfTicket(ticket, project.name, deps.projects, deps.selfTrustedCreators, await cutoverOnce());
   if (selfRefusal !== undefined) return selfRefusal;

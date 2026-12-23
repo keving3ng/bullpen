@@ -1,3 +1,4 @@
+import { hasWorkbenchHoldLabel } from './ask-first-labels.js';
 import { hasHumanHold } from './trusted-start.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient, WorkbenchTicket } from './clients/workbench.js';
@@ -299,6 +300,22 @@ export function isHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): bool
  */
 export function refuseHumanOnlyTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
   return isHumanOnlyTicket(ticket) ? HUMAN_ONLY_REASON : undefined;
+}
+
+export const WORKBENCH_HOLD_REASON = 'ticket is labelled hold or on-hold in Workbench: no start, retry or approval takes it until the label is removed';
+
+/**
+ * BULLPEN-282: a Workbench hold label keeps the ticket out of every start, in any project and whoever asks (Kevin
+ * included: removing the label is how he lifts it), checked before anything is minted or claimed and again on the
+ * claim. Returns the refusal reason, or undefined.
+ */
+export function refuseWorkbenchHold(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
+  return hasWorkbenchHoldLabel(ticket.labels) ? WORKBENCH_HOLD_REASON : undefined;
+}
+
+/** The label refusal every start path checks first: a human-only label, then a Workbench hold label (BULLPEN-282). */
+export function refuseLabelledTicket(ticket: Pick<WorkbenchTicket, 'labels'>): string | undefined {
+  return refuseHumanOnlyTicket(ticket) ?? refuseWorkbenchHold(ticket);
 }
 
 /** A start approval does not put supervised Workbench work in the unattended queue. */

@@ -4,6 +4,7 @@ import { openDatabase } from './store/db.js';
 import { Redactor } from './store/redact.js';
 import type { TicketState, WorkbenchClient } from './clients/workbench.js';
 import { applyDecisionToWorkbench } from './coordinator/finalize.js';
+import { placeHold } from './holds.js';
 import { OUTAGE_RETRY_BACKOFF_MS, outageOf, outageReason, outageRetryRefusal, recordOutageFailure, retryOutageFailures } from './outage-retry.js';
 
 const OUTAGE_NOW = new Date('2026-12-18T15:00:00Z');
@@ -41,6 +42,31 @@ test('BULLPEN-193: a blocked ticket in a protected project is never moved back t
   };
   assert.deepEqual(await retryOutageFailures(deps), [], 'a protected project ticket stays blocked');
   assert.deepEqual(updates, [], 'no update is written');
+});
+
+test('BULLPEN-282: a held ticket (a Workbench hold label or a /hold) is never moved back to Ready by the outage retry', async () => {
+  const cases: Array<[string, string[], boolean]> = [['hold label', [' On-Hold '], false], ['Kevin\'s /hold', [], true]];
+  for (const [label, labels, heldInBullpen] of cases) {
+    const db = openDatabase(':memory:');
+    const redactor = new Redactor();
+    const updates: string[] = [];
+    const ticket = 'POUR-7';
+    const state: TicketState = {
+      ticket: { id: ticket, projectId: 'pour', status: 'blocked', labels, version: 3 } as unknown as TicketState['ticket'],
+      blocker: { cause: 'access_environment', reason: `Bullpen could not start the coordinator. ${outageReason('GitHub')}`, resolutionOwner: 'user' },
+    };
+    recordOutageFailure(db, redactor, { project: 'overpour', ticket, runId: 'run-1', service: 'GitHub', failedAt: FAILED_AT });
+    if (heldInBullpen) placeHold(db, redactor, { ticket, reason: 'not now', actor: 'kevin', until: undefined, now: FAILED_AT });
+    const deps = {
+      db, redactor, now: () => OUTAGE_NOW, healthy: async () => true, isProtectedTicket: () => false,
+      workbench: {
+        getTicketState: async () => state,
+        updateTicket: async (id: string) => { updates.push(id); return state.ticket; },
+      },
+    };
+    assert.deepEqual(await retryOutageFailures(deps), [], label);
+    assert.deepEqual(updates, [], `${label}: no update is written`);
+  }
 });
 
 test('BULLPEN-193: a run that failed only because GitHub was down is retried once the health check passes, with no question, at most twice; a security ticket never; BULLPEN-258: each retry waits out a doubling backoff', async () => {
