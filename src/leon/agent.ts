@@ -235,10 +235,18 @@ function newestEventId(db: DatabaseSync): number {
   return Number(db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events').get()?.['id'] ?? 0);
 }
 
+const TRAILING_SPACE = ' \t\r\n';
+
+function lastAnsweringKevinMessageId(db: DatabaseSync): number {
+  const row = db
+    .prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ? AND rtrim(COALESCE(json_extract(payload, '$.text'), ''), ?) NOT LIKE '%?'")
+    .get(KEVIN_ACTOR, TRAILING_SPACE);
+  return Number(row?.['id'] ?? 0);
+}
+
 /** Questions Leon asked Kevin (`ask` events) since Kevin's last Telegram message. */
 export function pendingAskQuestions(db: DatabaseSync): string[] {
-  const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
-  const afterId = Number(lastKevin?.['id'] ?? 0);
+  const afterId = lastAnsweringKevinMessageId(db);
   const rows = db.prepare("SELECT payload FROM events WHERE kind = 'ask' AND id > ? ORDER BY id ASC").all(afterId);
   return rows.map((row) => String(JSON.parse(String(row['payload']))['question'] ?? '')).filter((question) => question !== '');
 }
@@ -248,8 +256,7 @@ export function pendingAskQuestions(db: DatabaseSync): string[] {
  * (asks naming a ticket) go out after the morning brief with their buttons, so the brief counts them apart.
  */
 export function pendingGeneralAskCount(db: DatabaseSync): number {
-  const lastKevin = db.prepare("SELECT MAX(id) AS id FROM events WHERE kind = 'message' AND actor = ?").get(KEVIN_ACTOR);
-  const afterId = Number(lastKevin?.['id'] ?? 0);
+  const afterId = lastAnsweringKevinMessageId(db);
   const rows = db.prepare("SELECT payload FROM events WHERE kind = 'ask' AND id > ? ORDER BY id ASC").all(afterId);
   return rows.filter((row) => {
     const payload = JSON.parse(String(row['payload'])) as Record<string, unknown>;
