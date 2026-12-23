@@ -159,6 +159,11 @@ function isRepoBusy(db: DatabaseSync, project: string, perRepoRuns: number): boo
   return Number(row?.['holding'] ?? 0) >= repoRunLimit(project, perRepoRuns);
 }
 
+function isTicketHeld(db: DatabaseSync, ticket: string): boolean {
+  const row = db.prepare('SELECT 1 AS held FROM runs WHERE ticket = ? AND status IN (?, ?) LIMIT 1').get(ticket, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
+  return row !== undefined;
+}
+
 /** checkDispatch without its side effect: the same verdict, but the ticket is never linked. */
 export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardResult {
   if (!input.knownProjects.includes(input.project)) {
@@ -177,7 +182,7 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
   if (!directive.active) {
     return { ok: false, reason: 'inactive_directive' };
   }
-  if (isRepoBusy(db, input.project, input.perRepoRuns ?? 1)) {
+  if (isTicketHeld(db, input.ticket) || isRepoBusy(db, input.project, input.perRepoRuns ?? 1)) {
     return { ok: false, reason: 'repo_busy' };
   }
   return { ok: true, directiveId: directive.id };
