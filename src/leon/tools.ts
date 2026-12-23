@@ -7,6 +7,7 @@ import { askButtons } from '../messaging/ask-buttons.js';
 import { seriesButtons, seriesStepText } from '../messaging/ask-series.js';
 import { queueView } from '../messaging/decision-queue.js';
 import { resolveAskOptions } from './ask-options.js';
+import { recommendedFirst, recommendedLabels, withRecommendationLine } from './recommended-option.js';
 import { askNoticeRef, planTicketAsk } from './ticket-decisions.js';
 import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.js';
 import type { Directive } from '../directives.js';
@@ -58,6 +59,7 @@ export const SERVICE_STATUS_SHAPE = {
 
 export const ASK_OPTION_MAX_CHARS = 40;
 export const ASK_MAX_OPTIONS = 4;
+const RECOMMENDATION_REASON_MAX_CHARS = 120;
 
 export const ASK_KEVIN_SHAPE = {
   question: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
@@ -76,6 +78,11 @@ export const ASK_KEVIN_SHAPE = {
     outcome: z.enum(['done', 'cancelled']),
   })).max(ASK_MAX_OPTIONS).optional()
     .describe('With ticket: options that close the ticket if Kevin picks one, each with its outcome: done (the work is delivered or accepted) or cancelled (skipped, kept as is, not wanted). Mark every closing option here instead of relying on its words.'),
+  recommended: z.object({
+    option: z.string().min(1).max(ASK_OPTION_MAX_CHARS),
+    reason: z.string().min(1).max(RECOMMENDATION_REASON_MAX_CHARS),
+  }).optional()
+    .describe('The option you recommend, one of options, and one short line saying why. It is shown first, marked "(recommended)", with the reason under the question. Leave it out when the choice is purely Kevin\'s to make.'),
 };
 
 /** BULLPEN-183: 2 to 5 related questions in one message that steps through them. */
@@ -189,6 +196,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
     async (input) => {
       const resolved = resolveAskOptions(input.question, input.options);
       if (!resolved.ok) return resolved.reason;
+      const ordered = recommendedFirst(resolved.options, input.recommended);
+      if (!ordered.ok) return ordered.reason;
       // BULLPEN-127: with act-then-tell on, a reviewer deadlock is split by the coordinator, never handed to Kevin.
       const deadlock = deps.actThenTell === true && input.ticket !== undefined ? deadlockAskRefusal(deps.db, input.ticket.toUpperCase()) : undefined;
       if (deadlock !== undefined) return deadlock;
@@ -207,7 +216,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
       // BULLPEN-193: the same ticket and topic asked again updates Kevin's open question in place instead of a new message.
       const replacing = sameKeyAsk(deps.db, now, input.question, input.ticket, input.decision, ticketsOf);
-      let options: readonly string[] = resolved.options;
+      let options: readonly string[] = ordered.options;
       let question = input.question;
       let extra: Record<string, unknown> = {};
       let ticket: string | undefined;
@@ -228,7 +237,8 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...(topic === '' ? {} : { decision: topic }) } };
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
-      const notice: Notice = options.length === 0 ? { kind: 'question', text: question } : { kind: 'question', text: question, buttons: askButtons(askId, options) };
+      const shown = withRecommendationLine(question, input.recommended);
+      const notice: Notice = options.length === 0 ? { kind: 'question', text: shown } : { kind: 'question', text: shown, buttons: askButtons(askId, recommendedLabels(options, input.recommended)) };
       // BULLPEN-100: a question carries its ask's ref, so it is edited in place once its ticket moves on (stale-asks.ts)
       // or (BULLPEN-193) when the same question is asked again.
       notice.ref = askNoticeRef(askId);
