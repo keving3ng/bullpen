@@ -135,6 +135,7 @@ export async function checkPushDeploy(project: ProjectConfig, commit: string | u
       kind: 'exception',
       ref: `push-health:${project.name}:${shortSha(commit)}`,
       text: `${project.name} is unhealthy after its latest push deploy: ${url} (${detail}). ${filed} Nothing was reverted.`,
+      ...(ticketId === undefined ? {} : { tickets: [{ id: ticketId }] }),
     });
   } catch (error) {
     deps.logError('push_health_notice', errorMessage(error));

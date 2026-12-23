@@ -60,7 +60,7 @@ function harness(outcomes: ProbeOutcome[]): Harness {
 const OK: ProbeOutcome = { healthy: true, detail: 'HTTP 200' };
 const DOWN: ProbeOutcome = { healthy: false, detail: 'HTTP 502' };
 
-test('unhealthy push deploy files one rollback ticket and one notice', async () => {
+test('LEON-LOG-6: unhealthy push deploy files one rollback ticket and one notice that names it, so the log shows an agent owns it', async () => {
   const h = harness([OK, DOWN, DOWN, DOWN]);
   const result = await checkPushDeploy(project(), COMMIT, h.deps);
   assert.equal(result, 'unhealthy');
@@ -72,6 +72,7 @@ test('unhealthy push deploy files one rollback ticket and one notice', async () 
   assert.equal(h.notices[0]?.kind, 'exception');
   assert.match(h.notices[0]?.text ?? '', /SITE-77/);
   assert.match(h.notices[0]?.text ?? '', /Nothing was reverted/);
+  assert.deepEqual(h.notices[0]?.tickets, [{ id: 'SITE-77' }]);
   assert.equal(h.probes.length, 4);
   assert.ok(h.sleeps.every((ms) => ms === PUSH_HEALTH_INTERVAL_MS));
 });
@@ -106,6 +107,7 @@ test('a probe that throws counts as a failure, and a failed filing still sends t
   assert.equal(h.notices.length, 1);
   assert.match(h.notices[0]?.text ?? '', /ECONNREFUSED/);
   assert.match(h.notices[0]?.text ?? '', /Filing the rollback ticket failed/);
+  assert.equal(h.notices[0]?.tickets, undefined);
   assert.deepEqual(h.errors, ['push_health_ticket: workbench down']);
 });
 
