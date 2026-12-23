@@ -125,7 +125,6 @@ import type { GuardRoot } from './resource-guard.js';
 import { addToolWorktree, prepareWorktreeFromBundle, pruneAndDeleteBranch, removeToolWorktree, removeWorktree, saveUnpushedBranch, seedRepoFromBundle } from './worktree.js';
 import type { GitRunner, SaveUnpushedOutcome } from './worktree.js';
 import { errorMessage } from '../errors.js';
-import { effectivePerRepoRuns } from '../repo-limit.js';
 import { SerialQueue, sleep } from '../async.js';
 
 export type { ChildProcessLike } from './attempt.js';
@@ -849,8 +848,7 @@ export class Supervisor {
     if (failover !== undefined && 'reason' in failover) return this.refusePacer(input, failover, request);
     const knownProjects = this.deps.config.projects.map((project) => project.name);
     // Synchronous pre-check without side effects: a dispatch the guard refuses now never mints.
-    const perRepoRuns = effectivePerRepoRuns(this.deps.config.runLimits.perRepo, currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits));
-    const preview = previewDispatch(this.deps.db, { ...input, knownProjects, perRepoRuns });
+    const preview = previewDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
     if (!preview.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: preview.reason, ...request } });
       return preview;
@@ -883,7 +881,7 @@ export class Supervisor {
       return { ok: false, reason: step.refusal };
     }
     // Binding: state may have changed during the await (e.g. a directive revoked, another run started).
-    const guard = checkDispatch(this.deps.db, { ...input, knownProjects, perRepoRuns: effectivePerRepoRuns(this.deps.config.runLimits.perRepo, currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits)) });
+    const guard = checkDispatch(this.deps.db, { ...input, knownProjects, runCeiling: currentRunCeiling(this.deps.db, new Date(), this.deps.config.runLimits) });
     if (!guard.ok) {
       this.event('refused', { project: input.project, ticket: input.ticket, payload: { reason: guard.reason, ...request } });
       await this.revokeUnused(input, runId, step.credential);

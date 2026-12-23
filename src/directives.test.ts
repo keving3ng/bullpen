@@ -6,7 +6,6 @@ import {
   seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, previewDispatch, getTicketDirective,
   getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveUrgent,
 } from './directives.js';
-import { repoFull, repoRunLimit } from './repo-limit.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
 const REDACTOR = new Redactor();
@@ -91,7 +90,7 @@ test('a ticket that already holds a run is refused in every repo, while another 
     for (const status of ['running', 'awaiting_deploy']) {
       const db = freshDb();
       insertRun(db, project, status, '', 'X-1');
-      const input = { project, directiveId: 0, knownProjects: PROJECTS, perRepoRuns: 3 };
+      const input = { project, directiveId: 0, knownProjects: PROJECTS, runCeiling: 3 };
       assert.deepEqual(previewDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
       assert.deepEqual(checkDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
       assert.deepEqual(previewDispatch(db, { ...input, ticket: 'Y-2' }), { ok: true, directiveId: 0 }, `${project} ${status}`);

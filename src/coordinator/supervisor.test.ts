@@ -617,7 +617,7 @@ function makeHarness(options: FakeOptions): Harness {
     heartbeatMinutes: 30,
     rotationWrites: false,
     canaryMaxAgeDays: 7,
-    runLimits: options.runLimits ?? { daytime: 1, sprint: 5, perRepo: 1 },
+    runLimits: options.runLimits ?? { daytime: 1, sprint: 1 },
     coordMemoryCapMiB: undefined,
     commandMaxMinutes: 45,
     blogSchedule: undefined,
@@ -1014,7 +1014,7 @@ test('refuses without directive and logs refused', async () => {
   assert.equal(h.wbCalls.length, 0);
 });
 
-const CEILING_OF_THREE = { daytime: 3, sprint: 3, perRepo: 3 };
+const CEILING_OF_THREE = { daytime: 3, sprint: 3 };
 
 test('with a run ceiling of three, two starts of the same ticket in one beat start it once, in every repo', async () => {
   for (const project of ['overpour', 'second']) {

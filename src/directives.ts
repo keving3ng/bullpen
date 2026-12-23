@@ -3,7 +3,6 @@ import { refuseHeldTicket } from './holds.js';
 import type { HeldRefusal } from './holds.js';
 import type { Redactor } from './store/redact.js';
 import type { PacerDenial } from './usage/pacer.js';
-import { repoRunLimit } from './repo-limit.js';
 
 export interface Directive {
   id: number;
@@ -33,8 +32,7 @@ export interface DispatchInput {
   ticket: string;
   directiveId: number | undefined;
   knownProjects: string[];
-  /** BULLPEN-298: runs one repo may hold (config runLimits.perRepo); absent: 1. */
-  perRepoRuns?: number;
+  runCeiling?: number;
 }
 
 const DIRECTIVE_ZERO_ID = 0;
@@ -156,10 +154,9 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
   return row === undefined ? undefined : Number(row['directive']);
 }
 
-/** Runs in the repo that hold it (running, or awaiting Keg's self-deploy outcome) fill its limit (BULLPEN-298). */
-function isRepoBusy(db: DatabaseSync, project: string, perRepoRuns: number): boolean {
+function isRepoBusy(db: DatabaseSync, project: string, runCeiling: number): boolean {
   const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE project = ? AND status IN (?, ?)').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
-  return Number(row?.['holding'] ?? 0) >= repoRunLimit(project, perRepoRuns);
+  return Number(row?.['holding'] ?? 0) >= runCeiling;
 }
 
 function isTicketHeld(db: DatabaseSync, ticket: string): boolean {
@@ -185,7 +182,7 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
   if (!directive.active) {
     return { ok: false, reason: 'inactive_directive' };
   }
-  if (isTicketHeld(db, input.ticket) || isRepoBusy(db, input.project, input.perRepoRuns ?? 1)) {
+  if (isTicketHeld(db, input.ticket) || isRepoBusy(db, input.project, input.runCeiling ?? 1)) {
     return { ok: false, reason: 'repo_busy' };
   }
   return { ok: true, directiveId: directive.id };
