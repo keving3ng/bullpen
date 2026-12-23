@@ -63,6 +63,8 @@ const FAKE_CLAUDE = join(FIXTURE_DIR, 'fake-claude.mjs');
 const TICKET_ID = 'POUR-7';
 /** A Ready-queue dispatch from a system turn at the default Workbench priority. */
 const QUEUE_DISPATCH = { priority: 2, autonomous: true };
+/** The overall run ceiling across all repos, so runs in different repos can run side by side. */
+const CEILING_OF_THREE = { daytime: 3, sprint: 3 };
 const CLAIM_TOKEN = 'claim-token-abcdef123';
 const SECRETS: Record<string, string> = {
   'claude-oauth-token': 'claude-oauth-secret-value',
@@ -549,7 +551,7 @@ const prototypeHarness = (options: Partial<FakeOptions> = {}): Harness =>
   makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourDeploy: { kind: 'push' }, overpourPrototype: 'films', coordUser: COORD_USER, prototypeCoordUser: PROTOTYPE_USER, ...options });
 
 test('a prototype runs as its own user, with its own clones, tool cache and memory, and never beside another run', async () => {
-  const h = prototypeHarness({ delayMs: 300 });
+  const h = prototypeHarness({ delayMs: 300, runLimits: CEILING_OF_THREE });
   const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.equal(first.ok, true);
   const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
@@ -1013,8 +1015,6 @@ test('refuses without directive and logs refused', async () => {
   assert.equal(h.db.prepare('SELECT COUNT(*) AS n FROM runs').get()?.['n'], 0);
   assert.equal(h.wbCalls.length, 0);
 });
-
-const CEILING_OF_THREE = { daytime: 3, sprint: 3 };
 
 test('with a run ceiling of three, two starts of the same ticket in one beat start it once, in every repo', async () => {
   for (const project of ['overpour', 'second']) {
@@ -1722,7 +1722,7 @@ test('an existing jonas-config clone is only fetched from the bundle (never rese
 });
 
 test('two concurrent runs on different projects each get their own jonas-config checkout; the shared clone is never reset; both are removed at run end', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 300 });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, delayMs: 300, runLimits: CEILING_OF_THREE });
   const cacheDir = join(h.dataDir, 'repos', 'jonas-config');
   mkdirSync(join(cacheDir, '.git'), { recursive: true });
   const first = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, ...QUEUE_DISPATCH });
@@ -1889,7 +1889,7 @@ test('BULLPEN-133: a GitHub auth failure at setup sends the ticket back to Ready
 test('BULLPEN-189: a slow GitHub re-check for one project holds only that project; the same ticket still starts once', async () => {
   let release = (): void => undefined;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourGithubTokenSecret: 'github-token-infra', recheckGithubCredentials: async () => { await held; recordGithubAuthAccepted(h.db, new Redactor()); } });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, overpourGithubTokenSecret: 'github-token-infra', runLimits: CEILING_OF_THREE, recheckGithubCredentials: async () => { await held; recordGithubAuthAccepted(h.db, new Redactor()); } });
   recordGithubAuthFailure(h.db, new Redactor(), new Date(), { project: 'overpour', ticket: 'POUR-9', secretName: 'github-token-infra' });
   const kevin = { directiveId: 0, priority: 2, autonomous: false, usageOverride: true };
   const sameTicket = [0, 1].map(() => h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, ...kevin }));
@@ -1976,7 +1976,7 @@ test('run end skips a missing memory area without an error', async () => {
 });
 
 test('the kill-all waits until no other run is active', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, coordUser: COORD_USER });
+  const h = makeHarness({ fixture: 'stream-ok.jsonl', delayMs: 10_000, coordUser: COORD_USER, runLimits: CEILING_OF_THREE });
   const a = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-1', directiveId: 0, ...QUEUE_DISPATCH });
   const b = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
   await waitFor(() => h.spawns.length === 2);
@@ -2419,18 +2419,17 @@ test('the monthly cap counts only this local month and this provider; one questi
   assert.deepEqual(h.db.prepare('SELECT kind, sent FROM notices').all().map((r) => [r['kind'], r['sent']]), [['question', 1]]);
 });
 
-test('in-flight API-credit runs count their reservation toward the cap; the daytime one-coordinator limit still holds', async () => {
+test('in-flight API-credit runs count their reservation toward the cap, P2 and P0 alike, under the overall run ceiling', async () => {
   const now = new Date('2026-12-15T17:00:00Z');
   const paused = recordingPacer(PAUSED);
-  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
+  const h = makeHarness({ fixture: 'stream-overflow-ok.jsonl', result: DONE_RESULT, pacer: () => paused.pacer, now, delayMs: 300, runLimits: CEILING_OF_THREE, failoverCaps: { apiCreditMonthlyUsd: 90, openrouterMonthlyUsd: 0 } });
   insertOverflowCost(h.db, now, 80);
   // BULLPEN-259: two P0 starts at once: the dispatch queue and the cap recheck before the reservation let only one run (80 + 10 + 10 > 90).
   const both = await Promise.all(['overpour', 'second'].map(async (project, i) => h.sup.dispatch({ project, ticket: `POUR-${i + 1}`, directiveId: 0, priority: 0, autonomous: false })));
   assert.deepEqual(both.map((guard) => guard.ok), [true, false]);
   const [first] = both;
-  // A P2 start waits for the running coordinator, as on the subscription (concurrency is not a usage reason).
-  assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 2, autonomous: true }), { ok: false, reason: 'concurrency' });
-  // P0 skips concurrency, but 80 spent + 10 reserved for the run in flight = 90: the cap.
+  // One run is under the overall ceiling of three, but 80 spent + 10 reserved for the run in flight = 90: the cap.
+  assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 2, autonomous: true }), { ok: false, reason: 'usage_paused' });
   assert.deepEqual(await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, priority: 0, autonomous: false }), { ok: false, reason: 'usage_paused' });
   await h.sup.whenIdle(first?.runId ?? '');
   // The finished run cost 2.5: 82.5 spent, nothing in flight, so the next run gets the $7.50 left.
@@ -4158,7 +4157,7 @@ test('projects without denied_paths are unchanged: the coordinator pushes with i
 });
 
 test('denied paths: no other run starts beside a denied_paths run (exclusive, defence in depth beside its own Unix user)', async () => {
-  const h = deniedHarness({ delayMs: 300 });
+  const h = deniedHarness({ delayMs: 300, runLimits: CEILING_OF_THREE });
   const first = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
   assert.equal(first.ok, true);
   const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
@@ -4169,7 +4168,7 @@ test('denied paths: no other run starts beside a denied_paths run (exclusive, de
 });
 
 test('denied paths: a denied_paths run does not start while another run is active', async () => {
-  const h = deniedHarness({ delayMs: 300 });
+  const h = deniedHarness({ delayMs: 300, runLimits: CEILING_OF_THREE });
   const other = await h.sup.dispatch({ project: 'second', ticket: 'POUR-2', directiveId: 0, ...QUEUE_DISPATCH });
   assert.equal(other.ok, true);
   const guarded = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });

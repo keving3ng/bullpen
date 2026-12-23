@@ -1145,12 +1145,12 @@ export class Supervisor {
 
   /**
    * The billing a usage refusal falls over to, or the refusal that stands. Only a usage refusal falls over; the
-   * daytime one-coordinator limit still applies (P0 exempt, as in the pacer). Tier 2 (the plan's API credit) first,
+   * overall run ceiling still applies (P0 included, as in the pacer). Tier 2 (the plan's API credit) first,
    * for any dispatch; tier 3 (OpenRouter) only when tier 2 is unavailable and Kevin's own turn named the ticket.
    */
   private async failover(input: DispatchRequest, refusal: PacerRefusal): Promise<OverflowBilling | PacerRefusal> {
     if (!isSubscriptionUsageRefusal(refusal.reason)) return refusal;
-    const offSubscription = decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority: this.pacedPriority(input) });
+    const offSubscription = decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority: this.pacedPriority(input), limits: this.deps.config.runLimits });
     if (!offSubscription.allow) return offSubscription;
     const apiCredit = await this.openTier(input, 'anthropic');
     if (apiCredit !== undefined) return apiCredit;
@@ -1190,7 +1190,7 @@ export class Supervisor {
    * the plan's API credit now (concurrency, switch, cap and key). The dispatch checks it all again.
    */
   async apiCreditReady(priority: number): Promise<boolean> {
-    if (!decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority }).allow) return false;
+    if (!decideOffSubscription({ now: this.deps.now(), tz: this.deps.config.tz, activeRuns: this.active.size, priority, limits: this.deps.config.runLimits }).allow) return false;
     if (!this.tierVerdictOf('anthropic').open) return false;
     return (await this.readOverflowKey('anthropic')) !== undefined;
   }

@@ -154,8 +154,8 @@ export function getTicketDirective(db: DatabaseSync, ticket: string): number | u
   return row === undefined ? undefined : Number(row['directive']);
 }
 
-function isRepoBusy(db: DatabaseSync, project: string, runCeiling: number): boolean {
-  const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE project = ? AND status IN (?, ?)').get(project, RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
+function isAtRunCeiling(db: DatabaseSync, runCeiling: number): boolean {
+  const row = db.prepare('SELECT COUNT(*) AS holding FROM runs WHERE status IN (?, ?)').get(RUNNING_STATUS, AWAITING_DEPLOY_STATUS);
   return Number(row?.['holding'] ?? 0) >= runCeiling;
 }
 
@@ -182,7 +182,7 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
   if (!directive.active) {
     return { ok: false, reason: 'inactive_directive' };
   }
-  if (isTicketHeld(db, input.ticket) || isRepoBusy(db, input.project, input.runCeiling ?? 1)) {
+  if (isTicketHeld(db, input.ticket) || isAtRunCeiling(db, input.runCeiling ?? 1)) {
     return { ok: false, reason: 'repo_busy' };
   }
   return { ok: true, directiveId: directive.id };

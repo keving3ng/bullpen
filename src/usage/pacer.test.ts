@@ -8,12 +8,14 @@ import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
 import { decide, deadlineRunLimit, decideOffSubscription, Pacer, predictedRunCost } from './pacer.js';
-import type { PacerDecision, PacerInput } from './pacer.js';
+import type { PacerDecision, PacerInput, RunLimits } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
 import { weeklyPaceLine } from './weekly-pace.js';
 
 const TZ = 'America/Toronto';
+/** The run ceilings from config.ts's defaults: an overall ceiling of three outside a sprint. */
+const CONFIG_DEFAULT_LIMITS = { daytime: 3, sprint: 5 };
 /** Toronto in December is UTC-5. */
 const DAYTIME = new Date('2026-12-01T17:00:00Z');
 const MORNING = new Date('2026-12-01T13:00:00Z');
@@ -178,7 +180,7 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
   assert.equal(decide(input(DAYTIME, { readings: [] })).allow, true);
   assert.equal(decide(input(DAYTIME, { readings: [], recentPause: true })).allow, false);
   const overnightStale = [reading('five_hour', 0.1, new Date(OVERNIGHT.getTime() - HOUR_S * 1000))];
-  assert.equal(decide(input(OVERNIGHT, { readings: overnightStale, activeRuns: 1, recentPause: true })).allow, true);
+  assert.equal(decide(input(OVERNIGHT, { readings: overnightStale, activeRuns: 1, recentPause: true, limits: CONFIG_DEFAULT_LIMITS })).allow, true);
   const weekly = (at: Date, used = 0.5, age = 0) => [
     reading('seven_day', used, new Date(at.getTime() - age), { resetsAt: nowSeconds(at) + 3 * 24 * HOUR_S }),
   ];
@@ -187,7 +189,7 @@ test('stale readings: daytime with active run → stale_usage; BULLPEN-257: a we
     const decision = decide(input(at, { readings: weekly(at), activeRuns: 1 }));
     assert.equal(decision.allow === false && decision.reason, 'concurrency', at.toISOString());
   }
-  assert.equal(decide(input(OVERNIGHT, { readings: weekly(OVERNIGHT), activeRuns: 1 })).allow, true);
+  assert.equal(decide(input(OVERNIGHT, { readings: weekly(OVERNIGHT), activeRuns: 1, limits: CONFIG_DEFAULT_LIMITS })).allow, true);
   assert.deepEqual(decide(input(DAYTIME, { readings: weekly(DAYTIME, 0.5, 16 * MINUTE_MS), activeRuns: 1 })), staleUsage);
   assert.equal(decide(input(DAYTIME, { readings: weekly(DAYTIME, 0.95) })).allow, false, 'the weekly pace still applies');
 });
@@ -200,7 +202,7 @@ test('BULLPEN-259: stale or missing usage lowers concurrency, runs important wor
   const oldWeek = reading('seven_day', 0.9, new Date(DAYTIME.getTime() - 48 * HOUR_S * 1000), { resetsAt: nowSeconds(DAYTIME) + 72 * HOUR_S });
   const cases: [string, Partial<PacerInput> & { now: Date }, string | true][] = [
     ['overnight: two runs at most', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 2 }, 'stale_usage'],
-    ['overnight: important work beside one run', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 1 }, true],
+    ['overnight: important work beside one run', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 1, limits: CONFIG_DEFAULT_LIMITS }, true],
     ['overnight: discretionary work only alone', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), activeRuns: 1, priority: 3 }, 'stale_usage'],
     ['overnight: discretionary work waits after a pause', { now: OVERNIGHT, readings: staleAt(OVERNIGHT), recentPause: true, priority: 3 }, 'stale_usage'],
     ['daytime: discretionary work alone', { now: DAYTIME, readings: staleAt(DAYTIME), priority: 3 }, true],
@@ -240,7 +242,7 @@ test('BULLPEN-PACE-1: with a stale reading whose window has since reset, runs fr
   }
 });
 
-test('concurrency: one coordinator in daytime and morning, none enforced overnight', () => {
+test('concurrency: the overall ceiling holds in daytime, morning and overnight alike', () => {
   assert.deepEqual(decide(input(DAYTIME, { activeRuns: 1 })), {
     allow: false,
     band: 'daytime',
@@ -248,7 +250,7 @@ test('concurrency: one coordinator in daytime and morning, none enforced overnig
     retryAt: undefined,
   });
   assert.equal(decide(input(MORNING, { activeRuns: 1 })).allow, false);
-  assert.equal(decide(input(OVERNIGHT, { activeRuns: 3 })).allow, true);
+  assert.equal(decide(input(OVERNIGHT, { activeRuns: 1 })).allow, false);
 });
 
 test('p0 bypasses reserve not pause', () => {
@@ -488,8 +490,8 @@ test('repeated rejected readings set the pause once', () => {
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_pause').length, 1);
 });
 
-function probingPacer(db: DatabaseSync, clock: () => Date, probe: () => Promise<WindowReading[] | undefined>): Pacer {
-  return new Pacer({ db, redactor: new Redactor(), tz: TZ, now: clock, probe });
+function probingPacer(db: DatabaseSync, clock: () => Date, probe: () => Promise<WindowReading[] | undefined>, limits?: RunLimits): Pacer {
+  return new Pacer({ db, redactor: new Redactor(), tz: TZ, now: clock, probe, limits });
 }
 
 test('BULLPEN-157: a burst of starts on a stale reading makes one refresh, then the normal decision runs on its value', async () => {
@@ -500,7 +502,7 @@ test('BULLPEN-157: a burst of starts on a stale reading makes one refresh, then 
   const pacer = probingPacer(db, () => clock, async () => {
     probes += 1;
     return [reading('five_hour', utilization, clock, { source: 'probe' })];
-  });
+  }, CONFIG_DEFAULT_LIMITS);
   // P0 beside a running coordinator: without the refresh this is stale_usage. Three at once wait on one refresh.
   const burst = await Promise.all([0, 0, 0].map(async () => pacer.admit({ priority: 0, activeRuns: 1 })));
   assert.deepEqual(burst, [0, 0, 0].map(() => ({ allow: true, band: 'daytime' })));
@@ -758,13 +760,14 @@ test('BULLPEN-305: mid-sprint at 90% used keeps the full sprint ceiling', () => 
   assert.equal(decide(input(sprintDay, { readings, activeRuns: 5, limits })).allow, false);
 });
 
-test('BULLPEN-305 with BULLPEN-259: overnight with no fresh reading is held to the degraded limit; with fresh usage it stays uncapped', () => {
+test('BULLPEN-305 with BULLPEN-259: overnight with no fresh reading is held to the degraded limit; with fresh usage the overall ceiling holds', () => {
   const sprintNight = new Date('2026-12-22T06:30:00Z');
   const staleNight = [reading('five_hour', 0.1, new Date('2026-12-22T00:00:00Z'))];
   assert.equal(decide(input(sprintNight, { readings: staleNight, activeRuns: 1, skipWeeklyPace: true })).allow, true);
   assert.deepEqual(decide(input(sprintNight, { readings: staleNight, activeRuns: 2, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'stale_usage', retryAt: undefined });
   const freshNight = [reading('five_hour', 0.1, sprintNight)];
-  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 8, skipWeeklyPace: true })).allow, true);
+  assert.equal(decide(input(sprintNight, { readings: freshNight, activeRuns: 4, skipWeeklyPace: true })).allow, true);
+  assert.deepEqual(decide(input(sprintNight, { readings: freshNight, activeRuns: 5, skipWeeklyPace: true })), { allow: false, band: 'overnight', reason: 'concurrency', retryAt: undefined });
 });
 
 test('BULLPEN-305 (review): a zero or near-zero predicted run cost is costed as a default run, so it does not lift the deadline ceiling', () => {
@@ -789,7 +792,7 @@ test('BULLPEN-295 (review): a reading observed before the pause was set does not
 });
 
 test('overall ceiling: three runs across all repos refuse a fourth start at any hour, P0 and fresh overnight usage included', () => {
-  const limits = { daytime: 3, sprint: 5 };
+  const limits = CONFIG_DEFAULT_LIMITS;
   const refused = (band: PacerDecision['band']): PacerDecision => ({ allow: false, band, reason: 'concurrency', retryAt: undefined });
   const cases: [string, Date, number, number, PacerDecision][] = [
     ['overnight, fresh usage, P2, three running', OVERNIGHT, 2, 3, refused('overnight')],

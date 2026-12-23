@@ -101,7 +101,7 @@ export interface RunLimits {
 }
 /** Daytime and morning: one coordinator in total for P1–P3 work. Sprint: a ceiling, not a count. */
 export const DEFAULT_RUN_LIMITS: RunLimits = { daytime: 1, sprint: 5 };
-/** Workbench P0 skips ceilings, warnings and concurrency, but never a pause, the stale-usage rule or the hard ceiling. */
+/** Workbench P0 skips ceilings and warnings, but never a pause, the stale-usage rule, the overall run ceiling or the hard ceiling. */
 const P0_PRIORITY = 0;
 /** A rejected window pauses until its reset plus this margin. */
 const PAUSE_MARGIN_S = 120;
@@ -276,27 +276,15 @@ export function deadlineRunLimit(input: { daytime: number; cap: number; predicte
 type ConcurrencyInput = Pick<PacerInput, 'activeRuns' | 'now' | 'limits' | 'predictedCost'> & { readings: WindowReading[] };
 
 function concurrencyDecision(input: ConcurrencyInput, band: Band): PacerDecision | undefined {
-  const limit = runCapFor(input, band);
-  if (limit === undefined || input.activeRuns < limit) return undefined;
+  if (input.activeRuns < runCapFor(input)) return undefined;
   return deny(band, 'concurrency', undefined);
 }
 
-/** The run cap in force, or undefined for no cap. */
-function runCapFor(input: ConcurrencyInput, band: Band): number | undefined {
+/** The overall run cap in force, across all repos, in every band. */
+function runCapFor(input: ConcurrencyInput): number {
   const limits = input.limits ?? DEFAULT_RUN_LIMITS;
-  if (band === 'overnight') return overnightCap(input, limits);
   if (isSprint(input.now)) return limits.sprint;
   return deadlineRunLimit({ daytime: limits.daytime, cap: limits.sprint, predictedCost: input.predictedCost, now: input.now, readings: input.readings });
-}
-
-/**
- * BULLPEN-305: overnight has no run cap while usage is fresh. With no fresh reading during a sprint, the sprint
- * ceiling still applies, so an unmeasured overnight cannot exceed it.
- */
-function overnightCap(input: ConcurrencyInput, limits: RunLimits): number | undefined {
-  const fiveHour = input.readings.find((reading) => reading.window === 'five_hour');
-  if (hasFreshUsage(input.readings, input.now, fiveHour) || !isSprint(input.now)) return undefined;
-  return limits.sprint;
 }
 
 /**
@@ -353,17 +341,16 @@ function fiveHourDecision(input: PacerInput, band: Band, fiveHour: WindowReading
 
 /**
  * BULLPEN-159: the verdict for a run that does not use the subscription (API credit or OpenRouter): no usage limit
- * applies, but the daytime one-coordinator limit does, with the same P0 exemption as `decide`.
+ * applies, but the overall run ceiling does, P0 included, as in `decide`.
  */
-export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number }): PacerDecision {
+export function decideOffSubscription(input: { now: Date; tz: string; activeRuns: number; priority: number; limits?: RunLimits }): PacerDecision {
   const band = bandAt(input.now, input.tz);
-  if (input.priority === P0_PRIORITY) return { allow: true, band };
-  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now, predictedCost: 0, readings: [] }, band) ?? { allow: true, band };
+  return concurrencyDecision({ activeRuns: input.activeRuns, now: input.now, predictedCost: 0, readings: [], limits: input.limits }, band) ?? { allow: true, band };
 }
 
 /**
  * Pure dispatch verdict. Order: pause and stale usage (everyone) → release headroom (releases) → hard ceiling
- * (everyone) → P0 allowed → concurrency → Kevin's override allowed → five-hour warning (outside a sprint) → weekly pace → five-hour ceiling (reported as
+ * (everyone) → concurrency (everyone, P0 included) → P0 allowed → Kevin's override allowed → five-hour warning (outside a sprint) → weekly pace → five-hour ceiling (reported as
  * `daytime_reserve` in every band).
  */
 export function decide(input: PacerInput): PacerDecision {
@@ -380,9 +367,9 @@ export function decide(input: PacerInput): PacerDecision {
   if (releaseWaits !== undefined) return releaseWaits;
   const blocked = hardCeilingDecision(input, band, estimated);
   if (blocked !== undefined) return blocked;
-  if (input.priority === P0_PRIORITY) return { allow: true, band };
   const concurrency = input.skipConcurrency === true ? undefined : concurrencyDecision({ ...input, readings: estimated }, band);
   if (concurrency !== undefined) return concurrency;
+  if (input.priority === P0_PRIORITY) return { allow: true, band };
   if (input.override === true) return { allow: true, band };
   const weekly = input.skipWeeklyPace === true ? undefined : weeklyDecision(input, band, estimated);
   const refusal = warningDecision(band, fiveHour, input.now) ?? weekly ?? fiveHourDecision(input, band, fiveHour);
