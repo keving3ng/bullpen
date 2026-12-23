@@ -18,6 +18,8 @@ const ENV = {
   BULLPEN_TICKET_TITLE: 'Fix the brief',
   BULLPEN_TICKET_ACCEPTANCE: 'Brief lists self-deploys',
 };
+/** The release job's attempt id beside the token file (BULLPEN-381: without it the script refuses). */
+const ATTEMPT = 'a1';
 const DEFAULT_DIFF = 'diff --git a/src/x.ts b/src/x.ts\n+const x = 1;\n';
 const PASSING_REVIEW = JSON.stringify({ result: JSON.stringify({ findings: [] }) });
 
@@ -117,7 +119,7 @@ function makeFake(options: FakeOptions = {}): Fake {
     fetch: fakeFetch,
     env: ENV,
     readTextFile: async (path) => {
-      if (path.endsWith(ATTEMPT_FILE_NAME)) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+      if (path.endsWith(ATTEMPT_FILE_NAME)) return `${ATTEMPT}\n`;
       return `${TOKEN}\n`;
     },
     writeTextFile: async (path, content) => { writes.push({ path, content, atPoll: pollUrls.length }); },
@@ -141,16 +143,23 @@ test('script refuses a dirty tree before fetching, testing or calling Keg', asyn
   assert.match(fake.printed.join('\n'), /not clean/);
 });
 
-test('BULLPEN-381: a coordinator run (BULLPEN_RESULT_FILE set) is refused before git, tests, the reviewer or Keg', async () => {
-  const fake = makeFake();
-  fake.deps.env = { ...ENV, BULLPEN_RESULT_FILE: '/run/result.json' };
-  assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL);
-  assert.deepEqual(fake.gitCalls, []);
-  assert.deepEqual(fake.order, []);
-  assert.deepEqual(fake.posts, []);
-  assert.deepEqual(fake.writes, []);
-  assert.deepEqual(fake.registered, []);
-  assert.match(fake.printed.join('\n'), /a Bullpen run never deploys: the release job ships main/);
+test('BULLPEN-381: only the release job self-deploys: a coordinator run or a call without its attempt file is refused before git, tests, the reviewer or Keg', async () => {
+  const noAttempt = async (path: string): Promise<string> => {
+    if (path.endsWith(ATTEMPT_FILE_NAME)) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+    return `${TOKEN}\n`;
+  };
+  const cases: Array<[string, Record<string, string | undefined>, boolean, RegExp]> = [
+    ['coordinator run env', { ...ENV, BULLPEN_RESULT_FILE: '/run/result.json' }, true, /a Bullpen run never deploys: the release job ships main/],
+    ['no release attempt file, run marker unset', ENV, false, /only the release job self-deploys: no release attempt file/],
+  ];
+  for (const [label, env, withAttempt, message] of cases) {
+    const fake = makeFake();
+    fake.deps.env = env;
+    if (!withAttempt) fake.deps.readTextFile = noAttempt;
+    assert.equal(await runSelfDeploy(fake.deps), EXIT_FAIL, label);
+    assert.deepEqual([fake.gitCalls, fake.order, fake.posts, fake.writes, fake.registered], [[], [], [], [], []], label);
+    assert.match(fake.printed.join('\n'), message, label);
+  }
 });
 
 test('script refuses a HEAD that is not origin/main after fetching', async () => {
@@ -170,7 +179,7 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
   assert.deepEqual(JSON.parse(fake.posts[0] ?? ''), {
     commit_sha: HEAD,
     workbench_task_id: 'BULLPEN-31',
-    idempotency_key: `BULLPEN-31-${HEAD}`,
+    idempotency_key: `BULLPEN-31-${HEAD}-${ATTEMPT}`,
     title: 'Fix the brief',
     reviewer_verdict: 'pass',
     reviewer_summary: 'reviewer: no findings',
@@ -183,21 +192,18 @@ test('a passing run tests and reviews, then submits and prints the self_deploy i
   assert.match(fake.reviewerPrompts[0] ?? '', /Brief lists self-deploys/);
 });
 test('BULLPEN-163: the attempt id comes only from the file beside the token file; the env var is ignored', async () => {
-  const keyWith = async (env: Record<string, string | undefined>, attemptFile: string | undefined): Promise<unknown> => {
+  const keyWith = async (env: Record<string, string | undefined>, attemptFile: string): Promise<unknown> => {
     const fake = makeFake();
     fake.deps.env = env;
     fake.deps.readTextFile = async (path) => {
-      if (path === `/run/${ATTEMPT_FILE_NAME}`) {
-        if (attemptFile === undefined) throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
-        return `${attemptFile}\n`;
-      }
+      if (path === `/run/${ATTEMPT_FILE_NAME}`) return `${attemptFile}\n`;
       return `${TOKEN}\n`;
     };
     assert.equal(await runSelfDeploy(fake.deps), EXIT_OK);
     return (JSON.parse(fake.posts[0] ?? '{}') as Record<string, unknown>)['idempotency_key'];
   };
   assert.equal(await keyWith(ENV, 'ab12'), `BULLPEN-31-${HEAD}-ab12`);
-  assert.equal(await keyWith({ ...ENV, BULLPEN_SELF_DEPLOY_ATTEMPT: 'zz99' }, undefined), `BULLPEN-31-${HEAD}`);
+  assert.equal(await keyWith({ ...ENV, BULLPEN_SELF_DEPLOY_ATTEMPT: 'zz99' }, 'ab12'), `BULLPEN-31-${HEAD}-ab12`);
 });
 
 

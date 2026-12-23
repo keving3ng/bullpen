@@ -80,7 +80,7 @@ export const ATTEMPT_FILE_NAME = 'self-deploy-attempt';
 const ATTEMPT_PATTERN = /^[a-z0-9]{1,32}$/;
 const NOT_FOUND_CODE = 'ENOENT';
 
-/** The attempt id beside the token file, or undefined when there is none (a coordinator's own self-deploy). */
+/** The attempt id beside the token file, or undefined when there is none (not the release job: refused, BULLPEN-381). */
 async function readAttempt(deps: SelfDeployDeps, tokenFile: string): Promise<string | undefined> {
   let raw: string;
   try {
@@ -450,7 +450,8 @@ async function submitOrRefuse(connection: KegConnection, submission: SelfDeployS
 
 /**
  * BULLPEN-381: set only in a coordinator run's env (coordinator/env.ts), never in the release job's workspace. A run
- * merges to main and leaves the release to the release job, so the script refuses one before it touches anything.
+ * merges to main and leaves the release to the release job. An early error only, not enforcement: a run controls its
+ * own env. See requireReleaseAttempt for why neither local check is a security boundary.
  */
 const RUN_RESULT_FILE_ENV = 'BULLPEN_RESULT_FILE';
 
@@ -459,12 +460,24 @@ function refuseCoordinatorRun(env: Record<string, string | undefined>): void {
   throw new Refusal('a Bullpen run never deploys: the release job ships main once the change is merged');
 }
 
+/**
+ * BULLPEN-381: an early error, not enforcement. The release job always writes the attempt file beside the Keg token
+ * (release/workspace.ts), so a self-deploy without one is refused before git, the token or anything else. A run can
+ * forge the file in its own run dir, so this only stops a run that follows stale instructions; the boundary is Keg
+ * refusing a run's credential (BULLPEN-391 and the Keg-side ticket).
+ */
+async function requireReleaseAttempt(deps: SelfDeployDeps, tokenFile: string): Promise<string> {
+  const attempt = await readAttempt(deps, tokenFile);
+  if (attempt === undefined) throw new Refusal(`only the release job self-deploys: no release attempt file (${ATTEMPT_FILE_NAME}) beside the Keg token`);
+  return attempt;
+}
+
 async function deploy(deps: SelfDeployDeps): Promise<void> {
   refuseCoordinatorRun(deps.env);
   const settings = settingsFrom(deps.env);
+  const attempt = await requireReleaseAttempt(deps, settings.tokenFile);
   const commitSha = await requireHeadOnMain(deps.git);
   const token = await readToken(deps, settings.tokenFile);
-  const attempt = await readAttempt(deps, settings.tokenFile);
   const connection: KegConnection = { kegUrl: settings.kegUrl, agent: settings.agent, token };
   const live = await kegBase(deps, connection);
   const base = await chooseDiffBaseFrom(deps, live, settings.ticket.id);
@@ -480,7 +493,7 @@ async function deploy(deps: SelfDeployDeps): Promise<void> {
   if (kegReview === undefined) throw new Refusal('the reviewer blocked the change');
   const notes = settings.releasePlain === undefined ? undefined : await writeReleaseNotes(settings.releasePlain, deps.claude);
   const { title, review } = plainRequest(settings.ticket.title, kegReview, verdict, diff, notes);
-  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), ...(attempt === undefined ? {} : { attempt }) };
+  const submission = { commitSha, workbenchTaskId: settings.ticket.id, title, review, ...(notes === undefined ? {} : { notes }), attempt };
   const accepted = await submitOrRefuse(connection, submission, deps.fetch);
   deps.print(JSON.stringify(accepted));
   await recordSelfDeploy(deps, settings, accepted, commitSha, { diff: diffStat, reviewedFiles: verdict.reviewedFiles ?? [] }, notes);

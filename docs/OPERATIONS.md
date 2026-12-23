@@ -335,8 +335,10 @@ Flow for a bullpen ticket:
    lists `deployers: ["bullpen"]` and has `self_deploy.mode: "gated"`.
 2. The coordinator implements the ticket, merges and pushes to main, and ends `blocked` (`dependency`) on the release
    job (below); it never deploys (BULLPEN-381). The release job runs `npm run self-deploy`
-   (`tsc && node dist/selfdeploy/cli.js`). The script refuses a coordinator run (`BULLPEN_RESULT_FILE` set) before it
-   does anything else; otherwise it:
+   (`tsc && node dist/selfdeploy/cli.js`). Before anything else the script refuses a coordinator run
+   (`BULLPEN_RESULT_FILE` set) and any call without the release job's `self-deploy-attempt` file beside
+   `$KEG_TOKEN_FILE`. Both are early errors, not a security boundary: a run controls its env and its run dir and still
+   holds a minted Keg token (BULLPEN-391). Otherwise it:
    - refuses a dirty tree, and a HEAD that is not `origin/main` after `git fetch` (Keg deploys only
      commits on main);
    - reads the minted token from `$KEG_TOKEN_FILE` and never prints it;

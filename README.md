@@ -23,7 +23,7 @@ than install it. Licensed under the MIT license (see `LICENSE`).
 
 ## What Bullpen does now
 
-- **Self-deploy through Keg's gate:** `npm run self-deploy` asks Keg to deploy the main commit; routine
+- **Self-deploy through Keg's gate:** the release job's `npm run self-deploy` asks Keg to deploy the main commit (runs never deploy); routine
   changes ship, protected ones wait for Kevin's tap on keg-stamper. See
   [Self-deploy](docs/OPERATIONS.md#self-deploy).
 - **Web UI:** a read-only page on a private address; the chat with Leon needs a sign-in link sent over Telegram. See
