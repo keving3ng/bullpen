@@ -1264,6 +1264,8 @@ export class ReleaseJob {
     // Nothing of this release runs in this process (tick returns while one does): what a restart left is cleared.
     if (row.credentialId !== undefined) await this.revoke(row.id, row.credentialId);
     const selfDeployId = row.selfDeployId ?? this.adoptRecord(row);
+    // After a restart the acceptance time is not stored: the hold runs from the first look that sees the row submitted.
+    if (row.selfDeployId !== undefined && this.accepted?.id !== row.id) this.accepted = { id: row.id, atMs: this.deps.now().getTime() };
     await this.deps.removeWorkspace(row.id);
     if (selfDeployId === undefined) {
       await this.end(row, 'abandoned', 'Bullpen restarted before Keg accepted the release');
@@ -1297,6 +1299,8 @@ export class ReleaseJob {
       return;
     }
     // BULLPEN-378: while Keg waits for Kevin's tap nothing is swapping in, so starts are not held for it.
+    // The swap hold's hour restarts when Kevin's tap moves Keg on: the wait for him is not swap time.
+    if (this.awaitingKevin === row.id && status.state !== PENDING_APPROVAL) this.accepted = { id: row.id, atMs: this.deps.now().getTime() };
     this.awaitingKevin = status.state === PENDING_APPROVAL ? row.id : undefined;
     if (status.state === PENDING_APPROVAL) {
       await this.askKevin(row, selfDeployId);
