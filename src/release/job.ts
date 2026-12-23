@@ -63,8 +63,8 @@ import { JOIN_SUBJECT } from './candidate.js';
 import type { Candidate } from './candidate.js';
 import { endReleaseNow, readReleaseNow, setReleaseNowStatus, startReleaseNow } from './now-store.js';
 import type { ReleaseNowRequest } from './now-store.js';
-import { releaseNowStatus } from './now-status.js';
-import type { NothingToShip, ReleaseNowStatus } from './now-status.js';
+import { releaseNowStatus, usageWaitOf } from './now-status.js';
+import type { NothingToShip, ReleaseNowStatus, UsageDenial, UsageWait } from './now-status.js';
 
 /** A ticket not waiting on a release needs no word to Kevin: only an untrusted one is left unhandled. */
 function handBackHandled(result: HeldResult): boolean {
@@ -122,7 +122,6 @@ const STOP_POLL_MS = 30_000;
 const REQUEST_POLL_MS = 60_000;
 const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
 const RELEASE_NOW_REF = 'release:now';
-const MS_PER_SECOND = 1000;
 const NOTHING_GATES: Record<string, NothingToShip> = { already_live: 'live', already_final: 'final' };
 const GATE_WORDS: Record<string, string> = {
   retry_window: 'a release retry is scheduled',
@@ -382,7 +381,10 @@ export class ReleaseJob {
   private holdingStarts = true;
   /** Set by releaseAuth when the pacer denied, so a silent empty credential can be told apart. */
   private lastAuthDenied = false;
-  private usageBackAt: Date | undefined;
+  private lastDenial: UsageDenial | undefined;
+  private lookUsage: UsageWait | undefined;
+  private looksStarted = 0;
+  private requestOpenedAfterLook = 0;
   /** BULLPEN-366: the last gate that held the start, so a long hold is logged once. */
   private lastGate: string | undefined = undefined;
   private noCredentialHead: string | undefined = undefined;
@@ -409,6 +411,7 @@ export class ReleaseJob {
 
   async requestNow(): Promise<void> {
     if (!this.requested()) this.openRequest();
+    await this.looking;
     await this.tick();
     await this.reportRequest();
     this.watchRequest();
@@ -422,13 +425,17 @@ export class ReleaseJob {
     const now = this.deps.now();
     startReleaseNow(this.deps.db, now.toISOString(), `${RELEASE_NOW_REF}:${now.getTime()}`);
     this.event('deploy', { stage: 'release_now_requested' });
+    this.requestOpenedAfterLook = this.looksStarted;
     if (this.waiting !== undefined) this.waiting.sinceMs = now.getTime();
   }
 
   private async look(): Promise<void> {
+    this.looksStarted += 1;
+    const lookNumber = this.looksStarted;
     this.lookGate = undefined;
+    this.lookUsage = undefined;
     if (this.busy === undefined) await this.lookOnce();
-    await this.reportRequest();
+    if (lookNumber > this.requestOpenedAfterLook) await this.reportRequest();
   }
 
   private async lookOnce(): Promise<void> {
@@ -444,8 +451,8 @@ export class ReleaseJob {
   /** Stops a running release's commands and waits for it to settle (shutdown, before the database closes). */
   async stop(): Promise<void> {
     this.abort.abort();
-    await this.busy;
     await this.requestWatch;
+    await this.busy;
   }
 
   /**
@@ -510,8 +517,7 @@ export class ReleaseJob {
       nothingToShip: this.lookGate === undefined ? undefined : NOTHING_GATES[this.lookGate],
       waitingForRuns: active.map((run) => run.ticket),
       waitWords: this.lookGate === undefined ? undefined : GATE_WORDS[this.lookGate],
-      noCredential: this.lastAuthDenied || this.noCredentialHead !== undefined,
-      usageBackAt: this.usageBackAt,
+      usage: this.lookUsage,
       tz: this.deps.tz,
       waitExpired: ageMs >= RELEASE_WAIT_LIMIT_MS,
       watchExpired: ageMs >= REQUEST_WATCH_MS,
@@ -549,6 +555,7 @@ export class ReleaseJob {
     if (auth === undefined) {
       // A denial is logged with its reason; anything else (no credential) used to end the wait with no record at all.
       if (!this.lastAuthDenied) this.logNoCredential(ready.head);
+      this.lookUsage = usageWaitOf(this.lastAuthDenied ? this.lastDenial : undefined);
       this.waiting = undefined;
       return;
     }
@@ -628,13 +635,13 @@ export class ReleaseJob {
     // BULLPEN-166 (Kevin: "Yes, exempt releases"): shipping merged work is not paced by the weekly reserve; a pause,
     // stale usage, the hard ceilings and the five-hour limits still hold. Every denial is logged with its reason.
     this.lastAuthDenied = false;
-    this.usageBackAt = undefined;
+    this.lastDenial = undefined;
     return this.deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
       skipWeeklyPace: true,
       skipConcurrency: true, // BULLPEN-168 (Kevin: "Yes, exempt it"): the one-run limit is not a release's.
       onDenied: (decision) => {
         this.lastAuthDenied = true;
-        this.usageBackAt = decision.allow || decision.retryAt === undefined ? undefined : new Date(decision.retryAt * MS_PER_SECOND);
+        this.lastDenial = decision.allow ? undefined : { reason: decision.reason, retryAt: decision.retryAt };
         this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason });
       },
     });

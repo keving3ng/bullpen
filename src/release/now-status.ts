@@ -1,4 +1,5 @@
 import { localParts } from '../scheduler/schedule.js';
+import type { PacerDenial } from '../usage/pacer.js';
 import type { ReleaseOutcome } from './store.js';
 
 export type NothingToShip = 'live' | 'final';
@@ -10,11 +11,17 @@ export interface ReleaseNowView {
   nothingToShip: NothingToShip | undefined;
   waitingForRuns: readonly string[];
   waitWords: string | undefined;
-  noCredential: boolean;
-  usageBackAt: Date | undefined;
+  usage: UsageWait | undefined;
   tz: string;
   waitExpired: boolean;
   watchExpired: boolean;
+}
+
+export type UsageWait = { kind: 'room'; at: Date } | { kind: 'no_time' } | { kind: 'no_credential' };
+
+export interface UsageDenial {
+  reason: PacerDenial;
+  retryAt: number | undefined;
 }
 
 export interface ReleaseNowStatus {
@@ -30,11 +37,20 @@ const STOPPED_WATCHING_TEXT = "Bullpen stopped watching this release after a day
 const EARLIER_TEXT = "An earlier Bullpen release is still with Keg, waiting for your tap or deploying. This release goes as soon as it is done.";
 const NOTHING_TEXTS: Record<NothingToShip, string> = {
   live: 'Nothing to release: every change on main is already live.',
-  final: "Nothing to release: main's newest change already had its release, and it did not go live. Bullpen releases again once main moves.",
+  final: "Nothing to release: main's newest change already had its release, and Bullpen does not try the same change twice. It releases again once main moves.",
 };
 const CHECKING_TEXT = 'Bullpen is getting the release ready.';
 const NOT_READY_REASON = 'the release could not get ready';
-const NO_TIME_REASON = 'waiting for usage: Claude has no room for the release reviewer, and the usage limits give no time it returns';
+const NO_TIME_REASON = 'waiting for usage: Claude has no room for the release reviewer, and Bullpen does not know when room returns';
+const NO_CREDENTIAL_REASON = 'waiting for a Claude credential: none is available for the release reviewer';
+const ROOM_DENIALS: readonly PacerDenial[] = ['usage_warning', 'release_waits_for_reset', 'weekly_reserve', 'daytime_reserve'];
+const MS_PER_SECOND = 1000;
+
+export function usageWaitOf(denial: UsageDenial | undefined): UsageWait {
+  if (denial === undefined) return { kind: 'no_credential' };
+  if (denial.retryAt === undefined || !ROOM_DENIALS.includes(denial.reason)) return { kind: 'no_time' };
+  return { kind: 'room', at: new Date(denial.retryAt * MS_PER_SECOND) };
+}
 
 function oneLine(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -66,9 +82,10 @@ function weekdayClock(at: Date, tz: string): string {
   return `${weekday} ${twoDigits(parts.hour)}:${twoDigits(parts.minute)}`;
 }
 
-function usageReason(view: ReleaseNowView): string {
-  if (view.usageBackAt === undefined) return NO_TIME_REASON;
-  return `waiting for usage; room returns at ${weekdayClock(view.usageBackAt, view.tz)}`;
+function usageReason(usage: UsageWait, tz: string): string {
+  if (usage.kind === 'no_credential') return NO_CREDENTIAL_REASON;
+  if (usage.kind === 'no_time') return NO_TIME_REASON;
+  return `waiting for usage; room returns at ${weekdayClock(usage.at, tz)}`;
 }
 
 function runsText(tickets: readonly string[]): string {
@@ -79,14 +96,14 @@ function runsText(tickets: readonly string[]): string {
 function waitingText(view: ReleaseNowView): string {
   if (view.waitingForRuns.length > 0) return runsText(view.waitingForRuns);
   if (view.waitWords !== undefined) return `Bullpen's release is waiting: ${view.waitWords}. It goes as soon as that clears.`;
-  if (view.noCredential) return `Bullpen's release is ${usageReason(view)}. It goes as soon as there is room.`;
+  if (view.usage !== undefined) return `Bullpen's release is ${usageReason(view.usage, view.tz)}. It goes as soon as that clears.`;
   return CHECKING_TEXT;
 }
 
 function gaveUpReason(view: ReleaseNowView): string {
   if (view.waitingForRuns.length > 0) return `these runs are still going: ${view.waitingForRuns.join(', ')}`;
   if (view.waitWords !== undefined) return view.waitWords;
-  if (view.noCredential) return usageReason(view);
+  if (view.usage !== undefined) return usageReason(view.usage, view.tz);
   return NOT_READY_REASON;
 }
 

@@ -21,6 +21,7 @@ import { insertRelease, markSubmitted } from './store.js';
 import { RELEASE_PLAIN_ENV, UNWRITTEN_SENTENCE } from '../selfdeploy/plain-notes.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import type { ReleaseRunOutcome } from './workspace.js';
+import type { PacerDenial } from '../usage/pacer.js';
 
 /** BULLPEN-163: the release job ships unreleased merges to main through Keg's gated self-deploy, batched. */
 
@@ -83,7 +84,8 @@ interface Setup {
   /** Workbench refuses this many updates of each ticket before accepting (Infinity: always). */
   updateFailures?: Record<string, number>;
   /** The pacer's refusal of the release's Claude request (BULLPEN-166); the fake reports it through onDenied. */
-  pacerDenial?: 'weekly_reserve' | 'usage_paused';
+  pacerDenial?: PacerDenial;
+  beforeRemote?: (() => Promise<void>) | undefined;
   pacerRetryAt?: number;
   /** BULLPEN-201 (decision 6): joining the live candidate into main fails. */
   joinFails?: boolean;
@@ -148,7 +150,9 @@ function setup(options: Setup = {}) {
       activeRuns: () => options.activeRuns ?? [],
       remoteMain: async () => {
         if (options.remoteFails?.fail === true) throw new Error('git ls-remote failed');
-        return clock.head;
+        const head = clock.head;
+        await options.beforeRemote?.();
+        return head;
       },
       mainBundle: async () => {
         options.during?.('bundle');
@@ -971,18 +975,77 @@ test('BULLPEN-376 (review): a second /ship while one waits keeps the same messag
   assert.equal(releaseNowTexts(h.db).length, 1);
 });
 
-test('BULLPEN-376: /ship short of usage says it waits for usage and when room returns, in Kevin\'s time zone', async () => {
+test('BULLPEN-376: /ship short of usage names when room returns only for a real usage limit; a missing credential says so', async () => {
   const backAt = (START.getTime() + 2 * HOUR_MS) / 1000;
-  const cases: Array<[string, number | undefined, RegExp]> = [
-    ['the pacer names a time', backAt, /waiting for usage; room returns at Sat 12:00\. It goes as soon as there is room/],
-    ['the pacer names none', undefined, /waiting for usage: .*give no time it returns/],
+  const cases: Array<[string, Setup, RegExp]> = [
+    ['the weekly reserve names its reset', { auth: undefined, pacerDenial: 'weekly_reserve', pacerRetryAt: backAt }, /waiting for usage; room returns at Sat 12:00\. It goes as soon as that clears/],
+    ['a usage pause end is not room (review)', { auth: undefined, pacerDenial: 'usage_paused', pacerRetryAt: backAt }, /waiting for usage: .*does not know when room returns/],
+    ['a failed usage refresh names only its next probe (review)', { auth: undefined, pacerDenial: 'stale_usage', pacerRetryAt: backAt }, /waiting for usage: .*does not know when room returns/],
+    ['the pacer names no time', { auth: undefined, pacerDenial: 'weekly_reserve' }, /waiting for usage: .*does not know when room returns/],
+    ['no credential at all (review)', { auth: undefined }, /waiting for a Claude credential: none is available/],
   ];
-  for (const [name, pacerRetryAt, expected] of cases) {
-    const h = setup({ pacerDenial: 'usage_paused', ...(pacerRetryAt === undefined ? {} : { pacerRetryAt }) });
+  for (const [name, options, expected] of cases) {
+    const h = setup(options);
     await h.job.requestNow();
     await h.job.stop();
     assert.match(releaseNowTexts(h.db)[0] ?? '', expected, name);
   }
+});
+
+test('BULLPEN-376 (review): a usage denial from an earlier look is not reported by a later one', async () => {
+  const remoteFails = { fail: false };
+  const options: Setup = { auth: undefined, pacerDenial: 'weekly_reserve', pacerRetryAt: (START.getTime() + HOUR_MS) / 1000, remoteFails };
+  const h = setup(options);
+  await h.job.requestNow();
+  assert.match(releaseNowTexts(h.db)[0] ?? '', /waiting for usage/);
+  delete options.pacerDenial;
+  remoteFails.fail = true;
+  await h.job.tick();
+  await h.job.stop();
+  assert.doesNotMatch(releaseNowTexts(h.db)[0] ?? '', /waiting for usage/);
+});
+
+test('BULLPEN-376 (review): /ship looks at main afresh instead of joining a look that read it before the merge', async () => {
+  let openGate = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  const options: Setup = { base: HEAD, beforeRemote: () => gate };
+  const h = setup(options);
+  const beat = h.job.tick();
+  options.beforeRemote = undefined;
+  h.clock.head = NEXT_HEAD;
+  const asked = h.job.requestNow();
+  openGate();
+  await Promise.all([beat, asked]);
+  await h.job.whenIdle();
+  await h.job.stop();
+  assert.equal(h.runs.length, 1, 'the merged change is released');
+  assert.ok(releaseNowTexts(h.db).every((text) => !/Nothing to release/.test(text)));
+});
+
+test('BULLPEN-376 (review): stop() returns only after a release its last poll started has settled', async () => {
+  const active = [run('T-1', 'overpour')];
+  let reached = false;
+  let openGate = (): void => undefined;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  const options: Setup = { activeRuns: active };
+  const h = setup(options);
+  await h.job.requestNow();
+  options.beforeRemote = () => {
+    reached = true;
+    return gate;
+  };
+  active.length = 0;
+  await until(() => reached, 'a poll look is reading main');
+  options.beforeRemote = undefined;
+  const stopped = h.job.stop();
+  openGate();
+  await stopped;
+  const stages = h.stages();
+  assert.ok(!stages.includes('release_start') || stages.includes('release_submitted') || stages.includes('release_abandoned'), `settled: ${stages.join(',')}`);
 });
 
 test('BULLPEN-376: two looks at once start one release', async () => {
