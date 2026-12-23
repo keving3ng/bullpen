@@ -553,11 +553,20 @@ test('LEON-NOTICE-7: a decision still waiting in Kevin\'s queue only goes back t
   const payload = JSON.stringify({ question: 'BULLPEN-62: ship it?', options: ['Yes', 'No'], ticket: 'BULLPEN-62', resolving: [0] });
   const id = Number(h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'BULLPEN-62', ?)").run(ts, payload).lastInsertRowid);
   h.db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, state) VALUES (?, 'question', ?, 'BULLPEN-62: ship it?', '{\"layout\":true}', 'BULLPEN-62', 'waiting')").run(ts, `ask:${id}`);
-  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
-  const brief = h.sent.find((text) => text.startsWith('Morning brief')) ?? '';
-  assert.match(brief, /^- Answer 1 ticket decision; it is waiting in the queue\.$/m, brief);
-  assert.doesNotMatch(brief, /sent below/, brief);
-  assert.equal(h.sent.filter((text) => text.includes('Decision waiting')).length, 0, h.sent.join('\n---\n'));
+  const brief = async (): Promise<string> => {
+    h.sent.length = 0;
+    assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), h.deps.now()), 'ok');
+    assert.equal(h.sent.filter((text) => text.includes('Decision waiting')).length, 0, h.sent.join('\n---\n'));
+    return h.sent.find((text) => text.startsWith('Morning brief')) ?? '';
+  };
+  const single = await brief();
+  assert.match(single, /^- Answer 1 ticket decision; it is waiting in the queue\.$/m, single);
+  const fresh = JSON.stringify({ question: 'BULLPEN-63: ship it?', options: ['Yes', 'No'], ticket: 'BULLPEN-63', resolving: [0], deferred: true });
+  h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'BULLPEN-63', ?)").run(ts, fresh);
+  h.deps.now = () => AN_HOUR_LATER;
+  const mixed = await brief();
+  assert.match(mixed, /^- Answer 2 ticket decisions; they are waiting in the queue\.$/m, mixed);
+  assert.doesNotMatch(`${single}\n${mixed}`, /sent below/);
 });
 
 // ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
