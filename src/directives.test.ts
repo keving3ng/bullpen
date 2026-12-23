@@ -133,7 +133,7 @@ test('BULLPEN-394: a second start of a held ticket is refused whatever the case 
   insertRun(db, 'overpour', 'running', '', 'POUR-7');
   const input = { project: 'overpour', directiveId: 0, knownProjects: PROJECTS, runCeiling: 3 };
   for (const ticket of ['pour-7', 'Pour-7']) {
-    assert.deepEqual(previewDispatch(db, { ...input, ticket }), { ok: false, reason: 'repo_busy' }, ticket);
+    assert.deepEqual(previewDispatch(db, { ...input, ticket }), { ok: false, reason: 'ticket_running' }, ticket);
   }
 });
 
