@@ -294,6 +294,20 @@ the runner reads up to 20 titles from Workbench. A ticket with no readable title
 Triage totals, routine self-deploy counts, the Ready count (except on a day nothing ran) and usage
 below the thresholds are left out.
 
+## Keg configuration-change waits and the deploy pause
+
+BULLPEN-216: a coordinator whose Keg deploy fails with `configuration_change_required` reports it with
+`deploy_failure` and Keg's change request id. Bullpen blocks the ticket on that request (`depends_on`), and the
+dependency sweep moves it back to Ready once the request is done; the next run reruns only the deploy, once.
+
+BULLPEN-289: while the newest such request of a project is open, the project's deploys pause
+(src/coordinator/deploy-pause.ts). Automatic starts there are refused with `deploy_paused`, and Kevin gets one
+notice for the block, not one per ticket. His own start still goes. The pause ends when the request reads done or
+cancelled (`deploy_pause` event, state `cleared`). If Workbench cannot read the request, nothing pauses (fail open)
+and a `warn` event with `stage: deploy_pause_read` keeps the error. Bullpen cannot fix the config drift itself: the
+fix is in jonas-config, and Keg's tap-approved catalog proposals do not cover environment names yet. The options
+for Kevin are in docs/keg-config-drift-fix.md.
+
 ## Self-deploy
 
 Bullpen is one of its own managed projects (`bullpen`, Keg service `bullpen`, deploy command

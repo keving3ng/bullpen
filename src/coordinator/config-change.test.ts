@@ -212,6 +212,8 @@ test('BULLPEN-289: the deploy pause holds while the request is open, ends once i
     assert.deepEqual(seen, [undefined, 'INFRA-221', undefined, undefined], closed);
     assert.equal(reads, 3, `${closed}: a cleared pause is not read again`);
     assert.equal(notices.length, 1, closed);
+    const warns = db.prepare(`SELECT payload FROM events WHERE kind = 'warn'`).all() as Array<{ payload: string }>;
+    assert.deepEqual(warns.map((row) => JSON.parse(row.payload)), [{ stage: 'deploy_pause_read', request: 'INFRA-221', message: 'Workbench 503' }], `${closed}: BULLPEN-289 (review): failing open keeps the read error`);
     assert.equal(await deployPauseOf(deps, 'overpour'), undefined, 'another project is not paused');
   }
 });

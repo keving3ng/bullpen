@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Notice } from '../messaging/notifier.js';
+import { errorMessage } from '../errors.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 
@@ -55,7 +56,9 @@ export async function deployPauseOf(deps: DeployPauseDeps, project: string): Pro
   let status: string;
   try {
     status = await deps.requestStatus(request);
-  } catch {
+  } catch (error) {
+    // Fail open, but keep the cause: an unreadable request is a warn event, redacted like any event.
+    appendEvent(deps.db, deps.redactor, { actor: PAUSE_ACTOR, kind: 'warn', project, payload: { stage: 'deploy_pause_read', request, message: errorMessage(error) } });
     return undefined;
   }
   if (CLOSED_STATUSES.has(status)) {
