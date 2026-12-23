@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, SDKMessage, SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
+import { buildBotTools } from '../leon/tools-bots.js';
+import type { LeonToolDeps } from '../leon/tool-kit.js';
+import type { TurnOrigin } from '../leon/turn-context.js';
 import { createHealthServer } from '../health.js';
 import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
 import { createMessageRouter } from '../message-router.js';
@@ -227,5 +230,29 @@ test('LEON-RETRY-2: a resend of a reply still being filed is answered busy, so b
   open();
   await first;
   assert.deepEqual([resend.status, app.filed.length], [503, 1]);
+  app.close();
+});
+
+test('BULLPEN-75: a bot Leon proposes in Kevin\'s typed turn reaches botkit until acked; no other turn proposes', async () => {
+  const app = await setup();
+  const propose = async (origin: TurnOrigin, id: string) => {
+    const deps = { db: app.db, redactor: new Redactor(), turn: { current: () => origin } } as unknown as LeonToolDeps;
+    await buildBotTools(deps)[0]?.handler({ id, name: 'Run Coach', purpose: 'Plans runs', persona: 'Short.', read: ['intervals.fitness'] }, {});
+  };
+  const proposals = async () => (await app.call('outbox')).body['bot_proposals'] as { id: string; spec_yaml: string; persona: string }[];
+  const typed = { kind: 'kevin_telegram', messageId: 1, text: 'make me a run coach bot' } as const;
+  await propose({ kind: 'heartbeat' }, 'sneaky');
+  // A button tap or a voice transcript is not Kevin asking for a bot: only his typed message proposes one.
+  await propose({ ...typed, tapped: true }, 'tapped');
+  await propose({ ...typed, voice: true }, 'voice');
+  assert.deepEqual(await proposals(), []);
+  await propose(typed, 'run-coach');
+  const [sent] = await proposals();
+  assert.deepEqual(JSON.parse(sent?.spec_yaml ?? '{}'), {
+    id: 'run-coach', name: 'Run Coach', purpose: 'Plans runs', tools: { read: ['intervals.fitness'], confirm: [], confirm_twice: [] },
+  });
+  assert.equal(sent?.persona, 'Short.');
+  await app.call('ack', { bot_proposals: [sent?.id] });
+  assert.deepEqual(await proposals(), []);
   app.close();
 });

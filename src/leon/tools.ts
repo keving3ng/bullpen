@@ -1,3 +1,4 @@
+import { buildBotTools } from './tools-bots.js';
 import { buildPrototypeTools } from './tools-prototypes.js';
 import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
@@ -418,6 +419,7 @@ export function buildLeonTools(deps: LeonToolDeps): SdkMcpToolDefinition[] {
     ...(deps.usageTarget === true || deps.usageOverride === true ? buildUsageTargetTools(deps) : []),
     ...(deps.usageOverride === true ? buildUsageOverrideTools(deps) : []),
     ...(deps.runtimeSettings === true ? buildRuntimeSettingsTools(deps) : []),
+    ...buildBotTools(deps),
     ...(deps.prototypes === undefined ? [] : buildPrototypeTools(deps, deps.prototypes)),
   ];
 }

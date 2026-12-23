@@ -278,6 +278,7 @@ test('tool list names match exactly', () => {
     'triage_status', 'pause_triage',
     'hold_ticket', 'release_hold', 'list_holds',
     'report_details',
+    'propose_bot',
   ]);
 });
 
