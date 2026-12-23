@@ -30,7 +30,7 @@ export interface OwnerMessageRouterDeps {
   failover?: FailoverCommandDeps;
   /** BULLPEN-39: shows Telegram's "typing…" while Leon works on the message, until the reply is sent. Absent = none. */
   typing?: TypingIndicator;
-  leonSpokeIn?: (messageId: number) => boolean;
+  leonNoticesIn?: (messageId: number) => number;
   /**
    * BULLPEN-66: maps Kevin's reply to an open ticket question and applies it in code (createTicketAnswerHandler).
    * Its note, if any, is appended to the text of Leon's turn. Absent = none.
@@ -77,8 +77,9 @@ export function createOwnerMessageRouter(deps: OwnerMessageRouterDeps): (message
       const text = note === undefined ? shown : `${shown}\n\n${note}`;
       // BULLPEN-122: a message from the group's General topic is answered in Kevin's private chat: the group may have
       // other members, and Leon's conversation is Kevin's alone.
+      const noticesBefore = deps.leonNoticesIn?.(message.messageId) ?? 0;
       const answer = await deps.leon.handle(text, origin);
-      await deliverTurnReply(deps.notifier, origin, answer, deps.leonSpokeIn?.(message.messageId) === true);
+      await deliverTurnReply(deps.notifier, origin, answer, (deps.leonNoticesIn?.(message.messageId) ?? 0) > noticesBefore);
     };
     // The indicator never changes the outcome: it returns or throws exactly what the turn does.
     await (deps.typing === undefined ? leonTurn() : deps.typing(leonTurn));
