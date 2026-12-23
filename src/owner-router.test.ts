@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 import { insertDraft, setDraftDocId } from './blog/posts.js';
 import { getDirective, proposeStandingDirective, seedDirectiveZero } from './directives.js';
 import type { TurnOrigin } from './leon/turn-context.js';
 import type { Notice } from './messaging/notifier.js';
 import { createNotifier } from './messaging/notifier.js';
 import { createOwnerMessageRouter } from './owner-router.js';
+import { bindToolsToTurn } from './leon/agent.js';
 import { TurnContext } from './leon/turn-context.js';
 import { createLeonNotify } from './leon/turn-notices.js';
 import { openDatabase } from './store/db.js';
@@ -293,4 +295,49 @@ test('LEON-REPLY-11: a later wordless turn on the same message id (a second tap 
   await route({ text: 'answer one', messageId: 50 });
   await route({ text: 'answer two', messageId: 50 });
   assert.equal(fallbacks(), 1, sent.join('\n---\n'));
+});
+
+test('LEON-REPLY-12: a timed-out turn\'s tool that sends a notice during a later Kevin turn does not count as Leon answering that later message', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  seedDirectiveZero(db);
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: 'UTC', now: () => new Date('2026-12-03T15:00:00Z'), send: async (text) => { sent.push(text); } });
+  const turn = new TurnContext();
+  const leonNotify = createLeonNotify(turn, (notice) => notifier.notify(notice));
+  let releaseLeftover = (): void => undefined;
+  const leftoverGate = new Promise<void>((resolve) => { releaseLeftover = resolve; });
+  const slowTool: SdkMcpToolDefinition = {
+    name: 'notify_kevin',
+    description: 'test tool',
+    inputSchema: {},
+    handler: async () => {
+      await leftoverGate;
+      await leonNotify.notify({ kind: 'question', text: 'Late result from the first message.' });
+      return { content: [{ type: 'text', text: 'ok' }] };
+    },
+  };
+  let leftoverCall: Promise<unknown> = Promise.resolve();
+  const leon = {
+    handle: async (_text: string, origin: TurnOrigin): Promise<string> => {
+      const generation = turn.begin(origin);
+      const first = origin.kind === 'kevin_telegram' && origin.messageId === 60;
+      if (first) {
+        const [bound] = bindToolsToTurn([slowTool], turn, generation);
+        assert.ok(bound);
+        leftoverCall = bound.handler({}, {});
+      } else {
+        releaseLeftover();
+        await leftoverCall;
+      }
+      turn.end();
+      return '';
+    },
+  };
+  const route = createOwnerMessageRouter({ db, redactor, leon, notifier, leonNoticesIn: leonNotify.noticesIn, holds: { tz: 'UTC', now: () => new Date(), lookupTicket: async () => 'exists' } });
+  const fallbacks = (): number => sent.filter((text) => /without writing a reply/.test(text)).length;
+  await route({ text: 'first', messageId: 60 });
+  await route({ text: 'second', messageId: 61 });
+  assert.ok(sent.some((text) => /Late result/.test(text)), sent.join('\n---\n'));
+  assert.equal(fallbacks(), 2, sent.join('\n---\n'));
 });

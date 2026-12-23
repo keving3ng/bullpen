@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 /**
  * Who started the Leon turn that is running now. Tools that create authority (create_directive)
  * read the origin from here, never from their own input, so text Leon reads cannot claim to be Kevin.
@@ -25,6 +27,7 @@ export class TurnContext {
   /** Increases at every begin(); identifies the open turn so stale tool calls can be refused. */
   private generation = 0;
   private beganAt: Date | undefined;
+  private readonly callerTurn = new AsyncLocalStorage<number>();
 
   /** Opens a turn and returns its generation. */
   begin(origin: TurnOrigin): number {
@@ -52,6 +55,15 @@ export class TurnContext {
   /** When the open turn began (Kevin's message was received); undefined outside a turn. */
   startedAt(): Date | undefined {
     return this.origin === undefined ? undefined : this.beganAt;
+  }
+
+  runFor<T>(generation: number, work: () => T): T {
+    return this.callerTurn.run(generation, work);
+  }
+
+  isCallerTurnRunning(): boolean {
+    const caller = this.callerTurn.getStore();
+    return caller === undefined || this.isCurrent(caller);
   }
 
   current(): TurnOrigin {

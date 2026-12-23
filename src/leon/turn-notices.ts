@@ -11,12 +11,12 @@ interface KevinTurnNotices {
   count: number;
 }
 
-export function createLeonNotify(turn: Pick<TurnContext, 'current'>, send: (notice: Notice) => Promise<NotifyResult>): LeonNotify {
+export function createLeonNotify(turn: Pick<TurnContext, 'current' | 'isCallerTurnRunning'>, send: (notice: Notice) => Promise<NotifyResult>): LeonNotify {
   let latest: KevinTurnNotices | undefined;
   return {
     notify: (notice) => {
       const current = turn.current();
-      if (current.kind === 'kevin_telegram') latest = latest?.messageId === current.messageId ? { messageId: current.messageId, count: latest.count + 1 } : { messageId: current.messageId, count: 1 };
+      if (current.kind === 'kevin_telegram' && turn.isCallerTurnRunning()) latest = latest?.messageId === current.messageId ? { messageId: current.messageId, count: latest.count + 1 } : { messageId: current.messageId, count: 1 };
       return send(notice);
     },
     noticesIn: (messageId) => (latest?.messageId === messageId ? latest.count : 0),

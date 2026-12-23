@@ -139,7 +139,7 @@ export function bindToolsToTurn(tools: SdkMcpToolDefinition[], turn: TurnContext
     ...definition,
     handler: async (...params: Parameters<SdkMcpToolDefinition['handler']>): Promise<ToolResult> => {
       if (!turn.isCurrent(generation)) return { content: [{ type: 'text', text: STALE_TOOL_CALL_ERROR }], isError: true };
-      return definition.handler(...params);
+      return turn.runFor(generation, () => definition.handler(...params));
     },
   }));
 }
