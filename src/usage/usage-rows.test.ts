@@ -97,6 +97,9 @@ test('BULLPEN-387: an interrupted row reported again with a real result line tak
   };
   sink.record(interrupted);
   await sink.flush();
+  sink.record({ ...interrupted, inputTokens: 9 });
+  await sink.flush();
+  assert.equal(posted.get(interrupted.key)?.inputTokens, 7, 'another interrupted report replaces nothing');
   const measured = coordinatorRow('sess-9', 'BULLPEN-7', 100);
   sink.record(measured);
   await sink.flush();
