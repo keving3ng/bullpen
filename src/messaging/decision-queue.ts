@@ -371,7 +371,8 @@ function pad(value: number): string {
 }
 
 function ownerOf(entry: ItemRow): string {
-  return entry.tickets.length === 0 ? 'no owner' : `agent owns ${entry.tickets.join(', ')}`;
+  if (entry.tickets.length > 0) return `agent owns ${entry.tickets.join(', ')}`;
+  return entry.kind === 'exception' ? 'ticket not filed yet, see the event log' : 'news';
 }
 
 function logText(entries: readonly ItemRow[], tz: string, fresh: number): string {

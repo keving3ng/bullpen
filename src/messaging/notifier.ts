@@ -9,6 +9,8 @@ import { reportSafely, SerialQueue } from '../async.js';
 import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
+import { ownerTicketFor } from './log-owner.js';
+import type { LogOwnerDeps } from './log-owner.js';
 
 export type NoticeKind =
   | 'conversation_reply' | 'command_reply' | 'brief' | 'digest' | 'exception' | 'prototype_news'
@@ -172,6 +174,7 @@ export interface NotifierDeps {
   topicReady?: (topic: string) => Promise<boolean>;
   /** BULLPEN-122: a send to this topic failed because the topic is gone: forget it (the next use creates a new one). */
   topicGone?: (topic: string, error: unknown) => boolean;
+  logOwner?: LogOwnerDeps;
 }
 
 /** An exception with the same ref is sent once per this window. */
@@ -352,7 +355,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   const queueItem = queueItemOf(deps, notice, original, text, pending);
   if (logged && queueItem !== undefined) {
     record(deps, notice, text, { sent: false, held: false });
-    const result = await logEntry(queueHost(deps), queueItem);
+    const result = await logEntry(queueHost(deps), await withLogOwner(deps, notice, original.topic, queueItem));
     logNotice(deps, notice, result, silent);
     return result;
   }
@@ -419,6 +422,18 @@ async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice,
   deps.db.prepare("UPDATE decision_queue SET ref = ?, text = ?, send_state = ? WHERE ref = ? AND state IN ('shown', 'waiting')").run(newRef, text, send, oldRef);
   appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'notice_edit', payload: { ref: newRef, replaces: oldRef } });
   return true;
+}
+
+async function withLogOwner(deps: NotifierDeps, notice: Notice, topic: string | undefined, item: QueueItemInput): Promise<QueueItemInput> {
+  if (notice.kind !== 'exception' || item.tickets.length > 0 || deps.logOwner === undefined || notice.ref === undefined) return item;
+  const problem = { ref: notice.ref, topic: topic === GENERAL_TOPIC ? undefined : topic, text: item.text, at: deps.now().toISOString() };
+  try {
+    const ticket = await ownerTicketFor(deps.logOwner, deps.db, problem);
+    return { ...item, tickets: [ticket.trim().toUpperCase()] };
+  } catch (cause) {
+    appendEvent(deps.db, deps.redactor, { actor: NOTIFIER_ACTOR, kind: 'error', payload: { stage: 'log_owner_ticket', ref: notice.ref, message: cause instanceof Error ? cause.message : String(cause) } });
+    return item;
+  }
 }
 
 /** BULLPEN-174: the queue item a notice would be, or undefined when it never waits (queue off, other kinds, bypass). */

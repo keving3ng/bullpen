@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DATA_DISK_FULL, EMERGENCY_REFS, KEG_UNREACHABLE } from './emergencies.js';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
-import type { Notice, SendOptions } from './notifier.js';
+import type { Notice, NotifierDeps, SendOptions } from './notifier.js';
+import type { CreateTicketInput, WorkbenchTicket } from '../clients/workbench.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { openDatabase } from '../store/db.js';
 import { listEvents } from '../store/events.js';
@@ -288,7 +289,7 @@ test('BULLPEN-101: the header line is not added twice, and a long title is cut',
 });
 
 /** BULLPEN-174: a notifier with the decision queue on, over a fake chat that keeps message ids, edits and deletes. */
-function queueSetup(start: Date, path = ':memory:') {
+function queueSetup(start: Date, path = ':memory:', extra: Partial<NotifierDeps> = {}) {
   const db = openDatabase(path);
   const chat = new Map<number, { text: string; buttons: string[]; silent: boolean }>();
   const log: string[] = [];
@@ -296,7 +297,7 @@ function queueSetup(start: Date, path = ':memory:') {
   let now = start;
   let editFails = false;
   const notifier = createNotifier({
-    db, redactor: new Redactor(), tz: TZ, now: () => now, decisionQueue: true,
+    db, redactor: new Redactor(), tz: TZ, now: () => now, decisionQueue: true, ...extra,
     send: async (text, opts) => {
       const id = nextId++;
       chat.set(id, { text, buttons: (opts.buttons ?? []).map((button) => button.data), silent: opts.silent });
@@ -501,4 +502,39 @@ test('LEON-LOG-7: an approval request sent again with the same ref replaces the 
   await t.notifier.queueTap(READY_TAP, t.summaryId());
   assert.equal(newestText(t.chat), 'Publish draft v2?');
   assert.equal(await t.notifier.notify({ kind: 'approval_request', text: 'Publish draft v2?', ref: 'blog-3' }), 'deduped');
+});
+
+function fakeLogWorkbench() {
+  const created: CreateTicketInput[] = [];
+  const comments: { id: string; body: string }[] = [];
+  const workbench = {
+    createTicket: async (input: CreateTicketInput): Promise<WorkbenchTicket> => {
+      created.push(input);
+      return { id: `${input.projectId.toUpperCase()}-${created.length}`, projectId: input.projectId, title: input.title, description: input.description, acceptance: input.acceptance, status: input.status, version: 1, labels: input.labels, priority: 2, createdBy: 'bullpen-leon' };
+    },
+    comment: async (id: string, body: string): Promise<void> => {
+      comments.push({ id, body });
+    },
+  };
+  return { created, comments, workbench };
+}
+
+test('LEON-LOG-8: an exception with no ticket opens one in its project, or bullpen when unknown; a repeat adds to that ticket; no log entry reads "no owner"', async () => {
+  const fake = fakeLogWorkbench();
+  const logOwner = { workbench: fake.workbench, projects: [{ name: 'vball', workbenchProject: 'vball' }, { name: 'bullpen', workbenchProject: 'bullpen' }], fallbackProject: 'bullpen' };
+  const t = queueSetup(DAYTIME, ':memory:', { logOwner });
+  await t.ask('Waiting?');
+  assert.equal(await t.notifier.notify({ kind: 'exception', ref: 'vball-sync', topic: 'vball', text: 'Partiful sync failed.' }), 'logged');
+  assert.equal(await t.notifier.notify({ kind: 'exception', ref: 'disk-warn', text: 'Disk is filling up.' }), 'logged');
+  assert.deepEqual(fake.created.map((input) => input.projectId), ['vball', 'bullpen'], 'one ticket each, in the project it came from or bullpen');
+  t.setNow(new Date(DAYTIME.getTime() + 25 * HOUR_MS));
+  assert.equal(await t.notifier.notify({ kind: 'exception', ref: 'vball-sync', topic: 'vball', text: 'Partiful sync failed.' }), 'logged');
+  assert.equal(fake.created.length, 2, 'the repeat opens no second ticket');
+  assert.deepEqual(fake.comments.map((comment) => comment.id), ['VBALL-1'], 'the repeat adds to the first ticket');
+  await t.notifier.notify({ kind: 'job_report', text: 'The nightly backup finished.' });
+  await t.notifier.queueTap(LOG_TAP, t.summaryId());
+  const log = newestText(t.chat);
+  assert.match(log, /agent owns VBALL-1: Partiful sync failed\./);
+  assert.match(log, /agent owns BULLPEN-2: Disk is filling up\./);
+  assert.doesNotMatch(log, /no owner/);
 });

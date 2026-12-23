@@ -102,7 +102,7 @@ import { Scheduler } from './scheduler/scheduler.js';
 import type { JobRunner } from './scheduler/scheduler.js';
 import { checkSecretShape, GITHUB_CLASSIC_PREFIX, GITHUB_FINE_GRAINED_PREFIX, OAUTH_TOKEN_PREFIX } from './secret-shape.js';
 import { createKegTokenResolver, missingKegServices } from './keg-token-presence.js';
-import { getSelfDeploy } from './selfdeploy/submit.js';
+import { getSelfDeploy, SELF_DEPLOY_SERVICE } from './selfdeploy/submit.js';
 import { runApiSpendCheck } from './usage/api-spend-loop.js';
 import { reconcileUnreportedOverflowCharges } from './usage/overflow-reconcile.js';
 import { SecretError, createSecretReader } from './secrets.js';
@@ -684,6 +684,11 @@ export async function buildApp(config: AppConfig, deps: AppDeps): Promise<App> {
       await late.telegram.remove(messageId);
     },
     decisionQueue: config.decisionQueue,
+    logOwner: {
+      workbench: workbenchFor(LEON_AGENT),
+      projects: config.projects,
+      fallbackProject: config.projects.find((project) => project.name === SELF_DEPLOY_SERVICE)?.workbenchProject ?? SELF_DEPLOY_SERVICE,
+    },
   });
   late.notifier = notifier;
   const turn = new TurnContext();
