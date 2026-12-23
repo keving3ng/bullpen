@@ -1,14 +1,14 @@
 import { findPrototypeTicket } from '../store/prototypes.js';
 import { letsRunsChangeCode, recordCodeLifecycle } from '../project-lifecycle.js';
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { WorkbenchError } from '../clients/workbench.js';
-import type { TicketState, WorkbenchClient } from '../clients/workbench.js';
+import type { TicketState, WorkbenchClient, WorkbenchTicket } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
 import { isHumanOnlyTicket, isProtectedProject, protectedProjectOfTicket, protectedUnblockRefusal } from '../dispatch-authority.js';
 import { plainRefs } from '../messaging/plain-refs.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { ticketFingerprint } from '../triage/approval.js';
 import type { Recommendation } from './recommended-option.js';
 import { isTypedByKevin } from './turn-context.js';
 import type { TurnOrigin } from './turn-context.js';
@@ -671,6 +671,10 @@ export interface TicketAskPlan {
 
 export type TicketAskOutcome = { ok: true; plan: TicketAskPlan } | { ok: false; reason: string };
 
+function askedTicketText(ticket: Pick<WorkbenchTicket, 'title' | 'description' | 'acceptance'>): string {
+  return createHash('sha256').update(JSON.stringify([ticket.title, ticket.description, ticket.acceptance])).digest('hex');
+}
+
 /**
  * Plans an ask_kevin question about `ticketId`. Refused for a ticket outside the managed projects, and outside
  * Kevin's conversation while an open question about that ticket is still waiting. Outside Kevin's conversation a
@@ -712,7 +716,7 @@ export async function planTicketAsk(
   // BULLPEN-236 (release reviewer on BULLPEN-178): Kevin sees, in code's words, how each marked option closes the ticket.
   const outcomes = closing.map((mark) => `"${options[mark.index] ?? ''}" closes ${ticket} as ${mark.outcome}.`);
   const asked = outcomes.length === 0 ? named : `${named}\n${outcomes.join(' ')}`;
-  const fingerprint = ticketFingerprint(state.ticket);
+  const fingerprint = askedTicketText(state.ticket);
   const payload: Record<string, unknown> = {
     ticket,
     blockerReason: state.blocker.reason,
