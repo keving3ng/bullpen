@@ -9,6 +9,7 @@ import type { HistoryFeed } from '../history/feed.js';
 import type { Directive } from '../directives.js';
 import { isJobApproved } from '../job-approval.js';
 import { readEventsAfter, readLatestEvents, readLatestMessages } from '../store/events.js';
+import { readReviewerBlocks } from '../release/block-event.js';
 import { listActiveHolds } from '../store/holds.js';
 import { listJobs } from '../store/jobs.js';
 import type { Job } from '../store/jobs.js';
@@ -28,6 +29,7 @@ export const API_PREFIX = '/api/';
 /** Replay and paging cap for /api/events (and /api/chat). */
 export const MAX_EVENTS_LIMIT = 500;
 const DEFAULT_CHAT_LIMIT = 100;
+const DEFAULT_RELEASE_BLOCKS_LIMIT = 20;
 const MIN_LIMIT = 1;
 const ENDED_RUNS_LIMIT = 50;
 const CHAT_ACTORS = ['kevin', 'leon'] as const;
@@ -135,6 +137,15 @@ function eventsRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): Api
   const limit = clampLimit(requested.value, MAX_EVENTS_LIMIT);
   if (after.value === undefined) return latestEvents(deps, limit, viewer);
   return eventsAfter(deps, after.value, limit, viewer);
+}
+
+/** BULLPEN-397: the reviewer's reason for each recent blocked release, newest first, read-only, with a session only. */
+function releaseBlocksRoute(query: URLSearchParams, deps: ApiDeps, viewer: Viewer): ApiResult {
+  if (!viewer.chat) return { status: HTTP_UNAUTHORIZED, body: { error: 'login_required' } };
+  const requested = parseNonNegativeInteger(query.get(LIMIT_PARAM));
+  if (!requested.ok) return badRequest(LIMIT_PARAM);
+  const limit = clampLimit(requested.value, DEFAULT_RELEASE_BLOCKS_LIMIT);
+  return ok({ blocks: readReviewerBlocks(deps.db, limit) });
 }
 
 /** Kevin's chat with Leon: only with a session (BULLPEN-89, directive #23), else a JSON 401 the page shows as "sign in". */
@@ -258,6 +269,7 @@ const ROUTES = new Map<string, ApiRoute>([
   ['/api/services', (_query, deps) => ok(servicesView(deps.db, deps.serviceKeys))],
   ['/api/holds', holdsRoute],
   ['/api/chat', chatRoute],
+  ['/api/release-blocks', releaseBlocksRoute],
   ['/api/overview', (_query, deps, viewer) => ok(overviewView(deps, viewer))],
   ['/api/history', historyRoute],
   // BULLPEN-262: self-audit findings, counts and evidence links (titles only with a session). Read only.

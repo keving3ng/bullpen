@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { appendEvent } from '../store/events.js';
+import { appendEvent, readLatestEventsOfStage } from '../store/events.js';
+import type { StoredEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import { cutCredentialShapes } from '../web/client-json.js';
 
@@ -26,6 +27,34 @@ function publicReason(redactor: Redactor, reason: string): string {
   const flat = cutCredentialShapes(redactor.redact(reason)).replace(/\s+/g, ' ').trim();
   if (flat.length <= MAX_BLOCK_REASON_CHARS) return flat;
   return `${flat.slice(0, MAX_BLOCK_REASON_CHARS - 1)}…`;
+}
+
+/** BULLPEN-397: a reviewer block as a signed-in viewer reads it: the stored, already redacted reason. */
+export interface ReviewerBlockView {
+  id: number;
+  ts: string;
+  project: string | undefined;
+  release: unknown;
+  blocked: unknown;
+  blockReason: unknown;
+  planHead: unknown;
+}
+
+function toBlockView(event: StoredEvent): ReviewerBlockView {
+  return {
+    id: event.id,
+    ts: event.ts,
+    project: event.project,
+    release: event.payload['release'],
+    blocked: event.payload['blocked'],
+    blockReason: event.payload['blockReason'],
+    planHead: event.payload['planHead'],
+  };
+}
+
+/** BULLPEN-397: the newest reviewer blocks, newest first, for a signed-in viewer only (the route checks the session). */
+export function readReviewerBlocks(db: DatabaseSync, limit: number): ReviewerBlockView[] {
+  return readLatestEventsOfStage(db, 'deploy', REVIEWER_BLOCKED_STAGE, limit).events.map(toBlockView).reverse();
 }
 
 /** BULLPEN-331: one `deploy` event naming the blocked tickets, a short redacted reason and the plan head. */

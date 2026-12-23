@@ -13,9 +13,9 @@ import { Redactor } from '../store/redact.js';
 import { recordWriteup } from '../store/writeups.js';
 import type { UsageStatus } from '../usage/pacer.js';
 import { applyLifecycle, planLifecycle } from '../audit/findings-lifecycle.js';
-import { recordReviewerBlock } from '../release/block-event.js';
 import { ApiRouter, RUNS_CACHE_MS } from './api.js';
 import { exchangeLoginToken, issueLoginToken } from './sessions.js';
+import { recordReviewerBlock } from '../release/block-event.js';
 import type { ApiDeps } from './api.js';
 
 const NOW = new Date('2026-12-03T19:00:00Z');
@@ -208,6 +208,21 @@ test('BULLPEN-203: /api/capability lists and details stored verdicts, read-only,
     assert.equal((await getJson(h, '/api/capability?project=other')).body !== undefined, true);
     for (const bad of ['ticket=../x', 'project=a%20b']) assert.equal((await getJson(h, `/api/capability?${bad}`)).status, 400, bad);
   }, (db) => seedCapability(db, 'ALPHA-3', 'on the Mac'));
+});
+
+test('BULLPEN-397: a blocked release reason is read only with a session; the open page and a bad token get nothing', async () => {
+  await withApi(async (h) => {
+    const refused = await getJson(h, '/api/release-blocks');
+    assert.equal(refused.status, 401);
+    assert.deepEqual(refused.body, { error: 'login_required' });
+    assert.equal(JSON.stringify((await getJson(h, '/api/events?after=0')).body).includes('reviewer found a problem'), false, 'the open page never gets the reason');
+    const forged = await fetch(`${h.base}/api/release-blocks`, { headers: { cookie: `bullpen_session=${'b'.repeat(64)}` } });
+    assert.equal(forged.status, 401);
+    const signed = (await getJson(h, '/api/release-blocks', true)).body as { blocks: Array<Record<string, unknown>> };
+    assert.equal(signed.blocks.length, 1);
+    assert.equal(signed.blocks[0]?.['blockReason'], 'reviewer found a problem in BULLPEN-326: the window checks the sensitive text');
+    assert.deepEqual(signed.blocks[0]?.['blocked'], ['BULLPEN-326']);
+  }, (db) => recordReviewerBlock(db, new Redactor(), 'bullpen', { release: 'rel-1', blocked: ['BULLPEN-326'], reason: 'reviewer found a problem in BULLPEN-326: the window checks the sensitive text', planHead: 'abc1234' }));
 });
 
 /** One self-audit finding filed in report DOC-7, with event evidence. */

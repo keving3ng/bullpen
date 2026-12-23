@@ -139,6 +139,11 @@ export function readLatestMessages(db: DatabaseSync, actors: readonly string[], 
   return toEventPage(rows);
 }
 
+/** The newest `limit` rows of one kind whose payload `stage` is `stage`, newest first, skipping rows that do not parse. */
+export function readLatestEventsOfStage(db: DatabaseSync, kind: string, stage: string, limit: number): EventPage {
+  return toEventPage(db.prepare("SELECT * FROM events WHERE kind = ? AND json_extract(payload, '$.stage') = ? ORDER BY id DESC LIMIT ?").all(kind, stage, limit));
+}
+
 /** The id of the newest event; 0 when there is none. */
 export function latestEventId(db: DatabaseSync): number {
   const row = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM events').get();
