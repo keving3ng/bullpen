@@ -109,12 +109,15 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
  */
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
-/** BULLPEN-309: in a sprint a waiting release holds new starts only for this drain window, at most once per gap. */
-export const SPRINT_DRAIN_MS = 30 * 60 * 1000;
-export const SPRINT_DRAIN_GAP_MS = 4 * 60 * 60 * 1000;
+/** BULLPEN-378: a release Keg accepted holds new starts until its swap, for at most this long from its start. */
+export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
 
-/** BULLPEN-378: a wait holds new starts for at most this long, then starts flow and the look logs the runs still active. */
-export const RELEASE_HOLD_CAP_MS = 60 * 60 * 1000;
+/**
+ * BULLPEN-309: in a sprint a waiting release holds new starts for this drain window, at most once per gap. BULLPEN-378:
+ * the window is an hour, so a release whose runs finish inside it goes out before new starts flow again.
+ */
+export const SPRINT_DRAIN_MS = 60 * 60 * 1000;
+export const SPRINT_DRAIN_GAP_MS = 4 * 60 * 60 * 1000;
 
 /** Deferred tries of one main commit (Keg-busy ones aside) before it is given up as final (BULLPEN-163). */
 export const MAX_DEFERRED_TRIES = 3;
@@ -272,8 +275,6 @@ interface ReleaseWait {
   sinceMs: number;
   head: string;
   announced: boolean;
-  /** BULLPEN-378: the hold-cap event is logged once per wait. */
-  capLogged: boolean;
 }
 
 interface RunResult {
@@ -396,6 +397,12 @@ export class ReleaseJob {
   /** BULLPEN-309: the sprint drain window: the hold lasts until drainEndsMs; the next one may begin at nextDrainMs. */
   private drainEndsMs = 0;
   private nextDrainMs = 0;
+  /** BULLPEN-378: the drain-end event is logged once per drain window. */
+  private drainEndLogged = false;
+  /** BULLPEN-378: the release whose swap-hold cap was logged last. */
+  private swapCapLogged: string | undefined;
+  /** BULLPEN-378: the accepted release Keg is holding for Kevin's tap (pending_approval), if any. */
+  private awaitingKevin: string | undefined;
   /** Live candidates main is known to carry (joined), so main is not fetched again for them. */
   private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
@@ -439,6 +446,8 @@ export class ReleaseJob {
     const lookNumber = this.looksStarted;
     this.lookGate = undefined;
     this.lookUsage = undefined;
+    // Before the look: the look may end the release, and the cap is logged while it still holds starts.
+    this.logSwapHoldCap();
     if (this.busy === undefined) await this.lookOnce();
     if (lookNumber > this.requestOpenedAfterLook) await this.reportRequest();
   }
@@ -467,22 +476,10 @@ export class ReleaseJob {
   holdReason(): string | undefined {
     if (this.busy !== undefined) return 'a Bullpen release is running and will restart Bullpen';
     // BULLPEN-378: from Keg's accepting the release to its container swap, nothing may start (a run would be killed).
-    if (openRelease(this.deps.db)?.state === 'submitted') return 'a Bullpen release that Keg accepted is swapping in';
-    if (this.waiting !== undefined && !this.holdCapped() && (this.holdingStarts || this.requested())) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
+    const open = openRelease(this.deps.db);
+    if (open?.state === 'submitted' && this.awaitingKevin !== open.id && !this.swapHoldCapped(open)) return 'a Bullpen release that Keg accepted is swapping in';
+    if (this.waiting !== undefined && (this.holdingStarts || this.requested())) return `a Bullpen release of ${this.waiting.head.slice(0, 12)} waits for the active runs to end`;
     return undefined;
-  }
-
-  /** BULLPEN-378: whether the current wait has held new starts for RELEASE_HOLD_CAP_MS, so the hold lifts. */
-  private holdCapped(): boolean {
-    return this.waiting !== undefined && this.deps.now().getTime() - this.waiting.sinceMs >= RELEASE_HOLD_CAP_MS;
-  }
-
-  /** BULLPEN-378: logs once per wait that its hold lifted at the cap, naming the runs it still waited for. */
-  private logHoldCap(waiting: ReleaseWait): void {
-    if (waiting.capLogged || this.waiting !== waiting || !this.holdCapped()) return;
-    waiting.capLogged = true;
-    const waitedMs = this.deps.now().getTime() - waiting.sinceMs;
-    this.event('deploy', { stage: 'release_hold_capped', head: waiting.head, waitedMs, runs: this.deps.supervisor.activeRuns().map(runRef) });
   }
 
   /** Resolves once no release is being prepared or run in this process. */
@@ -567,10 +564,9 @@ export class ReleaseJob {
       this.noCredentialHead = undefined;
       return;
     }
-    const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false, capLogged: false };
+    const waiting = this.waiting ?? { sinceMs: this.deps.now().getTime(), head: ready.head, announced: false };
     waiting.head = ready.head;
     this.waiting = waiting;
-    this.logHoldCap(waiting);
     this.holdingStarts = this.updateHold(this.deps.now());
     if (this.waitsForRuns(waiting)) return;
     const auth = await this.releaseAuth(ready.head);
@@ -636,10 +632,34 @@ export class ReleaseJob {
     if (!isSprint(now)) return true;
     const nowMs = now.getTime();
     if (nowMs < this.drainEndsMs) return true;
-    if (nowMs < this.nextDrainMs) return false;
+    if (nowMs < this.nextDrainMs) {
+      this.logDrainEnd();
+      return false;
+    }
     this.drainEndsMs = nowMs + SPRINT_DRAIN_MS;
     this.nextDrainMs = nowMs + SPRINT_DRAIN_GAP_MS;
+    this.drainEndLogged = false;
     return true;
+  }
+
+  /** BULLPEN-378: whether a release Keg accepted has held starts for SWAP_HOLD_CAP_MS since it began, so the hold lifts. */
+  private swapHoldCapped(row: ReleaseRow): boolean {
+    return this.deps.now().getTime() - Date.parse(row.startedAt) >= SWAP_HOLD_CAP_MS;
+  }
+
+  /** BULLPEN-378: logs once per accepted release that its swap hold lifted at the cap. */
+  private logSwapHoldCap(): void {
+    const open = openRelease(this.deps.db);
+    if (open?.state !== 'submitted' || !this.swapHoldCapped(open) || this.swapCapLogged === open.id) return;
+    this.swapCapLogged = open.id;
+    this.event('deploy', { stage: 'release_swap_capped', release: open.id, head: open.head, waitedMs: this.deps.now().getTime() - Date.parse(open.startedAt) });
+  }
+
+  /** BULLPEN-378: a drain that ends while the release still waits is logged once, naming the runs it still waited for. */
+  private logDrainEnd(): void {
+    if (this.drainEndLogged || this.waiting === undefined) return;
+    this.drainEndLogged = true;
+    this.event('deploy', { stage: 'release_drain_ended', head: this.waiting.head, runs: this.deps.supervisor.activeRuns().map(runRef) });
   }
 
   /** Ends a wait that reached RELEASE_WAIT_LIMIT_MS, naming the runs it still waited for; the next look begins a new one. */
@@ -1265,6 +1285,8 @@ export class ReleaseJob {
       );
       return;
     }
+    // BULLPEN-378: while Keg waits for Kevin's tap nothing is swapping in, so starts are not held for it.
+    this.awaitingKevin = status.state === PENDING_APPROVAL ? row.id : undefined;
     if (status.state === PENDING_APPROVAL) {
       await this.askKevin(row, selfDeployId);
       return;
