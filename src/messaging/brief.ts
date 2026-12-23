@@ -1094,11 +1094,11 @@ function decisionLineOf(input: BriefInput): string {
   return decisionNeed(decisionCountsOf(input))?.line ?? '';
 }
 
-async function correctDecisionLine(deps: BriefRunnerDeps, ref: string, actual: BriefInput, summary: string): Promise<void> {
+async function correctDecisionLine(deps: BriefRunnerDeps, ref: string, actualLine: string, summary: string): Promise<void> {
   const results = await deps.notifier.editByRef(ref, () => summary);
   if (results.includes('edited')) return;
   try {
-    await deps.notifier.notify({ kind: 'brief', text: `Brief update:\n${decisionLineOf(actual)}` });
+    await deps.notifier.notify({ kind: 'brief', text: `Brief update:\n${actualLine}` });
   } catch (error) {
     logSendFailure(deps, 'brief_update_send', error);
   }
@@ -1146,8 +1146,10 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     held.clear();
     await sendTriageQuestions(deps, since, now);
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
-    const summary = buildBrief(actual);
-    if (summary !== predicted) await correctDecisionLine(deps, ref, actual, summary);
+    const predictedLine = decisionLineOf(input);
+    const actualLine = decisionLineOf(actual);
+    const summary = predicted.replace(predictedLine, actualLine);
+    if (actualLine !== predictedLine) await correctDecisionLine(deps, ref, actualLine, summary);
     recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(actual) });
     return 'ok';
   };

@@ -608,6 +608,27 @@ test('LEON-NOTICE-9: the brief words each decision by what happened to it: one s
   }
 });
 
+test('LEON-NOTICE-11: a brief whose decisions went where it said is left alone, even when other news lands while they go out', async () => {
+  const h = runnerHarness();
+  const edits: string[] = [];
+  h.deps.notifier = createNotifier({
+    db: h.db, redactor: h.deps.redactor, tz: TZ, now: () => BRIEF_NOW,
+    send: async (text) => {
+      h.sent.push(text);
+      if (text.includes('Decision waiting')) h.db.prepare("INSERT INTO events (ts, actor, kind, project, ticket, payload) VALUES (?, 'bullpen', 'done', 'kwant', 'KW-1', '{}')").run(new Date(BRIEF_NOW.getTime() - 1_000).toISOString());
+      return [h.sent.length];
+    },
+    edit: async (_messageId: number, text: string) => { edits.push(text); },
+  });
+  const ts = new Date(BRIEF_NOW.getTime() - 60_000).toISOString();
+  const payload = JSON.stringify({ question: 'BULLPEN-62: ship it?', options: ['Yes', 'No'], ticket: 'BULLPEN-62', resolving: [0], deferred: true });
+  h.db.prepare("INSERT INTO events (ts, actor, kind, ticket, payload) VALUES (?, 'leon', 'ask', 'BULLPEN-62', ?)").run(ts, payload);
+  assert.equal(await createBriefRunner(h.deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW), 'ok');
+  assert.deepEqual(edits, []);
+  assert.equal(h.sent.length, 2, h.sent.join('\n---\n'));
+  assert.equal(latestReport(h.db, 'brief')?.summary, h.sent[0]);
+});
+
 // ---- BULLPEN-50: a busy day, grouping and titles ------------------------------------------------
 
 interface BusyEvent {
