@@ -627,6 +627,7 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   // BULLPEN-84: who started the run: 'auto' (Bullpen by itself) or 'tap' (Kevin). Only 'auto' runs spend a prototype's
   // run budget; NULL on older rows, which count as automatic.
   { table: 'runs', column: 'started_by', definition: 'TEXT' },
+  { table: 'decision_queue', column: 'standalone', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ];
 
 function hasColumn(db: DatabaseSync, table: string, column: string): boolean {

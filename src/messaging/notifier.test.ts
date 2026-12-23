@@ -556,3 +556,36 @@ test('LEON-LOG-9: every message that asks Kevin to act is a question, never a lo
     }
   }
 });
+
+test('LEON-LOG-11: a question deduped against the open one leaves no notices row behind', async () => {
+  const t = queueSetup(DAYTIME);
+  assert.equal(await t.notifier.notify({ kind: 'question', text: 'Ship POUR-1?', ref: 'ask:8', decision: { tickets: ['POUR-1'] } }), 'sent');
+  assert.equal(await t.notifier.notify({ kind: 'question', text: 'Ship POUR-1 now?', ref: 'ask:9', decision: { tickets: ['POUR-1'] } }), 'deduped');
+  assert.equal(t.db.prepare("SELECT COUNT(*) AS n FROM notices WHERE ref = 'ask:9'").get()?.['n'], 0);
+});
+
+test('LEON-LOG-12: questions that both name their decision merge only when the names match; release and security asks merge only with themselves', async () => {
+  const t = queueSetup(DAYTIME);
+  await t.ask('Waiting?');
+  assert.equal(await t.notifier.notify({ kind: 'question', text: 'Retire the old box?', decision: { tickets: ['POUR-1'], key: 'retire old box' } }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'question', text: 'Rename the map?', decision: { tickets: ['POUR-1'], key: 'rename map' } }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'question', message: 'release.close_failed', ref: 'release:a:stranded', text: 'Close POUR-1 now?', decision: { tickets: ['POUR-1'], key: 'release:a:stranded' } }), 'waiting');
+  const waiting = (): string[] => t.db.prepare("SELECT text FROM decision_queue WHERE state = 'waiting' AND kind = 'question' ORDER BY id").all().map((row) => String(row['text']));
+  assert.deepEqual(waiting(), ['Retire the old box?', 'Rename the map?', 'Close POUR-1 now?'], 'two names on one ticket are two decisions');
+  assert.equal(await t.notifier.notify({ kind: 'question', text: 'Is POUR-1 done?', decision: { tickets: ['POUR-1'] } }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'question', message: 'rotation.kevin_fix', ref: 'rotation:canary', text: 'Fix the vault policy for POUR-1?', decision: { tickets: ['POUR-1'] } }), 'waiting');
+  assert.deepEqual(waiting(), ['Close POUR-1 now?', 'Is POUR-1 done?', 'Fix the vault policy for POUR-1?'], 'an unnamed question on the ticket still replaces the named ones, never a release or security ask');
+});
+
+test('LEON-LOG-12: a release or security ask that is replaced or deduped goes to the log, so it is not lost', async () => {
+  const t = queueSetup(DAYTIME);
+  await t.ask('Waiting?');
+  const release = (text: string): Notice => ({ kind: 'question', message: 'release.close_failed', ref: 'release:a:stranded', text, decision: { tickets: ['POUR-1'], key: 'release:a:stranded' } });
+  assert.equal(await t.notifier.notify(release('Close POUR-1 now? (first)')), 'waiting');
+  assert.equal(await t.notifier.notify(release('Close POUR-1 now? (second)')), 'waiting');
+  t.notifier.markAnswered(100);
+  await t.notifier.queueTap(READY_TAP, t.summaryId());
+  assert.equal(await t.notifier.notify(release('Close POUR-1 now? (third)')), 'deduped');
+  const logged = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'logged' ORDER BY id").all().map((row) => String(row['text']));
+  assert.deepEqual(logged, ['Close POUR-1 now? (first)', 'Close POUR-1 now? (third)']);
+});

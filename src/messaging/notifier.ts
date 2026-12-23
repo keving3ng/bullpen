@@ -11,7 +11,7 @@ import type { QueueHost, QueueItemInput } from './decision-queue.js';
 import { isEmergency } from './emergencies.js';
 import { ownerTicketFor } from './log-owner.js';
 import type { LogOwnerDeps } from './log-owner.js';
-import { asksKevin } from './message-catalog.js';
+import { asksKevin, isStandaloneAsk } from './message-catalog.js';
 import type { MessageId } from './message-catalog.js';
 
 export type NoticeKind =
@@ -364,8 +364,8 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
     return result;
   }
   if (queueItem !== undefined && isDecisionKind(queueItem.kind) && mustQueue(queueHost(deps))) {
-    record(deps, notice, text, { sent: false, held: false });
     const result = await enqueue(queueHost(deps), queueItem);
+    if (result === 'waiting') record(deps, notice, text, { sent: false, held: false });
     logNotice(deps, notice, result, silent);
     return result;
   }
@@ -450,7 +450,7 @@ function queueItemOf(deps: NotifierDeps, notice: Notice, original: Notice, text:
   const send: QueueItemInput['send'] = { layout: pending.layout };
   if (pending.buttons !== undefined) send.buttons = pending.buttons;
   if (pending.noLinkPreview === true) send.noLinkPreview = true;
-  return { kind, ref: notice.ref, text, send, tickets, decisionKey: original.decision?.key };
+  return { kind, ref: notice.ref, text, send, tickets, decisionKey: original.decision?.key, standalone: isStandaloneAsk(original.message) };
 }
 
 /** BULLPEN-174: the decision queue's view of the notifier: Kevin's private chat, never a topic. */

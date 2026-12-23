@@ -58,6 +58,7 @@ export interface QueueItemInput {
   tickets: readonly string[];
   /** The decision's own short name, when the asker gave one. */
   decisionKey: string | undefined;
+  standalone: boolean;
 }
 
 export interface QueueHost {
@@ -87,6 +88,7 @@ interface ItemRow {
   tickets: string[];
   decisionKey: string;
   state: string;
+  standalone: boolean;
 }
 
 interface SummaryRow {
@@ -123,10 +125,14 @@ const SAME_WORDS_MIN_SHARED = 4;
  * Two questions are one decision when they name the same ticket, carry the same decision name, or (when at least one
  * names no ticket) share nearly all their content words.
  */
-export function sameDecision(a: Pick<QueueItemInput, 'text' | 'tickets' | 'decisionKey'>, b: Pick<QueueItemInput, 'text' | 'tickets' | 'decisionKey'>): boolean {
-  if (a.tickets.some((id) => b.tickets.includes(id))) return true;
+type DecisionLike = Pick<QueueItemInput, 'text' | 'tickets' | 'decisionKey'> & { standalone?: boolean };
+
+export function sameDecision(a: DecisionLike, b: DecisionLike): boolean {
   const keyA = decisionKeyOf(a.decisionKey);
-  if (keyA !== '' && keyA === decisionKeyOf(b.decisionKey)) return true;
+  const keyB = decisionKeyOf(b.decisionKey);
+  if (a.standalone === true || b.standalone === true) return keyA !== '' && keyA === keyB;
+  if (keyA !== '' && keyB !== '') return keyA === keyB;
+  if (a.tickets.some((id) => b.tickets.includes(id))) return true;
   if (a.tickets.length > 0 && b.tickets.length > 0) return false;
   const left = contentWords(a.text);
   const right = contentWords(b.text);
@@ -163,11 +169,12 @@ function toItem(row: Record<string, unknown>): ItemRow {
     tickets: tickets === '' ? [] : tickets.split(','),
     decisionKey: String(row['decision_key'] ?? ''),
     state: String(row['state']),
+    standalone: Number(row['standalone'] ?? 0) === 1,
   };
 }
 
 function items(db: DatabaseSync, where: string, ...params: (string | number)[]): ItemRow[] {
-  return db.prepare(`SELECT id, ts, kind, ref, text, send_state, tickets, decision_key, state FROM decision_queue WHERE ${where} ORDER BY id`).all(...params).map(toItem);
+  return db.prepare(`SELECT id, ts, kind, ref, text, send_state, tickets, decision_key, state, standalone FROM decision_queue WHERE ${where} ORDER BY id`).all(...params).map(toItem);
 }
 
 function setState(db: DatabaseSync, id: number, state: string, messageId?: number | null): void {
@@ -202,8 +209,8 @@ export function mustQueue(host: Pick<QueueHost, 'db' | 'overnight'>): boolean {
 
 function insert(db: DatabaseSync, now: Date, item: QueueItemInput, state: 'waiting' | 'shown' | 'logged', messageId: number | null): number {
   const result = db
-    .prepare('INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state, message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(now.toISOString(), item.kind, item.ref ?? null, item.text, JSON.stringify(item.send), [...item.tickets].sort().join(','), decisionKeyOf(item.decisionKey), state, messageId);
+    .prepare('INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state, message_id, standalone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(now.toISOString(), item.kind, item.ref ?? null, item.text, JSON.stringify(item.send), [...item.tickets].sort().join(','), decisionKeyOf(item.decisionKey), state, messageId, item.standalone ? 1 : 0);
   return Number(result.lastInsertRowid);
 }
 
@@ -216,17 +223,31 @@ export function markShown(host: Pick<QueueHost, 'db' | 'now'>, item: QueueItemIn
  * Puts an item in the queue and brings the summary up to date. A question that is the same decision as one Kevin has
  * open returns `deduped` (nothing is added); one that matches waiting questions replaces them (newest kept).
  */
-export async function enqueue(host: QueueHost, item: QueueItemInput): Promise<'waiting' | 'deduped'> {
-  if (item.kind === 'question') {
-    const open = items(host.db, "kind = 'question' AND state IN ('waiting', 'shown')").filter((other) => sameDecision(other, item));
-    const shown = open.find((other) => other.state === 'shown');
-    if (shown !== undefined) {
-      log(host, { action: 'deduped', ref: item.ref ?? null, open: shown.id });
-      return 'deduped';
-    }
-    for (const older of open) setState(host.db, older.id, 'replaced');
-    if (open.length > 0) log(host, { action: 'replaced', items: open.map((older) => older.id) });
+function keepInLog(host: QueueHost, item: Pick<QueueItemInput, 'ref' | 'text' | 'send' | 'tickets' | 'decisionKey'>): void {
+  const id = insert(host.db, host.now(), { ...item, kind: 'job_report', standalone: false }, 'logged', null);
+  log(host, { action: 'logged', item: id, kind: 'job_report', ref: item.ref ?? null });
+}
+
+function replaceOlder(host: QueueHost, older: ItemRow): void {
+  setState(host.db, older.id, 'replaced');
+  if (older.standalone) keepInLog(host, { ...older, ref: older.ref ?? undefined });
+}
+
+function mergeQuestion(host: QueueHost, item: QueueItemInput): 'deduped' | undefined {
+  const open = items(host.db, "kind = 'question' AND state IN ('waiting', 'shown')").filter((other) => sameDecision(other, item));
+  const shown = open.find((other) => other.state === 'shown');
+  if (shown !== undefined) {
+    log(host, { action: 'deduped', ref: item.ref ?? null, open: shown.id });
+    if (item.standalone) keepInLog(host, item);
+    return 'deduped';
   }
+  for (const older of open) replaceOlder(host, older);
+  if (open.length > 0) log(host, { action: 'replaced', items: open.map((older) => older.id) });
+  return undefined;
+}
+
+export async function enqueue(host: QueueHost, item: QueueItemInput): Promise<'waiting' | 'deduped'> {
+  if (item.kind === 'question' && mergeQuestion(host, item) === 'deduped') return 'deduped';
   if (item.kind === 'approval_request' && item.ref !== undefined) {
     const same = items(host.db, "kind = 'approval_request' AND ref = ? AND state IN ('waiting', 'shown')", item.ref);
     const shown = same.find((other) => other.state === 'shown');

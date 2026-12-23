@@ -32,6 +32,12 @@ export type MessageId = keyof typeof MESSAGES;
 
 export const MESSAGE_IDS = Object.keys(MESSAGES) as MessageId[];
 
+const STANDALONE_ASKS: readonly MessageId[] = ['release.unknown_blocked', 'release.no_trusted_ticket', 'release.untrusted_left_open', 'release.close_failed', 'rotation.kevin_fix'];
+
+export function isStandaloneAsk(message: MessageId | undefined): boolean {
+  return message !== undefined && STANDALONE_ASKS.includes(message);
+}
+
 export function asksKevin(message: MessageId | undefined): boolean {
   return message !== undefined && MESSAGES[message].asksKevin;
 }
