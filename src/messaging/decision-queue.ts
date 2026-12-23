@@ -228,11 +228,14 @@ export async function enqueue(host: QueueHost, item: QueueItemInput): Promise<'w
     if (open.length > 0) log(host, { action: 'replaced', items: open.map((older) => older.id) });
   }
   if (item.kind === 'approval_request' && item.ref !== undefined) {
-    const same = items(host.db, "kind = 'approval_request' AND ref = ? AND state IN ('waiting', 'shown')", item.ref)[0];
-    if (same !== undefined) {
-      log(host, { action: 'deduped', ref: item.ref, open: same.id });
+    const same = items(host.db, "kind = 'approval_request' AND ref = ? AND state IN ('waiting', 'shown')", item.ref);
+    const shown = same.find((other) => other.state === 'shown');
+    if (shown !== undefined) {
+      log(host, { action: 'deduped', ref: item.ref, open: shown.id });
       return 'deduped';
     }
+    for (const older of same) setState(host.db, older.id, 'replaced');
+    if (same.length > 0) log(host, { action: 'replaced', items: same.map((older) => older.id) });
   }
   const id = insert(host.db, host.now(), item, 'waiting', null);
   log(host, { action: 'queued', item: id, kind: item.kind, ref: item.ref ?? null });

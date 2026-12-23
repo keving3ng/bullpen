@@ -491,3 +491,14 @@ test('LEON-LOG-4: only the short named emergency list rings at once, even overni
     assert.equal(rang, expected === 'sent', `${ref} rings only when it is an emergency`);
   }
 });
+
+test('LEON-LOG-7: an approval request sent again with the same ref replaces the waiting one, newest kept, and is not repeated once on screen', async () => {
+  const t = queueSetup(DAYTIME);
+  await t.ask('First?');
+  assert.equal(await t.notifier.notify({ kind: 'approval_request', text: 'Publish draft v1?', ref: 'blog-3' }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'approval_request', text: 'Publish draft v2?', ref: 'blog-3' }), 'waiting');
+  assert.match(t.chat.get(t.summaryId())?.text ?? '', /^1 more decision after the open one\./);
+  await t.notifier.queueTap(READY_TAP, t.summaryId());
+  assert.equal(newestText(t.chat), 'Publish draft v2?');
+  assert.equal(await t.notifier.notify({ kind: 'approval_request', text: 'Publish draft v2?', ref: 'blog-3' }), 'deduped');
+});
