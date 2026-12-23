@@ -509,7 +509,8 @@ export class ReleaseJob {
 
   private requestStatus(request: ReleaseNowRequest): ReleaseNowStatus {
     const ageMs = this.deps.now().getTime() - Date.parse(request.requestedAt);
-    const active = this.waiting === undefined ? [] : this.deps.supervisor.activeRuns();
+    const waitExpired = ageMs >= RELEASE_WAIT_LIMIT_MS;
+    const active = this.waiting !== undefined || waitExpired ? this.deps.supervisor.activeRuns() : [];
     return releaseNowStatus({
       latest: latestReleaseSince(this.deps.db, request.requestedAt),
       releasing: this.busy !== undefined,
@@ -519,7 +520,7 @@ export class ReleaseJob {
       waitWords: this.lookGate === undefined ? undefined : GATE_WORDS[this.lookGate],
       usage: this.lookUsage,
       tz: this.deps.tz,
-      waitExpired: ageMs >= RELEASE_WAIT_LIMIT_MS,
+      waitExpired,
       watchExpired: ageMs >= REQUEST_WATCH_MS,
     });
   }
