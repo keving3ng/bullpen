@@ -218,6 +218,14 @@ test('BULLPEN-259: stale or missing usage lowers concurrency, runs important wor
   }
 });
 
+test('BULLPEN-PACE-1 (review): a reading with no reset time charges every run since it was taken, not from 30 minutes later', () => {
+  const at = (hoursAgo: number) => new Date(DAYTIME.getTime() - hoursAgo * HOUR_S * 1000);
+  const recentRuns = Array.from({ length: 5 }, () => ({ startedAt: at(0.6).toISOString(), endedAt: at(0.6).toISOString() }));
+  const fiveHour = reading('five_hour', 0, at(1));
+  const verdict = decide(input(DAYTIME, { readings: [fiveHour], recentRuns }));
+  assert.equal(verdict.allow, false, 'five runs after the reading count against the ceiling');
+});
+
 test('BULLPEN-PACE-1: with a stale reading whose window has since reset, runs from before the reset are not charged to the new window', () => {
   const at = (hoursAgo: number) => new Date(DAYTIME.getTime() - hoursAgo * HOUR_S * 1000);
   const ranBefore = (count: number, hoursAgo: number) => Array.from({ length: count }, () => ({ startedAt: at(hoursAgo).toISOString(), endedAt: at(hoursAgo - 0.1).toISOString() }));

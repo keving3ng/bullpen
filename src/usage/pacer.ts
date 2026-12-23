@@ -237,7 +237,7 @@ const MS_PER_SECOND = 1_000;
 
 /** BULLPEN-PACE-1: the window's reset time (ISO) when it has passed, so runs before it are not charged to the new window. */
 function passedResetIso(reading: WindowReading, now: Date): string | undefined {
-  const resetAt = readingResetAt(reading);
+  const resetAt = reading.resetsAt;
   if (resetAt === undefined || resetAt > nowSeconds(now)) return undefined;
   return new Date(resetAt * MS_PER_SECOND).toISOString();
 }
