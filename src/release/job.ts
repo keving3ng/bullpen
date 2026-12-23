@@ -109,7 +109,6 @@ function deferralKind(kegBusy: boolean, said: string): DeferralKind {
  */
 export const RELEASE_WAIT_LIMIT_MS = MAX_RUN_MS + 60 * 60 * 1000;
 
-/** BULLPEN-378: a release Keg accepted holds new starts until its swap, for at most this long from its start. */
 export const SWAP_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /**
