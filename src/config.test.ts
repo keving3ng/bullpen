@@ -31,6 +31,12 @@ test('loads a full env', () => {
   assert.deepEqual(config.gitIdentity, { name: 'Test Committer', email: 'committer@example.invalid' });
 });
 
+test('the daytime run ceiling defaults to three and an env value still overrides it', () => {
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).runLimits.daytime, 3);
+  assert.equal(loadConfig({ ...FULL_ENV, BULLPEN_DAYTIME_MAX_RUNS: '1' }, PROJECTS_JSON).runLimits.daytime, 1);
+  assert.equal(loadConfig(FULL_ENV, PROJECTS_JSON).runLimits.sprint, 5);
+});
+
 test('the projects fixture has valid deploy kinds and matches the protected-project gate', () => {
   // Loads test/fixtures/projects.json (the real list is outside the repo, BULLPEN-118), so it also fails if the shape stops parsing.
   const expected: Record<string, 'keg' | 'push' | 'none'> = {
