@@ -542,6 +542,22 @@ test('LEON-OPEN-1: a "why?" in reply to an open question keeps it open, so the n
   assert.deepEqual(listed, [true, true, true, false], prompts.join('\n---\n'));
 });
 
+test('LEON-OPEN-2: a "why?" whose turn text carries a Bullpen note still keeps the open question open', async () => {
+  const db = openDatabase(':memory:');
+  const redactor = new Redactor();
+  appendEvent(db, redactor, { actor: 'leon', kind: 'ask', payload: { question: 'Postgres or SQLite for POUR-4?' } });
+  const fake = fakeQuery([1, 2].map((turn) => [successResult('ok', `s-${turn}`)]));
+  const prompts: string[] = [];
+  const recording: QueryFn = (params) => {
+    prompts.push(String(params.prompt));
+    return fake.fn(params);
+  };
+  const leon = createLeon({ query: recording, db, redactor, tools: [PING_TOOL], env: () => ENV, getSecret: async () => SECRET, buildEnv: () => ENV, cwd: '/data', turn: new TurnContext() });
+  await leon.handle('why?\n\n(Bullpen: this is a transcript of a voice message and may be misheard.)', kevin('why?'));
+  await leon.handle('Postgres', kevin('Postgres'));
+  assert.ok(prompts[1]?.includes('Postgres or SQLite for POUR-4?'), prompts.join('\n---\n'));
+});
+
 test('Kevin turns start with the status snapshot before pending asks; heartbeat turns do not; BULLPEN-180: a time zone adds the clock', async () => {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();

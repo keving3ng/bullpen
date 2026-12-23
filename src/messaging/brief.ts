@@ -1148,7 +1148,7 @@ export function createBriefRunner(deps: BriefRunnerDeps): JobRunner {
     const actual: BriefInput = { ...input, decisionPlaces: await sendTicketDecisions(deps, decisions.picked) };
     const predictedLine = decisionLineOf(input);
     const actualLine = decisionLineOf(actual);
-    const summary = predicted.replace(predictedLine, actualLine);
+    const summary = predicted.replace(predictedLine, () => actualLine);
     if (actualLine !== predictedLine) await correctDecisionLine(deps, ref, actualLine, summary);
     recordReport(deps.db, deps.redactor, { kind: 'brief', at: now.toISOString(), summary, detail: briefDetail(actual) });
     return 'ok';
