@@ -256,6 +256,13 @@ function setup(options: Setup = {}) {
 
 const FULL_DAY = Array.from({ length: 20 }, (_, index) => row('failed', START.getTime() - DAY_MS + 60_000 * (index + 1)));
 
+test('the release job mints its own Keg credential and hands it to its self-deploy, unchanged by the run-side guard', async () => {
+  const h = setup();
+  await h.beats(1);
+  assert.equal(h.minted.length, 1, 'the release mints one credential of its own');
+  assert.equal(h.runs[0]?.kegToken, 'minted-secret', 'the self-deploy receives the minted token');
+});
+
 test('BULLPEN-163: unreleased main starts one batched self-deploy; released main or any brake starts none', async () => {
   const cases: Array<[string, Setup, number]> = [
     ['main differs from the live release', {}, 1],
@@ -803,6 +810,17 @@ test('BULLPEN-163 (review 5): autonomy paused while a release is prepared or run
     assert.match(String(ended?.payload['reason']), /autonomy was paused/, name);
     assert.equal(h.sent.length, 0, name);
   }
+});
+
+test('BULLPEN-163: shutdown while a release runs before Keg accepts it stops it, revokes its credential, and ends it', async () => {
+  const h = setup({ runUntilAborted: true, accepted: false });
+  await h.beats(1);
+  assert.equal(h.minted.length, 1, 'the release minted its credential before shutdown');
+  await h.job.stop();
+  assert.equal(h.revoked.length, 1, 'shutdown revokes the release credential');
+  const row = h.db.prepare('SELECT state, reason FROM self_releases').get() as { state: string; reason: string };
+  assert.equal(row.state, 'deferred', 'shutdown defers the release for a later try');
+  assert.match(row.reason, /did not finish/, 'the release records that its self-deploy was stopped');
 });
 
 test('BULLPEN-163: after a restart an accepted release is followed from its record; one Keg never accepted is dropped', async () => {

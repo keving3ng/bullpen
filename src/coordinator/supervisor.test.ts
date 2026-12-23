@@ -2749,11 +2749,11 @@ test('supervisor mints only for keg projects', async () => {
   assert.equal(keg.mints.length, 1);
 });
 
-test('minting for the bullpen keg service names the run\'s ticket; other services do not', async () => {
+test('BULLPEN-391: a bullpen run mints no self-deploy credential; other keg services mint one', async () => {
   const bullpenDeploy: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
   const self = makeHarness({ missingSecrets: ['keg-token-bullpen'], overpourDeploy: bullpenDeploy, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
-  const runId = await dispatchAndWait(self);
-  assert.deepEqual(self.mints[0]?.request, { service: 'bullpen', subject: runId, ttlSeconds: kegCredentialTtlSeconds(60_000), workbenchTaskId: TICKET_ID });
+  await dispatchAndWait(self);
+  assert.equal(self.mints.length, 0, 'a bullpen run mints no self-deploy credential');
   const other = makeHarness({ ...MINT_PATH, fixture: 'stream-ok.jsonl', result: DONE_RESULT });
   await dispatchAndWait(other);
   assert.equal(other.mints.length, 1);
@@ -2863,24 +2863,6 @@ test('a Keg or vault outage while minting refuses as unavailable with a keg_mint
   }
 });
 
-test('Keg provenance refusals of a bullpen mint refuse dispatch with their own reason and log the code', async () => {
-  const bullpenDeploy: ProjectDeploy = { kind: 'keg', kegService: 'bullpen', deployCommand: ['npm', 'run', 'self-deploy'] };
-  const cases = [
-    { error: new KegError('ticket needed', 400, 'provenance_required'), reason: 'keg_provenance_required', code: 'provenance_required' },
-    { error: new KegError('workbench down', 409, 'provenance_unavailable'), reason: 'keg_provenance_unavailable', code: 'provenance_unavailable' },
-    { error: new KegError('wrong project', 403, 'provenance_mismatch'), reason: 'keg_provenance_mismatch', code: 'provenance_mismatch' },
-  ];
-  for (const { error, reason, code } of cases) {
-    const h = makeHarness({ missingSecrets: ['keg-token-bullpen'], overpourDeploy: bullpenDeploy, mintError: error });
-    const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
-    assert.deepEqual(guard, { ok: false, reason });
-    assert.equal(h.spawns.length, 0);
-    const logged = h.events().find((e) => e.kind === 'error');
-    assert.equal(logged?.payload['stage'], 'keg_mint');
-    assert.equal(logged?.payload['code'], code);
-    assert.equal(h.events().find((e) => e.kind === 'refused')?.payload['reason'], reason);
-  }
-});
 
 test('minting not configured (no minter client) refuses as missing without reading the minter token', async () => {
   const h = makeHarness({ ...MINT_PATH, noMinter: true });
@@ -3106,25 +3088,6 @@ test('I1: an older self-deploy or another commit in the record is rejected', asy
   }
 });
 
-test('a live bullpen run whose self-deploy is still watching waits for Keg, then finishes done and calls onRunEnd', async () => {
-  const ended: RunSummary[] = [];
-  const views = [selfDeployView('watching', { workbench_task_id: TICKET_ID }), succeededView(TICKET_ID, 'rel-78')];
-  const h = selfHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, selfDeployRecord: recordFor(TICKET_ID), selfDeployViews: views, onRunEnd: (run) => ended.push(run) });
-  const runId = await dispatchAndWait(h);
-  assert.equal(h.runRow(runId)?.['status'], 'awaiting_deploy');
-  assert.equal(patchOf(h), undefined);
-  assert.equal(existsSync(join(h.dataDir, 'run', runId)), false, 'run dir removed');
-  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), true, 'worktree kept');
-  assert.deepEqual(h.revokes.map((call) => call.id), [MINTED_ID], 'coordinator credential revoked at once');
-  assert.equal(ended.length, 0);
-  const busy = await h.sup.dispatch({ project: 'overpour', ticket: 'POUR-4', directiveId: 0, ...QUEUE_DISPATCH });
-  assert.deepEqual(busy, { ok: false, reason: 'repo_busy' });
-  await h.sup.recheckSelfDeploys();
-  assert.equal(h.runRow(runId)?.['status'], 'done');
-  assert.match(String(patchOf(h)?.['result']), /rel-78/);
-  assert.equal(existsSync(join(h.dataDir, 'repos', `overpour--${TICKET_ID}`)), false);
-  assert.deepEqual(ended.map((run) => run.status), ['done']);
-});
 
 test('exit 3: a blocked run whose self-deploy waits for Kevin is blocked user_input, then finished done after the tap', async () => {
   const blocked = { status: 'blocked', summary: 'Waiting', evidence: {}, blocker_reason: 'waiting', blocker_cause: 'user_input' };
@@ -3300,19 +3263,6 @@ test('a recorded self-deploy on a non-bullpen project is ignored', async () => {
   assert.deepEqual(h.selfDeployReads, []);
 });
 
-test('a shutdown keeps the recorded self-deploy on the row and revokes the credential', async () => {
-  const h = selfHarness({ selfDeployViews: [], fixture: 'stream-ok.jsonl', delayMs: 10_000, selfDeployRecord: recordFor(TICKET_ID) });
-  const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
-  const runId = guard.runId ?? '';
-  await waitFor(() => h.spawns.length === 1);
-  assert.equal(h.spawns[0]?.env['BULLPEN_SELF_DEPLOY_FILE'], join(h.dataDir, 'run', runId, 'self-deploy.json'));
-  await h.sup.stop(runId, 'shutdown');
-  assert.equal(h.runRow(runId)?.['status'], 'running');
-  assert.equal(h.runRow(runId)?.['self_deploy_id'], SELF_DEPLOY_ID);
-  assert.equal(h.runRow(runId)?.['self_deploy_commit'], SELF_DEPLOY_SHA);
-  assert.equal(existsSync(join(h.dataDir, 'run', runId, 'self-deploy.json')), false);
-  assert.deepEqual(h.revokes.map((call) => call.id), [MINTED_ID]);
-});
 
 test('I6: stopBackgroundChecks waits for a check in flight, and a check never rejects', async () => {
   let open: () => void = () => undefined;

@@ -996,6 +996,8 @@ export class Supervisor {
     // push and none projects deploy without Keg: no per-service read, no minting, an empty token file.
     if (project.deploy.kind !== 'keg') return { credential: NO_KEG_CREDENTIAL };
     const kegService = project.deploy.kegService;
+    // A bullpen run never holds a self-deploy credential: the release job mints its own (src/release/job.ts), so a run cannot deploy.
+    if (kegService === SELF_DEPLOY_SERVICE) return { credential: NO_KEG_CREDENTIAL };
     let perService: string | undefined;
     try {
       perService = await this.kegTokens.readServiceKegToken(kegService);
