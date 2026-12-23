@@ -509,7 +509,7 @@ export class ReleaseJob {
 
   private requestStatus(request: ReleaseNowRequest): ReleaseNowStatus {
     const ageMs = this.deps.now().getTime() - Date.parse(request.requestedAt);
-    const waitExpired = ageMs >= RELEASE_WAIT_LIMIT_MS;
+    const waitExpired = ageMs >= RELEASE_WAIT_LIMIT_MS && this.waiting === undefined;
     const active = this.waiting !== undefined || waitExpired ? this.deps.supervisor.activeRuns() : [];
     return releaseNowStatus({
       latest: latestReleaseSince(this.deps.db, request.requestedAt),
