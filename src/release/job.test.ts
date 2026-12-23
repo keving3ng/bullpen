@@ -997,6 +997,22 @@ test('BULLPEN-378: the swap hold counts from Kevin\'s tap, not from the acceptan
   assert.equal(h.job.holdReason(), undefined, 'the swap hold lifts an hour after the tap');
 });
 
+test('BULLPEN-378: a release with no running ticket starts no drain, so the next release that day still gets its hour', async () => {
+  const sprint = new Date('2026-12-23T17:00:00Z');
+  const active: RunSummary[] = [];
+  const h = setup({ activeRuns: active });
+  h.clock.now = sprint;
+  await h.beats(1);
+  assert.equal(h.runs.length, 1, 'the first release goes out at once');
+  h.clock.head = NEXT_HEAD;
+  active.push(run('T-2', 'overpour'));
+  h.clock.now = new Date(sprint.getTime() + 30 * 60 * 1000);
+  await h.beats(1);
+  h.clock.now = new Date(sprint.getTime() + 75 * 60 * 1000);
+  await h.beats(1);
+  assert.match(h.job.holdReason() ?? '', /waits/, 'the second release gets its own hour of drain, past the first release\'s 60 minutes');
+});
+
 test('BULLPEN-376: /ship releases at once without a beat, in one message edited in place until it is live', async () => {
   const h = setup();
   await h.job.requestNow();
