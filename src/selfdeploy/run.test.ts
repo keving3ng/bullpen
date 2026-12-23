@@ -431,7 +431,8 @@ test('BULLPEN-201: with two tickets merged back to back, a coordinator hands the
     assert.ok(printed.includes(OTHER_TICKET_COMMIT.slice(0, 8)), `${label}: names the extra commit`);
     assert.deepEqual(fake.order, [], `${label}: no tests, reviewer or submit`);
   }
-  // The release job names every ticket on main, so its run goes through and the reviewer sees each commit's ticket.
+  // BULLPEN-200: nobody is asked whether to release tickets together; the release job names every ticket on main, so
+  // its run goes through and the reviewer sees each commit's ticket.
   const released = makeFake({ recent: { status: 200, payload: { items: [] } }, log: logRecord(OTHER_TICKET_COMMIT, 'BULLPEN-90: turn the live check off') });
   released.deps.env = { ...ENV, BULLPEN_SELF_DEPLOY_ALSO: 'bullpen-90' };
   assert.equal(await runSelfDeploy(released.deps), EXIT_OK);

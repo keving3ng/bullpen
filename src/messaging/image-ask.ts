@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
@@ -48,16 +49,18 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
   const planned = await planTicketAsk(deps, input.ticket, input.question, options, [NONE_OF_THESE], { kind: 'system' });
   if (!planned.ok) return planned.reason;
   const { question, ticket, project } = planned.plan;
-  // BULLPEN-200: Kevin already picked one of these designs for this ticket: show his answer, never ask him again.
+  // BULLPEN-200: Kevin already picked one of these designs for this ticket (the same pictures, his pick still offered):
+  // show his answer, never ask him again. New pictures are a new question, whatever their labels.
+  const album = albumDigest(input.images);
   const offered = new Set(options.map(sameOption));
-  const earlier = answeredAsk(deps.db, deps.now(), ticket, (asked, answer) => typeof asked['images'] === 'number' && sameOption(answer) !== sameOption(NONE_OF_THESE) && offered.has(sameOption(answer)));
+  const earlier = answeredAsk(deps.db, deps.now(), ticket, (asked, answer) => asked['album'] === album && sameOption(answer) !== sameOption(NONE_OF_THESE) && offered.has(sameOption(answer)));
   if (earlier !== undefined) return `not sent: ${earlierAnswerLine(ticket, earlier)}; build that design`;
   // Screenshots cannot wait for the morning brief (it carries no pictures): they always go now.
   const { deferred: _deferred, ...payload } = planned.plan.payload;
   // The album first: when it fails, no question is open that Kevin never saw.
   await deps.sendPhotos(`Pictures for the question below (1 to ${input.images.length}).`, input.images, project);
   // Logged before the question: its buttons name this event.
-  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, ...payload } });
+  const askId = appendEvent(deps.db, deps.redactor, { actor: ACTOR, kind: 'ask', ticket, project, payload: { question, options, images: input.images.length, album, ...payload } });
   let result: NotifyResult;
   try {
     // BULLPEN-174: its pictures are already out, so the question goes with them, past Kevin's decision queue.
@@ -72,6 +75,13 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
     return `not sent: the question was ${result}`;
   }
   return `${result === 'sent' ? 'asked' : 'queued'} (ask ${askId}) for ${project}'s topic with ${input.images.length} pictures`;
+}
+
+/** BULLPEN-200: the pictures' fingerprint, in order, so the same album asked again is known. */
+function albumDigest(images: readonly Uint8Array[]): string {
+  const hash = createHash('sha256');
+  for (const image of images) hash.update(createHash('sha256').update(image).digest());
+  return hash.digest('hex');
 }
 
 function sameOption(label: string): string {
