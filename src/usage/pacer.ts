@@ -94,7 +94,7 @@ export interface PacerDeps {
 
 /** Five-hour ceiling per band: utilization + predicted run cost must stay at or below it. */
 const FIVE_HOUR_CEILING: Record<Band, number> = { overnight: 0.9, morning: 0.7, daytime: 0.5 };
-/** BULLPEN-298: whole-process run ceilings by band (overnight is not counted here: its limit is per repo, see repo-limit.ts). */
+/** BULLPEN-298: whole-process run ceilings by band. */
 export interface RunLimits {
   daytime: number;
   sprint: number;
