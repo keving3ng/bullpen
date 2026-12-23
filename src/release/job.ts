@@ -403,6 +403,8 @@ export class ReleaseJob {
   private swapCapLogged: string | undefined;
   /** BULLPEN-378: the accepted release Keg is holding for Kevin's tap (pending_approval), if any. */
   private awaitingKevin: string | undefined;
+  /** BULLPEN-378: when Keg accepted the release this process saw submitted. */
+  private accepted: { id: string; atMs: number } | undefined;
   /** Live candidates main is known to carry (joined), so main is not fetched again for them. */
   private readonly joined = new Set<string>();
   private readonly abort = new AbortController();
@@ -630,6 +632,8 @@ export class ReleaseJob {
    */
   private updateHold(now: Date): boolean {
     if (!isSprint(now)) return true;
+    // BULLPEN-378: a wait with no running ticket goes out at once; it starts no drain window.
+    if (this.deps.supervisor.activeRuns().length === 0) return false;
     const nowMs = now.getTime();
     if (nowMs < this.drainEndsMs) return true;
     if (nowMs < this.nextDrainMs) {
@@ -644,7 +648,12 @@ export class ReleaseJob {
 
   /** BULLPEN-378: whether a release Keg accepted has held starts for SWAP_HOLD_CAP_MS since it began, so the hold lifts. */
   private swapHoldCapped(row: ReleaseRow): boolean {
-    return this.deps.now().getTime() - Date.parse(row.startedAt) >= SWAP_HOLD_CAP_MS;
+    return this.deps.now().getTime() - this.acceptedAtMs(row) >= SWAP_HOLD_CAP_MS;
+  }
+
+  /** When Keg accepted this row here (the cap counts from it), or its start after a restart before that was seen. */
+  private acceptedAtMs(row: ReleaseRow): number {
+    return this.accepted?.id === row.id ? this.accepted.atMs : Date.parse(row.startedAt);
   }
 
   /** BULLPEN-378: logs once per accepted release that its swap hold lifted at the cap. */
@@ -652,14 +661,15 @@ export class ReleaseJob {
     const open = openRelease(this.deps.db);
     if (open?.state !== 'submitted' || !this.swapHoldCapped(open) || this.swapCapLogged === open.id) return;
     this.swapCapLogged = open.id;
-    this.event('deploy', { stage: 'release_swap_capped', release: open.id, head: open.head, waitedMs: this.deps.now().getTime() - Date.parse(open.startedAt) });
+    this.event('deploy', { stage: 'release_swap_capped', release: open.id, head: open.head, waitedMs: this.deps.now().getTime() - this.acceptedAtMs(open) });
   }
 
   /** BULLPEN-378: a drain that ends while the release still waits is logged once, naming the runs it still waited for. */
   private logDrainEnd(): void {
-    if (this.drainEndLogged || this.waiting === undefined) return;
+    const runs = this.deps.supervisor.activeRuns();
+    if (this.drainEndLogged || this.waiting === undefined || runs.length === 0) return;
     this.drainEndLogged = true;
-    this.event('deploy', { stage: 'release_drain_ended', head: this.waiting.head, runs: this.deps.supervisor.activeRuns().map(runRef) });
+    this.event('deploy', { stage: 'release_drain_ended', head: this.waiting.head, runs: runs.map(runRef) });
   }
 
   /** Ends a wait that reached RELEASE_WAIT_LIMIT_MS, naming the runs it still waited for; the next look begins a new one. */
@@ -1237,6 +1247,7 @@ export class ReleaseJob {
     const record = this.deps.readRecord(releasePaths(this.deps.dataDir, row.id).recordFile, row.anchor);
     if (record === undefined || record.commitSha !== row.head) return undefined;
     markSubmitted(this.deps.db, row.id, record.selfDeployId, checkedNotes(record.notes), record.reviewedFiles);
+    this.accepted = { id: row.id, atMs: this.deps.now().getTime() };
     this.event('deploy', {
       stage: 'release_submitted',
       release: row.id,
