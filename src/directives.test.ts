@@ -6,6 +6,7 @@ import {
   seedDirectiveZero, createDirective, listDirectives, linkTicket, checkDispatch, previewDispatch, getTicketDirective,
   getDirective, getDirectiveSource, proposeStandingDirective, recordDirectDirective, setDirectiveUrgent,
 } from './directives.js';
+import type { GuardResult } from './directives.js';
 
 const PROJECTS = ['overpour', 'vivisualizer'];
 const REDACTOR = new Redactor();
@@ -65,12 +66,21 @@ test('previewDispatch gives the same verdicts as checkDispatch but never links t
   assert.equal(getTicketDirective(db, 'T1'), undefined);
 });
 
-test('second dispatch while a run is running → repo_busy', () => {
-  const db = freshDb();
-  insertRun(db, 'overpour', 'running');
-  const input = { ticket: 'T2', directiveId: 0, knownProjects: PROJECTS };
-  assert.deepEqual(checkDispatch(db, { ...input, project: 'overpour' }), { ok: false, reason: 'repo_busy' });
-  assert.deepEqual(checkDispatch(db, { ...input, project: 'vivisualizer' }), { ok: true, directiveId: 0 });
+test('overall ceiling: runs held in other repos count against the ceiling, so a fourth run in any repo is refused', () => {
+  const projects = [...PROJECTS, 'bullpen'];
+  const cases: { name: string; held: [string, string][]; expected: GuardResult }[] = [
+    { name: 'overpour x2 + vivisualizer x1 running: bullpen refused', held: [['overpour', 'running'], ['overpour', 'running'], ['vivisualizer', 'running']], expected: { ok: false, reason: 'repo_busy' } },
+    { name: 'awaiting_deploy runs in other repos count too', held: [['overpour', 'awaiting_deploy'], ['vivisualizer', 'awaiting_deploy'], ['vivisualizer', 'running']], expected: { ok: false, reason: 'repo_busy' } },
+    { name: 'two runs in other repos: bullpen still starts', held: [['overpour', 'running'], ['vivisualizer', 'awaiting_deploy']], expected: { ok: true, directiveId: 0 } },
+    { name: 'finished runs do not count', held: [['overpour', 'running'], ['overpour', 'done'], ['vivisualizer', 'running']], expected: { ok: true, directiveId: 0 } },
+  ];
+  for (const { name, held, expected } of cases) {
+    const db = freshDb();
+    held.forEach(([project, status], index) => insertRun(db, project, status, `-${index}`, `H-${index}`));
+    const input = { project: 'bullpen', ticket: 'NEW-1', directiveId: 0, knownProjects: projects, runCeiling: 3 };
+    assert.deepEqual(previewDispatch(db, input), expected, name);
+    assert.deepEqual(checkDispatch(db, input), expected, name);
+  }
 });
 
 test('FIX1-NOCAP: the dispatch guard lets any repo, bullpen included, hold runs up to the overall ceiling', () => {

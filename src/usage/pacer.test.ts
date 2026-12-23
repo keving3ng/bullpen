@@ -7,8 +7,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../store/db.js';
 import { appendEvent, listEvents } from '../store/events.js';
 import { Redactor } from '../store/redact.js';
-import { decide, deadlineRunLimit, Pacer, predictedRunCost } from './pacer.js';
-import type { PacerInput } from './pacer.js';
+import { decide, deadlineRunLimit, decideOffSubscription, Pacer, predictedRunCost } from './pacer.js';
+import type { PacerDecision, PacerInput } from './pacer.js';
 import { nowSeconds } from './readings.js';
 import type { UsageWindow, WindowReading } from './readings.js';
 import { weeklyPaceLine } from './weekly-pace.js';
@@ -786,4 +786,21 @@ test('BULLPEN-295 (review): a reading observed before the pause was set does not
   pacerAt(db, OVERNIGHT).observe([reading('five_hour', 0, stale)]);
   assert.notEqual(pacerAt(db, OVERNIGHT).status().pausedUntil, undefined, 'a pre-pause reading keeps the pause');
   assert.equal(listEvents(db, 0, 100).filter((e) => e.kind === 'usage_resume').length, 0);
+});
+
+test('overall ceiling: three runs across all repos refuse a fourth start at any hour, P0 and fresh overnight usage included', () => {
+  const limits = { daytime: 3, sprint: 5 };
+  const refused = (band: PacerDecision['band']): PacerDecision => ({ allow: false, band, reason: 'concurrency', retryAt: undefined });
+  const cases: [string, Date, number, number, PacerDecision][] = [
+    ['overnight, fresh usage, P2, three running', OVERNIGHT, 2, 3, refused('overnight')],
+    ['overnight, fresh usage, P0, three running', OVERNIGHT, 0, 3, refused('overnight')],
+    ['daytime, P0, three running', DAYTIME, 0, 3, refused('daytime')],
+    ['morning, P0, three running', MORNING, 0, 3, refused('morning')],
+    ['overnight, fresh usage, P2, two running', OVERNIGHT, 2, 2, { allow: true, band: 'overnight' }],
+    ['daytime, P0, two running', DAYTIME, 0, 2, { allow: true, band: 'daytime' }],
+  ];
+  for (const [name, now, priority, activeRuns, expected] of cases) {
+    assert.deepEqual(decide(input(now, { priority, activeRuns, limits })), expected, name);
+    assert.deepEqual(decideOffSubscription({ now, tz: TZ, activeRuns, priority, limits }), expected, `${name} (off subscription)`);
+  }
 });
