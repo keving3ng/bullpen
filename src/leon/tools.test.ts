@@ -20,7 +20,7 @@ import type { AuthCutover } from '../creator-auth.js';
 import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, protectedUnauthenticatedReason, protectedUntrustedReason, refuseUntrustedSelfTicket, SELF_UNAUTHENTICATED_REASON, SELF_UNTRUSTED_REASON } from '../dispatch-authority.js';
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
-import { recordAskTap } from '../messaging/ask-buttons.js';
+import { askTapText, recordAskTap } from '../messaging/ask-buttons.js';
 import { answerFromTap, applyTicketAnswer } from './ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
 import { grantOverrideOnTap } from '../usage/override-offers.js';
@@ -700,6 +700,22 @@ test('ask_kevin with options sends one button per option, each naming the stored
     { label: 'Make /data 0755', data: `ask:${ask?.id}:0` },
     { label: 'Use O_PATH', data: `ask:${ask?.id}:1` },
   ]);
+});
+
+test('LEON-OPTIONS-1: ask_kevin with a recommendation puts it first marked "(recommended)" with a one-line reason; Kevin\'s own choice has no such line', async () => {
+  const h = harness();
+  await call(h, 'ask_kevin', { question: 'Which fix?', options: ['Make /data 0755', 'Use O_PATH'], recommended: { option: 'Use O_PATH', reason: 'It keeps /data private.' } });
+  const ask = events(h.db).find((event) => event.kind === 'ask');
+  assert.deepEqual(ask?.payload, { question: 'Which fix?', options: ['Use O_PATH', 'Make /data 0755'] });
+  assert.equal(h.notices.at(-1)?.text, 'Which fix?\nRecommended: It keeps /data private.');
+  assert.deepEqual(h.notices.at(-1)?.buttons, [
+    { label: 'Use O_PATH (recommended)', data: `ask:${ask?.id}:0` },
+    { label: 'Make /data 0755', data: `ask:${ask?.id}:1` },
+  ]);
+  assert.match(askTapText(h.db, `ask:${ask?.id}:0`) ?? '', /"option":"Use O_PATH"\}/);
+  await call(h, 'ask_kevin', { question: 'Which colour for the header?', options: ['Green', 'Blue'] });
+  assert.equal(h.notices.at(-1)?.text, 'Which colour for the header?');
+  assert.deepEqual(h.notices.at(-1)?.buttons?.map((button) => button.label), ['Green', 'Blue']);
 });
 
 test('BULLPEN-183: ask_kevin_series sends one message with the first question and its buttons; a repeat is refused', async () => {
