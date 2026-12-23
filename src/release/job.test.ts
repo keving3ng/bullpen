@@ -296,6 +296,15 @@ test('BULLPEN-366: a hold that clears and comes back is logged again, for the ga
   assert.deepEqual(held, ['release_gate', 'release_no_credential', 'release_gate', 'release_no_credential']);
 });
 
+test('silent gate: an empty credential after a pacer denial is still logged', async () => {
+  const options: Setup = { auth: undefined, pacerDenial: 'usage_paused' };
+  const h = setup(options);
+  await h.beats(1);
+  delete options.pacerDenial;
+  await h.beats(1);
+  assert.deepEqual(h.stages().filter((stage) => stage === 'release_pacer_denied' || stage === 'release_no_credential'), ['release_pacer_denied', 'release_no_credential']);
+});
+
 test('BULLPEN-191: a release waits for any project\'s runs and never interrupts one; at the limit the wait is reported and the hold lifts for a beat', async () => {
   const active = [{ ...run('T-1', 'overpour'), runId: 'run-7' }];
   const h = setup({ activeRuns: active });
