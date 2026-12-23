@@ -163,6 +163,8 @@ interface FakeOptions {
   gitResult?: (args: string[]) => { code: number; stdout: string } | undefined;
   /** `fs.kind` throws for any path containing this text. */
   failKindFor?: string;
+  /** BULLPEN-394: `fs.unlink` fails (not as missing) for any path containing this text. */
+  failUnlinkFor?: string;
   failToolClone?: boolean;
   /** BULLPEN-162: the seed fetch of this repo URL fails with GitHub's "Invalid username or token". */
   seedAuthFailFor?: string;
@@ -171,7 +173,11 @@ interface FakeOptions {
   /** Tee the coordinator stream into `${dataDir}/transcripts`. */
   transcripts?: boolean;
   fixture?: string;
+  /** BULLPEN-394: each successive spawn replays its own fixture (the last repeats). */
+  fixtures?: string[];
   result?: unknown;
+  /** BULLPEN-394: this exact text is written as the result file, instead of `result` as JSON. */
+  rawResult?: string;
   /** BULLPEN-182: files the fake coordinator leaves in its worktree (path relative to it). */
   worktreeFiles?: Record<string, Uint8Array>;
   exit?: number;
@@ -489,6 +495,7 @@ function fixtureEnv(options: FakeOptions, spawnCount = 1): Record<string, string
   const env: Record<string, string> = {};
   if (options.fixture !== undefined) env['FAKE_CLAUDE_FIXTURE'] = join(FIXTURE_DIR, options.fixture);
   if (options.result !== undefined) env['FAKE_CLAUDE_RESULT'] = JSON.stringify(options.result);
+  if (options.rawResult !== undefined) env['FAKE_CLAUDE_RESULT'] = options.rawResult;
   if (options.exit !== undefined) env['FAKE_CLAUDE_EXIT'] = String(options.exit);
   if (options.delayMs !== undefined) env['FAKE_CLAUDE_DELAY_MS'] = String([options.delayMs].flat().slice(0, spawnCount).at(-1));
   if (options.echo !== undefined) env['FAKE_CLAUDE_ECHO'] = options.echo;
@@ -497,7 +504,7 @@ function fixtureEnv(options: FakeOptions, spawnCount = 1): Record<string, string
 }
 
 /** Real filesystem ops, except chown, which needs root: it is only recorded. */
-function recordingFsOps(calls: FsCall[], failKindFor?: string): FsOps {
+function recordingFsOps(calls: FsCall[], failKindFor?: string, failUnlinkFor?: string): FsOps {
   return {
     mkdir: (path, mode) => {
       calls.push({ op: 'mkdir', path, mode });
@@ -520,6 +527,7 @@ function recordingFsOps(calls: FsCall[], failKindFor?: string): FsOps {
     },
     unlink: (path) => {
       calls.push({ op: 'unlink', path });
+      if (failUnlinkFor !== undefined && path.includes(failUnlinkFor)) throw new Error('unlink refused');
       realFsOps.unlink(path);
     },
     rmdir: (path) => {
@@ -691,9 +699,11 @@ function makeHarness(options: FakeOptions): Harness {
       mkdirSync(join(tokenFile, 'inside'), { recursive: true });
     }
     const result = options.results?.[Math.min(spawns.length, options.results.length) - 1];
+    const fixture = options.fixtures?.[Math.min(spawns.length, options.fixtures.length) - 1] ?? options.fixture;
+    const spawnOptions = { ...options, fixture };
     const child = spawn(process.execPath, [FAKE_CLAUDE], {
       cwd: opts.cwd,
-      env: { ...opts.env, ...fixtureEnv(result === undefined ? options : { ...options, result }, spawns.length) },
+      env: { ...opts.env, ...fixtureEnv(result === undefined ? spawnOptions : { ...spawnOptions, result }, spawns.length) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -847,7 +857,7 @@ function makeHarness(options: FakeOptions): Harness {
     finalizeBackoffMs: 1,
     claimRecoveryWaitMs: 0,
     firstRenewRetryMs: 1,
-    fsOps: recordingFsOps(fsCalls, options.failKindFor),
+    fsOps: recordingFsOps(fsCalls, options.failKindFor, options.failUnlinkFor),
     coordExec: recordingCoordExec(execCalls, options.killResult),
     ...(options.runId === undefined ? {} : { runId: () => options.runId ?? '' }),
     ...(options.pacer === undefined ? {} : { pacer: options.pacer(db) }),
@@ -1185,11 +1195,22 @@ test('blocker_cause counts only for the self-deploy project; elsewhere the cause
   assert.equal(ticketSummary(plain.db, TICKET_ID), undefined);
 });
 
-test('BULLPEN-394: an attempt that wrote its result before its stdout ended in an error keeps the result and is not run again', async () => {
-  const h = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 });
-  const runId = await dispatchAndWait(h);
-  assert.equal(h.spawns.length, 1, 'the finished work is not redone');
-  assert.equal(h.runRow(runId)?.['status'], 'done');
+test('BULLPEN-394: after a result line, an attempt whose stdout ends in an error keeps only a complete, valid result it wrote itself', async () => {
+  const resultFileName = 'result.json';
+  const cases: [string, FakeOptions, number, string][] = [
+    ['complete result: kept, not run again', { fixture: 'stream-ok.jsonl', result: DONE_RESULT, exit: 1 }, 1, 'done'],
+    ['partial result: retried', { fixture: 'stream-ok.jsonl', rawResult: JSON.stringify(DONE_RESULT).slice(0, 40), exit: 1 }, 2, 'blocked'],
+    ['invalid result: retried', { fixture: 'stream-ok.jsonl', result: { status: 'finished', summary: '' }, exit: 1 }, 2, 'blocked'],
+    ['result left by an earlier attempt: retried', {
+      fixtures: ['stream-overflow-interrupted-usage.jsonl', 'stream-ok.jsonl'], results: [DONE_RESULT, undefined], exit: 1, failUnlinkFor: resultFileName,
+    }, 2, 'blocked'],
+  ];
+  for (const [label, options, spawns, status] of cases) {
+    const h = makeHarness(options);
+    const runId = await dispatchAndWait(h);
+    assert.equal(h.spawns.length, spawns, label);
+    assert.equal(h.runRow(runId)?.['status'], status, label);
+  }
 });
 
 test('BULLPEN-394: a failed event write while reading the coordinator\'s output does not end the run', async () => {

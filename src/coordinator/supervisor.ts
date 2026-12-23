@@ -2725,13 +2725,14 @@ export class Supervisor {
         return fixed({ kind: 'blocked', reason: `overflow run budget of $${run.overflow?.budgetUsd ?? 0} spent: ${lastError}` });
       }
       this.unlinkIfPresent(run.paths.resultFile, this.contextOf(run));
+      const earlierResultLeft = existsSync(run.paths.resultFile);
       const outcome = await this.runAttempt(run, env);
       if (run.termination !== undefined) return fixed(run.termination);
       // BULLPEN-307: whatever the stopped attempt wrote, a visual change is not a cheaper model's to finish.
       const visual = run.visualSwitch;
       run.visualSwitch = undefined;
       if (visual !== undefined) return { decision: { kind: 'blocked', reason: `This needs a visual change (${visual}), which runs on the frontier model` }, modelFixable: true };
-      const finished = outcome.kind === 'ok' || this.keepsResultDespiteError(run, outcome);
+      const finished = outcome.kind === 'ok' || this.keepsResultDespiteError(run, outcome, earlierResultLeft);
       if (run.restartReason !== undefined && !(finished && existsSync(run.paths.resultFile))) {
         // BULLPEN-73: the self-check's one restart; not counted against MAX_ATTEMPTS. (An attempt that finished with
         // a result just as the restart landed keeps its result.)
@@ -2749,8 +2750,9 @@ export class Supervisor {
     return fixed({ kind: 'blocked', reason: `coordinator failed after ${MAX_ATTEMPTS} attempts: ${lastError}` });
   }
 
-  private keepsResultDespiteError(run: ActiveRun, outcome: RunOutcome): boolean {
-    if (outcome.kind !== 'error' || !run.attemptResultSeen || readResult(run.paths.resultFile) === undefined) return false;
+  private keepsResultDespiteError(run: ActiveRun, outcome: RunOutcome, earlierResultLeft: boolean): boolean {
+    if (outcome.kind !== 'error' || !run.attemptResultSeen || earlierResultLeft) return false;
+    if (readResult(run.paths.resultFile) === undefined) return false;
     this.runEvent(run, 'warn', { runId: run.runId, stage: 'attempt_after_result', message: `result kept after: ${outcome.message}` });
     return true;
   }
