@@ -21,6 +21,7 @@ import { HUMAN_ONLY_REASON, isHumanOnlyTicket, isProtectedTicket, isSelfTicket, 
 import { checkDispatch, createDirective, getDirective, getDirectiveSource, getTicketDirective, linkTicket, seedDirectiveZero } from '../directives.js';
 import { recordTicketSummary } from '../store/ticket-summaries.js';
 import { recordAskTap } from '../messaging/ask-buttons.js';
+import { answerFromTap, applyTicketAnswer } from './ticket-decisions.js';
 import { openDatabase } from '../store/db.js';
 import { grantOverrideOnTap } from '../usage/override-offers.js';
 import { appendEvent, listEvents } from '../store/events.js';
@@ -761,6 +762,25 @@ test('BULLPEN-193: the same ticket and topic asked twice leaves one open questio
   assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM notices WHERE kind = 'question'").get()?.['n'], 1, 'one open question');
   assert.match(await ask('Rename the timer page?', 'timer page name'), /^asked/);
   assert.equal(nextId, 72, 'another topic on the same ticket is sent as its own question');
+});
+
+test('BULLPEN-200: a decision Kevin already answered on a ticket is not asked again; his earlier answer comes back instead', async () => {
+  const h = harness();
+  h.turn.begin({ kind: 'kevin_telegram', messageId: 9, text: 'what about POUR-1?' });
+  h.setTicketStatus('blocked');
+  h.setBlocker({ cause: 'user_input', reason: 'Release the stuck changes together?', resolutionOwner: 'user' });
+  const ask = async (decision: string): Promise<string> => (await call(h, 'ask_kevin', { question: 'Release the stuck changes together?', options: ['All together', 'One at a time'], ticket: 'POUR-1', decision })).text;
+  assert.match(await ask('release together'), /^asked/);
+  const askId = Number(events(h.db).find((event) => event.kind === 'ask')?.id);
+  const answer = answerFromTap(h.db, askId, 0, new Date());
+  assert.ok(answer !== undefined);
+  await applyTicketAnswer({ db: h.db, redactor: new Redactor(), projects: PROJECTS, workbench: h.deps.workbench as never, now: () => new Date() }, { kind: 'kevin_telegram', messageId: 5, text: 'All together' }, answer);
+  h.setTicketStatus('blocked');
+  const sent = h.sent.length;
+  const repeat = await ask('Release Together');
+  assert.match(repeat, new RegExp(`^not sent: Kevin already answered this decision on POUR-1 on \\d{4}-\\d{2}-\\d{2} \\(ask ${askId}\\): "All together"`), repeat);
+  assert.equal(h.sent.length, sent, 'no new message to Kevin');
+  assert.match(await ask('screenshot choice'), /^asked/, 'another decision on the same ticket is its own question');
 });
 
 test('create_directive kind direct is refused when the turn was not started by Kevin', async () => {

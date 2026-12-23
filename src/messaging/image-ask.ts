@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { WorkbenchClient } from '../clients/workbench.js';
 import type { ProjectConfig } from '../config.js';
+import { answeredAsk, earlierAnswerLine } from '../leon/repeat-ask.js';
 import { askNoticeRef, planTicketAsk } from '../leon/ticket-decisions.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
@@ -47,6 +48,10 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
   const planned = await planTicketAsk(deps, input.ticket, input.question, options, [NONE_OF_THESE], { kind: 'system' });
   if (!planned.ok) return planned.reason;
   const { question, ticket, project } = planned.plan;
+  // BULLPEN-200: Kevin already picked one of these designs for this ticket: show his answer, never ask him again.
+  const offered = new Set(options.map(sameOption));
+  const earlier = answeredAsk(deps.db, deps.now(), ticket, (asked, answer) => typeof asked['images'] === 'number' && sameOption(answer) !== sameOption(NONE_OF_THESE) && offered.has(sameOption(answer)));
+  if (earlier !== undefined) return `not sent: ${earlierAnswerLine(ticket, earlier)}; build that design`;
   // Screenshots cannot wait for the morning brief (it carries no pictures): they always go now.
   const { deferred: _deferred, ...payload } = planned.plan.payload;
   // The album first: when it fails, no question is open that Kevin never saw.
@@ -67,6 +72,10 @@ export async function askWithImages(deps: ImageAskDeps, input: ImageQuestion): P
     return `not sent: the question was ${result}`;
   }
   return `${result === 'sent' ? 'asked' : 'queued'} (ask ${askId}) for ${project}'s topic with ${input.images.length} pictures`;
+}
+
+function sameOption(label: string): string {
+  return label.trim().toLowerCase();
 }
 
 /** Closes an ask Kevin never saw, so it cannot take his later typed answers (isAnswered reads this event). */

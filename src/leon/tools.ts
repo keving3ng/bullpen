@@ -12,7 +12,7 @@ import type { Notice, NoticeAbout, TicketHeading } from '../messaging/notifier.j
 import type { Directive } from '../directives.js';
 import { appendEvent } from '../store/events.js';
 import { findTicketCode, findTicketCodes } from '../store/ticket-summaries.js';
-import { decisionKeyOf, repeatedAsk, sameKeyAsk } from './repeat-ask.js';
+import { answeredAsk, decisionKeyOf, earlierAnswerLine, repeatedAsk, sameKeyAsk } from './repeat-ask.js';
 import { outageRetryRefusal } from '../outage-retry.js';
 import { deadlockAskRefusal } from '../coordinator/reviewer-deadlock.js';
 import { fenceUntrusted } from '../untrusted.js';
@@ -196,6 +196,12 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       // BULLPEN-193: a run that failed only because GitHub or the vault was down is retried by Bullpen, not asked about.
       const outage = input.ticket === undefined ? undefined : outageRetryRefusal(deps.db, input.ticket, now);
       if (outage !== undefined) return outage;
+      // BULLPEN-200: the same decision on the same ticket that Kevin already answered is never asked again.
+      const decisionKey = decisionKeyOf(input.decision);
+      const earlier = input.ticket === undefined || decisionKey === '' ? undefined : answeredAsk(deps.db, now, input.ticket, (asked) => asked['decision'] === decisionKey);
+      if (earlier !== undefined && input.ticket !== undefined) {
+        return `not sent: ${earlierAnswerLine(input.ticket.toUpperCase(), earlier)}. Act on that answer instead of asking again; only a decision that really changed is a new question, under its own decision name`;
+      }
       // BULLPEN-53: one open question per set of tickets (or per wording, when it names none).
       const prefixes = deps.projects.map(ticketPrefixOf);
       const ticketsOf = (text: string, id: string | undefined): string[] => [...new Set([...findTicketCodes(text, prefixes), ...(id === undefined ? [] : [id.toUpperCase()])])].sort();
@@ -218,7 +224,7 @@ function buildAskKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const repeated = replacing === undefined ? repeatedAsk(deps.db, now, question, ticket, ticketsOf, input.decision) : undefined;
       if (repeated !== undefined) return `not sent: Kevin already has this question open (ask ${repeated}) and has not replied since; its buttons still work, so wait for his answer`;
       // Logged first: the buttons name this event, so a tap resolves against Bullpen's own record.
-      const topic = decisionKeyOf(input.decision);
+      const topic = decisionKey;
       const askEvent = { actor: LEON_ACTOR, kind: 'ask' as const, payload: { question, options, ...extra, ...(topic === '' ? {} : { decision: topic }) } };
       const askId = appendEvent(deps.db, deps.redactor, ticket === undefined ? askEvent : { ...askEvent, ticket });
       if (deferred) return `queued: ${ticket ?? ''} is P2/P3 and Kevin is not in the conversation, so the question goes out with buttons in the morning brief; his answer there unblocks it`;
