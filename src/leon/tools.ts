@@ -120,7 +120,7 @@ export const NOTIFY_KEVIN_SHAPE = {
   subject: z.string().min(1).max(64).optional()
     .describe('With cause: what it is about in one word, e.g. the service that is down (instagram). Required with cause other'),
   urgent: z.boolean().optional()
-    .describe('Only for something broken for users right now: it skips Kevin\'s decision queue and rings even overnight. Never for routine notices.'),
+    .describe('Ignored while Kevin\'s decision queue is on: every notice goes to his log. To get him to act, ask_kevin with options.'),
   text: z.string().min(1).max(MAX_NOTIFY_TEXT_LENGTH),
 };
 
@@ -323,7 +323,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'notify_kevin',
-    'Send Kevin a short notice on Telegram, in plain words with no file names, paths or commit hashes (Bullpen strips them). Only for an exception (something broke or needs him) or a standing rule that acted. Say what it is about with tickets (the ids) or cause: Bullpen builds the dedupe key from that, so a repeat about the same tickets or cause within 24 h is dropped however it is worded, and at most 6 a day are sent; the rest wait for the next brief. Not for chat, progress or questions (use ask_kevin).',
+    'Write a short entry in Kevin\'s log, in plain words with no file names, paths or commit hashes (Bullpen strips them). It does not message him: he opens the log on purpose. Only for an exception (something broke) or a standing rule that acted. Say what it is about with tickets (the ids) or cause: Bullpen builds the dedupe key from that, so a repeat about the same tickets or cause within 24 h is dropped however it is worded. Anything Kevin must act on goes through ask_kevin with options instead. Not for chat or progress.',
     NOTIFY_KEVIN_SHAPE,
     async (input) => {
       // BULLPEN-80: blocked, stuck, failure and cap notices are Leon's; a ticket code in one means nothing to Kevin.
@@ -343,7 +343,7 @@ function buildNotifyKevinTool(deps: LeonToolDeps): SdkMcpToolDefinition {
       const topic = input.cause === undefined && projects.length === 1 ? projects[0] : undefined;
       const bypass = queueBypass(deps, input.urgent === true);
       const result = await deps.notify({ kind: input.category, about, text: input.text, ...(headings.length === 0 ? {} : { tickets: headings }), ...(topic === undefined ? {} : { topic }), ...(bypass === undefined ? {} : { bypassQueue: bypass }) });
-      if (result === 'waiting') return 'queued: it waits in Kevin\'s decision queue summary as a notice he can open; do not send it again';
+      if (result === 'logged') return 'logged: it is in Kevin\'s log, which he opens on purpose; it did not message him. If he must act, ask_kevin with options';
       if (result === 'queued') return 'not sent now: Telegram is failing; the notice is kept and resent once Telegram recovers';
       if (result === 'deduped') return 'not sent: Kevin already got a notice about this within 24 h; do not send it again';
       return result === 'sent' ? 'sent' : `not sent now: ${result}`;
@@ -355,9 +355,9 @@ function buildDecisionQueueTool(deps: LeonToolDeps): SdkMcpToolDefinition {
   return defineTool(
     deps,
     'decision_queue',
-    "Kevin's decision queue (BULLPEN-174): questions waiting that he has not seen yet (he sees one at a time when he taps Ready), notices folded into its summary, and questions open on his screen. Check it before asking: do not ask again what waits there, and do not talk to him about items he has not seen.",
+    "Kevin's decision queue (BULLPEN-174): decisions (questions and approval requests) waiting that he has not seen yet (he sees one at a time when he taps Ready), how many log entries are new since he last opened his log, and decisions open on his screen. Check it before asking: do not ask again what waits there, and do not talk to him about items he has not seen.",
     {},
-    async () => fenceUntrusted('leon', JSON.stringify(queueView(deps.db))),
+    async () => fenceUntrusted('leon', JSON.stringify(queueView(deps.db, (deps.now ?? (() => new Date()))()))),
   );
 }
 

@@ -87,9 +87,9 @@ function holdsSection(db: DatabaseSync, now: Date): string {
 }
 
 /** BULLPEN-174: what waits in Kevin's decision queue, so Leon neither asks it again nor talks about what Kevin has not seen. */
-function decisionQueueSection(db: DatabaseSync): string {
-  const view = queueView(db);
-  if (view.waiting.length === 0 && view.notices === 0 && view.open.length === 0) return 'Decision queue: empty.';
+function decisionQueueSection(db: DatabaseSync, now: Date): string {
+  const view = queueView(db, now);
+  if (view.waiting.length === 0 && view.logNew === 0 && view.open.length === 0) return 'Decision queue: empty.';
   return `Decision queue (Kevin sees waiting items one at a time when he taps Ready; do not raise them before he has):\n${fenceUntrusted('leon', JSON.stringify(view))}`;
 }
 
@@ -112,7 +112,7 @@ export function bullpenStatusPreface(db: DatabaseSync, projectNames: readonly st
     recentRunsSection(db),
     noticesSection(db, kevinSince),
     holdsSection(db, now),
-    decisionQueueSection(db),
+    decisionQueueSection(db, now),
     credentialPauseSection(db, now),
   ].join('\n');
 }

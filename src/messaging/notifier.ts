@@ -6,7 +6,7 @@ import type { Redactor } from '../store/redact.js';
 import { plainMessage, plainRefs } from './plain-refs.js';
 import { isSendFailure } from './send-failure.js';
 import { reportSafely, SerialQueue } from '../async.js';
-import { withdrawQuestion, enqueue, handleQueueTap, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
+import { withdrawQuestion, enqueue, handleQueueTap, isDecisionKind, isLogKind, logEntry, markShown, mustQueue, refreshSummary, settleOpen } from './decision-queue.js';
 import type { QueueHost, QueueItemInput } from './decision-queue.js';
 
 export type NoticeKind =
@@ -85,7 +85,7 @@ export type EditResult = 'edited' | 'answered' | 'too_old' | 'failed';
 
 /** `queued`: Telegram kept failing after its retries; the notice is kept and resent once Telegram recovers (BULLPEN-55). */
 /** `updated`: the open question named by `replacesRef` was edited in place; nothing new was sent (BULLPEN-193). */
-export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting' | 'updated';
+export type NotifyResult = 'sent' | 'deduped' | 'held' | 'queued' | 'waiting' | 'updated' | 'logged';
 
 export interface SendOptions {
   /** Telegram `disable_notification`. */
@@ -321,12 +321,13 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   const redacted = deps.redactor.redact(withTicketHeading(original.text, original.tickets));
   const text = plainMessage(redacted);
   const overnight = bandAt(deps.now(), deps.tz) === 'overnight';
-  // BULLPEN-174: an urgent notice past the queue rings even overnight.
-  const silent = overnight && !(deps.decisionQueue === true && original.bypassQueue === 'urgent');
   // Deduped kinds always carry a ref: the caller's, else the redacted text before plainRefs, so notices that differ only in a file still differ.
   // BULLPEN-53: a notice that says what it is about gets its ref from that, never from the caller.
   const derived = original.about === undefined ? original.ref : noticeRef(original.kind, original.about);
   const notice: Notice = isCapped(original.kind) ? { ...original, ref: derived ?? redacted } : { ...original, ...(derived === undefined ? {} : { ref: derived }) };
+  const emergency = false;
+  const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
+  const silent = overnight && !emergency && !(deps.decisionQueue === true && original.bypassQueue === 'urgent');
   // Labels are redacted and put in plain words like the text.
   const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
   if (original.replacesRef !== undefined && await updateInPlace(deps, original.replacesRef, notice, text, buttons ?? [])) {
@@ -338,7 +339,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
       logNotice(deps, notice, 'deduped', silent);
       return 'deduped';
     }
-    if (alertsSentToday(deps) >= MAX_ALERTS_PER_LOCAL_DAY) {
+    if (!logged && !emergency && alertsSentToday(deps) >= MAX_ALERTS_PER_LOCAL_DAY) {
       record(deps, notice, text, { sent: false, held: true });
       logNotice(deps, notice, 'held', silent);
       return 'held';
@@ -348,9 +349,14 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   if (buttons !== undefined) pending.buttons = buttons;
   if (original.noLinkPreview === true) pending.noLinkPreview = true;
   const queueItem = queueItemOf(deps, notice, original, text, pending);
-  if (queueItem !== undefined && mustQueue(queueHost(deps), queueItem.kind)) {
-    // An exception is recorded unsent, so its 24 h dedupe holds while it waits.
-    if (queueItem.kind === 'exception') record(deps, notice, text, { sent: false, held: false });
+  if (logged && queueItem !== undefined) {
+    record(deps, notice, text, { sent: false, held: false });
+    const result = await logEntry(queueHost(deps), queueItem);
+    logNotice(deps, notice, result, silent);
+    return result;
+  }
+  if (queueItem !== undefined && isDecisionKind(queueItem.kind) && mustQueue(queueHost(deps))) {
+    if (queueItem.kind === 'approval_request') record(deps, notice, text, { sent: false, held: false });
     const result = await enqueue(queueHost(deps), queueItem);
     logNotice(deps, notice, result, silent);
     return result;
@@ -378,7 +384,7 @@ async function notifyNow(deps: NotifierDeps, original: Notice): Promise<NotifyRe
   const messageId = original.storedText === undefined ? singleMessageId(messageIds) : null;
   record(deps, notice, original.storedText ?? text, { sent: true, held: false, messageId, topic: pending.topic });
   // BULLPEN-174: a question sent straight to Kevin's chat is open: the next one waits in the queue behind it.
-  if (queueItem?.kind === 'question' && pending.topic === undefined && messageId !== null) markShown(queueHost(deps), queueItem, messageId);
+  if (queueItem !== undefined && isDecisionKind(queueItem.kind) && pending.topic === undefined && messageId !== null) markShown(queueHost(deps), queueItem, messageId);
   logNotice(deps, notice, 'sent', silent);
   return 'sent';
 }
@@ -416,13 +422,15 @@ async function updateInPlace(deps: NotifierDeps, oldRef: string, notice: Notice,
 
 /** BULLPEN-174: the queue item a notice would be, or undefined when it never waits (queue off, other kinds, bypass). */
 function queueItemOf(deps: NotifierDeps, notice: Notice, original: Notice, text: string, pending: PendingSend): QueueItemInput | undefined {
-  if (deps.decisionQueue !== true || original.bypassQueue !== undefined) return undefined;
-  if (notice.kind !== 'question' && notice.kind !== 'exception') return undefined;
-  const tickets = [...new Set([...(original.decision?.tickets ?? []), ...(original.tickets ?? []).map((heading) => heading.id)].map((id) => id.trim().toUpperCase()).filter((id) => id !== ''))];
+  if (deps.decisionQueue !== true) return undefined;
+  const kind = notice.kind;
+  if (!isLogKind(kind) && !isDecisionKind(kind)) return undefined;
+  if (isDecisionKind(kind) && (original.bypassQueue !== undefined || original.storedText !== undefined)) return undefined;
+  const tickets = [...new Set([...(original.decision?.tickets ?? []), ...(original.about?.tickets ?? []), ...(original.tickets ?? []).map((heading) => heading.id)].map((id) => id.trim().toUpperCase()).filter((id) => id !== ''))];
   const send: QueueItemInput['send'] = { layout: pending.layout };
   if (pending.buttons !== undefined) send.buttons = pending.buttons;
   if (pending.noLinkPreview === true) send.noLinkPreview = true;
-  return { kind: notice.kind, ref: notice.ref, text, send, tickets, decisionKey: original.decision?.key };
+  return { kind, ref: notice.ref, text, send, tickets, decisionKey: original.decision?.key };
 }
 
 /** BULLPEN-174: the decision queue's view of the notifier: Kevin's private chat, never a topic. */
@@ -431,6 +439,7 @@ function queueHost(deps: NotifierDeps): QueueHost {
     db: deps.db,
     redactor: deps.redactor,
     now: deps.now,
+    tz: deps.tz,
     overnight: () => bandAt(deps.now(), deps.tz) === 'overnight',
     send: (text, opts) => {
       const options: SendOptions = { silent: opts.silent, layout: opts.layout };

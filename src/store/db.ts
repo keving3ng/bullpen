@@ -350,6 +350,10 @@ CREATE TABLE IF NOT EXISTS decision_queue (
   message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS decision_queue_state ON decision_queue (state, id);
+CREATE TABLE IF NOT EXISTS decision_log_read (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  opened_at TEXT NOT NULL
+);
 -- BULLPEN-262: self-audit findings with a stable id, every report that observed them, and their dated evidence.
 CREATE TABLE IF NOT EXISTS audit_findings (
   id TEXT PRIMARY KEY,

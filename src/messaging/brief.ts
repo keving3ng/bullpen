@@ -1001,8 +1001,7 @@ async function openDecisions(deps: BriefRunnerDeps, now: Date): Promise<OpenDeci
     else already.push(sent);
   }
   const picked = unsent.slice(0, MAX_BRIEF_DECISIONS);
-  const queue = queueView(deps.db);
-  const queued = queue.waiting.length + queue.notices > 0;
+  const queued = queueView(deps.db, now).waiting.length > 0;
   return { picked, queued, more: Math.max(0, unsent.length - MAX_BRIEF_DECISIONS), already };
 }
 

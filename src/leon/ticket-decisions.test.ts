@@ -484,7 +484,7 @@ test('BULLPEN-100: an unanswered ticket question is edited in place once its tic
     await refreshStaleAsks({ db, redactor: deps.redactor, notifier, ticketState: (id) => deps.workbench.getTicketState(id), now: () => NOW });
     assert.deepEqual(edits, label === undefined ? [] : [[90, `${QUESTION}\n${label}`, ...(before === 'topic' ? ['bullpen'] : [])]], name);
     if (before === 'answer') assert.deepEqual(calls.reads, [], 'an answered question never reads its ticket');
-    if (label !== undefined && before !== 'topic') assert.equal(queueView(db).open.length, 0, `${name}: the withdrawn question no longer holds the queue`);
+    if (label !== undefined && before !== 'topic') assert.equal(queueView(db, NOW).open.length, 0, `${name}: the withdrawn question no longer holds the queue`);
   }
 });
 

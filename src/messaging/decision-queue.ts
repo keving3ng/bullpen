@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { localParts } from '../scheduler/schedule.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
 import type { NoticeButton } from './notifier.js';
@@ -13,13 +14,32 @@ import type { NoticeButton } from './notifier.js';
  */
 
 export const QUEUE_READY_DATA = 'dq:ready';
-export const QUEUE_NOTICES_DATA = 'dq:notices';
+export const QUEUE_LOG_DATA = 'dq:notices';
 const QUEUE_ACTOR = 'bullpen';
 /** Telegram does not edit a message older than 48 h (BULLPEN-100). */
 const SUMMARY_EDIT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const VIEW_TEXT_LIMIT = 200;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const LOG_VIEW_DAYS = 7;
+export const LOG_VIEW_MS = LOG_VIEW_DAYS * DAY_MS;
+const LOG_SHOWN_MAX = 30;
+const TWO_DIGITS = 2;
 
-export type QueueKind = 'question' | 'exception';
+export const DECISION_KINDS = ['question', 'approval_request'] as const;
+export const LOG_KINDS = ['exception', 'job_report', 'rule_fired', 'prototype_news'] as const;
+export type DecisionKind = (typeof DECISION_KINDS)[number];
+export type LogKind = (typeof LOG_KINDS)[number];
+export type QueueKind = DecisionKind | LogKind;
+const DECISION_SQL = `kind IN (${DECISION_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
+const LOG_SQL = `kind NOT IN (${DECISION_KINDS.map((kind) => `'${kind}'`).join(', ')})`;
+
+export function isDecisionKind(kind: string): kind is DecisionKind {
+  return (DECISION_KINDS as readonly string[]).includes(kind);
+}
+
+export function isLogKind(kind: string): kind is LogKind {
+  return (LOG_KINDS as readonly string[]).includes(kind);
+}
 
 /** How a queued item is sent when Kevin asks for it (always to his private chat). */
 export interface QueuedSend {
@@ -44,6 +64,7 @@ export interface QueueHost {
   db: DatabaseSync;
   redactor: Redactor;
   now: () => Date;
+  tz: string;
   /** True 23:00-07:00 (BULLPEN_TZ): sends are silent. */
   overnight: () => boolean;
   /** Sends to Kevin's private chat; the message ids of the bubbles delivered. */
@@ -53,11 +74,12 @@ export interface QueueHost {
   /** deleteMessage. Absent or failing: the old summary is left (logged) and a new one is sent. */
   remove?: (messageId: number) => Promise<void>;
   /** Records a message sent to Kevin in `notices` (so taps, stale-ask edits and the status preface see it). */
-  recordSent: (kind: 'question' | 'command_reply', ref: string | undefined, text: string, messageId: number | null) => void;
+  recordSent: (kind: DecisionKind | 'command_reply', ref: string | undefined, text: string, messageId: number | null) => void;
 }
 
 interface ItemRow {
   id: number;
+  ts: string;
   kind: QueueKind;
   ref: string | null;
   text: string;
@@ -133,6 +155,7 @@ function toItem(row: Record<string, unknown>): ItemRow {
   const tickets = String(row['tickets'] ?? '');
   return {
     id: Number(row['id']),
+    ts: String(row['ts']),
     kind: String(row['kind']) as QueueKind,
     ref: row['ref'] === null ? null : String(row['ref']),
     text: String(row['text']),
@@ -144,7 +167,7 @@ function toItem(row: Record<string, unknown>): ItemRow {
 }
 
 function items(db: DatabaseSync, where: string, ...params: (string | number)[]): ItemRow[] {
-  return db.prepare(`SELECT id, kind, ref, text, send_state, tickets, decision_key, state FROM decision_queue WHERE ${where} ORDER BY id`).all(...params).map(toItem);
+  return db.prepare(`SELECT id, ts, kind, ref, text, send_state, tickets, decision_key, state FROM decision_queue WHERE ${where} ORDER BY id`).all(...params).map(toItem);
 }
 
 function setState(db: DatabaseSync, id: number, state: string, messageId?: number | null): void {
@@ -170,14 +193,14 @@ function errorText(cause: unknown): string {
  * Whether a new item must wait in the queue rather than go out now: overnight always; otherwise while a summary is up
  * or items wait, and (for a question) while Kevin has a question from the queue open.
  */
-export function mustQueue(host: Pick<QueueHost, 'db' | 'overnight'>, kind: QueueKind): boolean {
+export function mustQueue(host: Pick<QueueHost, 'db' | 'overnight'>): boolean {
   if (host.overnight()) return true;
   if (summaryRow(host.db) !== undefined) return true;
-  const busy = host.db.prepare(`SELECT 1 FROM decision_queue WHERE state = 'waiting' ${kind === 'question' ? "OR state = 'shown'" : ''} LIMIT 1`).get();
+  const busy = host.db.prepare(`SELECT 1 FROM decision_queue WHERE ${DECISION_SQL} AND state IN ('waiting', 'shown') LIMIT 1`).get();
   return busy !== undefined;
 }
 
-function insert(db: DatabaseSync, now: Date, item: QueueItemInput, state: 'waiting' | 'shown', messageId: number | null): number {
+function insert(db: DatabaseSync, now: Date, item: QueueItemInput, state: 'waiting' | 'shown' | 'logged', messageId: number | null): number {
   const result = db
     .prepare('INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state, message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(now.toISOString(), item.kind, item.ref ?? null, item.text, JSON.stringify(item.send), [...item.tickets].sort().join(','), decisionKeyOf(item.decisionKey), state, messageId);
@@ -204,10 +227,42 @@ export async function enqueue(host: QueueHost, item: QueueItemInput): Promise<'w
     for (const older of open) setState(host.db, older.id, 'replaced');
     if (open.length > 0) log(host, { action: 'replaced', items: open.map((older) => older.id) });
   }
+  if (item.kind === 'approval_request' && item.ref !== undefined) {
+    const same = items(host.db, "kind = 'approval_request' AND ref = ? AND state IN ('waiting', 'shown')", item.ref)[0];
+    if (same !== undefined) {
+      log(host, { action: 'deduped', ref: item.ref, open: same.id });
+      return 'deduped';
+    }
+  }
   const id = insert(host.db, host.now(), item, 'waiting', null);
   log(host, { action: 'queued', item: id, kind: item.kind, ref: item.ref ?? null });
   await refreshSummary(host);
   return 'waiting';
+}
+
+export async function logEntry(host: QueueHost, item: QueueItemInput): Promise<'logged'> {
+  const id = insert(host.db, host.now(), item, 'logged', null);
+  log(host, { action: 'logged', item: id, kind: item.kind, ref: item.ref ?? null });
+  await refreshSummary(host, { editOnly: true });
+  return 'logged';
+}
+
+function logSince(db: DatabaseSync, now: Date): string {
+  const viewStart = new Date(now.getTime() - LOG_VIEW_MS).toISOString();
+  const opened = db.prepare('SELECT opened_at FROM decision_log_read WHERE id = 1').get();
+  const openedAt = opened === undefined ? '' : String(opened['opened_at']);
+  return openedAt > viewStart ? openedAt : viewStart;
+}
+
+export interface LogCounts {
+  fresh: number;
+  lastWeek: number;
+}
+
+export function logCounts(db: DatabaseSync, now: Date): LogCounts {
+  const viewStart = new Date(now.getTime() - LOG_VIEW_MS).toISOString();
+  const count = (since: string): number => Number(db.prepare(`SELECT COUNT(*) AS n FROM decision_queue WHERE ${LOG_SQL} AND ts > ?`).get(since)?.['n'] ?? 0);
+  return { fresh: count(logSince(db, now)), lastWeek: count(viewStart) };
 }
 
 function plural(count: number, word: string): string {
@@ -215,24 +270,21 @@ function plural(count: number, word: string): string {
 }
 
 /** The summary's text and buttons for the queue as it stands; undefined when nothing waits. */
-function wantedSummary(db: DatabaseSync, answered: number): { text: string; buttons: NoticeButton[] } | undefined {
-  const waiting = items(db, "state = 'waiting'");
-  const questions = waiting.filter((item) => item.kind === 'question').length;
-  const notices = waiting.length - questions;
-  if (waiting.length === 0) return undefined;
-  const open = db.prepare("SELECT 1 FROM decision_queue WHERE state = 'shown' AND kind = 'question' LIMIT 1").get() !== undefined;
-  let line: string;
-  if (questions === 0) line = `${plural(notices, 'notice')} waiting, no decisions.`;
-  else if (open) line = `${questions} more in decision queue after the open one.`;
-  else if (answered > 0) line = `${questions} left in decision queue. Ready for next?`;
-  else line = `${questions} in decision queue.`;
-  const buttons: NoticeButton[] = [];
-  if (questions > 0) buttons.push({ label: 'Ready', data: QUEUE_READY_DATA });
-  if (notices > 0) {
-    if (questions > 0) line += ` Plus ${plural(notices, 'notice')}.`;
-    buttons.push({ label: `Notices (${notices})`, data: QUEUE_NOTICES_DATA });
-  }
-  return { text: line, buttons };
+function decisionLine(decisions: number, open: boolean, answered: number): string {
+  const word = decisions === 1 ? 'decision' : 'decisions';
+  if (open) return `${decisions} more ${word} after the open one.`;
+  if (answered > 0) return `${decisions} ${word} left. Ready for next?`;
+  return `${decisions} ${word} waiting.`;
+}
+
+function wantedSummary(db: DatabaseSync, now: Date, answered: number): { text: string; buttons: NoticeButton[] } | undefined {
+  const decisions = items(db, `state = 'waiting' AND ${DECISION_SQL}`).length;
+  if (decisions === 0) return undefined;
+  const open = db.prepare(`SELECT 1 FROM decision_queue WHERE state = 'shown' AND ${DECISION_SQL} LIMIT 1`).get() !== undefined;
+  const fresh = logCounts(db, now).fresh;
+  const line = decisionLine(decisions, open, answered);
+  const buttons: NoticeButton[] = [{ label: 'Ready', data: QUEUE_READY_DATA }, { label: 'Log', data: QUEUE_LOG_DATA }];
+  return { text: fresh > 0 ? `${line} Log: ${fresh} new.` : line, buttons };
 }
 
 async function tryEdit(host: QueueHost, row: SummaryRow, text: string, buttons: NoticeButton[]): Promise<boolean> {
@@ -265,9 +317,9 @@ async function removeSummary(host: QueueHost, messageId: number): Promise<void> 
  * is deleted and a new one sent. With nothing waiting, the summary says so and is forgotten. Never throws for an
  * edit or delete; a failed send leaves the summary marked unsent, and the next refresh sends it.
  */
-export async function refreshSummary(host: QueueHost): Promise<void> {
+export async function refreshSummary(host: QueueHost, options: { editOnly?: boolean } = {}): Promise<void> {
   const row = summaryRow(host.db);
-  const wanted = wantedSummary(host.db, row?.answered ?? 0);
+  const wanted = wantedSummary(host.db, host.now(), row?.answered ?? 0);
   if (wanted === undefined) {
     if (row === undefined) return;
     host.db.prepare('DELETE FROM decision_summary WHERE id = 1').run();
@@ -284,6 +336,7 @@ export async function refreshSummary(host: QueueHost): Promise<void> {
     log(host, { action: 'summary_edited' });
     return;
   }
+  if (options.editOnly === true) return;
   if (row?.messageId !== null && row?.messageId !== undefined) await removeSummary(host, row.messageId);
   // Marked unsent first: if the send fails, the next refresh sends it rather than editing a deleted message.
   host.db
@@ -298,28 +351,51 @@ export async function refreshSummary(host: QueueHost): Promise<void> {
 /** Kevin tapped Ready: an open question he skipped stays answerable by its buttons; the next one is sent. */
 async function showNext(host: QueueHost): Promise<void> {
   for (const open of items(host.db, "state = 'shown'")) setState(host.db, open.id, 'skipped');
-  const next = items(host.db, "state = 'waiting' AND kind = 'question'")[0];
+  const next = items(host.db, `state = 'waiting' AND ${DECISION_SQL}`)[0];
   if (next !== undefined) {
     // Kevin asked for it: never silent.
     const ids = await host.send(next.text, { silent: false, ...next.send });
     const messageId = ids !== undefined && ids.length === 1 ? ids[0] ?? null : null;
-    host.recordSent('question', next.ref ?? undefined, next.text, messageId);
+    host.recordSent(isDecisionKind(next.kind) ? next.kind : 'question', next.ref ?? undefined, next.text, messageId);
     setState(host.db, next.id, 'shown', messageId);
     log(host, { action: 'shown', item: next.id });
   }
   await refreshSummary(host);
 }
 
-/** Kevin tapped Notices: every waiting notice in one message. */
-async function showNotices(host: QueueHost): Promise<void> {
-  const notices = items(host.db, "state = 'waiting' AND kind = 'exception'");
-  if (notices.length > 0) {
-    const text = notices.map((notice) => notice.text).join('\n\n');
-    const ids = await host.send(text, { silent: false, layout: true });
-    host.recordSent('command_reply', undefined, text, ids !== undefined && ids.length === 1 ? ids[0] ?? null : null);
-    for (const notice of notices) setState(host.db, notice.id, 'done');
-    log(host, { action: 'notices_shown', items: notices.map((notice) => notice.id) });
+function pad(value: number): string {
+  return String(value).padStart(TWO_DIGITS, '0');
+}
+
+function ownerOf(entry: ItemRow): string {
+  return entry.tickets.length === 0 ? 'no owner' : `agent owns ${entry.tickets.join(', ')}`;
+}
+
+function logText(entries: readonly ItemRow[], tz: string, fresh: number): string {
+  if (entries.length === 0) return `Log: nothing in the last ${LOG_VIEW_DAYS} days.`;
+  const lines = [`Log, last ${LOG_VIEW_DAYS} days, newest first. ${fresh} new since you last opened it.`];
+  let day = '';
+  for (const entry of entries.slice(0, LOG_SHOWN_MAX)) {
+    const parts = localParts(new Date(entry.ts), tz);
+    const date = `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`;
+    if (date !== day) lines.push('', date);
+    day = date;
+    lines.push(`${pad(parts.hour)}:${pad(parts.minute)} · ${ownerOf(entry)}: ${entry.text}`);
   }
+  const more = entries.length - LOG_SHOWN_MAX;
+  if (more > 0) lines.push('', `${more} older ${more === 1 ? 'entry' : 'entries'} in the last ${LOG_VIEW_DAYS} days not shown.`);
+  return lines.join('\n');
+}
+
+async function showLog(host: QueueHost): Promise<void> {
+  const now = host.now();
+  const viewStart = new Date(now.getTime() - LOG_VIEW_MS).toISOString();
+  const entries = items(host.db, `${LOG_SQL} AND ts >= ?`, viewStart).reverse();
+  const text = logText(entries, host.tz, logCounts(host.db, now).fresh);
+  const ids = await host.send(text, { silent: false, layout: false });
+  host.recordSent('command_reply', undefined, text, ids !== undefined && ids.length === 1 ? ids[0] ?? null : null);
+  host.db.prepare('INSERT INTO decision_log_read (id, opened_at) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET opened_at = excluded.opened_at').run(now.toISOString());
+  log(host, { action: 'log_shown', entries: entries.length });
   await refreshSummary(host);
 }
 
@@ -328,10 +404,10 @@ async function showNotices(host: QueueHost): Promise<void> {
  * buttons, so the summary is redrawn whatever the tap leads to.
  */
 export async function handleQueueTap(host: QueueHost, data: string, messageId: number): Promise<boolean> {
-  if (data !== QUEUE_READY_DATA && data !== QUEUE_NOTICES_DATA) return false;
+  if (data !== QUEUE_READY_DATA && data !== QUEUE_LOG_DATA) return false;
   host.db.prepare("UPDATE decision_summary SET buttons = '[]' WHERE id = 1 AND message_id = ?").run(messageId);
   if (data === QUEUE_READY_DATA) await showNext(host);
-  else await showNotices(host);
+  else await showLog(host);
   return true;
 }
 
@@ -342,7 +418,7 @@ export async function handleQueueTap(host: QueueHost, data: string, messageId: n
 export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { typed: true }): boolean {
   const settled = 'messageId' in answer
     ? items(db, "state = 'shown' AND message_id = ?", answer.messageId)
-    : items(db, "state = 'shown' AND kind = 'question'").filter((item) => (item.send.buttons ?? []).length === 0);
+    : items(db, `state = 'shown' AND ${DECISION_SQL}`).filter((item) => (item.send.buttons ?? []).length === 0);
   for (const item of settled) setState(db, item.id, 'answered');
   if (settled.length > 0) db.prepare('UPDATE decision_summary SET answered = answered + ? WHERE id = 1').run(settled.length);
   return settled.length > 0;
@@ -353,8 +429,8 @@ export function settleOpen(db: DatabaseSync, answer: { messageId: number } | { t
  * on Kevin's screen no longer holds the next question back. True when either did.
  */
 export function withdrawQuestion(db: DatabaseSync, ref: string): boolean {
-  const dropped = Number(db.prepare("UPDATE decision_queue SET state = 'dropped' WHERE ref = ? AND state = 'waiting'").run(ref).changes);
-  const withdrawn = Number(db.prepare("UPDATE decision_queue SET state = 'withdrawn' WHERE ref = ? AND state = 'shown'").run(ref).changes);
+  const dropped = Number(db.prepare(`UPDATE decision_queue SET state = 'dropped' WHERE ref = ? AND state = 'waiting' AND ${DECISION_SQL}`).run(ref).changes);
+  const withdrawn = Number(db.prepare(`UPDATE decision_queue SET state = 'withdrawn' WHERE ref = ? AND state = 'shown' AND ${DECISION_SQL}`).run(ref).changes);
   return dropped + withdrawn > 0;
 }
 
@@ -366,19 +442,17 @@ export function waitingAskRefs(db: DatabaseSync): string[] {
 export interface QueueView {
   /** Questions Kevin has not seen yet, oldest first. */
   waiting: { text: string; tickets: string[] }[];
-  /** Notices folded into the summary, not seen yet. */
-  notices: number;
+  logNew: number;
   /** Questions on Kevin's screen that he has not answered. */
   open: { text: string; tickets: string[] }[];
 }
 
 /** What Leon may know of the queue: so he neither asks again nor talks about items Kevin has not seen. */
-export function queueView(db: DatabaseSync): QueueView {
+export function queueView(db: DatabaseSync, now: Date): QueueView {
   const shorten = (item: ItemRow): { text: string; tickets: string[] } => ({ text: item.text.length <= VIEW_TEXT_LIMIT ? item.text : `${item.text.slice(0, VIEW_TEXT_LIMIT)}…`, tickets: item.tickets });
-  const waiting = items(db, "state = 'waiting'");
   return {
-    waiting: waiting.filter((item) => item.kind === 'question').map(shorten),
-    notices: waiting.filter((item) => item.kind === 'exception').length,
-    open: items(db, "state = 'shown' AND kind = 'question'").map(shorten),
+    waiting: items(db, `state = 'waiting' AND ${DECISION_SQL}`).map(shorten),
+    logNew: logCounts(db, now).fresh,
+    open: items(db, `state = 'shown' AND ${DECISION_SQL}`).map(shorten),
   };
 }

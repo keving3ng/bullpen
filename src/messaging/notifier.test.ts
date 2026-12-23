@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNotifier, deliverTurnReply, MAX_ALERTS_PER_LOCAL_DAY, withTicketHeading } from './notifier.js';
@@ -284,8 +287,8 @@ test('BULLPEN-101: the header line is not added twice, and a long title is cut',
 });
 
 /** BULLPEN-174: a notifier with the decision queue on, over a fake chat that keeps message ids, edits and deletes. */
-function queueSetup(start: Date) {
-  const db = openDatabase(':memory:');
+function queueSetup(start: Date, path = ':memory:') {
+  const db = openDatabase(path);
   const chat = new Map<number, { text: string; buttons: string[]; silent: boolean }>();
   const log: string[] = [];
   let nextId = 100;
@@ -322,14 +325,14 @@ const OVERPOUR_NIGHT = [
   'Which hero picture goes on the kgeng.dev homepage?',
 ];
 
-test('BULLPEN-174: overnight nothing pings: one silent summary is edited as questions arrive, and the 3 Overpour retire questions are one item', async () => {
+test('BULLPEN-174: overnight nothing pings: one silent summary is edited as questions arrive, the 3 Overpour retire questions are one item, and an exception goes to the log', async () => {
   const t = queueSetup(LATE_EVENING);
   for (const text of OVERPOUR_NIGHT) assert.equal(await t.ask(text), 'waiting', text);
-  assert.equal(await t.notifier.notify({ kind: 'exception', about: { tickets: ['POUR-9'] }, text: 'Code run blocked.' }), 'waiting');
+  assert.equal(await t.notifier.notify({ kind: 'exception', about: { tickets: ['POUR-9'] }, text: 'Code run blocked.' }), 'logged');
   assert.equal(await t.notifier.notify({ kind: 'question', text: 'Site down: roll back?', bypassQueue: 'urgent' }), 'sent');
   const sends = t.log.filter((entry) => entry.startsWith('send'));
   assert.equal(sends.length, 2, 'the summary and the urgent question only');
-  assert.deepEqual(t.chat.get(t.summaryId()), { text: '3 in decision queue. Plus 1 notice.', buttons: ['dq:ready', 'dq:notices'], silent: true });
+  assert.deepEqual(t.chat.get(t.summaryId()), { text: '3 decisions waiting. Log: 1 new.', buttons: ['dq:ready', 'dq:notices'], silent: true });
   assert.equal(t.chat.get(t.summaryId() + 1)?.silent, false, 'an urgent question rings even overnight');
   const waiting = t.db.prepare("SELECT text FROM decision_queue WHERE state = 'waiting' AND kind = 'question'").all().map((row) => String(row['text']));
   assert.deepEqual(waiting, OVERPOUR_NIGHT.slice(2), 'the newest Overpour phrasing is kept');
@@ -354,7 +357,7 @@ test('BULLPEN-174: by day the first question goes out, later ones grow one summa
   await t.ask('Second?');
   await t.ask('Third?');
   const first = t.summaryId();
-  assert.equal(t.chat.get(first)?.text, '2 more in decision queue after the open one.');
+  assert.equal(t.chat.get(first)?.text, '2 more decisions after the open one.');
   assert.deepEqual(t.log, ['send 100', `send ${first}`, `edit ${first}`], 'the queue grew by an edit, not a new message');
   t.setEditFails(true);
   await t.ask('Fourth?');
@@ -366,7 +369,7 @@ test('BULLPEN-174: by day the first question goes out, later ones grow one summa
   assert.deepEqual(t.log.slice(5), [`delete ${first + 1}`, `send ${first + 2}`], 'past 48 h Telegram refuses edits: replaced without trying');
 });
 
-test('BULLPEN-174: Ready shows one item with its own buttons; answering updates the count; notices open on tap; an empty queue says so', async () => {
+test('BULLPEN-174: Ready shows one item with its own buttons; answering updates the count; the log opens on tap and clears nothing; an empty queue says so', async () => {
   const t = queueSetup(LATE_EVENING);
   await t.ask('A?', { ref: 'ask:7' });
   await t.ask('B?');
@@ -377,12 +380,14 @@ test('BULLPEN-174: Ready shows one item with its own buttons; answering updates 
   const shown = [...t.chat.entries()].find(([, message]) => message.text === 'A?');
   assert.deepEqual(shown?.[1], { text: 'A?', buttons: ['ask:100:0'], silent: false }, 'the ask buttons are unchanged, so a tap is handled as before');
   assert.equal(t.db.prepare("SELECT message_id FROM notices WHERE ref = 'ask:7' AND sent = 1").get()?.['message_id'], shown?.[0], 'recorded for tap and stale-ask handling');
-  assert.equal(t.chat.get(summary)?.text, '1 more in decision queue after the open one. Plus 1 notice.');
+  assert.equal(t.chat.get(summary)?.text, '1 more decision after the open one. Log: 1 new.');
   t.notifier.markAnswered(shown?.[0] ?? 0);
   await t.notifier.resendPending();
-  assert.deepEqual(t.chat.get(summary), { text: '1 left in decision queue. Ready for next? Plus 1 notice.', buttons: ['dq:ready', 'dq:notices'], silent: true });
+  assert.deepEqual(t.chat.get(summary), { text: '1 decision left. Ready for next? Log: 1 new.', buttons: ['dq:ready', 'dq:notices'], silent: true });
   await t.notifier.queueTap('dq:notices', summary);
-  assert.ok([...t.chat.values()].some((message) => message.text.includes('Deploy failed.')));
+  assert.ok([...t.chat.values()].some((message) => message.text.includes('agent owns POUR-3: Deploy failed.')));
+  assert.equal(t.db.prepare("SELECT state FROM decision_queue WHERE kind = 'exception'").get()?.['state'], 'logged');
+  assert.equal(t.chat.get(summary)?.text, '1 decision left. Ready for next?');
   await t.notifier.queueTap('dq:ready', summary);
   t.notifier.markAnswered(Math.max(...t.chat.keys()));
   await t.notifier.resendPending();
@@ -395,7 +400,75 @@ test('BULLPEN-174: a waiting question whose ticket moved on leaves the queue uns
   await t.ask('A?', { ref: 'ask:7' });
   await t.ask('B?');
   await t.notifier.editByRef('ask:7', (sent) => sent);
-  assert.equal(t.chat.get(t.summaryId())?.text, '1 in decision queue.');
+  assert.equal(t.chat.get(t.summaryId())?.text, '1 decision waiting.');
   const off = setup(LATE_EVENING);
   for (const text of ['A?', 'B?']) assert.equal(await off.notifier.notify({ kind: 'question', text }), 'sent');
+});
+
+const LOG_TAP = 'dq:notices';
+const READY_TAP = 'dq:ready';
+
+function newestText(chat: Map<number, { text: string }>): string {
+  return chat.get(Math.max(...chat.keys()))?.text ?? '';
+}
+
+test('LEON-LOG-1: no decision ends up only in the log: every question and approval request is served by Ready, even with a summary up', async () => {
+  const t = queueSetup(DAYTIME);
+  assert.equal(await t.ask('First?'), 'sent');
+  const decisions: Notice[] = [
+    { kind: 'approval_request', text: 'Approve rule #5?', buttons: [{ label: 'Approve', data: 'approve:5' }] },
+    { kind: 'question', text: 'Second?', buttons: [{ label: 'Yes', data: 'ask:2:0' }] },
+    { kind: 'approval_request', text: 'Publish the blog draft?', ref: 'blog-3' },
+  ];
+  for (const notice of decisions) assert.equal(await t.notifier.notify(notice), 'waiting', notice.text);
+  await t.notifier.notify({ kind: 'exception', about: { tickets: ['POUR-3'] }, text: 'Deploy failed.' });
+  assert.match(t.chat.get(t.summaryId())?.text ?? '', /^3 more decisions after the open one\./);
+  await t.notifier.queueTap(LOG_TAP, t.summaryId());
+  const log = newestText(t.chat);
+  assert.match(log, /Deploy failed\./);
+  for (const notice of decisions) assert.ok(!log.includes(notice.text), `${notice.text} is not in the log`);
+  const shown: string[] = [];
+  for (const notice of decisions) {
+    await t.notifier.queueTap(READY_TAP, t.summaryId());
+    shown.push(newestText(t.chat));
+    assert.ok(shown.at(-1)?.includes(notice.text), notice.text);
+  }
+  const approval = [...t.chat.values()].find((message) => message.text === 'Approve rule #5?');
+  assert.deepEqual(approval?.buttons, ['approve:5'], 'an approval keeps its own buttons');
+});
+
+test('LEON-LOG-2: a decision waiting before a restart is still waiting after it, 8 days later', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'leon-log-'));
+  const path = join(dir, 'bullpen.db');
+  try {
+    const before = queueSetup(DAYTIME, path);
+    await before.ask('First?');
+    assert.equal(await before.notifier.notify({ kind: 'approval_request', text: 'Approve rule #5?', buttons: [{ label: 'Approve', data: 'approve:5' }] }), 'waiting');
+    before.db.close();
+    const after = queueSetup(new Date(DAYTIME.getTime() + 8 * DAY_MS), path);
+    await after.notifier.queueTap(READY_TAP, after.summaryId());
+    assert.deepEqual([...after.chat.values()].find((message) => message.text === 'Approve rule #5?')?.buttons, ['approve:5']);
+    after.db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('LEON-LOG-3: the old waiting notices move to the log without being cleared; a waiting decision stays a decision', async () => {
+  const t = queueSetup(DAYTIME);
+  const insert = t.db.prepare("INSERT INTO decision_queue (ts, kind, ref, text, send_state, tickets, decision_key, state) VALUES (?, ?, NULL, ?, '{\"layout\":true}', '', '', 'waiting')");
+  const oldNotices = Array.from({ length: 28 }, (_, index) => `Old notice ${index + 1}.`);
+  oldNotices.forEach((text, index) => insert.run(new Date(DAYTIME.getTime() - (index + 1) * HOUR_MS).toISOString(), 'exception', text));
+  insert.run(new Date(DAYTIME.getTime() - 8 * DAY_MS).toISOString(), 'exception', 'Notice from last week.');
+  insert.run(new Date(DAYTIME.getTime() - 9 * DAY_MS).toISOString(), 'question', 'Old question?');
+  await t.notifier.resendPending();
+  assert.equal(t.chat.get(t.summaryId())?.text, '1 decision waiting. Log: 28 new.');
+  await t.notifier.queueTap(LOG_TAP, t.summaryId());
+  const log = [...t.chat.values()].map((message) => message.text).join('\n');
+  for (const text of oldNotices) assert.ok(log.includes(text), text);
+  assert.ok(!log.includes('Notice from last week.'), 'past 7 days an entry leaves the default view');
+  assert.ok(!log.includes('Old question?'), 'a decision is not moved to the log');
+  const states = t.db.prepare('SELECT kind, state, COUNT(*) AS n FROM decision_queue GROUP BY kind, state ORDER BY kind').all().map((row) => `${String(row['kind'])}:${String(row['state'])}:${Number(row['n'])}`);
+  assert.deepEqual(states, ['exception:waiting:29', 'question:waiting:1'], 'nothing dropped, nothing marked done');
+  assert.equal(t.chat.get(t.summaryId())?.text, '1 decision waiting.');
 });
