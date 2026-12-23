@@ -132,6 +132,7 @@ export function closingStatus(label: string, ticket: string): ClosingStatus | un
 const MAX_FOLDED_QUESTION = 200;
 /** A typed reply that is a plain approval, after normalisation (lower case, no trailing punctuation, no ticket id). */
 const APPROVAL_PATTERN = /^(?:i\s+)?(?:approve|approved)(?:\s+(?:this|it|that))?(?:\s+please)?$|^(?:yes|yep|yeah|ok|okay|go ahead|go for it|do it|lgtm|ship it|sounds good)(?:\s+please)?$/;
+const PLAIN_NO_PATTERN = /^(?:no|nope)$/;
 const TICKET_ID_PATTERN = /\b[A-Z][A-Z0-9]*-\d+\b/gi;
 /** A whole ticket id: the only ticket a question may be tied to, so code-written notes can name it as is. */
 const WHOLE_TICKET_ID = /^[A-Z][A-Z0-9]*-\d+$/;
@@ -531,7 +532,7 @@ export function answerFromTyped(db: DatabaseSync, text: string, now: Date): Tick
   if (reply === '') return undefined;
   // A generic reply ("yes", "ok", "i approve this", or an option that is one) could answer anything Leon or Bullpen said
   // last, so it counts only when it names the ticket. A specific option ("Dedicated Unix user") needs no id.
-  const generic = APPROVAL_PATTERN.test(reply) || /^(?:no|nope)$/.test(reply);
+  const generic = APPROVAL_PATTERN.test(reply) || PLAIN_NO_PATTERN.test(reply);
   if (generic && !found.named) return undefined;
   const index = ask.options.findIndex((option) => normalize(option) === reply);
   if (index >= 0) return optionAnswer(ask, 'typed', ask.options[index] ?? reply, index, ask.resolving.includes(index));
@@ -574,6 +575,17 @@ export function withdrawUnsentAsk(db: DatabaseSync, redactor: Redactor, askEvent
   appendEvent(db, redactor, { actor: BULLPEN_ACTOR, kind: 'ticket_decision', ticket, payload: { askEventId, ticket, source: BULLPEN_ACTOR, result, reason: 'the question did not reach Kevin' } });
 }
 
+function latestDecisionResult(db: DatabaseSync, askEventId: number): unknown {
+  const decision = db.prepare("SELECT json_extract(payload, '$.result') AS result FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
+  return decision?.['result'];
+}
+
+/** BULLPEN-361: true when Kevin's reply to question `askEventId` was a plain no, saved as a comment, so the question is closed. */
+export function wasPlainNo(db: DatabaseSync, askEventId: number, text: string): boolean {
+  const ask = storedTicketAsk(db, askEventId);
+  return ask !== undefined && latestDecisionResult(db, askEventId) === 'recorded' && PLAIN_NO_PATTERN.test(normalize(withoutTicket(text, ask.ticket)));
+}
+
 export interface CommentReask {
   eventId: number;
   ticket: string;
@@ -587,8 +599,7 @@ export interface CommentReask {
  * Undefined for any other outcome, when no option approves, or when the question was superseded or is too old to answer.
  */
 export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEventId: number, now: Date): CommentReask | undefined {
-  const decision = db.prepare("SELECT json_extract(payload, '$.result') AS result FROM events WHERE kind = 'ticket_decision' AND json_extract(payload, '$.askEventId') = ? ORDER BY id DESC LIMIT 1").get(askEventId);
-  if (decision?.['result'] !== 'recorded') return undefined;
+  if (latestDecisionResult(db, askEventId) !== 'recorded') return undefined;
   const stored = db.prepare("SELECT id, ts, project, payload FROM events WHERE id = ? AND kind = 'ask'").get(askEventId);
   const ask = stored === undefined ? undefined : askFromRow(stored);
   if (stored === undefined || ask === undefined) return undefined;
