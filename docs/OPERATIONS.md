@@ -597,9 +597,9 @@ minute instead of every beat, and:
 - the release itself is unchanged: `npm run self-deploy` with its tests, reviewer and Keg's gated self-deploy and
   backup. Keg's protected-release tap is asked for as before, in its own message;
 - one status message (ref `release:now:<ms>`) is edited in place as the state changes: what it waits for, that it is
-  releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or when it has waited
-  `RELEASE_WAIT_LIMIT_MS` before a release started (the hold lifts and the message says so), or a day after Keg
-  accepted the release.
+  releasing, that Keg has it, and that it is live (or why it is not). The request ends then, or once it is
+  `RELEASE_WAIT_LIMIT_MS` old and the release's own wait has ended too (the hold lifts and the message names the runs
+  still going), or a day after Keg accepted the release.
 Stopping running tickets to release sooner is not offered: a coordinator stopped mid-push could leave a half-finished
 change, and the release job never interrupts a run.
 

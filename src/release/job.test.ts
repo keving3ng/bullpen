@@ -1082,3 +1082,22 @@ test('BULLPEN-376: a request whose runs never end stops holding starts at the wa
   assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\./, 'review: names the run it waited for');
   assert.equal(h.runs.length, 0);
 });
+
+test('BULLPEN-376 (review): /ship says the hold has lifted only once the release\'s own wait has ended', async () => {
+  const options: Setup = { activeRuns: [run('T-1', 'overpour')], kegRows: [row('building', START.getTime() - 60_000)] };
+  const h = setup(options);
+  await h.job.requestNow();
+  options.kegRows = [];
+  h.clock.now = new Date(START.getTime() + HOUR_MS);
+  await h.job.tick();
+  h.clock.now = new Date(START.getTime() + RELEASE_WAIT_LIMIT_MS);
+  await h.job.tick();
+  assert.match(h.job.holdReason() ?? '', /waits for the active runs to end/, 'the wait that began an hour later still holds');
+  assert.notEqual(readReleaseNow(h.db), undefined, 'so the request stays open');
+  assert.doesNotMatch(releaseNowTexts(h.db)[0] ?? '', /no longer held/);
+  h.clock.now = new Date(START.getTime() + HOUR_MS + RELEASE_WAIT_LIMIT_MS);
+  await h.job.tick();
+  await h.job.stop();
+  assert.equal(readReleaseNow(h.db), undefined);
+  assert.match(releaseNowTexts(h.db)[0] ?? '', /stopped waiting to release: these runs are still going: T-1\. New automatic ticket starts are no longer held/);
+});
