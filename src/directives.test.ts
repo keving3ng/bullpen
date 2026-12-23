@@ -85,12 +85,13 @@ test('FIX1-NOCAP: the dispatch guard lets any repo, bullpen included, hold runs 
   }
 });
 
-test('a ticket that already holds a run is refused in every repo, while another ticket in the same repo still starts', () => {
-  for (const project of PROJECTS) {
+test('a ticket that already holds a run is refused in every repo, bullpen included, while another ticket in the same repo still starts', () => {
+  const projects = [...PROJECTS, 'bullpen'];
+  for (const project of projects) {
     for (const status of ['running', 'awaiting_deploy']) {
       const db = freshDb();
       insertRun(db, project, status, '', 'X-1');
-      const input = { project, directiveId: 0, knownProjects: PROJECTS, runCeiling: 3 };
+      const input = { project, directiveId: 0, knownProjects: projects, runCeiling: 3 };
       assert.deepEqual(previewDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
       assert.deepEqual(checkDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
       assert.deepEqual(previewDispatch(db, { ...input, ticket: 'Y-2' }), { ok: true, directiveId: 0 }, `${project} ${status}`);
