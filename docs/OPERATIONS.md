@@ -993,7 +993,7 @@ otherwise the reason is `daytime_reserve`.
 
 | Band | Hours | Five-hour ceiling | Concurrency (P1–P3) |
 |---|---|---|---|
-| overnight | 23:00–07:00 | 0.90 | one coordinator per repo (dispatch guard) |
+| overnight | 23:00–07:00 | 0.90 | overall run ceiling only (no per-repo limit); a ticket never runs twice |
 | morning | 07:00–09:00 | 0.70 | 1 coordinator in total |
 | daytime | 09:00–23:00 | 0.50 | 1 coordinator in total |
 
