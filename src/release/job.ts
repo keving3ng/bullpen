@@ -122,6 +122,7 @@ const STOP_POLL_MS = 30_000;
 const REQUEST_POLL_MS = 60_000;
 const REQUEST_WATCH_MS = 24 * 60 * 60 * 1000;
 const RELEASE_NOW_REF = 'release:now';
+const MS_PER_SECOND = 1000;
 const NOTHING_GATES: Record<string, NothingToShip> = { already_live: 'live', already_final: 'final' };
 const GATE_WORDS: Record<string, string> = {
   retry_window: 'a release retry is scheduled',
@@ -183,6 +184,7 @@ export interface ReleaseJobDeps {
   redactor: Redactor;
   now: () => Date;
   kegUrl: string;
+  tz: string;
   /** Bullpen's own project name (`bullpen`). */
   projectName: string;
   supervisor: {
@@ -380,6 +382,7 @@ export class ReleaseJob {
   private holdingStarts = true;
   /** Set by releaseAuth when the pacer denied, so a silent empty credential can be told apart. */
   private lastAuthDenied = false;
+  private usageBackAt: Date | undefined;
   /** BULLPEN-366: the last gate that held the start, so a long hold is logged once. */
   private lastGate: string | undefined = undefined;
   private noCredentialHead: string | undefined = undefined;
@@ -508,6 +511,8 @@ export class ReleaseJob {
       waitingForRuns: active.map((run) => run.ticket),
       waitWords: this.lookGate === undefined ? undefined : GATE_WORDS[this.lookGate],
       noCredential: this.lastAuthDenied || this.noCredentialHead !== undefined,
+      usageBackAt: this.usageBackAt,
+      tz: this.deps.tz,
       waitExpired: ageMs >= RELEASE_WAIT_LIMIT_MS,
       watchExpired: ageMs >= REQUEST_WATCH_MS,
     });
@@ -623,11 +628,13 @@ export class ReleaseJob {
     // BULLPEN-166 (Kevin: "Yes, exempt releases"): shipping merged work is not paced by the weekly reserve; a pause,
     // stale usage, the hard ceilings and the five-hour limits still hold. Every denial is logged with its reason.
     this.lastAuthDenied = false;
+    this.usageBackAt = undefined;
     return this.deps.supervisor.autonomousClaudeAuth(RELEASE_PRIORITY, {
       skipWeeklyPace: true,
       skipConcurrency: true, // BULLPEN-168 (Kevin: "Yes, exempt it"): the one-run limit is not a release's.
       onDenied: (decision) => {
         this.lastAuthDenied = true;
+        this.usageBackAt = decision.allow || decision.retryAt === undefined ? undefined : new Date(decision.retryAt * MS_PER_SECOND);
         this.event('deploy', { stage: 'release_pacer_denied', head, reason: decision.allow ? '' : decision.reason });
       },
     });

@@ -1,3 +1,4 @@
+import { localParts } from '../scheduler/schedule.js';
 import type { ReleaseOutcome } from './store.js';
 
 export type NothingToShip = 'live' | 'final';
@@ -10,6 +11,8 @@ export interface ReleaseNowView {
   waitingForRuns: readonly string[];
   waitWords: string | undefined;
   noCredential: boolean;
+  usageBackAt: Date | undefined;
+  tz: string;
   waitExpired: boolean;
   watchExpired: boolean;
 }
@@ -31,7 +34,7 @@ const NOTHING_TEXTS: Record<NothingToShip, string> = {
 };
 const CHECKING_TEXT = 'Bullpen is getting the release ready.';
 const NOT_READY_REASON = 'the release could not get ready';
-const NO_CREDENTIAL_REASON = 'Claude has no usage room for the release reviewer';
+const NO_TIME_REASON = 'waiting for usage: Claude has no room for the release reviewer, and the usage limits give no time it returns';
 
 function oneLine(text: string): string {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -53,6 +56,21 @@ function goingStatus(view: ReleaseNowView): ReleaseNowStatus | undefined {
   return { text: view.latest === undefined ? EARLIER_TEXT : SUBMITTED_TEXT, done: false };
 }
 
+function twoDigits(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+function weekdayClock(at: Date, tz: string): string {
+  const parts = localParts(at, tz);
+  const weekday = `${parts.weekday.charAt(0).toUpperCase()}${parts.weekday.slice(1)}`;
+  return `${weekday} ${twoDigits(parts.hour)}:${twoDigits(parts.minute)}`;
+}
+
+function usageReason(view: ReleaseNowView): string {
+  if (view.usageBackAt === undefined) return NO_TIME_REASON;
+  return `waiting for usage; room returns at ${weekdayClock(view.usageBackAt, view.tz)}`;
+}
+
 function runsText(tickets: readonly string[]): string {
   const finish = tickets.length === 1 ? 'this run finishes' : 'these runs finish';
   return `Bullpen will release as soon as ${finish}: ${tickets.join(', ')}. New automatic ticket starts are held until then.`;
@@ -61,14 +79,14 @@ function runsText(tickets: readonly string[]): string {
 function waitingText(view: ReleaseNowView): string {
   if (view.waitingForRuns.length > 0) return runsText(view.waitingForRuns);
   if (view.waitWords !== undefined) return `Bullpen's release is waiting: ${view.waitWords}. It goes as soon as that clears.`;
-  if (view.noCredential) return `Bullpen's release is waiting: ${NO_CREDENTIAL_REASON} right now. It goes as soon as there is.`;
+  if (view.noCredential) return `Bullpen's release is ${usageReason(view)}. It goes as soon as there is room.`;
   return CHECKING_TEXT;
 }
 
 function gaveUpReason(view: ReleaseNowView): string {
   if (view.waitingForRuns.length > 0) return `these runs are still going: ${view.waitingForRuns.join(', ')}`;
   if (view.waitWords !== undefined) return view.waitWords;
-  if (view.noCredential) return NO_CREDENTIAL_REASON;
+  if (view.noCredential) return usageReason(view);
   return NOT_READY_REASON;
 }
 
