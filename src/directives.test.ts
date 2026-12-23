@@ -100,7 +100,7 @@ test('a held ticket is refused whatever the case of its id, so a lower-case dupl
   const db = freshDb();
   insertRun(db, 'bullpen', 'running', '', 'BULLPEN-1');
   const input = { project: 'bullpen', directiveId: 0, knownProjects: projects, runCeiling: 3 };
-  assert.deepEqual(previewDispatch(db, { ...input, ticket: 'bullpen-1' }), { ok: false, reason: 'repo_busy' });
+  assert.deepEqual(previewDispatch(db, { ...input, ticket: 'bullpen-1' }), { ok: false, reason: 'ticket_running' });
 });
 
 test('a P0 start in a fourth repo is still refused while three runs hold the overall ceiling in other repos', () => {
@@ -121,8 +121,8 @@ test('a ticket that already holds a run is refused in every repo, bullpen includ
       const db = freshDb();
       insertRun(db, project, status, '', 'X-1');
       const input = { project, directiveId: 0, knownProjects: projects, runCeiling: 3 };
-      assert.deepEqual(previewDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
-      assert.deepEqual(checkDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'repo_busy' }, `${project} ${status}`);
+      assert.deepEqual(previewDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'ticket_running' }, `${project} ${status}`);
+      assert.deepEqual(checkDispatch(db, { ...input, ticket: 'X-1' }), { ok: false, reason: 'ticket_running' }, `${project} ${status}`);
       assert.deepEqual(previewDispatch(db, { ...input, ticket: 'Y-2' }), { ok: true, directiveId: 0 }, `${project} ${status}`);
     }
   }

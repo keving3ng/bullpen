@@ -25,7 +25,7 @@ export type HumanOnlyRefusal = 'human_only' | 'workbench_hold' | 'human_only_unr
 
 export type GuardResult =
   | { ok: true; directiveId: number }
-  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'guarded_run_exclusive' | 'guarded_user_missing' | 'prototype_user_missing' | 'healing_hold' | 'release_waiting' | 'deploy_paused' | 'github_auth_paused' | 'start_unapproved' | 'prototype_limit' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
+  | { ok: false; reason: 'no_directive' | 'inactive_directive' | 'unknown_project' | 'repo_busy' | 'ticket_running' | 'guarded_run_exclusive' | 'guarded_user_missing' | 'prototype_user_missing' | 'healing_hold' | 'release_waiting' | 'deploy_paused' | 'github_auth_paused' | 'start_unapproved' | 'prototype_limit' | 'keg_token_missing' | 'keg_token_unavailable' | KegProvenanceRefusal | PacerDenial | HeldRefusal | HumanOnlyRefusal };
 
 export interface DispatchInput {
   project: string;
@@ -182,9 +182,9 @@ export function previewDispatch(db: DatabaseSync, input: DispatchInput): GuardRe
   if (!directive.active) {
     return { ok: false, reason: 'inactive_directive' };
   }
-  if (isTicketHeld(db, input.ticket) || isAtRunCeiling(db, input.runCeiling ?? 1)) {
-    return { ok: false, reason: 'repo_busy' };
-  }
+  // A duplicate is named as such; the overall ceiling keeps its existing reason.
+  if (isTicketHeld(db, input.ticket)) return { ok: false, reason: 'ticket_running' };
+  if (isAtRunCeiling(db, input.runCeiling ?? 1)) return { ok: false, reason: 'repo_busy' };
   return { ok: true, directiveId: directive.id };
 }
 

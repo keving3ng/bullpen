@@ -3387,17 +3387,19 @@ test('BULLPEN-282: a hold that lands during the claim releases the ticket at onc
     const h: Harness = makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, onClaim: () => placeHold(h.db, new Redactor(), { ticket: TICKET_ID, reason: 'not today', actor: 'kevin', until: undefined, now: new Date() }) });
     return h;
   };
-  const cases: Array<[string, () => Harness, string]> = [
-    ['a hold label on the claimed ticket', () => makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLabels: ['on-hold'] }), WORKBENCH_HOLD_REASON],
-    ['Kevin\'s /hold placed while the claim was in flight', kevinHolds, 'held by Kevin: not today'],
+  // BULLPEN-282 follow-up: a Workbench hold label is a human-only refusal; a /hold placed in flight is stored as held.
+  const cases: Array<[string, () => Harness, string, string]> = [
+    ['a hold label on the claimed ticket', () => makeHarness({ fixture: 'stream-ok.jsonl', result: DONE_RESULT, claimLabels: ['on-hold'] }), WORKBENCH_HOLD_REASON, 'human_only'],
+    ['Kevin\'s /hold placed while the claim was in flight', kevinHolds, 'held by Kevin: not today', 'held'],
   ];
-  for (const [label, harness, reason] of cases) {
+  for (const [label, harness, reason, outcome] of cases) {
     const h = harness();
     const guard = await h.sup.dispatch({ project: 'overpour', ticket: TICKET_ID, directiveId: 0, ...QUEUE_DISPATCH });
     assert.equal(guard.ok, true, label);
     await h.sup.whenIdle(guard.runId ?? '');
     assert.equal(h.spawns.length, 0, label);
     assert.deepEqual(h.wbCalls.find((c) => c.method === 'release')?.args.slice(1), [CLAIM_TOKEN, reason], label);
+    assert.equal(h.db.prepare('SELECT outcome FROM runs WHERE id = ?').get(guard.runId ?? '')?.['outcome'], outcome, label);
     assert.equal(h.wbCalls.some((c) => c.method === 'updateTicket'), false, label);
   }
 });
