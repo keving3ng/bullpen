@@ -28,7 +28,7 @@ function ticket(id: string, projectId: string, status: string): WorkbenchTicket 
 }
 
 /** One project group, adopted by Kevin's /usegroup, with Bullpen's notifier, ticket answers and capture wired as in app.ts. */
-async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean } = {}) {
+async function setup(captureOn = true, failures: { createTopic?: boolean; topicGoneOnce?: boolean; nextSendFails?: boolean } = {}) {
   const db = openDatabase(':memory:');
   const redactor = new Redactor();
   const now = (): Date => NOW;
@@ -61,6 +61,10 @@ async function setup(captureOn = true, failures: { createTopic?: boolean; topicG
       if (opts.topic === 'overpour' && failures.topicGoneOnce === true) {
         failures.topicGoneOnce = false;
         throw new SendFailure('sendMessage failed: HTTP 400 (topic gone)', false, 0);
+      }
+      if (failures.nextSendFails === true) {
+        failures.nextSendFails = false;
+        throw new SendFailure('sendMessage failed: HTTP 400', false, 0);
       }
       sent.push({ text, opts }); messageId += 1; return [messageId];
     },
@@ -176,6 +180,15 @@ test('BULLPEN-361: a topic reply saved only as a comment says so in one line, wi
   assert.deepEqual(notice?.opts.buttons?.map((button) => button.label), ['Design 1', 'Design 2']);
   await t.tapInGroup({ data: notice?.opts.buttons?.[1]?.data ?? '', messageId: 903 }, { chatId: GROUP, threadId: THREAD });
   assert.equal(t.updates[0]?.[1]['status'], 'ready');
+});
+
+test('BULLPEN-361: when the saved-as-comment notice does not reach Kevin, its question is closed again', async () => {
+  const failures = { nextSendFails: false };
+  const t = await setup(true, failures);
+  await t.ask();
+  failures.nextSendFails = true;
+  await assert.rejects(t.routeGroup({ text: 'yes, ship it', messageId: 80, group: { chatId: GROUP, threadId: THREAD, replyTo: 902 } }), /HTTP 400/);
+  assert.deepEqual(openTicketAsks(t.db, NOW), []);
 });
 
 test('BULLPEN-122/179: in the overpour topic the router answers, files an overpour ticket or asks first; a group not adopted is ignored', async () => {

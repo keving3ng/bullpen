@@ -569,8 +569,14 @@ export function answerFromReply(db: DatabaseSync, eventId: number, text: string,
   return optionAnswer(ask, 'typed', words, undefined, closingStatus(words, ask.ticket) !== undefined || clearYes);
 }
 
+/** Closes an ask Kevin never saw, so it cannot take his later typed answers (isAnswered reads this event). */
+export function withdrawUnsentAsk(db: DatabaseSync, redactor: Redactor, askEventId: number, ticket: string, result: string): void {
+  appendEvent(db, redactor, { actor: BULLPEN_ACTOR, kind: 'ticket_decision', ticket, payload: { askEventId, ticket, source: BULLPEN_ACTOR, result, reason: 'the question did not reach Kevin' } });
+}
+
 export interface CommentReask {
   eventId: number;
+  ticket: string;
   options: string[];
   approving: number[];
 }
@@ -594,7 +600,7 @@ export function reaskAfterComment(db: DatabaseSync, redactor: Redactor, askEvent
   const project = typeof stored['project'] === 'string' ? stored['project'] : undefined;
   const payload = JSON.parse(String(stored['payload'])) as Record<string, unknown>;
   const eventId = appendEvent(db, redactor, { actor: BULLPEN_ACTOR, kind: 'ask', ticket: ask.ticket, project, payload });
-  return { eventId, options: ask.options, approving };
+  return { eventId, ticket: ask.ticket, options: ask.options, approving };
 }
 
 /**

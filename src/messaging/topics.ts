@@ -5,7 +5,7 @@ import { rememberTurn } from '../message-router.js';
 import type { Route } from '../message-router.js';
 import { appendEvent } from '../store/events.js';
 import type { Redactor } from '../store/redact.js';
-import { askNoticeRef, reaskAfterComment } from '../leon/ticket-decisions.js';
+import { askNoticeRef, reaskAfterComment, withdrawUnsentAsk } from '../leon/ticket-decisions.js';
 import type { KevinReply } from '../leon/ticket-decisions.js';
 import type { TurnOrigin } from '../leon/turn-context.js';
 import { isTopicGone } from '../telegram.js';
@@ -221,7 +221,14 @@ async function answerInTopic(deps: GroupRouterDeps, message: OwnerMessage, askEv
     return;
   }
   const buttons = askButtons(reask.eventId, reask.options).filter((_button, index) => reask.approving.includes(index));
-  await deps.notify({ kind: 'command_reply', text: SAVED_NOT_APPROVED, topic: project, ref: askNoticeRef(reask.eventId), buttons });
+  let result: NotifyResult;
+  try {
+    result = await deps.notify({ kind: 'command_reply', text: SAVED_NOT_APPROVED, topic: project, ref: askNoticeRef(reask.eventId), buttons });
+  } catch (error) {
+    withdrawUnsentAsk(deps.db, deps.redactor, reask.eventId, reask.ticket, 'not_sent');
+    throw error;
+  }
+  if (result !== 'sent' && result !== 'queued') withdrawUnsentAsk(deps.db, deps.redactor, reask.eventId, reask.ticket, result);
 }
 
 export interface TopicRoutingDeps {
