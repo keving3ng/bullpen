@@ -72,7 +72,7 @@ export const ASK_KEVIN_SHAPE = {
   decision: z.string().min(1).max(64).optional()
     .describe('A short name for the decision, the same words every time it comes up (e.g. "retire old overpour copy"). Questions with the same name or ticket collapse into one item in Kevin\'s decision queue, the newest kept; asking again with the same ticket and name updates his open question in place.'),
   urgent: z.boolean().optional()
-    .describe('Only for something broken for users right now: it goes to the front of Kevin\'s decision queue. It does not ring him overnight; only the emergencies Bullpen detects itself do. A P0 ticket counts as urgent by itself. Never for routine questions.'),
+    .describe('Only for something broken for users right now: it is sent ahead of Kevin\'s decision queue. It does not ring him overnight; only the emergencies Bullpen detects itself do. A P0 ticket counts as urgent by itself. Never for routine questions.'),
   keep_blocked: z.array(z.string().min(1).max(ASK_OPTION_MAX_CHARS)).max(ASK_MAX_OPTIONS).optional()
     .describe('More options that do not resolve the blocker (the ticket stays blocked if Kevin picks one). Bullpen already treats declining, deferring and revise/discuss options (No, Not yet, Reject, Revise first, Later, ...) as not resolving, whatever is passed here.'),
   closing: z.array(z.object({

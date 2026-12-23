@@ -336,7 +336,7 @@ async function notifyNow(deps: NotifierDeps, sent: Notice): Promise<NotifyResult
   const emergency = deps.decisionQueue === true && isEmergency(notice.ref);
   const logged = deps.decisionQueue === true && isLogKind(notice.kind) && !emergency;
   // Only an emergency rings overnight (the data disk full, or Keg unreachable: refs built in code from the real check).
-  // A question marked urgent by Leon, or a P0, goes to the front of the queue but stays silent overnight.
+  // A question marked urgent by Leon, or a P0, is sent ahead of the queue but stays silent overnight.
   const silent = overnight && !emergency;
   // Labels are redacted and put in plain words like the text.
   const buttons = plainLabels(original.buttons?.map((button) => ({ label: deps.redactor.redact(button.label), data: button.data })));
