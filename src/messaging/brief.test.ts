@@ -283,6 +283,21 @@ test('after the brief, each Tess question goes out as its own message with a tap
   });
 });
 
+test('a ticket with two open questions gets one question to Kevin, and an unchanged question is not shown again', async () => {
+  const db = seededDb();
+  const redactor = new Redactor();
+  const sent: string[] = [];
+  const notifier = createNotifier({ db, redactor, tz: TZ, now: () => BRIEF_NOW, send: async (text) => { sent.push(text); } });
+  insertTriageEvent(db, '2026-11-30T21:00:00Z', 'POUR-4', { action: 'blocked', question: 'Postgres or SQLite?', options: ['Postgres', 'SQLite'], provenance: false });
+  insertTriageEvent(db, '2026-11-30T22:00:00Z', 'POUR-4', { action: 'blocked', question: 'Use Postgres 16?', options: ['Yes', 'No'], provenance: false });
+  const deps: BriefRunnerDeps = { db, redactor, notifier, tz: TZ, now: () => BRIEF_NOW, readyCount: async () => 1, missingKegTokens: async () => [] };
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.filter((text) => text.includes('Tess asks (POUR-4)')).length, 1, 'one question per ticket: the latest');
+  assert.ok(sent.some((text) => text.includes('Use Postgres 16?')));
+  await createBriefRunner(deps)(briefJob(BRIEF_SINCE.toISOString()), BRIEF_NOW);
+  assert.equal(sent.filter((text) => text.includes('Tess asks (POUR-4)')).length, 1, 'an unchanged question is shown once');
+});
+
 const TUE_BRIEF_FIRE = new Date('2026-12-01T13:00:00Z');
 const TUE_LATE_RUN = new Date('2026-12-01T15:00:00Z');
 const WED_BRIEF_FIRE = new Date('2026-12-02T13:00:00Z');

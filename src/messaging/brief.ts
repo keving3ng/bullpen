@@ -18,6 +18,7 @@ import { appendEvent } from '../store/events.js';
 import { listActiveHolds } from '../store/holds.js';
 import type { Redactor } from '../store/redact.js';
 import { blockedQuestionsSince, latestStuckCount } from '../triage/events.js';
+import { latestQuestionPerTicket, QUESTION_SHOWN_KIND, questionAlreadyShown, questionKey } from './triage-question-dedupe.js';
 import { overflowSpentSince } from '../usage/overflow.js';
 import { mutedPushCounts } from '../store/push-mutes.js';
 import { latestReadings, readingsFromRateLimitInfo } from '../usage/readings.js';
@@ -968,9 +969,11 @@ function logSendFailure(deps: BriefRunnerDeps, stage: string, error: unknown): v
  * each, because a tap removes every button of its message. A failed send is logged; the brief stands.
  */
 async function sendTriageQuestions(deps: BriefRunnerDeps, since: Date, now: Date): Promise<void> {
-  for (const question of blockedQuestionsSince(deps.db, since, now)) {
+  for (const question of latestQuestionPerTicket(blockedQuestionsSince(deps.db, since, now))) {
+    if (questionAlreadyShown(deps.db, question)) continue;
     try {
-      await deps.notifier.notify({ kind: 'approval_request', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+      await deps.notifier.notify({ kind: 'question', text: tessAsksLine(question), buttons: triageButtons(question), tickets: [await headingFor(deps, question.ticket)] });
+      appendEvent(deps.db, deps.redactor, { actor: BRIEF_ACTOR, kind: QUESTION_SHOWN_KIND, ticket: question.ticket, payload: { key: questionKey(question) } });
     } catch (error) {
       logSendFailure(deps, 'brief_triage_question_send', error);
     }
