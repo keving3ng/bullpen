@@ -278,6 +278,15 @@ test('provenance: a model blocked decision on an untrusted ticket asks the prove
   assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
 });
 
+test('provenance: a model open point marked to_kevin false on an untrusted ticket still asks the provenance question, and files no decision ticket', async () => {
+  const h = harness({
+    projects: { pour: [task('POUR-1', 1, { createdBy: 'github-sync', externalSource: true })] },
+    decide: () => ({ submitted: { action: 'blocked', question: 'Use CSV?', options: ['Yes', 'No'], to_kevin: false }, failure: undefined }),
+  });
+  await runTriage(h.deps);
+  assert.equal(events(h.db, 'triage')[0]?.payload['question'], 'This ticket came from outside (creator github-sync / external source). Add it to the queue, or start it now?');
+});
+
 test('provenance: a duplicate decision still cancels an untrusted ticket', async () => {
   const h = harness({
     projects: { pour: [task('POUR-1', 1), task('POUR-2', 2, { createdBy: 'github-sync', externalSource: true })] },
