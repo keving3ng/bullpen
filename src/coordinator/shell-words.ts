@@ -13,11 +13,12 @@ const NUMBER = /^\d+[smhd]?$/;
 const TEST_FILE = /\.(?:test|spec)\.\w+$/;
 const KEYWORDS: readonly string[] = ['if', 'then', 'elif', 'else', 'do', 'while', 'until', 'for', 'case', 'select', 'function', 'coproc'];
 const SHELLS: readonly string[] = ['bash', 'sh', 'zsh', 'dash'];
-const INTERPRETERS: readonly string[] = ['node', 'tsx', 'ts-node', 'deno', 'bun', 'python', 'python3', 'ruby', 'perl', 'php'];
+const INTERPRETERS: readonly string[] = ['node', 'tsx', 'ts-node', 'python', 'python3', 'ruby', 'perl', 'php'];
 const WRAPPERS: readonly string[] = ['sudo', 'doas', 'env', 'exec', 'command', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'time', 'timeout', 'xargs', 'watch', 'npx', 'bunx'];
 const OPTIONS_WITH_VALUE: readonly string[] = ['-u', '-g', '-s', '-k', '-I', '-p', '-r', '-D', '--user', '--group', '--signal', '--chdir', '--package', '--import', '--require', '--loader', '--env-file'];
+const OPTIONS_WITHOUT_VALUE: readonly string[] = ['-y', '--yes', '-E', '-H', '-n', '--test'];
 const DETACHERS: readonly string[] = ['nohup', 'setsid', 'disown', 'tmux', 'screen', 'at', 'batch', 'daemonize', 'pm2', 'systemd-run', 'systemctl', 'launchctl', 'crontab', 'docker', 'podman'];
-const TAKES_ANY_WORDS: readonly string[] = [...DETACHERS.filter((name) => !WRAPPERS.includes(name)), 'ssh', 'su', 'runuser', 'chroot', 'flock', 'parallel'];
+const TAKES_ANY_WORDS: readonly string[] = [...DETACHERS.filter((name) => !WRAPPERS.includes(name)), 'ssh', 'su', 'runuser', 'chroot', 'flock', 'parallel', 'deno', 'bun'];
 const SSH_LOGIN = /^[\w.-]+@[\w.-]+$/;
 const RUNS_ITS_TEXT: readonly string[] = ['ssh', 'eval', 'alias'];
 const SOURCES_A_FILE: readonly string[] = ['.', 'source'];
@@ -46,10 +47,14 @@ function isWrapping(word: string): boolean {
   return word.startsWith('-') || word.startsWith('$') || word === '!' || word === '{' || ASSIGNMENT.test(word) || NUMBER.test(word) || [...KEYWORDS, ...WRAPPERS, ...SHELLS].includes(nameOf(word));
 }
 
+function isUnknownOption(word: string): boolean {
+  return word.startsWith('-') && !word.includes('=') && !OPTIONS_WITH_VALUE.includes(word) && !OPTIONS_WITHOUT_VALUE.includes(word);
+}
+
 function wordsUpToProgram(words: readonly string[]): readonly string[] {
   const last = words.findIndex((word, index) => !isWrapping(word) && !INTERPRETERS.includes(nameOf(word)) && !OPTIONS_WITH_VALUE.includes(words[index - 1] ?? ''));
   const reached = last === -1 ? words : words.slice(0, last + 1);
-  return reached.some((word) => TAKES_ANY_WORDS.includes(nameOf(word))) ? words : reached;
+  return reached.some((word) => isUnknownOption(word) || TAKES_ANY_WORDS.includes(nameOf(word))) ? words : reached;
 }
 
 export function possibleProgramsOf(words: readonly string[]): string[] {
