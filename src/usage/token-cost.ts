@@ -2,7 +2,7 @@
  * BULLPEN-172: what an API-billed run cost, worked out from the per-message token usage in its stream, for the
  * runs that never reported `total_cost_usd` (killed by a restart or stopped before the final `result` line).
  *
- * Prices are US dollars per million tokens at the published Anthropic API list prices (checked 2026-12-14; claude-opus-5-6 checked 2026-12-24).
+ * Prices are US dollars per million tokens at the published Anthropic API list prices (checked 2026-12-14; claude-opus-5-6 and claude-sonnet-5-6 checked 2026-12-24).
  * Cache reads are 0.05x the input price on the Opus 5 models; cache writes are 1.25x (5 minute) or 2x (1 hour).
  */
 import type { ModelTokens } from './usage-rows.js';
@@ -15,6 +15,7 @@ export interface TokenPrices {
 
 const OPUS_5_6: TokenPrices = { inputPerMTok: 4, outputPerMTok: 20, cacheReadPerMTok: 0.2 };
 const OPUS_5_5: TokenPrices = { inputPerMTok: 4, outputPerMTok: 20, cacheReadPerMTok: 0.2 };
+const SONNET_5_6: TokenPrices = { inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.1 };
 const SONNET_5_5: TokenPrices = { inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.1 };
 /** A model not in the table is priced at the Fable 5.1 rates, the highest published, so an unknown model never undercounts. */
 const UNKNOWN_MODEL_PRICES: TokenPrices = { inputPerMTok: 10, outputPerMTok: 50, cacheReadPerMTok: 0.25 };
@@ -22,6 +23,7 @@ const UNKNOWN_MODEL_PRICES: TokenPrices = { inputPerMTok: 10, outputPerMTok: 50,
 const PRICES_BY_MODEL_PREFIX: ReadonlyArray<readonly [string, TokenPrices]> = [
   ['claude-opus-5-6', OPUS_5_6],
   ['claude-opus-5-5', OPUS_5_5],
+  ['claude-sonnet-5-6', SONNET_5_6],
   ['claude-sonnet-5-5', SONNET_5_5],
 ];
 

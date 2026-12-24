@@ -5,7 +5,7 @@ import { SUBMIT_DECISION_SHAPE } from './decision.js';
 import { TRIAGE_SYSTEM_PROMPT } from './prompt.js';
 import { consumeQuery, isolatedOptions } from '../sdk-query.js';
 import { abortAfter } from '../async.js';
-import { HAIKU, noSonnet } from '../models.js';
+import { HAIKU } from '../models.js';
 import type { ModelSetting } from '../models.js';
 
 /**
@@ -15,7 +15,7 @@ import type { ModelSetting } from '../models.js';
  */
 
 /** BULLPEN-173: Haiku 5.5; medium effort, since a triage decision moves a ticket into or out of the Ready queue. */
-export const TRIAGE_MODEL: ModelSetting = noSonnet({ model: HAIKU, effort: 'medium' });
+export const TRIAGE_MODEL: ModelSetting = { model: HAIKU, effort: 'medium' };
 export const TRIAGE_MAX_TURNS = 4;
 export const TRIAGE_TIMEOUT_MS = 2 * 60_000;
 export const TRIAGE_MCP_SERVER = 'bullpen-triage';

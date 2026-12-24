@@ -55,7 +55,7 @@ two weeks of the report.
 ## Per-workload table
 
 Prices per million tokens: Haiku 5.5 $0.10 in and $0.50 out (5 times that above 100k prompt tokens). Opus 5.5 $4 in
-and $20 out, $0.20 for cache reads. Bullpen never runs Sonnet (BULLPEN-173), so it is not an option here.
+and $20 out, $0.20 for cache reads. Sonnet was not considered when this was written (Bullpen did not run it then).
 
 | Workload | Model, shape | Calls a day | Tokens a call (est.) | API $ a call (est.) | API $ a month (est.) | Latency need | If the API key fails | Proposal |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -149,7 +149,7 @@ botkit (separate repository):
   config. Charges go to Bullpen's ledger, so the $25 cap covers the bots too. Also check whether bots resume SDK
   sessions (see "Switching between subscription and API").
 - **K3. Model choice:** keep the bots on Haiku 5.5 with the Opus advisor if BULLPEN-129's trial shows it holds up.
-  Otherwise Opus at low effort. Never Sonnet.
+  Otherwise Opus at low effort.
 
 ## What Kevin decides
 

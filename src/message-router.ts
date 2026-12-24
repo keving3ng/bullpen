@@ -11,7 +11,7 @@ import type { McpSdkServerConfigWithInstance, SdkMcpToolDefinition } from '@anth
 import { z } from 'zod';
 import { abortAfter } from './async.js';
 import type { QueryFn } from './leon/agent.js';
-import { HAIKU, noSonnet } from './models.js';
+import { HAIKU } from './models.js';
 import type { ModelSetting } from './models.js';
 import { consumeQuery, isolatedOptions } from './sdk-query.js';
 import { appendEvent } from './store/events.js';
@@ -19,7 +19,7 @@ import type { Redactor } from './store/redact.js';
 import { fenceUntrusted } from './untrusted.js';
 
 /** Haiku 5.5 at low effort: the cheapest model Bullpen runs, and routing one message is a small choice. */
-export const ROUTER_MODEL: ModelSetting = noSonnet({ model: HAIKU, effort: 'low' });
+export const ROUTER_MODEL: ModelSetting = { model: HAIKU, effort: 'low' };
 /** Pacer priority: Kevin is waiting for the answer, like a ticket he named himself. */
 export const ROUTER_PRIORITY = 1;
 const ROUTER_MAX_TURNS = 3;

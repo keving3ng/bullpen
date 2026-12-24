@@ -17,13 +17,13 @@ import { localClock } from '../clock.js';
 import type { Shadow } from '../shadow/runner.js';
 import { recordLiveCalls } from '../shadow/tools.js';
 import type { ToolCall } from '../shadow/store.js';
-import { noSonnet, OPUS_MEDIUM } from '../models.js';
+import { OPUS_MEDIUM } from '../models.js';
 import type { ModelSetting } from '../models.js';
 import { advisorTally, logAdvisorUse } from '../shadow/advisor.js';
 import { SHADOW_ADVISOR_MODEL, SHADOW_CANDIDATE_MODEL } from '../shadow/settings.js';
 
 /** BULLPEN-173: Opus 5.6 at medium effort. */
-export const LEON_MODEL: ModelSetting = noSonnet(OPUS_MEDIUM);
+export const LEON_MODEL: ModelSetting = OPUS_MEDIUM;
 /**
  * BULLPEN-129 trial, only with BULLPEN_LEON_ADVISOR=on: Haiku 5.5 runs Leon's turn and may consult Opus 5.6 through the
  * SDK's advisor tool. Off by default: Leon stays on LEON_MODEL until Kevin approves the switch.
@@ -157,7 +157,7 @@ function buildOptions(deps: LeonDeps, env: Record<string, string>, resume: strin
   const options: Options = {
     abortController,
     systemPrompt: deps.systemPrompt ?? LEON_SYSTEM_PROMPT,
-    ...noSonnet(deps.model ?? LEON_MODEL),
+    ...(deps.model ?? LEON_MODEL),
     ...fallbackOption((deps.model ?? LEON_MODEL).model),
     // A fresh server instance per turn (an in-process MCP server binds to one transport), with tools bound to this turn.
     mcpServers: { [LEON_MCP_SERVER]: createSdkMcpServer({ name: LEON_MCP_SERVER, version: MCP_SERVER_VERSION, tools }) },
