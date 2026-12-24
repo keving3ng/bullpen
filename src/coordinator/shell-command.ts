@@ -1,7 +1,9 @@
 const LINE_CONTINUATION = /\\\n\s*/g;
 const SEPARATOR = /&&|\|\||\$\(|[;|\n`()]|(?<![&>])&(?![&>])/;
 const BACKGROUND = /(?<![&>])&(?![&>])/;
-const TRAILING_QUOTES = /["'\s]+$/;
+const QUOTE_OR_SPACE = /["'\s]/;
+const MAX_LINE_CHARS = 10_000;
+const MAX_COMMAND_CHARS = 100_000;
 const WRAPPERS: readonly RegExp[] = [
   /^(?:\s+|["']+(?=\s|$)|#.*$|[{}!](?=\s|$))/,
   /^(?:if|then|else|elif|fi|while|until|do|done|time|nohup|command|exec)(?:\s+|$)/,
@@ -13,6 +15,20 @@ const WRAPPERS: readonly RegExp[] = [
   /^(?:\S*\/)?(?:ba|z|da)?sh(?:\s+-\w+)*\s+-\w*c\s+["']?/,
 ];
 
+function joinedLines(command: string): string {
+  return command.replace(LINE_CONTINUATION, ' ');
+}
+
+export function isTooLongToRead(command: string): boolean {
+  return command.length > MAX_COMMAND_CHARS || joinedLines(command).split('\n').some((line) => line.length > MAX_LINE_CHARS);
+}
+
+function withoutTrailingQuotes(text: string): string {
+  let end = text.length;
+  while (end > 0 && QUOTE_OR_SPACE.test(text.charAt(end - 1))) end -= 1;
+  return text.slice(0, end);
+}
+
 function hasOpenQuote(part: string): boolean {
   return part.split('"').length % 2 === 0 || part.split("'").length % 2 === 0;
 }
@@ -22,12 +38,12 @@ function unwrapped(part: string): string {
   for (;;) {
     const before = current;
     for (const wrapper of WRAPPERS) current = current.replace(wrapper, '');
-    if (current === before) return current.replace(TRAILING_QUOTES, '');
+    if (current === before) return withoutTrailingQuotes(current);
   }
 }
 
 export function simpleCommandsOf(command: string): string[] {
-  const line = command.replace(LINE_CONTINUATION, ' ');
+  const line = joinedLines(command);
   const split = line.split(SEPARATOR);
   return (split.some(hasOpenQuote) ? [line, ...split] : split).map(unwrapped).filter((part) => part !== '');
 }

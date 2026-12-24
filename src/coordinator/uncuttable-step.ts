@@ -1,6 +1,6 @@
 import { directoriesNamedIn, packageScriptOf } from './package-scripts.js';
 import type { PackageScripts } from './package-scripts.js';
-import { runsInBackground, simpleCommandsOf } from './shell-command.js';
+import { isTooLongToRead, runsInBackground, simpleCommandsOf } from './shell-command.js';
 import type { StartedCommand } from './stream.js';
 
 const DEPLOY_MENTION = /deploy|publish|rollout|rollback/i;
@@ -12,7 +12,6 @@ const PUSH_MENTION = /\bgit\b.*\bpush\b/;
 const DATABASE_COMMAND = /\b(?:migrat\w*|alembic|psql|mysql|mariadb|sqlite3|pg_restore|dbmate|flyway|drizzle-kit|prisma|d1\s+execute|db:\w+)\b/i;
 const SHELL = /^(?:\S*\/)?(?:ba|z|da)?sh(?=\s|$)/;
 const SHELL_WITH_SCRIPT_FILE = /^\S+(?:\s+-[eux]+)*\s+[^-<\s]/;
-const MAX_CHECKED_LINE_CHARS = 10_000;
 const HIDDEN_COMMAND = /^["']?\$|^eval\b/;
 const XARGS = /^xargs(?:\s+-[InPLd]\s+\S+|\s+-(?![InPLd]\s)\S+)*(?:\s+|$)/;
 
@@ -51,10 +50,6 @@ const STEP_PATTERNS: ReadonlyArray<[StepKind, RegExp]> = [
   ['database', DATABASE_COMMAND],
 ];
 
-function hasTooLongLine(command: string): boolean {
-  return command.split('\n').some((line) => line.length > MAX_CHECKED_LINE_CHARS);
-}
-
 function isHarmless(command: string): boolean {
   return HARMLESS_COMMANDS.some((harmless) => harmless.test(command));
 }
@@ -83,6 +78,7 @@ class CommandReader {
   constructor(private readonly rules: UncuttableStepRules) {}
 
   stepsOf(command: string, inBackground: boolean): Step[] {
+    if (isTooLongToRead(command)) return [{ kind: 'unreadable', background: inBackground }];
     const background = inBackground || runsInBackground(command);
     const configured = this.rules.deployCommand?.join(' ') ?? '';
     const deploys: StepKind[] = configured !== '' && command.includes(configured) ? ['deploy'] : [];
@@ -94,7 +90,6 @@ class CommandReader {
   }
 
   private stepsOfSimpleCommand(command: string, directories: readonly string[], background: boolean): Step[] {
-    if (hasTooLongLine(command)) return [{ kind: 'unreadable', background }];
     if (isHarmless(command)) return [];
     const steps = kindsOfSimpleCommand(command).map((kind) => ({ kind, background }));
     const script = packageScriptOf(command);

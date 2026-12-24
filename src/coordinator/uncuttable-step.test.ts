@@ -112,3 +112,19 @@ test('BULLPEN-430: which coordinator commands keep a run from being stopped, and
   ];
   for (const [command, expected] of prMode) assert.equal(protectionOf(command, false), expected, `PR mode: ${command}`);
 });
+
+test('BULLPEN-430: a very long command is judged at once: over the limit it protects the run, and quotes and spaces under it cost no time', () => {
+  const quotes = `"' `;
+  const cases: Array<[string, string, Protection]> = [
+    ['one long line', `echo ${quotes.repeat(60_000)}x`, 'lasting'],
+    ['lines joined by continuations', `echo ${`${quotes.repeat(1_000)}\\\n`.repeat(60)}x`, 'lasting'],
+    ['many short lines over the total limit', `echo ${`${quotes}\n`.repeat(60_000)}x`, 'lasting'],
+    ['many short lines under it', `tool ${`${quotes}\n`.repeat(24_000)}x`, 'while_open'],
+  ];
+  for (const [name, command, expected] of cases) {
+    const began = performance.now();
+    assert.equal(protectionOf(command, true), expected, name);
+    const tookMs = performance.now() - began;
+    assert.ok(tookMs < 1_000, `${name}: took ${Math.round(tookMs)} ms`);
+  }
+});
